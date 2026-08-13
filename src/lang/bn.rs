@@ -296,5 +296,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("wayland-drm-tip", "Wayland-এ উপস্থিতি ছাড়া প্রবেশাধিকারের জন্য DRM স্ক্রিন ক্যাপচার চেষ্টা করুন, অথবা কাজ না করলে X11 ব্যবহার করুন।"),
         ("login-wayland-drm-tip", "Wayland লগইন স্ক্রিনে প্রবেশ করতে DRM স্ক্রিন ক্যাপচার চেষ্টা করুন অথবা এটিকে X11-এ বদলান।"),
         ("unicode-input-tip", "KeePassXC Auto-Type-এর মতো টুলের পাঠানো Unicode লেখা ক্যাপচার করুন। ইনপুট সোর্স 1 দরকার।"),
+        ("texture-render-fallback-tip", ""),
     ].iter().cloned().collect();
 }
