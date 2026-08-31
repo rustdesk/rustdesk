@@ -1,5 +1,8 @@
 name: Flutter Nightly Build
 
+permissions:
+  contents: write
+
 on:
   schedule:
     # schedule build every night
@@ -7,6 +10,8 @@ on:
   workflow_dispatch:
 
 jobs:
+  build:
+    uses: chenjianjian/rustdesk/.github/workflows/flutter-build.yml@03a7fc5992069cc5bc9f7c36b872483dddf4f472
   run-flutter-nightly-build:
     uses: ./.github/workflows/flutter-build.yml
     secrets: inherit
