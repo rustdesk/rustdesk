@@ -46,6 +46,8 @@ def get_deb_extra_depends() -> str:
     custom_arch = os.environ.get("DEB_ARCH")
     if custom_arch == "armhf": # for arm32v7 libsciter-gtk.so
         return ", libatomic1"
+    if custom_arch == "riscv64": # libvpx/libaom are static; these come from the distribution
+        return ", libopus0, libyuv0, libsodium23"
     return ""
 
 def system2(cmd):
