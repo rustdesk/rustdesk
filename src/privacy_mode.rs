@@ -378,7 +378,7 @@ fn turn_on_privacy_sync(
     Some(privacy_mode.turn_on_privacy(conn_id))
 }
 
-#[cfg(not(any(target_os = "ios", target_env = "ohos")))]
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn close_other_remote_connections_for_privacy(owner_id: i32) {
     use crate::server::{AuthConnType, AUTHED_CONNS};
 
