@@ -831,5 +831,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("wayland-drm-tip", "สำหรับการเข้าถึงแบบไม่มีผู้ดูแลบน Wayland ให้ลองจับภาพหน้าจอผ่าน DRM หรือใช้ X11 หากใช้ไม่ได้"),
         ("login-wayland-drm-tip", "หากต้องการเข้าถึงหน้าจอเข้าสู่ระบบของ Wayland ให้ลองจับภาพผ่าน DRM หรือเปลี่ยนเป็น X11"),
         ("Keyboard mode", "โหมดคีย์บอร์ด"),
+        ("Enable Unicode input", ""),
+        ("unicode-input-tip", ""),
     ].iter().cloned().collect();
 }
