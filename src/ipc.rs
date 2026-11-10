@@ -153,11 +153,21 @@ pub async fn connect_service(ms_timeout: u64) -> ResultType<ConnectionTmpl<ConnC
 pub(crate) async fn connect_root_service(
     ms_timeout: u64,
 ) -> ResultType<ConnectionTmpl<ConnClient>> {
-    let connection = connect_with_path(ms_timeout, &Config::ipc_path(crate::POSTFIX_SERVICE))
-        .await
-        .map_err(crate::trusted_devices::authority::Unavailable)?;
-    ipc_auth::verify_service_uid(connection.peer_uid())?;
-    Ok(connection)
+    #[cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "macos"))]
+    {
+        let connection = connect_with_path(ms_timeout, &Config::ipc_path(crate::POSTFIX_SERVICE))
+            .await
+            .map_err(crate::trusted_devices::authority::Unavailable)?;
+        ipc_auth::verify_service_uid(connection.peer_uid())?;
+        Ok(connection)
+    }
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    {
+        let _ = ms_timeout;
+        Err(crate::trusted_devices::authority::Unavailable(
+            hbb_common::anyhow::anyhow!("No trusted-device system service on this platform"),
+        ))
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
