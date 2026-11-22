@@ -149,7 +149,7 @@ class Header: Reactor.Component {
             </div>
             <span #chat>{svg_chat}</span>
             <span #action>{svg_action}</span>
-            <span #display>{svg_display}</span>
+            {handler.get_builtin_option("hide-toolbar-display-settings") != "Y" ? <span #display>{svg_display}</span> : ""}
             <span #keyboard>{svg_keyboard}</span>
             {recording_enabled && show_recording_button ? <span #recording>{recording ? svg_recording_on : svg_recording_off}</span> : ""}
             {this.renderKeyboardPop()}
