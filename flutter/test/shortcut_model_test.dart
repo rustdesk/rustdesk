@@ -279,6 +279,7 @@ void main() {
 
   for (final (option, action) in [
     (kOptionHideToolbarDisplaySettings, kShortcutActionToggleMute),
+    (kOptionHideToolbarKeyboardSettings, kShortcutActionKeyboardModeMap),
   ]) {
     test('$option blocks $action but allows text chat',
         () async {

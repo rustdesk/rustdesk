@@ -219,6 +219,8 @@ const String kOptionHideToolbarScreenshot = "hide-toolbar-screenshot";
 const String kOptionHideToolbarVoiceCall = "hide-toolbar-voice-call";
 const String kOptionHideToolbarDisplaySettings =
     "hide-toolbar-display-settings";
+const String kOptionHideToolbarKeyboardSettings =
+    "hide-toolbar-keyboard-settings";
 const String kOptionQuitButtonText = "quit-button-text";
 const String kOptionHideRemotePrinterSetting = "hide-remote-printer-settings";
 const String kOptionHideGeneralSetting = "hide-general-settings";
