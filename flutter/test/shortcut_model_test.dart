@@ -148,7 +148,7 @@ class _Session extends Fake implements FFI {
   @override
   late ShortcutModel shortcutModel;
   @override
-  ConnType get connType => ConnType.defaultConn;
+  ConnType connType = ConnType.defaultConn;
 }
 
 void main() {
@@ -245,6 +245,7 @@ void main() {
 
   for (final (option, action) in [
     (kOptionHideToolbarSwitchSides, kShortcutActionSwitchSides),
+    (kOptionHideToolbarScreenshot, kShortcutActionScreenshot),
   ]) {
     testWidgets('hiding $action removes its menu entry', (tester) async {
       final binding = _ToolbarBinding();
@@ -257,6 +258,12 @@ void main() {
       expect(hasEntry(), isTrue);
       binding.option = option;
       expect(hasEntry(), isFalse);
+      if (action == kShortcutActionScreenshot) {
+        session.connType = ConnType.viewCamera;
+        expect(hasEntry(), isFalse);
+        binding.option = '';
+        expect(hasEntry(), isTrue);
+      }
     });
   }
 
