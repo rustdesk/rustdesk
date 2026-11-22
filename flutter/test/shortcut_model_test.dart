@@ -243,6 +243,23 @@ void main() {
     });
   }
 
+  for (final (option, action) in [
+    (kOptionHideToolbarSwitchSides, kShortcutActionSwitchSides),
+  ]) {
+    testWidgets('hiding $action removes its menu entry', (tester) async {
+      final binding = _ToolbarBinding();
+      platformFFI.setBindingForTesting(binding);
+      await tester.pumpWidget(const SizedBox());
+      final context = tester.element(find.byType(SizedBox));
+      bool hasEntry() => toolbarControls(context, session.id, session)
+          .any((item) => item.actionId == action);
+
+      expect(hasEntry(), isTrue);
+      binding.option = option;
+      expect(hasEntry(), isFalse);
+    });
+  }
+
   test('fresh Chat shortcut sends through its outgoing session', () async {
     final binding = _ChatBinding();
     platformFFI.setBindingForTesting(binding);
