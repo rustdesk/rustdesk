@@ -67,6 +67,9 @@
           ],
           "when": "inuse"
         }
+      },
+      {
+        "name": "ohos.permission.START_WINDOW_BELOW_LOCK_SCREEN"
       }
     ],
     "abilities": [

@@ -321,8 +321,8 @@ server 栈 + AVScreenCapture 绑定），x86_64 23.0MB。
 
 不可行：真锁屏上的远程解锁。`screenLock.isScreenLocked`/`unlockScreen` 自 API 9 废弃，
 替代接口仅面向系统应用；锁屏窗口不接受非系统注入。同机 `com.zuler.ohospc.todesk`
-持有 `START_WINDOW_BELOW_LOCK_SCREEN`（未见于公开权限清单）、`INPUT_MONITORING`、
-`INTERCEPT_INPUT_EVENT`，属厂商白名单通道，三方应用无法照搬。
+还持有 `INPUT_MONITORING`、`INTERCEPT_INPUT_EVENT`，属厂商白名单通道，三方应用无法照搬。
+（该应用声明的 `START_WINDOW_BELOW_LOCK_SCREEN` 不是白名单权限，见下节。）
 
 签名（2026-11-27 真机确认，结论与最初判断相反）：`devecocli signature generate`
 只会把 AGC 返回的 profile 原样写入，**不会**补 `acls`；本机生成的调试 profile
@@ -345,3 +345,35 @@ PermissionName: ohos.permission.CONTROL_DEVICE`
   覆盖后屏幕仍未熄），需要整机空闲 2 分钟以上再测。
 - 服务器侧：`8.145.38.162` 的 21115/21116/21117 可连，**21114（HTTP API）拒绝连接**，
   心跳一直失败，这会让客户端显示离线，与锁屏无关。
+
+### `START_WINDOW_BELOW_LOCK_SCREEN` 不是受限权限（2026-11-27 实测）
+
+已按此结论在 `module.json5` 声明 `ohos.permission.START_WINDOW_BELOW_LOCK_SCREEN`。
+设备侧定义（`/system/etc/access_token/permission_definitions.json`）：
+
+```json
+{
+    "name": "ohos.permission.START_WINDOW_BELOW_LOCK_SCREEN",
+    "grantMode": "system_grant",
+    "availableLevel": "normal",
+    "availableType": "NORMAL",
+    "since": 21,
+    "provisionEnable": false,
+    "distributedSceneEnable": false,
+    "deviceTypes": ["2in1"]
+}
+```
+
+`system_grant` + `normal` + `provisionEnable: false`：装机即授予，不进 ACL 通道。
+对照 `CONTROL_DEVICE` 的 `manual_settings` + `system_basic` + `provisionEnable: true`
+（需要 ACL，见上节）。
+
+实测链路（`devecocli` 1.3.12 / SDK API 26）：脚手架一个空应用，只加这一行声明，
+用 `devecocli signature generate` 的普通调试签名（`acls` 为空）即可
+`devecocli build` 通过、`hdc install -r` 安装成功，`bm dump` 显示
+`"reqPermissionStates": [0]`（GRANTED）。测试包已卸载，真机 RustDesk 未受影响。
+
+作用范围（官方 `permissions-for-all.md`）：允许应用在锁屏状态下被启动，设备解锁后
+可直接看到应用启动界面。它不解锁、不解除锁屏采集限制、也不让注入进入 keyguard 窗口，
+所以「锁屏可远控」仍不成立；加它只是为了锁屏期间 ability 还能被拉起，避免进程/窗口
+随锁屏一起被放倒。
