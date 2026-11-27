@@ -377,3 +377,25 @@ PermissionName: ohos.permission.CONTROL_DEVICE`
 可直接看到应用启动界面。它不解锁、不解除锁屏采集限制、也不让注入进入 keyguard 窗口，
 所以「锁屏可远控」仍不成立；加它只是为了锁屏期间 ability 还能被拉起，避免进程/窗口
 随锁屏一起被放倒。
+
+### 滚轮/触控板滚动修复（2026-11-27）
+
+现象：被控端一切键鼠都正常，唯独滚轮/滑动没有任何反应。
+
+原因在 `src/platform/ohos.rs` 的轴事件注入，两处都错：
+
+1. 只发孤立的 `MOUSE_ACTION_AXIS_UPDATE(5)`。OH 的轴事件是一次手势，
+   必须 `AXIS_BEGIN(4) → AXIS_UPDATE… → AXIS_END(6)`；对照官方给同一套
+   Controller API 写的 `tools/ohos-input/src/mouse_scroll_command.cpp`
+   （`BeginAxis` / `UpdateAxis` / `EndAxis`）。
+2. 值当作"行数"传（一格 = 1）。OH 的轴单位是**角度、一格 15 度**
+   （同文件 `SCROLL_ANGLE_PER_CLICK = 15`），1 度低于 ArkUI 的平移阈值，
+   即使补上 BEGIN/END 也等于不滚。
+
+改法：`inject_mouse_wheel(axis, clicks)` 按官方工具序列发
+`BEGIN(±15) → UPDATE(±15)×(n-1) → END(0)`，`clicks` 夹在 ±100；
+`send_mouse` 对三种轴 action 都写轴类型/值；符号约定沿用原来的
+（`-evt.y` → 垂直正向为"向上"）。对应 Windows 的 `WHEEL_DELTA=120`。
+
+已知待调：macOS 主控的 `MOUSE_TYPE_TRACKPAD` 走同一条 1:1 换算（1 单位 = 1 格），
+若真机实测偏快，再单独降为不乘 15。
