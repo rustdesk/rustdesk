@@ -565,6 +565,82 @@
     {"name": "perm_block_input", "value": "Block input"},
     {"name": "perm_privacy_mode", "value": "Privacy mode"},
     {"name": "voice_call_no_answer", "value": "No answer, call cancelled"},
-    {"name": "gesture_hint", "value": "Two-finger tap = right click · Three-finger tap = quick actions · Long-press = right click · Tap then hold-drag = drag · Pinch = zoom · Two-finger drag = scroll"}
+    {"name": "gesture_hint", "value": "Two-finger tap = right click · Three-finger tap = quick actions · Long-press = right click · Tap then hold-drag = drag · Pinch = zoom · Two-finger drag = scroll"},
+    {
+      "name": "share_perm_pwd_set",
+      "value": "Set permanent password"
+    },
+    {
+      "name": "share_perm_pwd_change",
+      "value": "Change permanent password"
+    },
+    {
+      "name": "share_perm_pwd_hint",
+      "value": "Permanent password (letters and digits)"
+    },
+    {
+      "name": "share_perm_pwd_save",
+      "value": "Save"
+    },
+    {
+      "name": "share_perm_pwd_saved",
+      "value": "Permanent password saved"
+    },
+    {
+      "name": "share_perm_pwd_failed",
+      "value": "Failed to save the permanent password"
+    },
+    {
+      "name": "share_perm_pwd_empty",
+      "value": "Enter a password"
+    },
+    {
+      "name": "share_view_only",
+      "value": "Keyboard and mouse control was not authorized, continuing in view-only mode"
+    },
+    {
+      "name": "pasteboard_permission_reason",
+      "value": "Used to sync the clipboard with the remote peer"
+    },
+    {
+      "name": "share_clipboard_title",
+      "value": "Send local clipboard"
+    },
+    {
+      "name": "share_clipboard_hint",
+      "value": "Use the paste button to send this computer's clipboard to the connected peer."
+    },
+    {
+      "name": "share_clipboard_needs_peer",
+      "value": "Connect a peer first"
+    },
+    {
+      "name": "clipboard_read_failed",
+      "value": "Failed to read the clipboard"
+    },
+    {
+      "name": "screen_recording_permission_reason",
+      "value": "Used to share this device's screen with a remote peer without asking every time"
+    },
+    {
+      "name": "control_device_permission_reason",
+      "value": "Used to let a remote peer control this device's keyboard and mouse"
+    },
+    {
+      "name": "share_permissions_title",
+      "value": "One-time permissions"
+    },
+    {
+      "name": "share_permissions_hint",
+      "value": "Turn on screen sharing and input control in Settings once, and remote sessions stop asking for confirmation."
+    },
+    {
+      "name": "share_permissions_button",
+      "value": "Enable in Settings"
+    },
+    {
+      "name": "share_permissions_granted",
+      "value": "Enabled - no more confirmation prompts"
+    }
   ]
 }

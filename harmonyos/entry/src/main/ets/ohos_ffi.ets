@@ -451,6 +451,33 @@ export function ffiHasPermanentPassword(): number {
   }
 }
 
+export function ffiSetServerPassword(pwd: string): number {
+  try {
+    return native.setServerPassword(pwd);
+  } catch (e) {
+    logFail('setServerPassword', e as Object);
+    return -1;
+  }
+}
+
+export function ffiRequestInputInjection(): number {
+  try {
+    return native.requestInputInjection();
+  } catch (e) {
+    logFail('requestInputInjection', e as Object);
+    return -1;
+  }
+}
+
+export function ffiInputInjectionStatus(): number {
+  try {
+    return native.inputInjectionStatus();
+  } catch (e) {
+    logFail('inputInjectionStatus', e as Object);
+    return -1;
+  }
+}
+
 export function ffiServerAuthorize(id: number, accept: boolean): number {
   try {
     return native.serverAuthorize(id, accept);

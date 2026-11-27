@@ -565,6 +565,82 @@
     {"name": "perm_block_input", "value": "阻止输入"},
     {"name": "perm_privacy_mode", "value": "隐私模式"},
     {"name": "voice_call_no_answer", "value": "对方未响应，已取消呼叫"},
-    {"name": "gesture_hint", "value": "双指轻点=右键 · 三指轻点=快捷面板 · 长按=右键 · 点按后按住拖动=拖拽 · 双指缩放 · 双指拖动=滚动"}
+    {"name": "gesture_hint", "value": "双指轻点=右键 · 三指轻点=快捷面板 · 长按=右键 · 点按后按住拖动=拖拽 · 双指缩放 · 双指拖动=滚动"},
+    {
+      "name": "share_perm_pwd_set",
+      "value": "设置固定密码"
+    },
+    {
+      "name": "share_perm_pwd_change",
+      "value": "修改固定密码"
+    },
+    {
+      "name": "share_perm_pwd_hint",
+      "value": "固定密码（英文和数字）"
+    },
+    {
+      "name": "share_perm_pwd_save",
+      "value": "保存"
+    },
+    {
+      "name": "share_perm_pwd_saved",
+      "value": "固定密码已保存"
+    },
+    {
+      "name": "share_perm_pwd_failed",
+      "value": "固定密码保存失败"
+    },
+    {
+      "name": "share_perm_pwd_empty",
+      "value": "请输入密码"
+    },
+    {
+      "name": "share_view_only",
+      "value": "未获得键盘和鼠标控制授权，将以仅查看模式继续"
+    },
+    {
+      "name": "pasteboard_permission_reason",
+      "value": "用于与远程设备同步剪贴板"
+    },
+    {
+      "name": "share_clipboard_title",
+      "value": "发送本机剪贴板"
+    },
+    {
+      "name": "share_clipboard_hint",
+      "value": "点击粘贴按钮，将本机剪贴板发送到已连接的远端。"
+    },
+    {
+      "name": "share_clipboard_needs_peer",
+      "value": "请先连接一台远端设备"
+    },
+    {
+      "name": "clipboard_read_failed",
+      "value": "读取剪贴板失败"
+    },
+    {
+      "name": "screen_recording_permission_reason",
+      "value": "用于向远端共享本机屏幕，无需每次确认"
+    },
+    {
+      "name": "control_device_permission_reason",
+      "value": "用于允许远端控制本机的键盘和鼠标"
+    },
+    {
+      "name": "share_permissions_title",
+      "value": "免确认权限"
+    },
+    {
+      "name": "share_permissions_hint",
+      "value": "在设置中一次性开启屏幕共享和辅助操作后，远程连接不再每次弹出确认。"
+    },
+    {
+      "name": "share_permissions_button",
+      "value": "去设置开启"
+    },
+    {
+      "name": "share_permissions_granted",
+      "value": "已开启，不再弹窗确认"
+    }
   ]
 }

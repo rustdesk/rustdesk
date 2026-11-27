@@ -51,6 +51,10 @@ export type ClipboardHandler = (text: string) => void;
 class EventDispatcher {
   private handlers: EventHandler[] = [];
   private clipboardHandlers: ClipboardHandler[] = [];
+  // Contents last written to the system pasteboard on behalf of a remote
+  // peer. The pasteboard 'update' watchers compare against it so the echo of
+  // our own write is not pushed back to the peer.
+  lastRemoteClipboard: string = '';
 
   subscribe(handler: EventHandler): void {
     this.handlers.push(handler);
@@ -85,6 +89,7 @@ class EventDispatcher {
   }
 
   dispatchClipboard(text: string): void {
+    this.lastRemoteClipboard = text;
     for (const h of this.clipboardHandlers) {
       try {
         h(text);

@@ -56,3 +56,20 @@ export PATH="$(cygpath -u "D:/Huawei/DevEco Studio/jbr/bin"):$PATH"   # PackageH
 - 主控端 M1 能力边界：VP8/VP9 软解观看、触控/软键盘输入、文件传输、
   剪贴板（客户端方向，文本）。音频播放、硬件解码、远端光标渲染、双指缩放
   尚未实现（见契约文档 §5）。
+
+## 运行 / 重启
+
+```bash
+# 安装缓存里的签名 HAP、强制重启并打印被控端 ID 与临时密码
+bash harmonyos/run.sh
+
+# 只重启已安装的版本，不重新安装
+bash harmonyos/run.sh --no-install
+
+# 多设备时指定目标
+bash harmonyos/run.sh --device 127.0.0.1:38381
+```
+
+脚本通过 `hdc` 读取启动日志里的 `rustdesk_id` / `rustdesk_pwd`；release
+构建只输出 WARN 及以上级别日志，因此该诊断行以 warn 级别打印。可用
+`HDC`、`HDC_TARGET`、`HAP` 环境变量覆盖默认路径。

@@ -216,6 +216,11 @@ xkbcommon-dl = { version = "0.4", features = ["x11"] }
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 openssl = { version = "0.10", features = ["vendored"] }
 
+[target.'cfg(target_env = "ohos")'.build-dependencies]
+# hbb_common is also a build-dependency and resolver v2 does not unify features
+# across the build and normal graphs, so vendored openssl must be requested here too.
+openssl = { version = "0.10", features = ["vendored"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.13"
 jni = "0.21"

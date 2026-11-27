@@ -110,6 +110,9 @@ typedef char* (*fn_ohos_get_server_id_t)(void);
 typedef char* (*fn_ohos_get_server_password_t)(void);
 typedef int32_t (*fn_ohos_update_server_password_t)(void);
 typedef int32_t (*fn_ohos_has_permanent_password_t)(void);
+typedef int32_t (*fn_ohos_set_server_password_t)(const char* pwd);
+typedef int32_t (*fn_ohos_request_input_injection_t)(void);
+typedef int32_t (*fn_ohos_input_injection_status_t)(void);
 typedef int32_t (*fn_ohos_server_authorize_t)(int32_t id, int32_t accept);
 typedef int32_t (*fn_ohos_server_close_connection_t)(int32_t id);
 typedef int32_t (*fn_ohos_cm_handle_incoming_voice_call_t)(int32_t id, int32_t accept);
@@ -1410,6 +1413,40 @@ static napi_value NapiHasPermanentPassword(napi_env env, napi_callback_info info
     return MakeInt32(env, reinterpret_cast<fn_ohos_has_permanent_password_t>(fn)());
 }
 
+static napi_value NapiSetServerPassword(napi_env env, napi_callback_info info) {
+    CallArgs args;
+    if (!GetCallArgs(env, info, 1, &args)) {
+        return nullptr;
+    }
+    std::string pwd;
+    if (!GetArgStr(env, args.argv[0], &pwd)) {
+        return ThrowErr(env, "setServerPassword: invalid arguments");
+    }
+    void* fn = RequireFn(env, "ohos_set_server_password");
+    if (fn == nullptr) {
+        return nullptr;
+    }
+    return MakeInt32(env, reinterpret_cast<fn_ohos_set_server_password_t>(fn)(pwd.c_str()));
+}
+
+static napi_value NapiRequestInputInjection(napi_env env, napi_callback_info info) {
+    (void)info;
+    void* fn = RequireFn(env, "ohos_request_input_injection");
+    if (fn == nullptr) {
+        return nullptr;
+    }
+    return MakeInt32(env, reinterpret_cast<fn_ohos_request_input_injection_t>(fn)());
+}
+
+static napi_value NapiInputInjectionStatus(napi_env env, napi_callback_info info) {
+    (void)info;
+    void* fn = RequireFn(env, "ohos_input_injection_status");
+    if (fn == nullptr) {
+        return nullptr;
+    }
+    return MakeInt32(env, reinterpret_cast<fn_ohos_input_injection_status_t>(fn)());
+}
+
 static napi_value NapiServerAuthorize(napi_env env, napi_callback_info info) {
     CallArgs args;
     if (!GetCallArgs(env, info, 2, &args)) {
@@ -1669,6 +1706,9 @@ static napi_value EntryInit(napi_env env, napi_value exports) {
         {"getServerPassword", NapiGetServerPassword},
         {"updateServerPassword", NapiUpdateServerPassword},
         {"hasPermanentPassword", NapiHasPermanentPassword},
+        {"setServerPassword", NapiSetServerPassword},
+        {"requestInputInjection", NapiRequestInputInjection},
+        {"inputInjectionStatus", NapiInputInjectionStatus},
         {"serverAuthorize", NapiServerAuthorize},
         {"serverCloseConnection", NapiServerCloseConnection},
         {"cmHandleIncomingVoiceCall", NapiCmHandleIncomingVoiceCall},

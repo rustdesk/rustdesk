@@ -28,7 +28,7 @@ use super::ffi;
 use lazy_static::lazy_static;
 use std::os::raw::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 pub type OH_AVScreenCapture = c_void;
 pub type OH_AudioCaptureSourceType = c_int;
@@ -45,6 +45,8 @@ pub const OH_ALL_PLAYBACK: c_int = 2;
 pub const OH_VIDEO_SOURCE_SURFACE_RGBA: c_int = 2;
 
 pub const AV_SCREEN_CAPTURE_ERR_OK: c_int = 0;
+
+const LIB_AVSCREEN_CAPTURE: &str = "libnative_avscreen_capture.so";
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -193,6 +195,93 @@ pub struct OH_NativeBuffer_Config {
     pub stride: i32,
 }
 
+// API-20 capture strategy symbols are optional: on older devices the Picker
+// still decides the source, so they are resolved at runtime instead of linked.
+pub type OH_AVScreenCapture_CaptureStrategy = c_void;
+
+type FnCreateCaptureStrategy =
+    unsafe extern "C" fn() -> *mut OH_AVScreenCapture_CaptureStrategy;
+type FnStrategyForPickerPopUp =
+    unsafe extern "C" fn(*mut OH_AVScreenCapture_CaptureStrategy, bool) -> c_int;
+type FnSetCaptureStrategy = unsafe extern "C" fn(
+    *mut OH_AVScreenCapture,
+    *mut OH_AVScreenCapture_CaptureStrategy,
+) -> c_int;
+type FnReleaseCaptureStrategy =
+    unsafe extern "C" fn(*mut OH_AVScreenCapture_CaptureStrategy) -> c_int;
+
+struct StrategyApi {
+    create: FnCreateCaptureStrategy,
+    picker_popup: FnStrategyForPickerPopUp,
+    set: FnSetCaptureStrategy,
+    release: FnReleaseCaptureStrategy,
+}
+
+static STRATEGY_API: OnceLock<Option<StrategyApi>> = OnceLock::new();
+
+fn strategy_api() -> Option<&'static StrategyApi> {
+    STRATEGY_API
+        .get_or_init(|| {
+            let lib = match hbb_common::dlopen::symbor::Library::open(LIB_AVSCREEN_CAPTURE) {
+                Ok(lib) => lib,
+                Err(e) => {
+                    log::warn!("avscreen: capture strategy unavailable: {e}");
+                    return None;
+                }
+            };
+            let api = unsafe {
+                Some(StrategyApi {
+                    create: *lib
+                        .symbol::<FnCreateCaptureStrategy>(
+                            "OH_AVScreenCapture_CreateCaptureStrategy",
+                        )
+                        .ok()?,
+                    picker_popup: *lib
+                        .symbol::<FnStrategyForPickerPopUp>(
+                            "OH_AVScreenCapture_StrategyForPickerPopUp",
+                        )
+                        .ok()?,
+                    set: *lib
+                        .symbol::<FnSetCaptureStrategy>("OH_AVScreenCapture_SetCaptureStrategy")
+                        .ok()?,
+                    release: *lib
+                        .symbol::<FnReleaseCaptureStrategy>(
+                            "OH_AVScreenCapture_ReleaseCaptureStrategy",
+                        )
+                        .ok()?,
+                })
+            };
+            std::mem::forget(lib);
+            api
+        })
+        .as_ref()
+}
+
+/// The app always captures the default display, so the source Picker is not
+/// needed; `false` also keeps the picker from replacing the privacy consent
+/// dialog. Returns false when the API is unavailable (older system).
+fn suppress_capture_picker(capture: *mut OH_AVScreenCapture) -> bool {
+    let Some(api) = strategy_api() else {
+        return false;
+    };
+    unsafe {
+        let strategy = (api.create)();
+        if strategy.is_null() {
+            return false;
+        }
+        let mut rc = (api.picker_popup)(strategy, false);
+        if rc == AV_SCREEN_CAPTURE_ERR_OK {
+            rc = (api.set)(capture, strategy);
+        }
+        (api.release)(strategy);
+        if rc != AV_SCREEN_CAPTURE_ERR_OK {
+            log::warn!("avscreen: SetCaptureStrategy failed: {rc}");
+            return false;
+        }
+    }
+    true
+}
+
 #[link(name = "native_avscreen_capture")]
 extern "C" {
     fn OH_AVScreenCapture_Create() -> *mut OH_AVScreenCapture;
@@ -337,6 +426,10 @@ pub fn start(width: i32, height: i32) -> Result<(), String> {
         if capture.is_null() {
             return Err("OH_AVScreenCapture_Create failed".to_owned());
         }
+        log::info!(
+            "avscreen capture picker suppressed: {}",
+            suppress_capture_picker(capture)
+        );
         let err = OH_AVScreenCapture_SetCallback(
             capture,
             OH_AVScreenCaptureCallback {

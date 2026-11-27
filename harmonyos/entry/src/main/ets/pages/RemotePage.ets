@@ -392,6 +392,7 @@ struct RemotePage {
     };
     globalEvents.subscribe(this.eventHandler);
     this.setKeepScreenOn(true);
+    this.startPasteboardWatch();
   }
 
   aboutToDisappear(): void {
@@ -400,6 +401,7 @@ struct RemotePage {
       this.eventHandler = null;
     }
     this.setKeepScreenOn(false);
+    this.stopPasteboardWatch();
     this.hideGestureHint();
     this.clearVoiceCallTimer();
     if (this.videoRegistered) {
@@ -1232,31 +1234,108 @@ struct RemotePage {
     }
   }
 
-  // Local -> remote clipboard. pasteboard.getData() needs the ACL-restricted
-  // ohos.permission.READ_PASTEBOARD (not in the current debug profile), so the
-  // content rides the system's own paste affordance instead: the user
-  // long-presses the input and pastes, which needs no permission.
+  // Local -> remote clipboard. The Rust clipboard watcher is compiled out on
+  // OHOS, so the page watches the pasteboard itself while the session is open
+  // and forwards each change. Reads need READ_PASTEBOARD; when the user has
+  // not granted it the dialog's PasteButton covers the same feature, since a
+  // system paste tap authorizes the read without the permission.
   @State showClipboardDialog: boolean = false;
-  @State clipboardInput: string = '';
+  private pasteboardWatchOn: boolean = false;
+  // HTML the peer pushed and we re-wrote on the pasteboard; the echo of that
+  // write can surface as the primary text, so compare against it too.
+  private lastRemoteHtml: string = '';
+  private pasteboardWatcher: () => void = (): void => {
+    this.pushSessionClipboard();
+  };
 
   private syncClipboard(): void {
-    this.clipboardInput = '';
     this.showClipboardDialog = true;
   }
 
-  private sendClipboardInput(): void {
+  private sendClipboardFromSystem(): void {
     this.showClipboardDialog = false;
-    const text = this.clipboardInput;
-    this.clipboardInput = '';
-    if (text.length === 0) {
-      promptAction.showToast({ message: $r('app.string.clipboard_empty'), duration: 2000 });
+    const pb = pasteboard.getSystemPasteboard();
+    try {
+      pb.getData((err: BusinessError, data: pasteboard.PasteData) => {
+        if (err) {
+          hilog.warn(LOG_DOMAIN, TAG, 'read clipboard failed: %{public}s', `${err}`);
+          promptAction.showToast({ message: $r('app.string.clipboard_read_failed'), duration: 2000 });
+          return;
+        }
+        let text = '';
+        try {
+          text = data.getPrimaryText();
+        } catch (e) {
+          hilog.warn(LOG_DOMAIN, TAG, 'clipboard decode failed: %{public}s', `${e}`);
+        }
+        if (text.length === 0) {
+          promptAction.showToast({ message: $r('app.string.clipboard_empty'), duration: 2000 });
+          return;
+        }
+        const rc = ffiSendClipboard(this.uuid, text);
+        if (rc === 0) {
+          globalEvents.lastRemoteClipboard = text;
+          promptAction.showToast({ message: $r('app.string.clipboard_sent'), duration: 2000 });
+        } else {
+          promptAction.showToast({ message: $r('app.string.clipboard_send_failed'), duration: 2000 });
+        }
+      });
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, TAG, 'clipboard read failed: %{public}s', `${e}`);
+      promptAction.showToast({ message: $r('app.string.clipboard_read_failed'), duration: 2000 });
+    }
+  }
+
+  private startPasteboardWatch(): void {
+    if (this.pasteboardWatchOn) {
       return;
     }
-    const rc = ffiSendClipboard(this.uuid, text);
-    if (rc === 0) {
-      promptAction.showToast({ message: $r('app.string.clipboard_sent'), duration: 2000 });
-    } else {
-      promptAction.showToast({ message: $r('app.string.clipboard_send_failed'), duration: 2000 });
+    try {
+      pasteboard.getSystemPasteboard().on('update', this.pasteboardWatcher);
+      this.pasteboardWatchOn = true;
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, TAG, 'pasteboard watch failed: %{public}s', `${e}`);
+    }
+  }
+
+  private stopPasteboardWatch(): void {
+    if (!this.pasteboardWatchOn) {
+      return;
+    }
+    this.pasteboardWatchOn = false;
+    try {
+      pasteboard.getSystemPasteboard().off('update', this.pasteboardWatcher);
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, TAG, 'pasteboard unwatch failed: %{public}s', `${e}`);
+    }
+  }
+
+  private pushSessionClipboard(): void {
+    const pb = pasteboard.getSystemPasteboard();
+    try {
+      pb.getData()
+        .then((data: pasteboard.PasteData) => {
+          let text = '';
+          try {
+            text = data.getPrimaryText();
+          } catch (e) {
+            hilog.warn(LOG_DOMAIN, TAG, 'clipboard decode failed: %{public}s', `${e}`);
+            return;
+          }
+          if (text.length === 0 || text === globalEvents.lastRemoteClipboard
+              || text === this.lastRemoteHtml) {
+            return;
+          }
+          if (ffiSendClipboard(this.uuid, text) === 0) {
+            globalEvents.lastRemoteClipboard = text;
+            hilog.info(LOG_DOMAIN, TAG, 'local clipboard synced to peer');
+          }
+        })
+        .catch((e: BusinessError) => {
+          hilog.warn(LOG_DOMAIN, TAG, 'read local clipboard failed: %{public}s', `${e}`);
+        });
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, TAG, 'clipboard read failed: %{public}s', `${e}`);
     }
   }
 
@@ -1506,6 +1585,7 @@ struct RemotePage {
     if (html.length === 0) {
       return;
     }
+    this.lastRemoteHtml = html;
     try {
       const pb = pasteboard.getSystemPasteboard();
       pb.getData((err: BusinessError, srcData: pasteboard.PasteData) => {
@@ -2598,29 +2678,27 @@ struct RemotePage {
               .fontSize(18).fontWeight(FontWeight.Medium).margin({ bottom: 6 })
             Text($r('app.string.clipboard_paste_hint'))
               .fontSize(12).fontColor('#999999').margin({ bottom: 10 })
-            TextArea({ text: this.clipboardInput })
+            PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE })
               .width('100%')
-              .height(96)
-              .fontSize(14)
-              .defaultFocus(true)
-              .onChange((v: string) => {
-                this.clipboardInput = v;
+              .height(44)
+              .fontSize(16)
+              .fontColor('#FFFFFF')
+              .backgroundColor('#1A6AF5')
+              .borderRadius(22)
+              .onClick((event: ClickEvent, result: PasteButtonOnClickResult) => {
+                if (result === PasteButtonOnClickResult.SUCCESS) {
+                  this.sendClipboardFromSystem();
+                } else {
+                  promptAction.showToast({ message: $r('app.string.clipboard_read_failed'),
+                                           duration: 2000 });
+                }
               })
-            Row({ space: 12 }) {
-              Button($r('app.string.cancel'), { buttonStyle: ButtonStyleMode.NORMAL })
-                .layoutWeight(1)
-                .onClick(() => {
-                  this.showClipboardDialog = false;
-                  this.clipboardInput = '';
-                })
-              Button($r('app.string.send'))
-                .layoutWeight(1)
-                .onClick(() => {
-                  this.sendClipboardInput();
-                })
-            }
-            .width('100%')
-            .margin({ top: 14 })
+            Button($r('app.string.cancel'), { buttonStyle: ButtonStyleMode.NORMAL })
+              .width('100%')
+              .margin({ top: 12 })
+              .onClick(() => {
+                this.showClipboardDialog = false;
+              })
           }
           .width('82%')
           .padding(16)

@@ -1382,6 +1382,36 @@ pub extern "C" fn ohos_has_permanent_password() -> c_int {
     }
 }
 
+/// Report the outcome of the system input-injection authorization dialog.
+pub(crate) fn push_input_authorized_event(status: i32) {
+    push_event("server_input_authorized", &[("status", status)]);
+}
+
+/// Ask the system for input-injection permission (API 20+). The result arrives
+/// asynchronously through the `server_input_authorized` event.
+#[no_mangle]
+pub extern "C" fn ohos_request_input_injection() -> c_int {
+    crate::platform::ohos::request_input_injection()
+}
+
+/// 0 unauthorized, 1 authorizing, 2 authorized.
+#[no_mangle]
+pub extern "C" fn ohos_input_injection_status() -> c_int {
+    crate::platform::ohos::input_injection_status()
+}
+
+/// Set the permanent password (empty string clears it). Returns 0 when the
+/// value was accepted, non-zero when the change is rejected.
+#[no_mangle]
+pub extern "C" fn ohos_set_server_password(pwd: *const c_char) -> c_int {
+    let pwd = cstr(pwd).to_owned();
+    if crate::ui_interface::set_permanent_password_with_result(pwd) {
+        0
+    } else {
+        1
+    }
+}
+
 /// Answer a connection request. `accept != 0` authorizes the client, anything
 /// else closes it.
 #[no_mangle]
@@ -1483,6 +1513,7 @@ pub extern "C" fn ohos_server_push_clipboard(text: *const c_char, html: *const c
 /// 1 = canceled by user, 2/3/4/10 = stopped by user/call/switch...).
 #[no_mangle]
 pub extern "C" fn ohos_capture_start(width: c_int, height: c_int) -> c_int {
+    crate::platform::ohos::set_display_size(width, height);
     register_capture_state_hook();
     match scrap::ohos::screencap::start(width, height) {
         Ok(()) => {

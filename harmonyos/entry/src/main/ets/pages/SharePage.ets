@@ -15,12 +15,13 @@ import { abilityAccessCtrl, common, wantAgent, WantAgent,
 import {
   ffiServerStart, ffiServerStartService, ffiServerStopService,
   ffiGetServerId, ffiGetServerPassword, ffiUpdateServerPassword,
-  ffiHasPermanentPassword, ffiServerAuthorize, ffiServerCloseConnection,
+  ffiHasPermanentPassword, ffiSetServerPassword, ffiServerAuthorize, ffiServerCloseConnection,
   ffiCaptureStart, ffiCaptureStop, ffiCaptureRunning,
   ffiCmHandleIncomingVoiceCall, ffiCmCloseVoiceCall,
-  ffiGetClients,
+  ffiGetClients, ffiServerPushClipboard,
 } from '../ohos_ffi';
 import { globalEvents, parseEvent, RdeskEvent } from '../model/RdeskEvents';
+import { OhosPermissions, PERM_SCREEN_RECORDING, PERM_CONTROL_DEVICE } from '../model/OhosPermissions';
 import { evBool, evNum, evStr, parseJsonArray } from '../model/Utils';
 
 const LOG_DOMAIN = 0x5253;
@@ -60,9 +61,14 @@ struct SharePage {
   @State deviceId: string = '';
   @State password: string = '';
   @State hasPermanent: boolean = false;
+  @State showPwdEditor: boolean = false;
+  @State pwdDraft: string = '';
   @State serviceRunning: boolean = false;
   @State captureRunning: boolean = false;
   @State captureStarting: boolean = false;
+  // manual_settings host permissions; false renders the one-time setup card.
+  @State permScreen: boolean = true;
+  @State permControl: boolean = true;
   @State pending: ClientInfo[] = [];
   @State clients: ClientInfo[] = [];
   private handler = (ev: RdeskEvent): void => {
@@ -75,6 +81,7 @@ struct SharePage {
     this.refreshPassword();
     this.captureRunning = ffiCaptureRunning() === 1;
     this.serviceRunning = this.captureRunning;
+    this.refreshPermissions();
     globalEvents.subscribe(this.handler);
     // Requests that arrived while this page was closed are already in the
     // CM state; pull them so they are not lost to the missed live events.
@@ -94,8 +101,48 @@ struct SharePage {
     globalEvents.unsubscribe(this.handler);
   }
 
+  // Returning from the system settings page re-checks the toggles.
+  onPageShow(): void {
+    this.refreshPermissions();
+  }
+
+  private refreshPermissions(): void {
+    this.permScreen = OhosPermissions.isGranted(PERM_SCREEN_RECORDING);
+    this.permControl = OhosPermissions.isGranted(PERM_CONTROL_DEVICE);
+  }
+
+  // Opens the app's permission settings page for the first missing one-time
+  // permission. Both toggles live on that page, so one trip is usually enough;
+  // the card refreshes when the page becomes visible again.
+  private enableHostPermissions(): void {
+    const permission = this.permScreen ? PERM_CONTROL_DEVICE : PERM_SCREEN_RECORDING;
+    const ctx = getContext(this) as common.UIAbilityContext;
+    OhosPermissions.openSetting(ctx, permission).then((ok: boolean) => {
+      if (ok) {
+        promptAction.showToast({ message: $r('app.string.share_permissions_granted'),
+          duration: 2000 });
+      }
+    });
+  }
+
   private refreshPassword(): void {
     this.password = ffiGetServerPassword();
+  }
+
+  private applyPermanentPassword(): void {
+    const pwd = this.pwdDraft.trim();
+    if (pwd.length === 0) {
+      promptAction.showToast({ message: $r('app.string.share_perm_pwd_empty'), duration: 2000 });
+      return;
+    }
+    if (ffiSetServerPassword(pwd) !== 0) {
+      promptAction.showToast({ message: $r('app.string.share_perm_pwd_failed'), duration: 2500 });
+      return;
+    }
+    this.hasPermanent = ffiHasPermanentPassword() === 1;
+    this.showPwdEditor = false;
+    this.pwdDraft = '';
+    promptAction.showToast({ message: $r('app.string.share_perm_pwd_saved'), duration: 2000 });
   }
 
   private onEvent(ev: RdeskEvent): void {
@@ -154,6 +201,16 @@ struct SharePage {
           return;
         }
         this.upsertClient(c);
+        break;
+      }
+      case 'server_input_authorized': {
+        // Requested by EntryAbility once capture is running; capture start no
+        // longer waits for this dialog.
+        const status = ev.num('status');
+        hilog.info(LOG_DOMAIN, TAG, 'input injection status -> %{public}d', status);
+        if (status !== 2) {
+          promptAction.showToast({ message: $r('app.string.share_view_only'), duration: 4000 });
+        }
         break;
       }
       case 'server_capture_state': {
@@ -306,6 +363,8 @@ struct SharePage {
       promptAction.showToast({ message: $r('app.string.share_background_failed'),
         duration: 4000 });
     }).then(() => {
+      // Capture starts first; EntryAbility asks for input injection once the
+      // capture state reports STARTED, so the two system dialogs never stack.
       this.startCapture();
     });
   }
@@ -343,6 +402,52 @@ struct SharePage {
       promptAction.showToast({ message: $r('app.string.copied'), duration: 1500 });
     } catch (e) {
       hilog.warn(LOG_DOMAIN, TAG, 'copy failed: %{public}s', `${e}`);
+    }
+  }
+
+  // Local -> remote clipboard, manual fallback for when the user denied the
+  // READ_PASTEBOARD request: a PasteButton tap authorizes the read itself, so
+  // this path works with no permission at all.
+  private sendLocalClipboard(): void {
+    if (this.clients.length === 0) {
+      promptAction.showToast({ message: $r('app.string.share_clipboard_needs_peer'), duration: 2000 });
+      return;
+    }
+    try {
+      const pb = pasteboard.getSystemPasteboard();
+      pb.getData((err: BusinessError, data: pasteboard.PasteData) => {
+        if (err) {
+          hilog.warn(LOG_DOMAIN, TAG, 'read clipboard failed: %{public}s', `${err}`);
+          promptAction.showToast({ message: $r('app.string.clipboard_read_failed'), duration: 2000 });
+          return;
+        }
+        let text = '';
+        let html = '';
+        try {
+          text = data.getPrimaryText();
+          const count = data.getRecordCount();
+          for (let i = 0; i < count; i++) {
+            const rec = data.getRecord(i);
+            if (rec.mimeType === pasteboard.MIMETYPE_TEXT_HTML && html.length === 0) {
+              html = rec.htmlText;
+            }
+          }
+        } catch (e) {
+          hilog.warn(LOG_DOMAIN, TAG, 'decode clipboard failed: %{public}s', `${e}`);
+        }
+        if (text.length === 0 && html.length === 0) {
+          promptAction.showToast({ message: $r('app.string.clipboard_empty'), duration: 2000 });
+          return;
+        }
+        if (ffiServerPushClipboard(text, html) === 0) {
+          promptAction.showToast({ message: $r('app.string.clipboard_sent'), duration: 2000 });
+        } else {
+          promptAction.showToast({ message: $r('app.string.clipboard_send_failed'), duration: 2000 });
+        }
+      });
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, TAG, 'clipboard read failed: %{public}s', `${e}`);
+      promptAction.showToast({ message: $r('app.string.clipboard_read_failed'), duration: 2000 });
     }
   }
 
@@ -393,6 +498,35 @@ struct SharePage {
           .backgroundColor('#F2F4F8')
           .margin({ top: 8 })
 
+          // One-time permissions: without these the system asks for screen
+          // capture and input injection consent on every session.
+          if (!this.permScreen || !this.permControl) {
+            Column() {
+              Row() {
+                Text($r('app.string.share_permissions_title'))
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                Blank()
+                Text($r('app.string.share_permissions_button'))
+                  .fontSize(14)
+                  .fontColor('#1A6AF5')
+                  .onClick(() => {
+                    this.enableHostPermissions();
+                  })
+              }
+              .width('100%')
+              Text($r('app.string.share_permissions_hint'))
+                .fontSize(12)
+                .fontColor('#888888')
+                .margin({ top: 6 })
+            }
+            .width('100%')
+            .padding(16)
+            .borderRadius(12)
+            .backgroundColor('#FFF7E6')
+            .margin({ top: 8 })
+          }
+
           // Password card.
           Column() {
             Row() {
@@ -431,6 +565,54 @@ struct SharePage {
             }
             .width('100%')
             .margin({ top: 4 })
+            Row() {
+              Text(this.hasPermanent ? $r('app.string.share_perm_pwd_change')
+                : $r('app.string.share_perm_pwd_set'))
+                .fontSize(13)
+                .fontColor('#1A6AF5')
+                .onClick(() => {
+                  this.showPwdEditor = !this.showPwdEditor;
+                })
+              Blank()
+            }
+            .width('100%')
+            .margin({ top: 8 })
+            if (this.showPwdEditor) {
+              Column({ space: 8 }) {
+                TextInput({
+                  placeholder: $r('app.string.share_perm_pwd_hint'),
+                  text: this.pwdDraft,
+                })
+                  .type(InputType.Password)
+                  .height(40)
+                  .onChange((value: string) => {
+                    this.pwdDraft = value;
+                  })
+                Row({ space: 8 }) {
+                  Button($r('app.string.cancel'))
+                    .layoutWeight(1)
+                    .height(38)
+                    .fontSize(15)
+                    .backgroundColor('#E4E7ED')
+                    .fontColor('#444444')
+                    .onClick(() => {
+                      this.showPwdEditor = false;
+                      this.pwdDraft = '';
+                    })
+                  Button($r('app.string.share_perm_pwd_save'))
+                    .layoutWeight(1)
+                    .height(38)
+                    .fontSize(15)
+                    .backgroundColor('#1A6AF5')
+                    .onClick(() => {
+                      this.applyPermanentPassword();
+                    })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .margin({ top: 8 })
+            }
           }
           .width('100%')
           .padding(16)
@@ -471,6 +653,39 @@ struct SharePage {
               .margin({ top: 8 })
           }
           .width('100%')
+          .margin({ top: 14 })
+
+          // Local clipboard -> peer. The reverse direction is pushed by the
+          // session automatically (cm_clipboard_write).
+          Column() {
+            Text($r('app.string.share_clipboard_title'))
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .width('100%')
+            Text($r('app.string.share_clipboard_hint'))
+              .fontSize(12)
+              .fontColor('#999999')
+              .width('100%')
+              .margin({ top: 6, bottom: 10 })
+            PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE })
+              .width('100%')
+              .height(44)
+              .fontSize(16)
+              .fontColor('#FFFFFF')
+              .backgroundColor('#1A6AF5')
+              .borderRadius(22)
+              .onClick((event: ClickEvent, result: PasteButtonOnClickResult) => {
+                if (result === PasteButtonOnClickResult.SUCCESS) {
+                  this.sendLocalClipboard();
+                } else {
+                  promptAction.showToast({ message: $r('app.string.clipboard_read_failed'), duration: 2000 });
+                }
+              })
+          }
+          .width('100%')
+          .padding(16)
+          .borderRadius(12)
+          .backgroundColor('#F2F4F8')
           .margin({ top: 14 })
 
           // Pending connection requests.

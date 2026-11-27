@@ -721,10 +721,16 @@ impl Connection<'_> {
         };
         #[cfg(target_env = "ohos")]
         {
-            // Input injection needs the system-restricted INJECT_EVENT permission
-            // a third-party HarmonyOS app cannot get, so a controlled OHOS peer is
-            // view-only for now (file transfer / clipboard / audio stay available).
-            conn.keyboard = false;
+            // Injection is granted at runtime (API 20+), and the app asks for it
+            // when capture starts, so a client that reconnects at launch can get
+            // here before the user answers. Keep the peer's requested control and
+            // let the injector drop events until the grant is live, otherwise such
+            // a session would stay view-only for its whole lifetime.
+            log::info!(
+                "ohos input: session injection status {}, peer keyboard {}",
+                crate::platform::ohos::input_injection_status(),
+                conn.keyboard
+            );
         }
         let addr = hbb_common::try_into_v4(addr);
         if !conn.on_open(addr).await {
@@ -3380,6 +3386,10 @@ impl Connection<'_> {
                     if let Err(e) = call_main_service_pointer_input("mouse", me.mask, me.x, me.y) {
                         log::debug!("call_main_service_pointer_input fail:{}", e);
                     }
+                    #[cfg(target_env = "ohos")]
+                    if self.peer_keyboard_enabled() {
+                        crate::platform::ohos::handle_mouse(&me);
+                    }
                     #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                     if self.peer_keyboard_enabled() {
                         if is_left_up(&me) {
@@ -3514,6 +3524,16 @@ impl Connection<'_> {
                             log::debug!("encode key event fail: {}", e);
                         }
                     }
+                }
+                #[cfg(target_env = "ohos")]
+                Some(message::Union::KeyEvent(me)) => {
+                    if self.is_authed_view_camera_conn() {
+                        return true;
+                    }
+                    if self.peer_keyboard_enabled() {
+                        crate::platform::ohos::handle_key(&me);
+                    }
+                    self.update_auto_disconnect_timer();
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                 Some(message::Union::KeyEvent(me)) => {
