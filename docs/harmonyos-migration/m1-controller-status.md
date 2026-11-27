@@ -399,3 +399,29 @@ PermissionName: ohos.permission.CONTROL_DEVICE`
 
 已知待调：macOS 主控的 `MOUSE_TYPE_TRACKPAD` 走同一条 1:1 换算（1 单位 = 1 格），
 若真机实测偏快，再单独降为不乘 15。
+
+### 编译产物在真机加载失败的两个坑（2026-11-28）
+
+自建（非 `build-rust.sh`）交叉编译时踩到两处，症状都是 **App 界面正常、但
+`ohos_init -> -1`、`rustdesk_id=` 为空、`rs_*.log` 不产生任何新内容**：
+
+1. `dlopen librustdesk.so failed: Error relocating ...:
+   _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_createERmm: symbol not found`
+   —— C++ 代码（`webm-sys` 的 libwebm）被宿主 `c++`（GNU libstdc++，`std::__cxx11` ABI）
+   编译，而设备只有 libc++。必须用 NDK clang++ 编 C++：
+
+   ```sh
+   N=$DEVECO_SDK_HOME/default/openharmony/native
+   CXX_aarch64_unknown_linux_ohos="$N/llvm/bin/clang++" \
+   CXXFLAGS_aarch64_unknown_linux_ohos="--target=aarch64-linux-ohos --sysroot=$N/sysroot -stdlib=libc++ -D__MUSL__" \
+   cargo build --target aarch64-unknown-linux-ohos ...
+   ```
+
+2. `libs/scrap/build.rs` 原来 `cargo:rustc-link-lib=c++`。NDK 的 `libc++.so` 只是 20 字节
+   链接脚本 `INPUT(-lc++_shared)`，结果 DT_NEEDED 记成 `libc++.so`，设备上没有该文件。
+   现改为 `c++_shared`，DT_NEEDED 变成 `libc++_shared.so`（`/system/lib64` 与包内
+   `libs/arm64-v8a/libc++_shared.so` 都有）。
+
+验证：`hilog` 出现 `ohos_init -> 0`、`ohos_server_start -> 0`、
+`rustdesk_id=278913674 ... rustdesk_has_perm_pwd=1`、`auto capture start 2880x1920 -> 0`，
+`rs_rCURRENT.log` 正常滚动。

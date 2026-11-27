@@ -288,7 +288,10 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=native_buffer");
         // H264/H265 decoding can render directly into an XComponent surface.
         println!("cargo:rustc-link-lib=dylib=native_window");
-        println!("cargo:rustc-link-lib=c++");
+        // The NDK ships libc++.so as a 20-byte linker script (INPUT(-lc++_shared)),
+        // which leaves a libc++.so DT_NEEDED entry that the device does not have.
+        // Link the shared runtime by its real name.
+        println!("cargo:rustc-link-lib=c++_shared");
         gen_ohos_bindings(&include);
         return;
     }
