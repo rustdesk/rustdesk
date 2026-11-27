@@ -4,7 +4,7 @@ import { window, KeyboardAvoidMode, router, display } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { pasteboard } from '@kit.BasicServicesKit';
+import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
 import { promptAction } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
@@ -18,6 +18,7 @@ import { ffiInit, ffiSetCallbacks, ffiServerStart, ffiServerStartService,
   ffiServerPushClipboard } from '../ohos_ffi';
 import { globalEvents, parseEvent, RdeskEvent } from '../model/RdeskEvents';
 import { OhosPermissions, PERM_SCREEN_RECORDING, PERM_CONTROL_DEVICE } from '../model/OhosPermissions';
+import { UserIdleLock } from '../model/UserIdleLock';
 import { evStr, evNum, evBool, pushPendingChat } from '../model/Utils';
 
 const LOG_DOMAIN = 0x5253;
@@ -383,9 +384,16 @@ export default class EntryAbility extends UIAbility {
         operationType: wantAgent.OperationType.START_ABILITY,
         requestCode: 0,
       });
-      await backgroundTaskManager.startBackgroundRunning(
-        this.context, backgroundTaskManager.BackgroundMode.DATA_TRANSFER, wantAgentObj);
-      hilog.info(LOG_DOMAIN, TAG, 'continuous task started');
+      // DATA_TRANSFER is cancelled after 10 minutes without a progress update,
+      // which freezes the mediator while the screen is locked. PC/2in1 can use
+      // the long-running compute task instead.
+      const mode = deviceInfo.deviceType === '2in1'
+        ? backgroundTaskManager.BackgroundMode.TASK_KEEPING
+        : backgroundTaskManager.BackgroundMode.DATA_TRANSFER;
+      await backgroundTaskManager.startBackgroundRunning(this.context, mode, wantAgentObj);
+      UserIdleLock.hold();
+      hilog.info(LOG_DOMAIN, TAG, 'continuous task started (%{public}s)',
+        mode === backgroundTaskManager.BackgroundMode.TASK_KEEPING ? 'taskKeeping' : 'dataTransfer');
     } catch (e) {
       // 9800005 means a task from the previous process is still registered;
       // capture and the mediator can proceed either way.

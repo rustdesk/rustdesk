@@ -254,7 +254,8 @@ server 栈 + AVScreenCapture 绑定），x86_64 23.0MB。
   SetDataCallback 直接给视频 buffer，走不到回退路径）。
 - 屏幕采集分辨率在启动时固定（display 宽高），**旋转/分辨率变化不跟随**
   （AVScreenCapture 需重启采集，待做 display 监听）。
-- 长时任务用 `DATA_TRANSFER` 模式，系统可能在长时间低速时回收（TASK_KEEPING 需 ACL）。
+- 长时任务：PC/2in1 用 `TASK_KEEPING`（无需 ACL，见 2026-11-27 记录），
+  其余设备仍用 `DATA_TRANSFER`（首次进度更新超过 10 分钟会被系统取消）。
   申请前必须先 `requestEnableNotification`：长时任务会挂状态栏通知，无通知权限时
   `startBackgroundRunning` 报 9800006 失败（代码里曾只打 warn 继续跑），退后台后进程
   被冻结、连接全部断开（2026-10-27 已修复并复现确认：失败时 hidumper 任务列表为空、
@@ -295,3 +296,46 @@ server 栈 + AVScreenCapture 绑定），x86_64 23.0MB。
 已知限制：
 - 录制 H264/H265 仍需 hwcodec feature（ohos 未启用），硬编会话的录制静默跳过（与 M2 硬解录制限制一致）。
 - 模拟器上 OH_VideoEncoder 为系统软件实现（探测可通过），真机才是硬编；协商不受影响。
+
+### 锁屏 / 熄屏与省电（2026-11-27）
+
+现象：被控 PC 锁屏后客户端显示离线。真机（MNTXM-24B，HarmonyOS 7.0 / API 26）
+定位到两个独立原因：
+
+1. `DATA_TRANSFER` 长时任务在系统侧被回收：设备日志
+   `__0_1096_com.rustdesk.ohos_bgmode_... exist duration: 600012 ms`，
+   与文档「首次进度更新超过 10 分钟即取消」一致；取消后应用退后台会被冻结，mediator 断开。
+2. 自建服务器 HTTP 接口不可用（与本改动无关）：`8.145.38.162:21114/api/heartbeat`
+   连接被拒、TCP proxy fallback 超时，心跳失败本身也会让端侧显示离线。
+
+处理：
+
+| 改动 | 说明 |
+|------|------|
+| 长时任务按设备选型 | PC/2in1 用 `TASK_KEEPING`（文档明确「对 PC/2in1 设备，应用不需要申请 ACL 权限」），其余设备保持 `DATA_TRANSFER`；`module.json5` 的 `backgroundModes` 补 `taskKeeping` |
+| `TIMEOUT_SCREENOFF_DISABLE_LOCK` | `normal` + `system_grant`（装机即授予，无 ACL），PC/2in1 / API 22+。超时熄屏不再进锁屏，AVScreenCapture 保持出帧，远端无需解锁即可继续操作 |
+| `RUNNING_LOCK` + `model/UserIdleLock.ets` | `RunningLockType.BACKGROUND_USER_IDLE`（API 23+）阻止系统自动睡眠，熄屏只关背光不掉线。按文档监听 `COMMON_EVENT_ENTER_FORCE_SLEEP`（1s 内释放）/`COMMON_EVENT_EXIT_FORCE_SLEEP`（重新持锁）；`hold(-1)` 为永久持锁 |
+
+省电口径：屏幕超时设短（1–2 分钟）后，无操作即熄屏；被控端只剩采集/mediator/编码，
+无连接时不编码。合盖、电源菜单「睡眠」属强制睡眠，仍会断连。
+
+不可行：真锁屏上的远程解锁。`screenLock.isScreenLocked`/`unlockScreen` 自 API 9 废弃，
+替代接口仅面向系统应用；锁屏窗口不接受非系统注入。同机 `com.zuler.ohospc.todesk`
+持有 `START_WINDOW_BELOW_LOCK_SCREEN`（未见于公开权限清单）、`INPUT_MONITORING`、
+`INTERCEPT_INPUT_EVENT`，属厂商白名单通道，三方应用无法照搬。
+
+签名（2026-11-27 真机确认）：`devecocli signature generate` 生成的调试 profile
+`acls` 为空，但 `appProvisionType: debug` 时系统仍把 `module.json5` 里声明的受限权限
+全部授予——安装后 `bm dump` 里 9 个权限 `reqPermissionStates` 均为 0，`CONTROL_DEVICE` /
+`CUSTOM_SCREEN_RECORDING` 照常可用（AGC FAQ：「本地可以使用调试Profile提前获取相关受限
+权限进行应用调试」）。`build-profile.json5` 里的签名材料是本地路径 + 加密口令，
+验证完要还原成仓库的 `signingConfigs: []`。
+
+真机验证（MNTXM-24B，13:41 起）：
+- `continuous task started (taskKeeping)`、`auto capture start 2880x1920 -> 0`、
+  `user idle lock held` 三条日志齐全，`hidumper` 确认 `const.product.devicetype = 2in1`；
+- 应用启动后 mediator 立即注册（`Latency ... 38ms`），未再出现 `Connection aborted`；
+- 未能验证「超时熄屏不进锁屏」：桌面端持续有输入活动（`power-shell timeout -o 15000`
+  覆盖后屏幕仍未熄），需要整机空闲 2 分钟以上再测。
+- 服务器侧：`8.145.38.162` 的 21115/21116/21117 可连，**21114（HTTP API）拒绝连接**，
+  心跳一直失败，这会让客户端显示离线，与锁屏无关。

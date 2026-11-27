@@ -6,7 +6,7 @@
 // the shared event JSON channel (docs/harmonyos-migration/ohos-controller-ffi.md
 // §3, cm_* additions).
 
-import { router, promptAction, display } from '@kit.ArkUI';import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { router, promptAction, display } from '@kit.ArkUI';import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { notificationManager } from '@kit.NotificationKit';
@@ -22,6 +22,7 @@ import {
 } from '../ohos_ffi';
 import { globalEvents, parseEvent, RdeskEvent } from '../model/RdeskEvents';
 import { OhosPermissions, PERM_SCREEN_RECORDING, PERM_CONTROL_DEVICE } from '../model/OhosPermissions';
+import { UserIdleLock } from '../model/UserIdleLock';
 import { evBool, evNum, evStr, parseJsonArray } from '../model/Utils';
 
 const LOG_DOMAIN = 0x5253;
@@ -337,12 +338,20 @@ struct SharePage {
         operationType: wantAgent.OperationType.START_ABILITY,
         requestCode: 0,
       });
-    await backgroundTaskManager.startBackgroundRunning(
-      getContext(this), backgroundTaskManager.BackgroundMode.DATA_TRANSFER, wantAgentObj);
-    hilog.info(LOG_DOMAIN, TAG, 'continuous task started');
+    // DATA_TRANSFER is cancelled after 10 minutes without a progress update,
+    // which freezes the mediator while the screen is locked. PC/2in1 can use
+    // the long-running compute task instead.
+    const mode = deviceInfo.deviceType === '2in1'
+      ? backgroundTaskManager.BackgroundMode.TASK_KEEPING
+      : backgroundTaskManager.BackgroundMode.DATA_TRANSFER;
+    await backgroundTaskManager.startBackgroundRunning(getContext(this), mode, wantAgentObj);
+    UserIdleLock.hold();
+    hilog.info(LOG_DOMAIN, TAG, 'continuous task started (%{public}s)',
+      mode === backgroundTaskManager.BackgroundMode.TASK_KEEPING ? 'taskKeeping' : 'dataTransfer');
   }
 
   private stopContinuousTask(): void {
+    UserIdleLock.release();
     backgroundTaskManager.stopBackgroundRunning(getContext(this)).catch((e: BusinessError) => {
       hilog.warn(LOG_DOMAIN, TAG, 'stopBackgroundRunning failed: %{public}s', `${e}`);
     });
