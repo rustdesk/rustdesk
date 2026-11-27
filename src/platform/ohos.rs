@@ -65,7 +65,14 @@ const KEY_ACTION_UP: i32 = 2;
 const MOUSE_ACTION_MOVE: i32 = 1;
 const MOUSE_ACTION_BUTTON_DOWN: i32 = 2;
 const MOUSE_ACTION_BUTTON_UP: i32 = 3;
+const MOUSE_ACTION_AXIS_BEGIN: i32 = 4;
 const MOUSE_ACTION_AXIS_UPDATE: i32 = 5;
+const MOUSE_ACTION_AXIS_END: i32 = 6;
+
+/// One wheel click is 15 degrees here, not a line count: the system injector
+/// takes the same unit as `ohos-input mouse-scroll`.
+const WHEEL_DEGREES_PER_CLICK: f32 = 15.0;
+const MAX_WHEEL_CLICKS: i32 = 100;
 
 const MOUSE_BUTTON_OHOS_NONE: i32 = -1;
 const MOUSE_BUTTON_OHOS_LEFT: i32 = 0;
@@ -411,6 +418,12 @@ fn inject_key(code: i32, down: bool) {
     }
 }
 
+fn is_axis_action(action: i32) -> bool {
+    action == MOUSE_ACTION_AXIS_BEGIN
+        || action == MOUSE_ACTION_AXIS_UPDATE
+        || action == MOUSE_ACTION_AXIS_END
+}
+
 fn send_mouse(action: i32, button: i32, axis_type: i32, axis_value: f32, x: i32, y: i32) {
     let Some(api) = api() else {
         return;
@@ -432,7 +445,7 @@ fn send_mouse(action: i32, button: i32, axis_type: i32, axis_value: f32, x: i32,
         if button != MOUSE_BUTTON_OHOS_NONE {
             (api.set_mouse_button)(ev, button);
         }
-        if action == MOUSE_ACTION_AXIS_UPDATE {
+        if is_axis_action(action) {
             (api.set_mouse_axis_type)(ev, axis_type);
             (api.set_mouse_axis_value)(ev, axis_value);
         }
@@ -507,10 +520,27 @@ fn inject_mouse_button(button: i32, down: bool, x: i32, y: i32) {
     }
 }
 
-fn inject_mouse_axis(axis_type: i32, value: f32) {
+/// A wheel notch is a whole axis gesture, not a single UPDATE. The platform's
+/// own injector (`ohos-input mouse-scroll`) brackets every scroll with
+/// AXIS_BEGIN/AXIS_END, and a lone AXIS_UPDATE scrolls nothing.
+/// `clicks` is the number of notches, sign included.
+fn inject_mouse_wheel(axis_type: i32, clicks: i32) {
+    let count = clicks.clamp(-MAX_WHEEL_CLICKS, MAX_WHEEL_CLICKS);
+    if count == 0 {
+        return;
+    }
+    let step = if count > 0 {
+        WHEEL_DEGREES_PER_CLICK
+    } else {
+        -WHEEL_DEGREES_PER_CLICK
+    };
     let x = LAST_X.load(Ordering::Relaxed);
     let y = LAST_Y.load(Ordering::Relaxed);
-    send_mouse(MOUSE_ACTION_AXIS_UPDATE, MOUSE_BUTTON_OHOS_NONE, axis_type, value, x, y);
+    send_mouse(MOUSE_ACTION_AXIS_BEGIN, MOUSE_BUTTON_OHOS_NONE, axis_type, step, x, y);
+    for _ in 1..count.abs() {
+        send_mouse(MOUSE_ACTION_AXIS_UPDATE, MOUSE_BUTTON_OHOS_NONE, axis_type, step, x, y);
+    }
+    send_mouse(MOUSE_ACTION_AXIS_END, MOUSE_BUTTON_OHOS_NONE, axis_type, 0.0, x, y);
 }
 
 fn map_button(buttons: i32) -> Option<i32> {
@@ -562,10 +592,10 @@ pub fn handle_mouse(evt: &base::message_proto::MouseEvent) {
             let x = -evt.x;
             let y = -evt.y;
             if y != 0 {
-                inject_mouse_axis(MOUSE_AXIS_VERTICAL, y as f32);
+                inject_mouse_wheel(MOUSE_AXIS_VERTICAL, y);
             }
             if x != 0 {
-                inject_mouse_axis(MOUSE_AXIS_HORIZONTAL, x as f32);
+                inject_mouse_wheel(MOUSE_AXIS_HORIZONTAL, x);
             }
         }
         MOUSE_TYPE_MOVE_RELATIVE => {
