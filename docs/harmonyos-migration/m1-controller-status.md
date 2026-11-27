@@ -324,11 +324,17 @@ server 栈 + AVScreenCapture 绑定），x86_64 23.0MB。
 持有 `START_WINDOW_BELOW_LOCK_SCREEN`（未见于公开权限清单）、`INPUT_MONITORING`、
 `INTERCEPT_INPUT_EVENT`，属厂商白名单通道，三方应用无法照搬。
 
-签名（2026-11-27 真机确认）：`devecocli signature generate` 生成的调试 profile
-`acls` 为空，但 `appProvisionType: debug` 时系统仍把 `module.json5` 里声明的受限权限
-全部授予——安装后 `bm dump` 里 9 个权限 `reqPermissionStates` 均为 0，`CONTROL_DEVICE` /
-`CUSTOM_SCREEN_RECORDING` 照常可用（AGC FAQ：「本地可以使用调试Profile提前获取相关受限
-权限进行应用调试」）。`build-profile.json5` 里的签名材料是本地路径 + 加密口令，
+签名（2026-11-27 真机确认，结论与最初判断相反）：`devecocli signature generate`
+只会把 AGC 返回的 profile 原样写入，**不会**补 `acls`；本机生成的调试 profile
+`acls` 为空，因此只有「同 versionCode 覆盖安装」能沿用此前授予的 ACL 状态，
+一旦 versionCode 变化（或全新安装）就会
+`9568289 install failed due to grant request permissions failed.
+PermissionName: ohos.permission.CONTROL_DEVICE`
+（设备侧 `[IsAclSatisfied]Perm(ohos.permission.CONTROL_DEVICE) need acl`、
+`Acl of ohos.permission.CONTROL_DEVICE is invalid`）。
+
+带 ACL 的调试 profile 只能由 DevEco Studio 的自动签名（向 AGC 申请受限权限）或 AGC
+试用调试 Profile 生成；`build-profile.json5` 里的签名材料是本地路径 + 加密口令，
 验证完要还原成仓库的 `signingConfigs: []`。
 
 真机验证（MNTXM-24B，13:41 起）：
