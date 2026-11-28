@@ -2250,17 +2250,42 @@ static ULONG STDMETHODCALLTYPE CliprdrDropSource_Release(IDropSource *This)
 	return (ULONG)count;
 }
 
-static void wf_drag_drop_nudge_cursor(UINT calls)
+/* DoDragDrop's modal loop only advances (and only calls QueryContinueDrag) when
+ * mouse or keyboard input arrives. Nobody touches the mouse on this side, so a
+ * helper thread keeps feeding it tiny back-and-forth moves until the drag ends.
+ * Without this the loop waits forever and blocks this clipboard thread. */
+typedef struct
 {
-	/* A tiny back-and-forth move keeps the drag loop busy and makes the target
-	 * under the cursor receive DragOver. */
-	INPUT input;
-	ZeroMemory(&input, sizeof(input));
-	input.type = INPUT_MOUSE;
-	input.mi.dx = (calls % 2) ? 1 : -1;
-	input.mi.dy = 0;
-	input.mi.dwFlags = MOUSEEVENTF_MOVE;
-	SendInput(1, &input, sizeof(INPUT));
+	DWORD sta_thread_id;
+	volatile LONG done;
+} WfDragPump;
+
+#define WF_DRAG_PUMP_INTERVAL_MS 30
+#define WF_DRAG_PUMP_MAX_TICKS ((WF_DRAG_DROP_TIMEOUT_MS + 2000) / WF_DRAG_PUMP_INTERVAL_MS)
+
+static DWORD WINAPI wf_drag_pump_proc(LPVOID param)
+{
+	WfDragPump *pump = (WfDragPump *)param;
+	UINT i;
+	UINT sent_ok = 0;
+	for (i = 0; i < WF_DRAG_PUMP_MAX_TICKS && !pump->done; i++)
+	{
+		INPUT input;
+		POINT pt = {0, 0};
+		ZeroMemory(&input, sizeof(input));
+		input.type = INPUT_MOUSE;
+		input.mi.dx = (i % 2) ? 1 : -1;
+		input.mi.dy = 0;
+		input.mi.dwFlags = MOUSEEVENTF_MOVE;
+		if (SendInput(1, &input, sizeof(INPUT)) == 1)
+			sent_ok++;
+		/* Also wake the loop directly, in case injected input is not delivered. */
+		GetCursorPos(&pt);
+		PostThreadMessage(pump->sta_thread_id, WM_MOUSEMOVE, 0, MAKELPARAM(pt.x, pt.y));
+		Sleep(WF_DRAG_PUMP_INTERVAL_MS);
+	}
+	wf_dd_log("drag pump stopped after %u ticks, SendInput ok %u", i, sent_ok);
+	return 0;
 }
 
 static HRESULT STDMETHODCALLTYPE CliprdrDropSource_QueryContinueDrag(IDropSource *This,
@@ -2279,12 +2304,10 @@ static HRESULT STDMETHODCALLTYPE CliprdrDropSource_QueryContinueDrag(IDropSource
 	if (elapsed > WF_DRAG_DROP_TIMEOUT_MS)
 		return DRAGDROP_S_CANCEL;
 
+	if (instance->calls == 1)
+		wf_dd_log("QueryContinueDrag first call after %lu ms", elapsed);
 	if (instance->calls < WF_DRAG_DROP_MIN_CALLS || elapsed < WF_DRAG_DROP_MIN_MS)
-	{
-		wf_drag_drop_nudge_cursor(instance->calls);
-		Sleep(10);
 		return S_OK;
-	}
 	return DRAGDROP_S_DROP;
 }
 
@@ -2356,7 +2379,28 @@ static void wf_do_drag_drop(wfClipboard *clipboard)
 		under = WindowFromPoint(pt);
 		wf_dd_log("DoDragDrop start at (%ld, %ld), window under cursor %p", pt.x, pt.y, under);
 	}
-	hr = DoDragDrop(data_obj, drop_source, DROPEFFECT_COPY, &effect);
+	{
+		WfDragPump *pump = (WfDragPump *)calloc(1, sizeof(WfDragPump));
+		HANDLE pump_thread = NULL;
+		if (pump)
+		{
+			pump->sta_thread_id = GetCurrentThreadId();
+			pump_thread = CreateThread(NULL, 0, wf_drag_pump_proc, pump, 0, NULL);
+			if (!pump_thread)
+				wf_dd_log("failed to start the drag pump thread: %lu", GetLastError());
+		}
+		hr = DoDragDrop(data_obj, drop_source, DROPEFFECT_COPY, &effect);
+		if (pump)
+		{
+			InterlockedExchange(&pump->done, 1);
+			if (pump_thread)
+			{
+				WaitForSingleObject(pump_thread, 2000);
+				CloseHandle(pump_thread);
+			}
+			free(pump);
+		}
+	}
 	wf_dd_log("DoDragDrop returned 0x%08lx, effect %lu, QueryContinueDrag calls %u", hr, effect,
 	          ((CliprdrDropSource *)drop_source)->calls);
 
