@@ -26,6 +26,70 @@ use std::{
 
 lazy_static::lazy_static! {
     static ref PASTE_OBSERVER_INFO: Arc<Mutex<Option<PasteObserverInfo>>> = Default::default();
+    static ref DRAG_OUT: Mutex<Option<DragOutInfo>> = Default::default();
+}
+
+/// Name prefix of the extra format the Windows peer appends to a file format list
+/// when the files are dragged out of the remote view (see wf_cliprdr.c).
+/// The rest of the name lists the items, one per line: "d:<name>" or "f:<name>".
+pub const DRAG_OUT_FORMAT_PREFIX: &str = "RustDeskDragOut\n";
+
+#[derive(Debug, Clone)]
+struct DragOutInfo {
+    conn_id: i32,
+    file_descriptor_id: i32,
+    items: String,
+    taken: bool,
+}
+
+/// Forget the files of a previous drag out, before asking the peer for new ones.
+pub fn reset_drag_out() {
+    *DRAG_OUT.lock().unwrap() = None;
+}
+
+/// The dragged-out items ("d:<name>" / "f:<name>" lines) once the peer has sent
+/// them, returned only once per drag.
+pub fn take_drag_out_items() -> Option<String> {
+    let mut lock = DRAG_OUT.lock().unwrap();
+    let info = lock.as_mut()?;
+    if info.taken {
+        return None;
+    }
+    info.taken = true;
+    Some(info.items.clone())
+}
+
+/// The dragged-out files were dropped into `dir`: fetch them there, exactly like a
+/// paste of the peer's clipboard files into that folder.
+pub fn start_drag_out_download(dir: &str) -> Result<(), CliprdrError> {
+    let Some(info) = DRAG_OUT.lock().unwrap().clone() else {
+        return Err(CliprdrError::CommonError {
+            description: "no dragged-out files".to_string(),
+        });
+    };
+    if !Path::new(dir).is_dir() {
+        return Err(CliprdrError::CommonError {
+            description: format!("drop target is not a folder: {dir}"),
+        });
+    }
+    let task_info = PasteObserverInfo {
+        file_descriptor_id: info.file_descriptor_id,
+        conn_id: info.conn_id,
+        source_path: "".to_string(),
+        // Only its parent is used, as the folder to paste into.
+        target_path: Path::new(dir)
+            .join(format!("{}dragout", TEMP_FILE_PREFIX))
+            .to_string_lossy()
+            .to_string(),
+    };
+    log::info!("drag out: fetching the files into {dir}");
+    PASTE_OBSERVER_INFO.lock().unwrap().replace(task_info);
+    send_data(
+        info.conn_id as _,
+        ClipboardFile::FormatDataRequest {
+            requested_format_id: info.file_descriptor_id,
+        },
+    )
 }
 
 pub const TEMP_FILE_PREFIX: &str = ".rustdesk_";
@@ -261,6 +325,20 @@ impl PasteboardContext {
                     description: "no file descriptor format found".to_string(),
                 });
             };
+
+            if let Some((_, name)) = format_list
+                .iter()
+                .find(|(_, name)| name.starts_with(DRAG_OUT_FORMAT_PREFIX))
+            {
+                let items = name[DRAG_OUT_FORMAT_PREFIX.len()..].to_string();
+                log::info!("drag out: peer sent the dragged files: {:?}", items);
+                *DRAG_OUT.lock().unwrap() = Some(DragOutInfo {
+                    conn_id,
+                    file_descriptor_id,
+                    items,
+                    taken: false,
+                });
+            }
 
             autoreleasepool(|_| self.set_clipboard_item(tx_handle, conn_id, file_descriptor_id))?;
         } else {

@@ -21,6 +21,7 @@ import '../common/widgets/keyboard_shortcuts/shortcut_utils.dart';
 import 'input_modifier_utils.dart';
 import 'local_flutter_shortcuts.dart';
 import 'relative_mouse_model.dart';
+import 'drag_out_model.dart';
 import '../common.dart';
 import '../consts.dart';
 
@@ -460,6 +461,10 @@ class InputModel {
   final isPhysicalMouse = false.obs;
   int _lastButtons = 0;
   int _pressedMouseButtons = 0;
+  // Drag out of the remote view (see DragOutModel): asked once per press, and
+  // while it runs the peer's own drag must not receive further mouse input.
+  bool _dragOutAsked = false;
+  bool _dragOutActive = false;
   Offset lastMousePos = Offset.zero;
   int _lastWheelTsUs = 0;
 
@@ -1640,6 +1645,39 @@ class InputModel {
     handleMouse(getMouseEventMove(), globalPosition, moveCanvas: false);
   }
 
+  /// A drag (left button held) leaving this window may be a file drag on the
+  /// remote desktop: ask the peer and, if so, continue it as a local drag.
+  bool _maybeStartDragOut(PointerMoveEvent e) {
+    if (!isMacOS || _dragOutAsked || isViewOnly) return false;
+    if (peerPlatform != kPeerPlatformWindows) return false;
+    if ((e.buttons & kPrimaryMouseButton) == 0) return false;
+    if (_relativeMouse.enabled.value) return false;
+    final view = ui.PlatformDispatcher.instance.views.first;
+    final size = view.physicalSize / view.devicePixelRatio;
+    final p = e.position;
+    if (p.dx >= 0 && p.dy >= 0 && p.dx <= size.width && p.dy <= size.height) {
+      return false;
+    }
+    if (_remoteWindowCoords.isNotEmpty &&
+        findRemoteCoords(p.dx, p.dy, _remoteWindowCoords, devicePixelRatio) !=
+            null) {
+      // Moving into another window of this session (multi-monitor).
+      return false;
+    }
+    _dragOutAsked = true;
+    _dragOutActive = true;
+    DragOutModel.start(sessionId).then((started) {
+      if (started) {
+        // The native drag owns the mouse now; the peer released its button.
+        _pressedMouseButtons = 0;
+        _lastButtons = 0;
+      } else {
+        _dragOutActive = false;
+      }
+    });
+    return true;
+  }
+
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
     _lastScale = 1.0;
     _stopFling = true;
@@ -1839,6 +1877,8 @@ class InputModel {
   void onPointDownImage(PointerDownEvent e) {
     debugPrint("onPointDownImage ${e.kind}");
     _stopFling = true;
+    _dragOutAsked = false;
+    _dragOutActive = false;
     if (isDesktop) _queryOtherWindowCoords = true;
     _remoteWindowCoords = [];
     _windowRect = null;
@@ -1883,6 +1923,12 @@ class InputModel {
 
   void onPointUpImage(PointerUpEvent e) {
     if (isDesktop) _queryOtherWindowCoords = false;
+    if (_dragOutActive) {
+      // The peer already cancelled its drag and released the button.
+      _dragOutActive = false;
+      _pressedMouseButtons = 0;
+      return;
+    }
     if (isViewOnly && !showMyCursor) return;
     if (isViewCamera) return;
 
@@ -1919,6 +1965,8 @@ class InputModel {
       });
       _queryOtherWindowCoords = false;
     }
+    if (_dragOutActive) return;
+    if (_maybeStartDragOut(e)) return;
     if (isPhysicalMouse.value) {
       if (!_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);

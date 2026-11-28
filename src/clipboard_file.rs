@@ -237,6 +237,10 @@ pub fn is_file_data_request(msg: &Cliprdr) -> bool {
 /// exactly where they were dropped. Older peers just ignore the unknown format.
 pub const DRAG_DROP_FORMAT_ID: i32 = 0x7DD0;
 pub const DRAG_DROP_FORMAT_NAME: &str = "RustDeskDragDrop";
+/// Sent alone in a format list when a drag leaves the remote view: asks the
+/// Windows peer for the files being dragged there (see wf_cliprdr.c).
+pub const DRAG_OUT_REQUEST_FORMAT_ID: i32 = 0x7DD2;
+pub const DRAG_OUT_REQUEST_FORMAT_NAME: &str = "RustDeskDragOutRequest";
 
 #[cfg(feature = "unix-file-copy-paste")]
 pub mod unix_file_clip {

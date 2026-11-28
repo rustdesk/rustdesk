@@ -464,6 +464,9 @@ struct wf_clipboard
 	 * drag and drop for it has been started. Only touched on the STA and under
 	 * format_map_lock in wf_cliprdr_server_format_list. */
 	volatile LONG drag_drop_pending;
+	/* Set while answering a drag-out request: the extra format name appended to
+	 * the next file format list we send. Only touched on the STA. */
+	char *drag_out_marker;
 
 	ULONG req_fsize;
 	char *req_fdata;
@@ -503,6 +506,15 @@ typedef struct wf_clipboard wfClipboard;
 /* Format name the peer appends to a file format list when the files were dropped
  * onto the remote view. Must match DRAG_DROP_FORMAT_NAME in src/clipboard_file.rs. */
 #define RUSTDESK_DRAG_DROP_FORMAT_NAME "RustDeskDragDrop"
+/* Drag out (Windows -> peer). The peer sends a format list holding only
+ * RUSTDESK_DRAG_OUT_REQUEST_NAME when a drag leaves its remote view; we answer
+ * with the dragged files on the clipboard plus a RUSTDESK_DRAG_OUT_PREFIX format
+ * whose name lists them. Must match src/clipboard_file.rs and the macOS side. */
+#define OLE_DRAGOUT 5
+#define RUSTDESK_DRAG_OUT_REQUEST_NAME "RustDeskDragOutRequest"
+#define RUSTDESK_DRAG_OUT_PREFIX "RustDeskDragOut\n"
+#define RUSTDESK_DRAG_OUT_FORMAT_ID 0x7DD1
+#define RUSTDESK_DRAG_OUT_MAX_NAME 8000
 
 BOOL wf_cliprdr_init(wfClipboard *clipboard, CliprdrClientContext *cliprdr);
 BOOL wf_cliprdr_uninit(wfClipboard *clipboard, CliprdrClientContext *cliprdr);
@@ -1890,8 +1902,8 @@ static UINT cliprdr_send_format_list(wfClipboard *clipboard, UINT32 connID)
 		}
 
 		numFormats = (UINT32)count;
-		if (numFormats < WF_CLIPRDR_FILE_FORMAT_COUNT)
-			numFormats = WF_CLIPRDR_FILE_FORMAT_COUNT;
+		if (numFormats < WF_CLIPRDR_FILE_FORMAT_COUNT + 1)
+			numFormats = WF_CLIPRDR_FILE_FORMAT_COUNT + 1;
 		formats = (CLIPRDR_FORMAT *)calloc(numFormats, sizeof(CLIPRDR_FORMAT));
 
 		if (!formats)
@@ -1930,6 +1942,14 @@ static UINT cliprdr_send_format_list(wfClipboard *clipboard, UINT32 connID)
 			{
 				formats[index].formatName = NULL;
 			}
+		}
+		if (clipboard->drag_out_marker)
+		{
+			/* Answering a drag-out request: tell the peer these files are dragged. */
+			formats[numFormats].formatId = RUSTDESK_DRAG_OUT_FORMAT_ID;
+			formats[numFormats].formatName = clipboard->drag_out_marker;
+			clipboard->drag_out_marker = NULL;
+			numFormats++;
 		}
 	}
 
@@ -2601,6 +2621,284 @@ static void wf_do_drag_drop(wfClipboard *clipboard)
 	wf_do_ole_drag_drop(clipboard);
 }
 
+
+/***********************************************************************************
+ * Drag out: a drag started in Explorer here leaves the peer's remote view.
+ *
+ * Find the files selected in the Explorer window (or on the desktop) the drag
+ * comes from, cancel the drag here so nothing is dropped on this side, then put
+ * the files on the clipboard (like Ctrl+C) and send the file format list with a
+ * marker naming them. The peer continues the drag natively and fetches the files
+ * through the normal clipboard file channel when they are dropped.
+ **********************************************************************************/
+
+static IFolderView *wf_folder_view_from_dispatch(IDispatch *disp)
+{
+	IServiceProvider *sp = NULL;
+	IShellBrowser *browser = NULL;
+	IShellView *view = NULL;
+	IFolderView *folder_view = NULL;
+	if (SUCCEEDED(IDispatch_QueryInterface(disp, &IID_IServiceProvider, (void **)&sp)) &&
+	    SUCCEEDED(IServiceProvider_QueryService(sp, &WF_SID_STopLevelBrowser, &IID_IShellBrowser,
+	                                            (void **)&browser)) &&
+	    SUCCEEDED(IShellBrowser_QueryActiveShellView(browser, &view)))
+	{
+		IShellView_QueryInterface(view, &IID_IFolderView, (void **)&folder_view);
+	}
+	if (view)
+		IShellView_Release(view);
+	if (browser)
+		IShellBrowser_Release(browser);
+	if (sp)
+		IServiceProvider_Release(sp);
+	return folder_view;
+}
+
+/* The folder view of the Explorer window `root`, or of the desktop. */
+static IFolderView *wf_folder_view_for_window(HWND root, BOOL desktop)
+{
+	IShellWindows *windows = NULL;
+	IFolderView *result = NULL;
+	if (FAILED(CoCreateInstance(&CLSID_ShellWindows, NULL, CLSCTX_ALL, &IID_IShellWindows,
+	                            (void **)&windows)) ||
+	    !windows)
+		return NULL;
+	if (desktop)
+	{
+		VARIANT loc, empty;
+		long hwnd = 0;
+		IDispatch *disp = NULL;
+		VariantInit(&loc);
+		VariantInit(&empty);
+		loc.vt = VT_I4;
+		loc.lVal = CSIDL_DESKTOP;
+		if (SUCCEEDED(IShellWindows_FindWindowSW(windows, &loc, &empty, SWC_DESKTOP, &hwnd,
+		                                         SWFO_NEEDDISPATCH, &disp)) &&
+		    disp)
+		{
+			result = wf_folder_view_from_dispatch(disp);
+			IDispatch_Release(disp);
+		}
+	}
+	else
+	{
+		long count = 0;
+		long i;
+		IShellWindows_get_Count(windows, &count);
+		for (i = 0; i < count && !result; i++)
+		{
+			VARIANT index;
+			IDispatch *disp = NULL;
+			IWebBrowserApp *app = NULL;
+			SHANDLE_PTR handle = 0;
+			VariantInit(&index);
+			index.vt = VT_I4;
+			index.lVal = i;
+			if (FAILED(IShellWindows_Item(windows, index, &disp)) || !disp)
+				continue;
+			if (SUCCEEDED(IDispatch_QueryInterface(disp, &IID_IWebBrowserApp, (void **)&app)) && app)
+			{
+				if (SUCCEEDED(IWebBrowserApp_get_HWND(app, &handle)) && (HWND)handle == root)
+					result = wf_folder_view_from_dispatch(disp);
+				IWebBrowserApp_Release(app);
+			}
+			IDispatch_Release(disp);
+		}
+	}
+	IShellWindows_Release(windows);
+	return result;
+}
+
+/* Is a shell drag in progress? Explorer shows its drag image in a SysDragImage window. */
+static BOOL wf_shell_drag_in_progress(void)
+{
+	HWND image = FindWindowW(L"SysDragImage", NULL);
+	GUITHREADINFO gti;
+	WCHAR cls[64] = L"";
+	HWND fg = GetForegroundWindow();
+	ZeroMemory(&gti, sizeof(gti));
+	gti.cbSize = sizeof(gti);
+	if (fg && GetGUIThreadInfo(GetWindowThreadProcessId(fg, NULL), &gti) && gti.hwndCapture)
+		GetClassNameW(gti.hwndCapture, cls, 64);
+	wf_dd_log("drag out: drag image window %p visible %d, capture %p class %ls", image,
+	          image ? IsWindowVisible(image) : 0, gti.hwndCapture, cls);
+	if (image && IsWindowVisible(image))
+		return TRUE;
+	return gti.hwndCapture && (wcsstr(cls, L"Drag") || wcscmp(cls, L"CLIPBRDWNDCLASS") == 0);
+}
+
+static void wf_send_key(WORD vk, BOOL up)
+{
+	INPUT input;
+	ZeroMemory(&input, sizeof(input));
+	input.type = INPUT_KEYBOARD;
+	input.ki.wVk = vk;
+	input.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+	SendInput(1, &input, sizeof(INPUT));
+}
+
+static void wf_send_left_up(void)
+{
+	INPUT input;
+	ZeroMemory(&input, sizeof(input));
+	input.type = INPUT_MOUSE;
+	input.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+	SendInput(1, &input, sizeof(INPUT));
+}
+
+static void wf_do_drag_out(wfClipboard *clipboard)
+{
+	HWND fg = GetForegroundWindow();
+	HWND root = fg ? GetAncestor(fg, GA_ROOT) : NULL;
+	WCHAR cls[64] = L"";
+	IFolderView *folder_view = NULL;
+	IShellItemArray *selection = NULL;
+	DWORD count = 0;
+	DWORD i;
+	size_t drop_chars = 1; /* final terminator */
+	WCHAR **paths = NULL;
+	BOOL *dirs = NULL;
+	char *marker = NULL;
+	size_t marker_len = 0;
+	HGLOBAL hdrop = NULL;
+	BOOL ok = FALSE;
+
+	if (!wf_shell_drag_in_progress())
+	{
+		wf_dd_log("drag out: no shell drag in progress, ignoring");
+		return;
+	}
+	if (root)
+		GetClassNameW(root, cls, 64);
+	wf_dd_log("drag out: foreground %p class %ls", root, cls);
+	if (wcscmp(cls, L"CabinetWClass") == 0 || wcscmp(cls, L"ExploreWClass") == 0)
+		folder_view = wf_folder_view_for_window(root, FALSE);
+	else if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0)
+		folder_view = wf_folder_view_for_window(root, TRUE);
+	if (!folder_view)
+	{
+		wf_dd_log("drag out: no Explorer folder view for the drag source");
+		return;
+	}
+	if (FAILED(IFolderView_Items(folder_view, SVGIO_SELECTION, &IID_IShellItemArray, (void **)&selection)) ||
+	    !selection || FAILED(IShellItemArray_GetCount(selection, &count)) || count == 0)
+	{
+		wf_dd_log("drag out: nothing selected");
+		goto done;
+	}
+
+	paths = (WCHAR **)calloc(count, sizeof(WCHAR *));
+	dirs = (BOOL *)calloc(count, sizeof(BOOL));
+	marker = (char *)calloc(RUSTDESK_DRAG_OUT_MAX_NAME + 1, 1);
+	if (!paths || !dirs || !marker)
+		goto done;
+	StringCchCopyA(marker, RUSTDESK_DRAG_OUT_MAX_NAME, RUSTDESK_DRAG_OUT_PREFIX);
+	marker_len = strlen(marker);
+
+	for (i = 0; i < count; i++)
+	{
+		IShellItem *item = NULL;
+		LPWSTR path = NULL;
+		if (FAILED(IShellItemArray_GetItemAt(selection, i, &item)) || !item)
+			continue;
+		if (SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path)) && path)
+		{
+			DWORD attrs = GetFileAttributesW(path);
+			LPCWSTR name = wcsrchr(path, L'\\');
+			char name_utf8[MAX_PATH * 4];
+			int n;
+			name = name ? name + 1 : path;
+			n = WideCharToMultiByte(CP_UTF8, 0, name, -1, name_utf8, sizeof(name_utf8), NULL, NULL);
+			if (n > 0 && marker_len + 3 + (size_t)n < RUSTDESK_DRAG_OUT_MAX_NAME)
+			{
+				BOOL is_dir = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
+				paths[i] = _wcsdup(path);
+				dirs[i] = is_dir;
+				drop_chars += wcslen(path) + 1;
+				StringCchCatA(marker, RUSTDESK_DRAG_OUT_MAX_NAME, is_dir ? "d:" : "f:");
+				StringCchCatA(marker, RUSTDESK_DRAG_OUT_MAX_NAME, name_utf8);
+				StringCchCatA(marker, RUSTDESK_DRAG_OUT_MAX_NAME, "\n");
+				marker_len = strlen(marker);
+				wf_dd_log("drag out: %ls%s", path, is_dir ? " (folder)" : "");
+			}
+			CoTaskMemFree(path);
+		}
+		IShellItem_Release(item);
+	}
+	if (drop_chars <= 1)
+	{
+		wf_dd_log("drag out: no file system items selected");
+		goto done;
+	}
+
+	/* Cancel Explorer's drag here first, so releasing the button drops nothing. */
+	wf_send_key(VK_ESCAPE, FALSE);
+	wf_send_key(VK_ESCAPE, TRUE);
+	Sleep(60);
+	wf_send_left_up();
+
+	hdrop = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + drop_chars * sizeof(WCHAR));
+	if (hdrop)
+	{
+		DROPFILES *df = (DROPFILES *)GlobalLock(hdrop);
+		if (df)
+		{
+			WCHAR *p = (WCHAR *)((BYTE *)df + sizeof(DROPFILES));
+			df->pFiles = sizeof(DROPFILES);
+			df->fWide = TRUE;
+			for (i = 0; i < count; i++)
+			{
+				if (!paths[i])
+					continue;
+				wcscpy_s(p, drop_chars - (p - (WCHAR *)((BYTE *)df + sizeof(DROPFILES))), paths[i]);
+				p += wcslen(paths[i]) + 1;
+			}
+			*p = L'\0';
+			GlobalUnlock(hdrop);
+			if (try_open_clipboard(clipboard->hwnd))
+			{
+				EmptyClipboard();
+				if (SetClipboardData(CF_HDROP, hdrop))
+				{
+					hdrop = NULL; /* owned by the clipboard now */
+					ok = TRUE;
+				}
+				CloseClipboard();
+			}
+		}
+	}
+	if (!ok)
+	{
+		wf_dd_log("drag out: failed to put the files on the clipboard");
+		goto done;
+	}
+
+	clipboard->drag_out_marker = marker;
+	marker = NULL;
+	wf_dd_log("drag out: sending the file list, rc %u", cliprdr_send_format_list(clipboard, 0));
+	if (clipboard->drag_out_marker)
+	{
+		/* Not consumed (send failed early). */
+		free(clipboard->drag_out_marker);
+		clipboard->drag_out_marker = NULL;
+	}
+
+done:
+	if (hdrop)
+		GlobalFree(hdrop);
+	if (paths)
+	{
+		for (i = 0; i < count; i++)
+			free(paths[i]);
+		free(paths);
+	}
+	free(dirs);
+	free(marker);
+	if (selection)
+		IShellItemArray_Release(selection);
+	IFolderView_Release(folder_view);
+}
+
 static LRESULT CALLBACK cliprdr_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 {
 	static wfClipboard *clipboard = NULL;
@@ -2766,6 +3064,10 @@ static LRESULT CALLBACK cliprdr_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 		case OLE_DODRAGDROP:
 			DEBUG_CLIPRDR("info: OLE_DODRAGDROP");
 			wf_do_drag_drop(clipboard);
+			break;
+
+		case OLE_DRAGOUT:
+			wf_do_drag_out(clipboard);
 			break;
 
 		case OLE_EMPTYCLIPBOARD:
@@ -3556,6 +3858,18 @@ static UINT wf_cliprdr_server_format_list(CliprdrClientContext *context,
 	clipboard = (wfClipboard *)context->Custom;
 	if (!clipboard)
 		return ERROR_INTERNAL_ERROR;
+
+	if (formatList->numFormats == 1 && formatList->formats && formatList->formats[0].formatName &&
+	    strncmp(formatList->formats[0].formatName, RUSTDESK_DRAG_OUT_REQUEST_NAME,
+	            sizeof(RUSTDESK_DRAG_OUT_REQUEST_NAME)) == 0)
+	{
+		/* Not a clipboard change: the peer asks for the files being dragged here. */
+		wf_dd_log("drag out request received");
+		if (PostMessage(clipboard->hwnd, WM_CLIPRDR_MESSAGE, OLE_DRAGOUT,
+		                (LPARAM)formatList->connID))
+			return CHANNEL_RC_OK;
+		return ERROR_INTERNAL_ERROR;
+	}
 
 	AcquireSRWLockExclusive(&clipboard->format_map_lock);
 	if (!clear_format_map(clipboard))
