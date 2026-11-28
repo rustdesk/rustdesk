@@ -38,6 +38,14 @@
 #include <stdarg.h>
 
 #include <windef.h>
+#include <exdisp.h>
+#include <shobjidl.h>
+
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "oleaut32.lib")
+#pragma comment(lib, "uuid.lib")
+#pragma comment(lib, "advapi32.lib")
 
 #include "../cliprdr.h"
 
@@ -2342,7 +2350,7 @@ static IDropSource *CliprdrDropSource_New(void)
 	return &instance->iDropSource;
 }
 
-static void wf_do_drag_drop(wfClipboard *clipboard)
+static void wf_do_ole_drag_drop(wfClipboard *clipboard)
 {
 	IDataObject *data_obj = NULL;
 	IDropSource *drop_source = NULL;
@@ -2406,6 +2414,191 @@ static void wf_do_drag_drop(wfClipboard *clipboard)
 
 	IDropSource_Release(drop_source);
 	IDataObject_Release(data_obj);
+}
+
+
+/***********************************************************************************
+ * Dropping into an Explorer folder or onto the desktop.
+ *
+ * Explorer does not accept these virtual files through DoDragDrop, so when the
+ * cursor is over an Explorer window or the desktop, find the folder shown there
+ * and run Explorer's own "Paste" on it. The clipboard already holds the files
+ * (exactly like after Ctrl+C on the peer), so this is a normal paste into the
+ * folder under the cursor, with Explorer's progress and conflict dialogs.
+ **********************************************************************************/
+
+static const GUID WF_SID_STopLevelBrowser = {
+	0x4C96BE40, 0x915C, 0x11CF, {0x99, 0xD3, 0x00, 0xAA, 0x00, 0x4A, 0xE8, 0x37}};
+static const GUID WF_BHID_SFUIObject = {
+	0x3981E225, 0xF559, 0x11D3, {0x8E, 0x3A, 0x00, 0xC0, 0x4F, 0x68, 0x37, 0xD5}};
+
+static void wf_dd_log_integrity(void)
+{
+	HANDLE token = NULL;
+	BYTE buf[64];
+	DWORD len = 0;
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+		return;
+	if (GetTokenInformation(token, TokenIntegrityLevel, buf, sizeof(buf), &len))
+	{
+		TOKEN_MANDATORY_LABEL *label = (TOKEN_MANDATORY_LABEL *)buf;
+		DWORD level = *GetSidSubAuthority(label->Label.Sid,
+		                                  (DWORD)(UCHAR)(*GetSidSubAuthorityCount(label->Label.Sid) - 1));
+		wf_dd_log("process integrity level 0x%lx", level);
+	}
+	CloseHandle(token);
+}
+
+/* The folder shown in the Explorer window `root`, or NULL. */
+static IShellItem *wf_explorer_window_folder(HWND root)
+{
+	IShellWindows *windows = NULL;
+	long count = 0;
+	long i;
+	IShellItem *result = NULL;
+	HRESULT hr = CoCreateInstance(&CLSID_ShellWindows, NULL, CLSCTX_ALL, &IID_IShellWindows,
+	                              (void **)&windows);
+	if (FAILED(hr) || !windows)
+	{
+		wf_dd_log("ShellWindows unavailable: 0x%08lx", hr);
+		return NULL;
+	}
+	IShellWindows_get_Count(windows, &count);
+	for (i = 0; i < count && !result; i++)
+	{
+		VARIANT index;
+		IDispatch *disp = NULL;
+		IWebBrowserApp *app = NULL;
+		SHANDLE_PTR handle = 0;
+		VariantInit(&index);
+		index.vt = VT_I4;
+		index.lVal = i;
+		if (FAILED(IShellWindows_Item(windows, index, &disp)) || !disp)
+			continue;
+		if (SUCCEEDED(IDispatch_QueryInterface(disp, &IID_IWebBrowserApp, (void **)&app)) && app)
+		{
+			if (SUCCEEDED(IWebBrowserApp_get_HWND(app, &handle)) && (HWND)handle == root)
+			{
+				IServiceProvider *sp = NULL;
+				IShellBrowser *browser = NULL;
+				IShellView *view = NULL;
+				IFolderView *folder_view = NULL;
+				IPersistFolder2 *persist = NULL;
+				PIDLIST_ABSOLUTE pidl = NULL;
+				if (SUCCEEDED(IWebBrowserApp_QueryInterface(app, &IID_IServiceProvider, (void **)&sp)) &&
+				    SUCCEEDED(IServiceProvider_QueryService(sp, &WF_SID_STopLevelBrowser, &IID_IShellBrowser,
+				                                            (void **)&browser)) &&
+				    SUCCEEDED(IShellBrowser_QueryActiveShellView(browser, &view)) &&
+				    SUCCEEDED(IShellView_QueryInterface(view, &IID_IFolderView, (void **)&folder_view)) &&
+				    SUCCEEDED(IFolderView_GetFolder(folder_view, &IID_IPersistFolder2, (void **)&persist)) &&
+				    SUCCEEDED(IPersistFolder2_GetCurFolder(persist, &pidl)) && pidl)
+				{
+					WCHAR path[MAX_PATH] = L"";
+					SHGetPathFromIDListW(pidl, path);
+					wf_dd_log("explorer window folder: %ls", path);
+					SHCreateItemFromIDList(pidl, &IID_IShellItem, (void **)&result);
+					CoTaskMemFree(pidl);
+				}
+				if (persist)
+					IPersistFolder2_Release(persist);
+				if (folder_view)
+					IFolderView_Release(folder_view);
+				if (view)
+					IShellView_Release(view);
+				if (browser)
+					IShellBrowser_Release(browser);
+				if (sp)
+					IServiceProvider_Release(sp);
+			}
+			IWebBrowserApp_Release(app);
+		}
+		IDispatch_Release(disp);
+	}
+	if (!result)
+		wf_dd_log("explorer window not found among %ld shell windows", count);
+	IShellWindows_Release(windows);
+	return result;
+}
+
+/* The folder under the screen point, if it is an Explorer window or the desktop. */
+static IShellItem *wf_folder_under_point(POINT pt)
+{
+	HWND hwnd = WindowFromPoint(pt);
+	HWND root = hwnd ? GetAncestor(hwnd, GA_ROOT) : NULL;
+	WCHAR cls[64] = L"";
+	IShellItem *item = NULL;
+	if (root)
+		GetClassNameW(root, cls, 64);
+	wf_dd_log("window under cursor %p, top level %p class %ls", hwnd, root, cls);
+	if (wcscmp(cls, L"CabinetWClass") == 0 || wcscmp(cls, L"ExploreWClass") == 0)
+	{
+		item = wf_explorer_window_folder(root);
+	}
+	else if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0)
+	{
+		WCHAR path[MAX_PATH] = L"";
+		if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, SHGFP_TYPE_CURRENT, path)))
+		{
+			wf_dd_log("desktop folder: %ls", path);
+			SHCreateItemFromParsingName(path, NULL, &IID_IShellItem, (void **)&item);
+		}
+	}
+	return item;
+}
+
+/* Run Explorer's "Paste" on `folder`, which pastes the clipboard files into it. */
+static BOOL wf_paste_into_folder(wfClipboard *clipboard, IShellItem *folder)
+{
+	IContextMenu *menu = NULL;
+	HMENU hmenu = NULL;
+	CMINVOKECOMMANDINFOEX info;
+	HRESULT hr = IShellItem_BindToHandler(folder, NULL, &WF_BHID_SFUIObject, &IID_IContextMenu,
+	                                      (void **)&menu);
+	if (FAILED(hr) || !menu)
+	{
+		wf_dd_log("folder context menu unavailable: 0x%08lx", hr);
+		return FALSE;
+	}
+	hmenu = CreatePopupMenu();
+	if (hmenu)
+		IContextMenu_QueryContextMenu(menu, hmenu, 0, 1, 0x7FFF, CMF_NORMAL);
+	ZeroMemory(&info, sizeof(info));
+	info.cbSize = sizeof(info);
+	info.fMask = CMIC_MASK_UNICODE;
+	info.hwnd = clipboard->hwnd;
+	info.lpVerb = "paste";
+	info.lpVerbW = L"paste";
+	info.nShow = SW_SHOWNORMAL;
+	hr = IContextMenu_InvokeCommand(menu, (LPCMINVOKECOMMANDINFO)&info);
+	wf_dd_log("paste into folder returned 0x%08lx", hr);
+	if (hmenu)
+		DestroyMenu(hmenu);
+	IContextMenu_Release(menu);
+	return SUCCEEDED(hr);
+}
+
+static void wf_do_drag_drop(wfClipboard *clipboard)
+{
+	POINT pt = {0, 0};
+	IShellItem *folder = NULL;
+	static BOOL integrity_logged = FALSE;
+	if (!integrity_logged)
+	{
+		integrity_logged = TRUE;
+		wf_dd_log_integrity();
+	}
+	GetCursorPos(&pt);
+	folder = wf_folder_under_point(pt);
+	if (folder)
+	{
+		BOOL ok = wf_paste_into_folder(clipboard, folder);
+		IShellItem_Release(folder);
+		if (ok)
+			return;
+	}
+	/* Not over Explorer (or the paste failed): offer the files to whatever
+	 * application is under the cursor through a regular drag and drop. */
+	wf_do_ole_drag_drop(clipboard);
 }
 
 static LRESULT CALLBACK cliprdr_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
