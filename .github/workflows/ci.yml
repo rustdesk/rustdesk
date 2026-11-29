@@ -173,6 +173,9 @@ jobs:
         rustc -V
 
     - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      with:
+        # PRs restore master's entry; letting each PR save its own ~2 GB evicts the other caches.
+        save-if: ${{ github.ref == 'refs/heads/master' }}
 
     - name: Build
       uses: actions-rs/cargo@844f36862e911db73fe0815f00a4a2602c279505 # v1
@@ -248,3 +251,12 @@ jobs:
         use-cross: ${{ matrix.job.use-cross }}
         command: test
         args: --locked --target=${{ matrix.job.target }} ${{ steps.test-options.outputs.CARGO_TEST_OPTIONS}}
+
+    # drm and unix-file-copy-paste are off by default, so the run above compiles none of their tests.
+    - name: Run drm and unix-file-copy-paste tests
+      if: matrix.job.target == 'x86_64-unknown-linux-gnu'
+      shell: bash
+      run: |
+        cargo test --locked --target=${{ matrix.job.target }} --lib --features drm,drm-wake
+        cargo test --locked --target=${{ matrix.job.target }} -p scrap --features drm
+        cargo test --locked --target=${{ matrix.job.target }} -p clipboard --features unix-file-copy-paste

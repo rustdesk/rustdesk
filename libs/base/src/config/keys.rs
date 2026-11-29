@@ -75,6 +75,7 @@ pub const OPTION_VERIFICATION_METHOD: &str = "verification-method";
 pub const OPTION_TEMPORARY_PASSWORD_LENGTH: &str = "temporary-password-length";
 pub const OPTION_CUSTOM_RENDEZVOUS_SERVER: &str = "custom-rendezvous-server";
 pub const OPTION_API_SERVER: &str = "api-server";
+pub const OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS: &str = "api-idle-heartbeat-interval-seconds";
 pub const OPTION_KEY: &str = "key";
 pub const OPTION_PRESET_ADDRESS_BOOK_NAME: &str = "preset-address-book-name";
 pub const OPTION_PRESET_ADDRESS_BOOK_TAG: &str = "preset-address-book-tag";
@@ -89,6 +90,7 @@ pub const OPTION_ENABLE_ANDROID_SOFTWARE_ENCODING_HALF_SCALE: &str =
     "enable-android-software-encoding-half-scale";
 pub const OPTION_ENABLE_TRUSTED_DEVICES: &str = "enable-trusted-devices";
 pub const OPTION_TRUSTED_DEVICE_EXPIRATION: &str = "trusted-device-expiration-days";
+pub const OPTION_ALLOW_DRM_CAPTURE: &str = "allow-drm-capture";
 pub const OPTION_AV1_TEST: &str = "av1-test";
 /// Maximum number of files allowed during a single file transfer request.
 ///
@@ -312,6 +314,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_PROXY_PASSWORD,
     OPTION_CUSTOM_RENDEZVOUS_SERVER,
     OPTION_API_SERVER,
+    OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS,
     OPTION_KEY,
     OPTION_ALLOW_WEBSOCKET,
     OPTION_WEBSOCKET_PORT,
@@ -335,6 +338,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ALLOW_AUTO_UPDATE,
     OPTION_ALLOW_KCP_CC,
     OPTION_ALLOW_WEBRTC_CC,
+    OPTION_ALLOW_DRM_CAPTURE,
 ];
 
 // BUILDIN_SETTINGS
