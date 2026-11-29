@@ -1997,6 +1997,18 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
   }
 }
 
+bool shouldShowKeyboardModeSetting() {
+  final supportedInputSources = bind.mainSupportedInputSource();
+  if (supportedInputSources.isEmpty) return false;
+  try {
+    final sources = jsonDecode(supportedInputSources);
+    return sources is List && sources.length > 1;
+  } on FormatException catch (e) {
+    debugPrint('Failed to decode supported input sources: $e');
+    return false;
+  }
+}
+
 class _Display extends StatefulWidget {
   const _Display({Key? key}) : super(key: key);
 
@@ -2014,7 +2026,7 @@ class _DisplayState extends State<_Display> {
       imageQuality(context),
       codec(context),
       if (isDesktop) trackpadSpeed(context),
-      keyboardMode(),
+      if (shouldShowKeyboardModeSetting()) keyboardMode(),
       if (!isWeb) privacyModeImpl(context),
       other(context),
     ]).marginOnly(bottom: _kListViewBottomMargin);
