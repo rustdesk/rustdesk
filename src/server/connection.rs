@@ -1206,6 +1206,7 @@ impl Connection<'_> {
                                 back_notification::PrivacyModeState::PrvOnByOther,
                                 String::new(),
                             )).await;
+                            conn.sent_close_reason = true;
                             conn.on_close("privacy mode", false).await;
                             break;
                         }
@@ -2491,6 +2492,8 @@ impl Connection<'_> {
             self.lr.trusted_device_v2_supported && self.trusted_device.is_some();
         msg_out.set_login_response(res);
         self.send(msg_out).await;
+        // Many callers close right after this, so the error needs the same delivery wait.
+        self.sent_close_reason = true;
     }
 
     #[inline]
