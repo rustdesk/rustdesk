@@ -1417,6 +1417,26 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
         onChanged: enabled ? onChanged : null,
         child: Text(translate('swap-left-right-mouse'))));
   }
+
+  // The local side can read controllers on Windows and macOS only.
+  if (isDefaultConn &&
+      ffiModel.keyboard &&
+      (isWindows || isMacOS) &&
+      pi.features.gamepad) {
+    final value = bind.sessionGetToggleOptionSync(
+        sessionId: sessionId, arg: kOptionToggleGamepad);
+    onChanged(bool? value) {
+      if (value == null) return;
+      bind.sessionToggleOption(
+          sessionId: sessionId, value: kOptionToggleGamepad);
+    }
+
+    final enabled = !ffi.ffiModel.viewOnly;
+    v.add(TToggleMenu(
+        value: value,
+        onChanged: enabled ? onChanged : null,
+        child: Text(translate('Forward gamepads'))));
+  }
   return _registerToggleMenuShortcuts(ffi, v,
       ownedActionIds: _kToolbarKeyboardToggleActionIds);
 }

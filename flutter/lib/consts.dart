@@ -226,6 +226,7 @@ const String kOptionAllowDeepLinkServerSettings =
 
 const String kOptionToggleViewOnly = "view-only";
 const String kOptionToggleShowMyCursor = "show-my-cursor";
+const String kOptionToggleGamepad = "enable-gamepad";
 
 const String kOptionDisableFloatingWindow = "disable-floating-window";
 

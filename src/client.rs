@@ -103,6 +103,8 @@ mod audio_playback_recovery;
 #[path = "client/tests/audio_state_tests.rs"]
 mod audio_state_tests;
 pub mod file_trait;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod gamepad;
 pub mod helper;
 pub mod io_loop;
 pub mod screenshot;
@@ -3312,6 +3314,13 @@ impl LoginConfigHandler {
                     option.show_my_cursor = BoolOption::No.into();
                 }
             }
+        } else if name == "enable-gamepad" {
+            // Local only: the peer learns of it from the events themselves.
+            if config.options.remove(&name).is_none() {
+                config.options.insert(name, "Y".to_owned());
+            }
+            self.save_config(config);
+            return None;
         } else if name == "show-my-cursor" {
             config.show_my_cursor.v = !config.show_my_cursor.v;
             option.show_my_cursor = if config.show_my_cursor.v {
@@ -3508,6 +3517,11 @@ impl LoginConfigHandler {
         } else {
             !self.get_option(name).is_empty()
         }
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    pub fn is_gamepad_supported(&self) -> bool {
+        self.features.as_ref().map_or(false, |f| f.gamepad)
     }
 
     pub fn is_privacy_mode_supported(&self) -> bool {

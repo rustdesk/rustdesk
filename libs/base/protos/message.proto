@@ -104,6 +104,7 @@ message Features {
   bool privacy_mode = 1;
   bool terminal = 2;
   bool port_forward_mux = 3;
+  bool gamepad = 4;
 }
 
 message CodecAbility {
@@ -293,6 +294,23 @@ enum ControlKey {
   Power = 79; // mainly used on mobile devices as controlled side
   CtrlAltDel = 100;
   LockScreen = 101;
+}
+
+// The whole state of one controller, so a repeated or coalesced event is harmless.
+message GamepadEvent {
+  uint32 index = 1;
+  // false unplugs the virtual controller and the fields below are ignored.
+  bool connected = 2;
+  // XInput XINPUT_GAMEPAD button bits.
+  uint32 buttons = 3;
+  // 0..255
+  uint32 left_trigger = 4;
+  uint32 right_trigger = 5;
+  // -32768..32767, positive is right and up.
+  sint32 left_x = 6;
+  sint32 left_y = 7;
+  sint32 right_x = 8;
+  sint32 right_y = 9;
 }
 
 message KeyEvent {
@@ -1037,5 +1055,6 @@ message Message {
     PortForwardChannel port_forward_channel = 33;
     // Auto Login: the peer types the password only if it is at its logon or lock screen.
     OSLogin os_login = 34;
+    GamepadEvent gamepad_event = 35;
   }
 }

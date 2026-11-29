@@ -56,6 +56,8 @@ pub mod rdp_input;
 pub mod dbus;
 #[cfg(not(target_os = "android"))]
 pub mod input_service;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod gamepad_service;
 } else {
 mod clipboard_service {
 pub const NAME: &'static str = "";

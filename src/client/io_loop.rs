@@ -104,6 +104,9 @@ pub struct Remote<T: InvokeUiSession> {
     sent_close_reason: bool,
     cursor_dedupe: CursorDedupe,
     trusted_device: crate::trusted_devices::client::Session,
+    // Present while the local controllers are being forwarded.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    gamepad: Option<client::gamepad::Forwarder>,
 }
 
 #[derive(Default)]
@@ -158,6 +161,8 @@ impl<T: InvokeUiSession> Remote<T> {
             sent_close_reason: false,
             cursor_dedupe: Default::default(),
             trusted_device: Default::default(),
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            gamepad: None,
         }
     }
 
@@ -349,6 +354,8 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = status_timer.tick() => {
+                            #[cfg(any(target_os = "windows", target_os = "macos"))]
+                            self.sync_gamepad_forwarder();
                             if self.handler.is_restarting_remote_device()
                                 && last_recv_time.elapsed() >= RESTART_REMOTE_DEVICE_NO_DATA_TIMEOUT
                             {
@@ -460,6 +467,30 @@ impl<T: InvokeUiSession> Remote<T> {
                     error
                 );
             }
+        }
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn sync_gamepad_forwarder(&mut self) {
+        let wanted = self.is_connected
+            && self.handler.is_default()
+            && *self.handler.server_keyboard_enabled.read().unwrap()
+            && {
+                let lc = self.handler.lc.read().unwrap();
+                lc.is_gamepad_supported()
+                    && lc.get_toggle_option("enable-gamepad")
+                    && !lc.get_toggle_option("view-only")
+            };
+        if !wanted {
+            self.gamepad = None;
+        } else if self.gamepad.is_none() {
+            let sender = self.sender.clone();
+            self.gamepad = Some(client::gamepad::Forwarder::start(move |event| {
+                let mut msg = Message::new();
+                msg.set_gamepad_event(event);
+                // Fails only once the connection loop is gone, which also drops the forwarder.
+                sender.send(Data::Message(msg)).ok();
+            }));
         }
     }
 

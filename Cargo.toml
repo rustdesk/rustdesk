@@ -152,12 +152,16 @@ windows = { version = "0.61", features = [
 winreg = "0.11"
 windows-service = "0.6"
 virtual_display = { path = "libs/virtual_display" }
+vigem-client = "0.1"
+# XInput, not the default WGI backend, which only reports to a process with a focused window.
+gilrs = { version = "0.10", default-features = false, features = ["xinput"] }
 remote_printer = { path = "libs/remote_printer" }
 impersonate_system = { git = "https://github.com/rustdesk-org/impersonate-system" }
 shared_memory = "0.12"
 tauri-winrt-notification = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+gilrs = "0.10"
 objc = "0.2"
 cocoa = "0.24"
 dispatch = "0.2"
