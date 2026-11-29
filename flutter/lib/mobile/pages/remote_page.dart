@@ -92,6 +92,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
   String _value = '';
+  // Last value actually sent to the host. Diffing happens on committed text
+  // only, never on IME marked (composing) text.
+  String _iosCommittedValue = initText;
   Orientation? _currentOrientation;
   final _uniqueKey = UniqueKey();
   Timer? _iosKeyboardWorkaroundTimer;
@@ -122,6 +125,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    // Flutter does not call onChanged when an IME only clears its composing
+    // range, so a commit that leaves the text unchanged never reaches us.
+    // Listening on the controller covers that case. (Remove in dispose().)
+    _textController.addListener(_onIOSControllerChanged);
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
       widget.id,
@@ -321,17 +328,32 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _handleIOSSoftKeyboardInput(String newValue) {
-    var oldValue = _value;
+    // iOS reports IME marked (composing) text inside the controller value.
+    // Keep that part on the phone: only committed text may reach the host.
+    final composing = _textController.value.composing;
+    var committedValue = newValue;
+    if (_textController.value.isComposingRangeValid &&
+        !composing.isCollapsed &&
+        composing.start < newValue.length) {
+      committedValue = newValue.substring(0, composing.start);
+    }
     _value = newValue;
-    var i = newValue.length - 1;
-    for (; i >= 0 && newValue[i] != '1'; --i) {}
-    var j = oldValue.length - 1;
-    for (; j >= 0 && oldValue[j] != '1'; --j) {}
-    if (i < j) j = i;
-    var subNewValue = newValue.substring(j + 1);
-    var subOldValue = oldValue.substring(j + 1);
 
-    // get common prefix of subNewValue and subOldValue
+    final previous = _iosCommittedValue;
+    if (committedValue == previous) {
+      return;
+    }
+    _iosCommittedValue = committedValue;
+
+    // Skip the initText filler and align on its last '1'.
+    var i = committedValue.length - 1;
+    for (; i >= 0 && committedValue[i] != '1'; --i) {}
+    var j = previous.length - 1;
+    for (; j >= 0 && previous[j] != '1'; --j) {}
+    if (i < j) j = i;
+    final subNewValue = committedValue.substring(j + 1);
+    final subOldValue = previous.substring(j + 1);
+
     var common = 0;
     for (;
         common < subOldValue.length &&
@@ -339,35 +361,29 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             subNewValue[common] == subOldValue[common];
         ++common) {}
 
-    // get newStr from subNewValue
-    var newStr = "";
-    if (subNewValue.length > common) {
-      newStr = subNewValue.substring(common);
-    }
-
-    // Set the value to the old value and early return if is still composing. (1 && 2)
-    // 1. The composing range is valid
-    // 2. The new string is shorter than the composing range.
-    if (_textController.value.isComposingRangeValid) {
-      final composingLength = _textController.value.composing.end -
-          _textController.value.composing.start;
-      if (composingLength > newStr.length) {
-        _value = oldValue;
-        return;
-      }
-    }
-
-    // Delete the different part in the old value.
-    for (i = 0; i < subOldValue.length - common; ++i) {
+    // Backspace only for text that was actually removed. Never as a repair.
+    for (var k = common; k < subOldValue.length; ++k) {
       inputModel.inputKey('VK_BACK');
     }
 
-    // Input the new string.
-    if (newStr.length > 1) {
-      bind.sessionInputString(sessionId: sessionId, value: newStr);
-    } else {
-      inputChar(newStr);
+    // Always the text channel. CJK IMEs commit one character at a time, and
+    // a single codepoint sent as a raw key event is not equivalent on a host
+    // with an active IME (#16527).
+    if (common < subNewValue.length) {
+      final inserted = subNewValue.substring(common);
+      if (inserted == '\n' || inserted == '\t') {
+        inputChar(inserted);
+      } else {
+        bind.sessionInputString(sessionId: sessionId, value: inserted);
+      }
     }
+  }
+
+  void _onIOSControllerChanged() {
+    if (!isIOS || !inputModel.keyboardInputAllowed) return;
+    // Idempotent: the handler early-returns when committed text is unchanged,
+    // so running alongside onChanged is harmless.
+    _handleIOSSoftKeyboardInput(_textController.text);
   }
 
   void _handleNonIOSSoftKeyboardInput(String newValue) {
@@ -466,6 +482,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.invokeMethod("enable_soft_keyboard", true);
     // destroy first, so that our _value trick can work
     _value = initText;
+    _iosCommittedValue = initText;
     _textController.text = _value;
     setState(() => _showEdit = false);
     _timer?.cancel();
