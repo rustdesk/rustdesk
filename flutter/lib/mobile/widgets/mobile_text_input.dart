@@ -116,7 +116,9 @@ class _MobileTextInputState extends State<MobileTextInput>
             ? TextInputType.visiblePassword
             : TextInputType.text,
         enableSuggestions: !widget.commandMode,
-        inputAction: TextInputAction.done,
+        inputAction: defaultTargetPlatform == TargetPlatform.iOS
+            ? TextInputAction.newline
+            : TextInputAction.done,
         enableDeltaModel: true,
         autocorrect: false,
         smartDashesType: SmartDashesType.disabled,
@@ -193,18 +195,21 @@ class _MobileTextInputState extends State<MobileTextInput>
 
   void _return() {
     if (!widget.enabled) return;
-    if (_ime.composing) {
-      _edit([_ime.commit()]);
-      if (!_ime.forwardComposing) return;
+    final sendReturn = !_ime.composing || _ime.forwardComposing;
+    if (_ime.composing) _edit([_ime.commit()]);
+    if (sendReturn) {
+      final onError = _contextErrorHandler();
+      unawaited(widget.onSubmit('', true).catchError(onError));
     }
-    final onError = _contextErrorHandler();
-    unawaited(widget.onSubmit('', true).catchError(onError));
     _reset();
   }
 
   @override
   void performAction(TextInputAction action) {
     switch (action) {
+      case TextInputAction.newline:
+        if (defaultTargetPlatform == TargetPlatform.iOS) _return();
+        break;
       case TextInputAction.done:
       case TextInputAction.go:
       case TextInputAction.send:
