@@ -32,6 +32,27 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
+  testWidgets('iOS native Return stays distinct from composition and paste',
+      (tester) async {
+    final input = InputFixture();
+    await input.mount(tester);
+    expect(tester.testTextInput.setClientArgs?['inputAction'],
+        TextInputAction.newline.toString());
+    for (final composing in [false, true]) {
+      await input.type(tester, 'he', composing: composing);
+      final client = currentClient(tester);
+      await tester.testTextInput.receiveAction(TextInputAction.newline);
+      await lateEdit(tester, client, insertion: true, text: '\n');
+      expect(input.sent, [('he', false), if (!composing) ('', true)]);
+      await input.type(tester, '\nfirst\r\nsecond');
+      expect(input.sent.last, ('\nfirst\r\nsecond', false));
+      expect(input.errors, isEmpty);
+      input.controller.resetContext();
+      input.sent.clear();
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('Return retires callbacks from the preceding native editor',
       (tester) async {
     final input = InputFixture();
@@ -142,12 +163,12 @@ int currentClient(WidgetTester tester) => tester.testTextInput.log
     .arguments[0] as int;
 
 Future<void> lateEdit(WidgetTester tester, int client,
-    {required bool insertion}) async {
+    {required bool insertion, String text = 'y'}) async {
   final delta = {
     'oldText': ' he',
     'deltaStart': insertion ? 3 : -1,
     'deltaEnd': insertion ? 3 : -1,
-    'deltaText': insertion ? 'y' : '',
+    'deltaText': insertion ? text : '',
     'selectionBase': insertion ? 4 : 3,
     'selectionExtent': insertion ? 4 : 3,
     'composingBase': -1,
