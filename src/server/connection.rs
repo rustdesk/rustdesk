@@ -552,7 +552,8 @@ impl Connection<'_> {
         unauthorized: UnauthorizedID,
     ) {
         let is_kcp = meta.is_kcp;
-        let sent_close_reason =
+        // The admission place stays held while the transport drains.
+        let (sent_close_reason, _unauthorized) =
             Self::_start(addr, &mut stream, id, server, meta, unauthorized).await;
         if sent_close_reason {
             // Only the transport is needed here. Session cleanup must not wait for the peer.
@@ -567,7 +568,7 @@ impl Connection<'_> {
         server: super::ServerPtrWeak,
         meta: super::ConnectionMeta,
         unauthorized: UnauthorizedID,
-    ) -> bool {
+    ) -> (bool, Option<UnauthorizedID>) {
         let super::ConnectionMeta {
             control_permissions,
             controlled_context,
@@ -708,7 +709,7 @@ impl Connection<'_> {
             conn.closed = true;
             // sleep to ensure msg got received.
             sleep(1.).await;
-            return false;
+            return (false, None);
         }
         #[cfg(target_os = "android")]
         start_channel(rx_to_cm, tx_from_cm);
@@ -1202,11 +1203,10 @@ impl Connection<'_> {
                 Some(data) = rx_from_authed.recv() => {
                     match data {
                         ipc::Data::Close => {
-                            conn.send(crate::common::make_privacy_mode_msg(
+                            conn.send_before_close(crate::common::make_privacy_mode_msg(
                                 back_notification::PrivacyModeState::PrvOnByOther,
                                 String::new(),
                             )).await;
-                            conn.sent_close_reason = true;
                             conn.on_close("privacy mode", false).await;
                             break;
                         }
@@ -1315,7 +1315,7 @@ impl Connection<'_> {
         }
         conn.on_close("End", true).await;
         log::info!("#{} connection loop exited", id);
-        conn.sent_close_reason
+        (conn.sent_close_reason, conn.unauthorized_id.take())
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1480,7 +1480,7 @@ impl Connection<'_> {
 
     async fn check_privacy_mode_on(&mut self) -> bool {
         if privacy_mode::is_in_privacy_mode() {
-            self.send_login_error("Someone turns on privacy mode, exit")
+            self.send_login_error_before_close("Someone turns on privacy mode, exit")
                 .await;
             false
         } else {
@@ -1534,7 +1534,7 @@ impl Connection<'_> {
             return true;
         }
         self.update_failure(failure, false, FAILURE_IDX_ID_WHITELIST);
-        self.send_login_error("Your ID is blocked by the peer")
+        self.send_login_error_before_close("Your ID is blocked by the peer")
             .await;
         self.post_alarm_audit(
             AlarmAuditType::IdWhitelist,
@@ -1893,7 +1893,7 @@ impl Connection<'_> {
                 if is_rdp {
                     addr = "RDP".to_owned();
                 }
-                self.send_login_error(format!(
+                self.send_login_error_before_close(format!(
                     "Failed to access remote {}. Please make sure it is reachable/open.",
                     addr
                 ))
@@ -1905,7 +1905,7 @@ impl Connection<'_> {
                 if is_rdp {
                     addr = "RDP".to_owned();
                 }
-                self.send_login_error(format!(
+                self.send_login_error_before_close(format!(
                     "Failed to access remote {}. Please make sure it is reachable/open.",
                     addr
                 ))
@@ -2492,8 +2492,24 @@ impl Connection<'_> {
             self.lr.trusted_device_v2_supported && self.trusted_device.is_some();
         msg_out.set_login_response(res);
         self.send(msg_out).await;
-        // Many callers close right after this, so the error needs the same delivery wait.
-        self.sent_close_reason = true;
+    }
+
+    async fn send_login_error_before_close<T: std::string::ToString>(&mut self, err: T) {
+        let mut msg_out = Message::new();
+        let mut res = LoginResponse::new();
+        res.set_error(err.to_string());
+        res.trusted_device_v2_supported =
+            self.lr.trusted_device_v2_supported && self.trusted_device.is_some();
+        msg_out.set_login_response(res);
+        self.send_before_close(msg_out).await;
+    }
+
+    /// For the last message before the connection closes, so WebRTC and KCP get to deliver it.
+    async fn send_before_close(&mut self, msg: Message) {
+        match self.stream.send(&msg).await {
+            Ok(()) => self.sent_close_reason = true,
+            Err(err) => log::debug!("Failed to send the last message before closing: {err}"),
+        }
     }
 
     #[inline]
@@ -2908,7 +2924,8 @@ impl Connection<'_> {
                     Self::login_scope_kind(&self.lr),
                     Self::login_scope_kind(lr),
                 );
-                self.send_login_error("Connection not allowed").await;
+                self.send_login_error_before_close("Connection not allowed")
+                    .await;
                 false
             }
             Some(_) => true,
@@ -3063,7 +3080,7 @@ impl Connection<'_> {
 
             if !crate::common::is_direct_ip_access(&lr.username) && lr.username != Config::get_id()
             {
-                self.send_login_error(crate::client::LOGIN_MSG_OFFLINE)
+                self.send_login_error_before_close(crate::client::LOGIN_MSG_OFFLINE)
                     .await;
                 return false;
             }
@@ -3231,7 +3248,8 @@ impl Connection<'_> {
                                 log::warn!(
                                     "Rejected switch sides response for non-remote-desktop session; closing connection"
                                 );
-                                self.send_login_error("Connection not allowed").await;
+                                self.send_login_error_before_close("Connection not allowed")
+                                    .await;
                                 return false;
                             }
                             self.reset_session_scope_for_login();
