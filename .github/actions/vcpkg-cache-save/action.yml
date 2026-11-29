@@ -15,6 +15,15 @@ runs:
         dir="$(cygpath -m "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")/vcpkg-bincache"
         if [ -n "$(find "$dir" -name '*.zip' -newer "$dir/.restored" -print -quit)" ]; then
           echo "any=true" >> "$GITHUB_OUTPUT"
+          # Drop the zips no installed package uses (an older compiler, vcpkg commit or port
+          # version), or every later entry carries them along and the entry only grows.
+          status="$VCPKG_ROOT/installed/vcpkg/status"
+          if [ -s "$status" ]; then
+            keep="$(sed -n 's/^Abi: //p' "$status" | tr -d '\r')"
+            find "$dir" -name '*.zip' | while read -r z; do
+              grep -qxF "$(basename "$z" .zip)" <<<"$keep" || rm -f "$z"
+            done
+          fi
         fi
     - if: steps.built.outputs.any == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

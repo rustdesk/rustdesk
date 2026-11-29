@@ -69,7 +69,7 @@ env:
 # vcpkg binary, run-vcpkg, run-on-arch image and bridge caches are skipped there, and so is exporting
 # the cache token to the build steps. Other workflow runs can write those caches, so a published
 # binary must not be built from one. CI runs keep them. There is no rust-cache here: its ~2 GB
-# entries never hit within the repository's 10 GB cache limit and evicted everything else.
+# entries rarely hit within the repository's 10 GB cache limit and evicted everything else.
 jobs:
   validate-update-metadata-keys:
     runs-on: ubuntu-22.04
@@ -895,16 +895,7 @@ jobs:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
           doNotCache: ${{ inputs.upload-artifact }}
 
-      - name: Restore vcpkg binary cache
-        id: vcpkg-cache
-        if: ${{ !inputs.upload-artifact }}
-        uses: ./.github/actions/vcpkg-cache-restore
-        with:
-          name: ${{ matrix.job.target }}
-
       - name: Install vcpkg dependencies
-        env:
-          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
         run: |
           if ! $VCPKG_ROOT/vcpkg \
             install \
@@ -921,12 +912,6 @@ jobs:
           fi
           head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
         shell: bash
-
-      - name: Save vcpkg binary cache
-        if: ${{ !inputs.upload-artifact && github.ref == 'refs/heads/master' }}
-        uses: ./.github/actions/vcpkg-cache-save
-        with:
-          name: ${{ matrix.job.target }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
