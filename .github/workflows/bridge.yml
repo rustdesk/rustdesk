@@ -78,6 +78,8 @@ jobs:
         if: ${{ inputs.use-cache }}
         with:
           prefix-key: bridge-${{ matrix.job.os }}
+          # As in ci.yml: PRs restore master's entry instead of each saving its own.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Cache Bridge
         id: cache-bridge
