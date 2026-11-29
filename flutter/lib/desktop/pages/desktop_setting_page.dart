@@ -1998,11 +1998,16 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
 }
 
 bool shouldShowKeyboardModeSetting() {
+  if (isWeb) return true;
   final supportedInputSources = bind.mainSupportedInputSource();
   if (supportedInputSources.isEmpty) return false;
   try {
     final sources = jsonDecode(supportedInputSources);
-    return sources is List && sources.length > 1;
+    return sources is List &&
+        sources.any((source) =>
+            source is List &&
+            source.isNotEmpty &&
+            source.first != 'Input source 2');
   } on FormatException catch (e) {
     debugPrint('Failed to decode supported input sources: $e');
     return false;

@@ -18,6 +18,9 @@ void main() {
     platformFFI.setBindingForTesting(_Binding('[$source2]'));
     expect(shouldShowKeyboardModeSetting(), isFalse);
 
+    platformFFI.setBindingForTesting(_Binding('[$source1]'));
+    expect(shouldShowKeyboardModeSetting(), isTrue);
+
     platformFFI.setBindingForTesting(_Binding('[$source1,$source2]'));
     expect(shouldShowKeyboardModeSetting(), isTrue);
   });
