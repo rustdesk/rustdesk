@@ -36,6 +36,8 @@ class _Binding extends Fake implements RustdeskImpl {
   @override
   String mainGetInputSource({dynamic hint}) => 'Input source 2';
   @override
+  String mainGetBuildinOption({required String key, dynamic hint}) => '';
+  @override
   bool mainCurrentIsWayland({dynamic hint}) => false;
   @override
   bool sessionGetToggleOptionSync(

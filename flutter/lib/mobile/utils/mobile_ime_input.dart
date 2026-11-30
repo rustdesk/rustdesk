@@ -52,7 +52,12 @@ class MobileImeInput {
     for (var index = 0; index < deltas.length; index++) {
       final delta = deltas[index];
       _alignPlatformText(delta.oldText);
-      final wasEmpty = value.text == boundary && _boundaryOffset == 0;
+      deletedBoundary |= _boundaryOffset == 0 &&
+          value.selection.isCollapsed &&
+          value.selection.end == boundary.length &&
+          delta is TextEditingDeltaDeletion &&
+          delta.deletedRange.start == 0 &&
+          delta.deletedRange.end == boundary.length;
       _trackBoundary(delta);
       if (hadBoundary &&
           _boundaryOffset == null &&
@@ -60,7 +65,6 @@ class MobileImeInput {
         _boundaryOffset = 0;
       }
       value = delta.apply(value);
-      deletedBoundary |= wasEmpty && value.text.isEmpty;
     }
     final hold = composing && !forwardComposing;
     if (hold && value.composing.end < value.text.length) {
@@ -78,7 +82,8 @@ class MobileImeInput {
     final cursor = _cursor(target);
     final edit = _difference(target,
         cursor: cursor,
-        deletedBoundary: deletedBoundary && value.text.isEmpty && !composing,
+        deletedBoundary:
+            deletedBoundary && sync && (value.text.isEmpty || target == _sent),
         sync: sync);
     _sent = target;
     _sentCursor = cursor;
@@ -160,6 +165,13 @@ class MobileImeInput {
       {required int cursor,
       required bool deletedBoundary,
       required bool sync}) {
+    if (deletedBoundary && target == _sent) {
+      return MobileImeEdit(
+          moveBefore: -_sentCursor,
+          backspaces: 1,
+          moveAfter: cursor,
+          syncPlatform: sync);
+    }
     final before = _sent.characters.toList();
     final after = target.characters.toList();
     var common = 0;
