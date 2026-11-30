@@ -845,6 +845,7 @@ pub fn session_input_string(session_id: SessionID, value: String) {
     }
 }
 
+<<<<<<< HEAD
 #[allow(unused_variables)]
 pub fn session_input_mcp_key(
     session_id: SessionID,
@@ -893,7 +894,7 @@ pub fn session_mcp_remote_action(
     "Not supported".into()
 }
 
-pub fn session_submit_text(session_id: SessionID, value: String) -> ResultType<()> {
+pub fn session_submit_text(session_id: SessionID, value: String) -> hbb_common::anyhow::Result<()> {
     let session = sessions::get_session_by_session_id(&session_id)
         .ok_or_else(|| hbb_common::anyhow::anyhow!("Session has closed"))?;
     let mut event = KeyEvent::new();
@@ -907,14 +908,6 @@ pub fn session_submit_text(session_id: SessionID, value: String) -> ResultType<(
     sender
         .send(Data::Message(message))
         .map_err(|_| hbb_common::anyhow::anyhow!("Connection closed while sending text"))
-}
-
-#[cfg(test)]
-mod mobile_input_tests {
-    #[test]
-    fn submitting_to_a_closed_session_reports_failure() {
-        assert!(super::session_submit_text(super::SessionID::nil(), "hello".into()).is_err());
-    }
 }
 
 // chat_client_mode
@@ -3483,3 +3476,12 @@ pub mod server_side {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn submitting_to_a_closed_session_reports_failure() {
+        assert!(super::session_submit_text(super::SessionID::nil(), "hello".into()).is_err());
+    }
+}
+
