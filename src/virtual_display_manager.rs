@@ -944,11 +944,16 @@ pub mod amyuni_idd {
     ) -> ResultType<bool> {
         let start = Instant::now();
         loop {
-            match active_displays().as_slice() {
-                [device] if windows::is_device_name(device, name) => return Ok(true),
-                [] | [_] => {}
+            let active = active_displays();
+            if active
+                .iter()
+                .any(|device| windows::is_device_name(device, name))
+            {
+                if active.len() == 1 {
+                    return Ok(true);
+                }
                 // The Amyuni unplug request takes no monitor identifier.
-                _ => bail!("Cannot select {name} among multiple active Amyuni displays"),
+                bail!("Cannot select {name} among multiple active Amyuni displays");
             }
             // Windows may briefly omit the display while rebuilding the desktop.
             if start.elapsed() >= timeout {
@@ -999,6 +1004,7 @@ pub mod amyuni_idd {
             assert!(scan(std::slice::from_ref(&display)).unwrap());
             assert!(!scan(&[]).unwrap());
             assert!(!scan(std::slice::from_ref(&other)).unwrap());
+            assert!(!scan(&[other.clone(), String::from("\\\\.\\DISPLAY4\0")]).unwrap());
             assert!(scan(&[display.clone(), other]).is_err());
 
             let mut scans = [vec![], vec![display]].into_iter();
