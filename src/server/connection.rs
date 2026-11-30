@@ -448,7 +448,7 @@ pub struct Connection<'a> {
     #[cfg(not(any(target_os = "ios")))]
     pressed_modifiers: HashSet<rdev::Key>,
     closed: bool,
-    sent_close_reason: bool,
+    sent_final_message: bool,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     start_cm_ipc_para: Option<StartCmIpcPara>,
     auto_disconnect_timer: Option<(Instant, u64)>,
@@ -553,9 +553,9 @@ impl Connection<'_> {
     ) {
         let is_kcp = meta.is_kcp;
         // The admission place stays held while the transport drains.
-        let (sent_close_reason, _unauthorized) =
+        let (sent_final_message, _unauthorized) =
             Self::_start(addr, &mut stream, id, server, meta, unauthorized).await;
-        if sent_close_reason {
+        if sent_final_message {
             // Only the transport is needed here. Session cleanup must not wait for the peer.
             wait_for_peer_close(&mut stream, is_kcp).await;
         }
@@ -677,7 +677,7 @@ impl Connection<'_> {
             #[cfg(not(any(target_os = "ios")))]
             pressed_modifiers: Default::default(),
             closed: false,
-            sent_close_reason: false,
+            sent_final_message: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             start_cm_ipc_para: Some(StartCmIpcPara {
                 rx_to_cm,
@@ -1315,7 +1315,7 @@ impl Connection<'_> {
         }
         conn.on_close("End", true).await;
         log::info!("#{} connection loop exited", id);
-        (conn.sent_close_reason, conn.unauthorized_id.take())
+        (conn.sent_final_message, conn.unauthorized_id.take())
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1528,6 +1528,8 @@ impl Connection<'_> {
         self.decay_id_whitelist_failures();
         let (failure, res) = self.check_failure(FAILURE_IDX_ID_WHITELIST).await;
         if !res {
+            // check_failure sent the error; its other callers keep the connection open.
+            self.sent_final_message = true;
             return false;
         }
         if id_whitelist_allows(&id_whitelist, &self.lr.my_id) {
@@ -2507,7 +2509,7 @@ impl Connection<'_> {
     /// For the last message before the connection closes, so WebRTC and KCP get to deliver it.
     async fn send_before_close(&mut self, msg: Message) {
         match self.stream.send(&msg).await {
-            Ok(()) => self.sent_close_reason = true,
+            Ok(()) => self.sent_final_message = true,
             Err(err) => log::debug!("Failed to send the last message before closing: {err}"),
         }
     }
@@ -4364,6 +4366,7 @@ impl Connection<'_> {
                 );
                 // Terminal OS login is sensitive. Close this connection instead of keeping it
                 // alive for retries on the same socket after a rate-limit block.
+                self.sent_final_message = true;
                 return Some(false);
             }
             TerminalAuthorizationMode::OsLogin {
@@ -5527,7 +5530,7 @@ impl Connection<'_> {
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         match self.stream.send(&msg_out).await {
-            Ok(()) => self.sent_close_reason = true,
+            Ok(()) => self.sent_final_message = true,
             Err(err) => log::debug!("Failed to send CloseReason: {err}"),
         }
         raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());

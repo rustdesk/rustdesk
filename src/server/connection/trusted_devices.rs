@@ -36,7 +36,7 @@ impl Connection<'_> {
             }
             Ok(None) => true,
             Err(error) => {
-                self.send_login_error(error).await;
+                self.send_login_error_before_close(error).await;
                 false
             }
         }
@@ -54,7 +54,7 @@ impl Connection<'_> {
                     return true;
                 }
                 self.trusted_device = None;
-                self.send_login_error(error).await;
+                self.send_login_error_before_close(error).await;
                 self.on_close("Trusted-device authentication failed", false)
                     .await;
                 return false;
@@ -91,7 +91,7 @@ impl Connection<'_> {
                     host::log_unavailable(&error);
                     return true;
                 }
-                self.send_login_error(error).await;
+                self.send_login_error_before_close(error).await;
                 self.on_close("Trusted-device enrollment failed", false)
                     .await;
                 false
