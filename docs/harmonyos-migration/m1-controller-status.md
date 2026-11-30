@@ -464,3 +464,36 @@ BEGIN(0.0) → UPDATE(±15) × 格数 → END(0.0)
 已知限制：这里用的是系统默认 3 行/格；若用户在「设置 → 鼠标 → 每次滚动行数」
 改过，需要把该设置读出来传给 Rust（`mouse_scroll_rows` 未开放给
 `@ohos.settings` 公共 API，需另做 ArkTS→Rust 参数）。
+
+### 锁屏状态下输入密码（2026-11-30 真机验证通过）
+
+真机（MNTXM-24B / API 26）实测：被控端锁屏后
+
+- `snapshot_display` 仍能出图，远端能看到 keyguard 界面（头像 / 时间 / 密码框）；
+- 鼠标移动、滚轮、点击都正常；
+- **注入的键事件能进入锁屏密码框，输入密码后成功解锁。**
+
+链路依据（开源侧可查的部分）：
+
+| 环节 | 结论 |
+|---|---|
+| 锁屏时输入派发给谁 | `WindowNodeContainer::SetBelowScreenlockVisible(node, false)`：keyguard 出现时把所有优先级低于 `WINDOW_TYPE_KEYGUARD` 的窗口置为不可见，不可见窗口不参与命中/焦点，所以事件只会落在 keyguard 上 |
+| 输入服务是否拦注入 | 不拦。`multimodalinput_input` 全仓 `isScreenLocked` 只出现在 `service/key_command/*`（电源键长按等序列），注入链路 `CheckInjectKeyEventPermission → SimulateInputEvent → InjectPointerEvent` 没有锁屏判断 |
+| 锁屏 UI 是否接受模拟键 | 接受（华为 sceneboard 闭源，只能靠真机验证，结论是接受 `EVENT_FLAG_SIMULATE` 的键事件） |
+
+限制与前提：
+
+- **App 必须在锁屏前启动**。锁屏后再拉起会被拒：
+  `aa start` → `Error cause: The current mode is developer mode, and the screen cannot be unlocked automatically`
+  （即 `START_WINDOW_BELOW_LOCK_SCREEN` 只保证“锁屏状态下的窗口能存在/被启动”，
+  开发者模式下系统仍会拦 `aa start` 的自动解锁行为。）
+- 无法从 API 侧判断锁屏状态：`@ohos.screenLock` 自 API 9 废弃、替代接口仅系统应用，
+  所以 UI 无法自动切成“锁屏中”的提示。
+- 无需新增权限，`ohos.permission.CONTROL_DEVICE` 即可（已具备）。
+
+安全口径（重要）：这条路要求用户把 **OS 锁屏密码明文经过 rendezvous/中继**，
+服务器（包括自建）可记录按键。若要产品化，应做成显式开关 + 明确提示，默认关闭；
+本次仅作为能力验证记录。
+
+调试辅助：`src/platform/ohos.rs` 在进程内前 12 个按键会打印
+`ohos input: key code <code> down=<bool> rc=<rc>`（有界日志，便于定位锁屏态注入）。

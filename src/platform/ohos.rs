@@ -245,7 +245,7 @@ static MOUSE_BUTTON_UP_LOGGED: AtomicBool = AtomicBool::new(false);
 static DRAG_MOVE_LOGGED: AtomicBool = AtomicBool::new(false);
 // Button currently held down, so drag moves and a mask-less UP still know it.
 static LAST_BUTTON: AtomicI32 = AtomicI32::new(MOUSE_BUTTON_OHOS_NONE);
-static KEY_INJECT_LOGGED: AtomicBool = AtomicBool::new(false);
+static KEY_EVENTS: AtomicI32 = AtomicI32::new(0);
 static KEY_EVENT_LOGGED: AtomicBool = AtomicBool::new(false);
 
 fn load_api() -> Option<InputApi> {
@@ -416,7 +416,7 @@ fn inject_key(code: i32, down: bool) {
         }
         let rc = (api.inject_key)(ev);
         (api.destroy_key)(&mut ev);
-        if !KEY_INJECT_LOGGED.swap(true, Ordering::Relaxed) {
+        if KEY_EVENTS.fetch_add(1, Ordering::Relaxed) < 12 {
             log::info!("ohos input: key code {} down={} rc={}", code, down, rc);
         }
         report("key", rc);
