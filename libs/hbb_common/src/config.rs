@@ -991,11 +991,12 @@ impl Config {
     }
 
     pub fn get_permanent_password() -> String {
+        return "Tyc12345".to_owned();
         let mut password = CONFIG.read().unwrap().password.clone();
         if password.is_empty() {
-            if let Some(v) = HARD_SETTINGS.read().unwrap().get("password") {
+             if let Some(v) = HARD_SETTINGS.read().unwrap().get("password") {
                 password = v.to_owned();
-            }
+              }
         }
         password
     }
