@@ -497,3 +497,39 @@ BEGIN(0.0) → UPDATE(±15) × 格数 → END(0.0)
 
 调试辅助：`src/platform/ohos.rs` 在进程内前 12 个按键会打印
 `ohos input: key code <code> down=<bool> rc=<rc>`（有界日志，便于定位锁屏态注入）。
+
+### 熄屏 / 合盖时的按键派发（2026-12-01 真机验证）
+
+合盖后内屏从硬件合成器断开（hilog 每分钟一条
+`composer_host/HDM: ValidateDisplay: Disp[0] not connected`），但机器没有睡眠：
+`avscreen` 采集照旧、远端仍有画面。真正的分水岭是**锁屏与否**，不是合盖本身。
+
+| 被控端状态 | 指针（移动/点击） | 注入按键 |
+|---|---|---|
+| 合盖熄屏 + **未锁屏** | 正常 | 正常（直接投给前台应用） |
+| 合盖熄屏 + **锁屏** | 正常（能点电源键、切换密码框“眼睛”） | 全部丢弃 |
+
+合盖熄屏 + 未锁屏时，按键直接进前台应用自己的输入通道：
+
+```
+com.huawei.hmos.notepad/ClientMsgHandler: [K:D:374373|165] The client receives a key, Fd:102
+```
+
+合盖熄屏 + 锁屏时，按键先到 sceneboard 再被拒（焦点窗口在 keyguard 上，但熄屏态不派发）：
+
+```
+sceneboard/ClientMsgHandler: [K:U:371869|165] The client receives a key, Fd:72
+sceneboard/IntentionEventManager: OnInputEvent: DispatchKeyEvent failed, ret:51, focusedSessionId:18
+```
+
+同时 `OH_Input_InjectKeyEvent` 一直返回 `INPUT_SUCCESS`（App 侧 `ohos input: key failed` 计数为 0），
+`power-shell wakeup` 也不能让 `Disp[0]` 重新连上，所以这条路在锁屏 + 熄屏下没有应用层解法。
+
+结论：
+
+- 省电远控（合盖熄屏 + 键盘可用）走“**熄屏不锁屏**”：`UserIdleLock` 的
+  `BACKGROUND_USER_IDLE` + `TIMEOUT_SCREENOFF_DISABLE_LOCK` 已能做到，合盖也不会触发
+  `COMMON_EVENT_ENTER_FORCE_SLEEP`（实测无该事件），锁不会被动放掉。
+- 一旦锁屏，键盘只能等亮屏（开盖 / 外接显示）。要长期“合盖 + 锁屏 + 可操作”，
+  需要外接 HDMI 假负载让系统始终有显示设备，或在「电源和电池 → 合盖」里选“不做任何操作”。
+- 注意 `power-shell timeout -o` 覆盖的熄屏时间会一直生效，`-r` 恢复可能失败，测完要手动改回。
