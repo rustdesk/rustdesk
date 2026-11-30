@@ -937,17 +937,33 @@ pub mod amyuni_idd {
         Ok(())
     }
 
-    fn check_recovery_monitor(active: &[String], name: &str) -> ResultType<()> {
-        // The Amyuni unplug request takes no monitor identifier.
-        match active {
-            [device] if windows::is_device_name(device, name) => Ok(()),
-            _ => bail!("Cannot identify {name} as the sole active Amyuni display"),
+    fn wait_for_recovery_monitor(
+        name: &str,
+        timeout: Duration,
+        mut active_displays: impl FnMut() -> Vec<String>,
+    ) -> ResultType<bool> {
+        let start = Instant::now();
+        loop {
+            match active_displays().as_slice() {
+                [device] if windows::is_device_name(device, name) => return Ok(true),
+                [] | [_] => {}
+                // The Amyuni unplug request takes no monitor identifier.
+                _ => bail!("Cannot select {name} among multiple active Amyuni displays"),
+            }
+            // Windows may briefly omit the display while rebuilding the desktop.
+            if start.elapsed() >= timeout {
+                return Ok(false);
+            }
+            std::thread::sleep(PRIVACY_INITIALIZATION_POLL);
         }
     }
 
     pub(crate) fn recover_privacy_monitor(name: &str) -> ResultType<()> {
-        let active = windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING));
-        check_recovery_monitor(&active, name)?;
+        if !wait_for_recovery_monitor(name, PRIVACY_MONITOR_TIMEOUT, || {
+            windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING))
+        })? {
+            return Ok(());
+        }
         plug_monitor_(false, Some(PRIVACY_MONITOR_TIMEOUT))?;
         if is_my_display(name) {
             bail!("Privacy mode display {name} is still attached");
@@ -977,10 +993,21 @@ pub mod amyuni_idd {
             let saved = r"\\.\DISPLAY2";
             let display = format!("{saved}\0");
             let other = String::from("\\\\.\\DISPLAY3\0");
-            assert!(check_recovery_monitor(std::slice::from_ref(&display), saved).is_ok());
-            assert!(check_recovery_monitor(std::slice::from_ref(&other), saved).is_err());
-            assert!(check_recovery_monitor(&[], saved).is_err());
-            assert!(check_recovery_monitor(&[display, other], saved).is_err());
+            let scan = |active: &[String]| {
+                wait_for_recovery_monitor(saved, Duration::ZERO, || active.to_vec())
+            };
+            assert!(scan(std::slice::from_ref(&display)).unwrap());
+            assert!(!scan(&[]).unwrap());
+            assert!(!scan(std::slice::from_ref(&other)).unwrap());
+            assert!(scan(&[display.clone(), other]).is_err());
+
+            let mut scans = [vec![], vec![display]].into_iter();
+            assert!(
+                wait_for_recovery_monitor(saved, PRIVACY_MONITOR_TIMEOUT, || {
+                    scans.next().unwrap()
+                })
+                .unwrap()
+            );
         }
 
         #[test]

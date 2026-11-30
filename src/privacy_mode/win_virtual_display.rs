@@ -138,6 +138,11 @@ struct Display {
     primary: bool,
 }
 
+fn decode_display_name(name: &[WCHAR]) -> Result<String, std::string::FromUtf16Error> {
+    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    String::from_utf16(&name[..end])
+}
+
 pub struct PrivacyModeImpl {
     impl_key: String,
     conn_id: i32,
@@ -193,8 +198,7 @@ impl PrivacyModeImpl {
 
         let mut i: DWORD = 0;
         loop {
-            #[allow(invalid_value)]
-            let mut dd: DISPLAY_DEVICEW = unsafe { std::mem::MaybeUninit::uninit().assume_init() };
+            let mut dd: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
             dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as _;
             let ok = unsafe { EnumDisplayDevicesW(std::ptr::null(), i, &mut dd as _, 0) };
             if ok == FALSE {
@@ -275,7 +279,7 @@ impl PrivacyModeImpl {
     fn set_primary_display(&mut self) -> ResultType<String> {
         // Multiple virtual displays with different origins are tested.
         let display = &self.virtual_displays[0];
-        let display_name = std::string::String::from_utf16(&display.name)?;
+        let display_name = decode_display_name(&display.name)?;
 
         #[allow(invalid_value)]
         let mut new_primary_dm: DEVMODEW = unsafe { std::mem::MaybeUninit::uninit().assume_init() };
@@ -608,7 +612,7 @@ impl PrivacyMode for PrivacyModeImpl {
         let added_display = (virtual_display_manager::is_amyuni_idd()
             && !guard.virtual_displays_added.is_empty()
             && guard.virtual_displays.len() == 1)
-            .then(|| primary_display_name.trim_end_matches('\0'));
+            .then_some(primary_display_name.as_str());
         let reg_recovery = display_recovery_value(registry, added_display)?;
         if !reg_recovery.is_null() {
             Config::set_option(
@@ -751,7 +755,20 @@ pub fn restore_reg_connectivity(plug_out_monitors: bool, force: bool) {
     if plug_out_monitors && !amyuni {
         allow_err!(virtual_display_manager::plug_out_monitor(-1, true, false));
     }
-    let (registry, added_display) = match read_display_recovery(&config_recovery_value) {
+    restore_display_recovery(&config_recovery_value, force, |name| {
+        if plug_out_monitors && amyuni {
+            virtual_display_manager::amyuni_idd::recover_privacy_monitor(name)?;
+        }
+        Ok(())
+    });
+}
+
+fn restore_display_recovery(
+    record: &str,
+    force: bool,
+    recover_monitor: impl FnOnce(&str) -> ResultType<()>,
+) {
+    let (registry, added_display) = match read_display_recovery(record) {
         Ok(record) => record,
         Err(err) => {
             log::error!("Invalid privacy mode recovery record: {err}");
@@ -759,13 +776,8 @@ pub fn restore_reg_connectivity(plug_out_monitors: bool, force: bool) {
             return;
         }
     };
-    let unplug_result = match added_display {
-        Some(name) if plug_out_monitors && amyuni => {
-            virtual_display_manager::amyuni_idd::recover_privacy_monitor(&name)
-        }
-        _ => Ok(()),
-    };
-    // Unplugging can change Recent. Restore the recorded value after the driver finishes.
+    let unplug_result = added_display.as_deref().map_or(Ok(()), recover_monitor);
+    // Startup restores Recent only if it still matches the recorded new value after unplugging.
     if let Some(reg_recovery) = registry {
         if let Err(e) = reg_display_settings::restore_reg_connectivity(reg_recovery, force) {
             log::error!("Failed restore_reg_connectivity, error: {}", e);
@@ -782,6 +794,14 @@ pub fn restore_reg_connectivity(plug_out_monitors: bool, force: bool) {
 mod tests {
     use super::*;
     use hbb_common::tokio::sync::mpsc::{error::TryRecvError, unbounded_channel};
+
+    #[test]
+    fn display_name_ends_at_the_first_nul() {
+        let name = r"\\.\DISPLAY2";
+        let mut buffer: Vec<_> = name.encode_utf16().collect();
+        buffer.extend([0, 0xd800]);
+        assert_eq!(decode_display_name(&buffer).unwrap(), name);
+    }
 
     #[test]
     fn pending_display_recovery_survives_idle_shutdown() {
@@ -801,7 +821,7 @@ mod tests {
             .unwrap()
             .to_string();
         Config::set_option(CONFIG_KEY_REG_RECOVERY.into(), pending.clone());
-        restore_reg_connectivity(true, false);
+        restore_display_recovery(&pending, false, |_| bail!("unplug failed"));
         assert_eq!(Config::get_option(CONFIG_KEY_REG_RECOVERY), pending);
         PrivacyModeImpl::new(PRIVACY_MODE_IMPL)
             .turn_off_privacy(INVALID_PRIVACY_MODE_CONN_ID, None)
@@ -813,7 +833,8 @@ mod tests {
             "{error}"
         );
         assert_eq!(Config::get_option(CONFIG_KEY_REG_RECOVERY), pending);
-        reset_config_reg_connectivity();
+        restore_display_recovery(&pending, false, |_| Ok(()));
+        assert!(Config::get_option(CONFIG_KEY_REG_RECOVERY).is_empty());
         assert!(prepare_privacy_monitor(|| true)
             .unwrap_err()
             .to_string()
