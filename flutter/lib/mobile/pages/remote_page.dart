@@ -620,14 +620,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         clientClose(sessionId, gFFI);
                       },
                     ),
-                    IconButton(
-                      color: Colors.white,
-                      icon: Icon(Icons.tv),
-                      onPressed: () {
-                        setState(() => _showEdit = false);
-                        showOptions(context, widget.id, gFFI.dialogManager);
-                      },
-                    )
+                    if (bind.mainGetBuildinOption(
+                            key: kOptionHideToolbarDisplaySettings) !=
+                        'Y')
+                      IconButton(
+                        color: Colors.white,
+                        icon: Icon(Icons.tv),
+                        onPressed: () {
+                          setState(() => _showEdit = false);
+                          showOptions(context, widget.id, gFFI.dialogManager);
+                        },
+                      )
                   ] +
                   (isWebDesktop || ffiModel.viewOnly || !ffiModel.keyboard
                       ? []
@@ -649,14 +652,17 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   color: Colors.white,
                                   icon: Icon(Icons.keyboard),
                                   onPressed: openKeyboard),
-                              IconButton(
-                                color: Colors.white,
-                                icon: Icon(gFFI.ffiModel.touchMode
-                                    ? Icons.touch_app
-                                    : Icons.mouse),
-                                onPressed: () => setState(
-                                    () => _showGestureHelp = !_showGestureHelp),
-                              ),
+                              if (bind.mainGetBuildinOption(
+                                      key: kOptionHideToolbarKeyboardSettings) !=
+                                  'Y')
+                                IconButton(
+                                  color: Colors.white,
+                                  icon: Icon(gFFI.ffiModel.touchMode
+                                      ? Icons.touch_app
+                                      : Icons.mouse),
+                                  onPressed: () => setState(
+                                      () => _showGestureHelp = !_showGestureHelp),
+                                ),
                             ]) +
                   (isWeb
                       ? []
@@ -899,6 +905,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       VoiceCallStatus.waitingForResponse,
       VoiceCallStatus.connected
     ].contains(gFFI.chatModel.voiceCallStatus.value);
+    if (!isInVoice &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) == 'Y') {
+      onPressedTextChat(id);
+      return;
+    }
     final menus = [
       makeTextMenu('Text chat', Icon(Icons.message, color: MyTheme.accent),
           () => onPressedTextChat(widget.id)),

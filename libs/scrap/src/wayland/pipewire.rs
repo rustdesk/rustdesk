@@ -1053,6 +1053,10 @@ const RESTORE_TOKEN: &str = "restore_token";
 const RESTORE_TOKEN_CONF_KEY: &str = "wayland-restore-token";
 const PIPEWIRE_DISPLAY_OFFSET_CONF_KEY: &str = "wayland-pipewire-display-offset";
 
+pub fn has_restore_token() -> bool {
+    !config::LocalConfig::get_option(RESTORE_TOKEN_CONF_KEY).is_empty()
+}
+
 pub fn get_available_cursor_modes() -> Result<u32, dbus::Error> {
     let conn = SyncConnection::new_session()?;
     let portal = get_portal(&conn);
