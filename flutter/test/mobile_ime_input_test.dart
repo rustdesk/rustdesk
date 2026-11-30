@@ -80,6 +80,35 @@ void main() {
     expect(input.value.text, ' hello');
   });
 
+  test('Backspace before a retained suffix deletes only the remote prefix', () {
+    for (final (batchCursor, finalCursor) in [
+      (false, 0),
+      (true, 0),
+      (true, 2)
+    ]) {
+      final input = MobileImeInput(forwardComposing: true);
+      input.update([replacement(oldText: ' ', start: 1, end: 1, text: 'ab')]);
+      const move = TextEditingDeltaNonTextUpdate(
+        oldText: ' ab',
+        selection: TextSelection.collapsed(offset: 1),
+        composing: TextRange.empty,
+      );
+      if (!batchCursor) input.update([move]);
+      final edit = input.update([
+        if (batchCursor) move,
+        replacement(oldText: ' ab', start: 0, end: 1, text: ''),
+        if (finalCursor != 0)
+          TextEditingDeltaNonTextUpdate(
+            oldText: 'ab',
+            selection: TextSelection.collapsed(offset: finalCursor),
+            composing: TextRange.empty,
+          ),
+      ]);
+      expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
+          (batchCursor ? -2 : 0, 1, '', finalCursor));
+    }
+  });
+
   test('paste preserves leading spaces when replacing the owned boundary', () {
     final input = MobileImeInput();
     input.update([
