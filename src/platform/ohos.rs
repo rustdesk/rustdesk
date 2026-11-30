@@ -72,6 +72,10 @@ const MOUSE_ACTION_AXIS_END: i32 = 6;
 /// One wheel click is 15 degrees here, not a line count: the system injector
 /// takes the same unit as `ohos-input mouse-scroll`.
 const WHEEL_DEGREES_PER_CLICK: f32 = 15.0;
+/// Real wheel input is scaled by the "scroll rows per notch" preference before
+/// ArkUI turns degrees into offsets (`MousePreferenceAccessor::DEFAULT_ROWS`),
+/// and synthetic events skip that step, so they would scroll a third as far.
+const WHEEL_ROWS_PER_CLICK: f32 = 3.0;
 const MAX_WHEEL_CLICKS: i32 = 100;
 
 const MOUSE_BUTTON_OHOS_NONE: i32 = -1;
@@ -232,6 +236,7 @@ static CONTROL_DEVICE: AtomicI32 = AtomicI32::new(-1);
 static SHIFT_DOWN: AtomicBool = AtomicBool::new(false);
 static DISPLAY_W: AtomicI32 = AtomicI32::new(0);
 static DISPLAY_H: AtomicI32 = AtomicI32::new(0);
+static WHEEL_EVENTS: AtomicI32 = AtomicI32::new(0);
 static LAST_X: AtomicI32 = AtomicI32::new(0);
 static LAST_Y: AtomicI32 = AtomicI32::new(0);
 static MOUSE_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -424,9 +429,9 @@ fn is_axis_action(action: i32) -> bool {
         || action == MOUSE_ACTION_AXIS_END
 }
 
-fn send_mouse(action: i32, button: i32, axis_type: i32, axis_value: f32, x: i32, y: i32) {
+fn send_mouse(action: i32, button: i32, axis_type: i32, axis_value: f32, x: i32, y: i32) -> i32 {
     let Some(api) = api() else {
-        return;
+        return -1;
     };
     if !injection_ready() {
         hbb_common::throttled_log!(
@@ -434,12 +439,12 @@ fn send_mouse(action: i32, button: i32, axis_type: i32, axis_value: f32, x: i32,
             info,
             "ohos input: injection not authorized yet, mouse event dropped"
         );
-        return;
+        return -1;
     }
     unsafe {
         let mut ev = (api.create_mouse)();
         if ev.is_null() {
-            return;
+            return -1;
         }
         (api.set_mouse_action)(ev, action);
         if button != MOUSE_BUTTON_OHOS_NONE {
@@ -463,6 +468,7 @@ fn send_mouse(action: i32, button: i32, axis_type: i32, axis_value: f32, x: i32,
         }
         (api.destroy_mouse)(&mut ev);
         report("mouse", rc);
+        rc
     }
 }
 
@@ -520,27 +526,26 @@ fn inject_mouse_button(button: i32, down: bool, x: i32, y: i32) {
     }
 }
 
-/// A wheel notch is a whole axis gesture, not a single UPDATE. The platform's
-/// own injector (`ohos-input mouse-scroll`) brackets every scroll with
-/// AXIS_BEGIN/AXIS_END, and a lone AXIS_UPDATE scrolls nothing.
+/// A wheel notch is a whole axis gesture: BEGIN opens it, each UPDATE carries
+/// one notch worth of delta, END closes it. ArkUI (`PanRecognizer`) only turns
+/// UPDATE/END axis values into scroll offset, so the value must not sit on
+/// BEGIN - that is why an axis value on the opening event scrolls nothing.
 /// `clicks` is the number of notches, sign included.
-fn inject_mouse_wheel(axis_type: i32, clicks: i32) {
+fn inject_mouse_wheel(axis_type: i32, clicks: i32, rows: f32) -> (i32, i32) {
     let count = clicks.clamp(-MAX_WHEEL_CLICKS, MAX_WHEEL_CLICKS);
     if count == 0 {
-        return;
+        return (-1, -1);
     }
-    let step = if count > 0 {
-        WHEEL_DEGREES_PER_CLICK
-    } else {
-        -WHEEL_DEGREES_PER_CLICK
-    };
+    let step = WHEEL_DEGREES_PER_CLICK * rows;
+    let step = if count > 0 { step } else { -step };
     let x = LAST_X.load(Ordering::Relaxed);
     let y = LAST_Y.load(Ordering::Relaxed);
-    send_mouse(MOUSE_ACTION_AXIS_BEGIN, MOUSE_BUTTON_OHOS_NONE, axis_type, step, x, y);
-    for _ in 1..count.abs() {
+    let rc_begin = send_mouse(MOUSE_ACTION_AXIS_BEGIN, MOUSE_BUTTON_OHOS_NONE, axis_type, 0.0, x, y);
+    for _ in 0..count.abs() {
         send_mouse(MOUSE_ACTION_AXIS_UPDATE, MOUSE_BUTTON_OHOS_NONE, axis_type, step, x, y);
     }
-    send_mouse(MOUSE_ACTION_AXIS_END, MOUSE_BUTTON_OHOS_NONE, axis_type, 0.0, x, y);
+    let rc_end = send_mouse(MOUSE_ACTION_AXIS_END, MOUSE_BUTTON_OHOS_NONE, axis_type, 0.0, x, y);
+    (rc_begin, rc_end)
 }
 
 fn map_button(buttons: i32) -> Option<i32> {
@@ -591,11 +596,30 @@ pub fn handle_mouse(evt: &base::message_proto::MouseEvent) {
             // scroll up is positive on both axes.
             let x = -evt.x;
             let y = -evt.y;
+            let logging = WHEEL_EVENTS.fetch_add(1, Ordering::Relaxed) < 5;
+            let mut rc = (-1, -1);
+            // A trackpad already reports fine-grained deltas, a wheel notch
+            // has to be scaled the way the platform scales real ones.
+            let rows = if evt_type == MOUSE_TYPE_TRACKPAD {
+                1.0
+            } else {
+                WHEEL_ROWS_PER_CLICK
+            };
             if y != 0 {
-                inject_mouse_wheel(MOUSE_AXIS_VERTICAL, y);
+                rc = inject_mouse_wheel(MOUSE_AXIS_VERTICAL, y, rows);
             }
             if x != 0 {
-                inject_mouse_wheel(MOUSE_AXIS_HORIZONTAL, x);
+                rc = inject_mouse_wheel(MOUSE_AXIS_HORIZONTAL, x, rows);
+            }
+            if logging {
+                log::info!(
+                    "ohos input: wheel x={} y={} type={} axis rc=({}, {})",
+                    evt.x,
+                    evt.y,
+                    evt_type,
+                    rc.0,
+                    rc.1
+                );
             }
         }
         MOUSE_TYPE_MOVE_RELATIVE => {

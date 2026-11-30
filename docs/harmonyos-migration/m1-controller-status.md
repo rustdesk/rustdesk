@@ -425,3 +425,42 @@ PermissionName: ohos.permission.CONTROL_DEVICE`
 验证：`hilog` 出现 `ohos_init -> 0`、`ohos_server_start -> 0`、
 `rustdesk_id=278913674 ... rustdesk_has_perm_pwd=1`、`auto capture start 2880x1920 -> 0`，
 `rs_rCURRENT.log` 正常滚动。
+
+### 滚轮修复的真机复验（2026-11-30）
+
+上一版按 `ohos-input mouse-scroll` 发了 `BEGIN(±15) → END(0)`，真机上
+`rc=(0,0)`、事件确实注入了，但画面一格都不动。真机日志：
+
+```
+ohos input: wheel x=0 y=-1 type=3 axis rc=(0, 0)
+```
+
+原因是 ArkUI 侧的消费方式（`arkui_ace_engine`）：
+
+| 动作 | 处理 | 是否产生滚动量 |
+|------|------|----------------|
+| `AXIS_BEGIN` | `PanRecognizer::HandleTouchDownEvent(AxisEvent)` | 否，只建 `lastAxisEvent_` 基线 |
+| `AXIS_UPDATE` | `HandleTouchMoveEvent(AxisEvent)` → `delta_ = event.ConvertToOffset()` | **是** |
+| `AXIS_END` | `HandleTouchUpEvent(AxisEvent)`，`sourceTool == MOUSE` 时同样 `ConvertToOffset()` | 是（值为 0 时为 0） |
+
+所以轴值必须落在 **UPDATE** 上，落在 BEGIN 上等于被丢弃：
+
+```
+BEGIN(0.0) → UPDATE(±15) × 格数 → END(0.0)
+```
+
+量纲与倍数（都在 `arkui_ace_engine` 里）：
+
+- `event_constants.h`：`MOUSE_WHEEL_DEGREES = 15.0`，`DISTANCE_PER_MOUSE_DEGREE =
+  DP_PER_LINE_DESKTOP * LINE_NUMBER_DESKTOP / 15`；
+- 真实滚轮在进入 ArkUI 前还有一步
+  `MouseTransformProcessor`：`axisValue = GetMouseScrollRows(...) * axisValue`，
+  `MousePreferenceAccessor::DEFAULT_ROWS = 3`。
+
+注入通道不经过这一步，所以合成事件要自己乘：滚轮 `±15 × 3 = ±45`
+（`WHEEL_ROWS_PER_CLICK`），触控板（`MOUSE_TYPE_TRACKPAD`，macOS 主控的细粒度
+增量）保持 `±15`。真机确认：能滚、速度和本机鼠标基本一致。
+
+已知限制：这里用的是系统默认 3 行/格；若用户在「设置 → 鼠标 → 每次滚动行数」
+改过，需要把该设置读出来传给 Rust（`mouse_scroll_rows` 未开放给
+`@ohos.settings` 公共 API，需另做 ArkTS→Rust 参数）。
