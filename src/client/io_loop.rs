@@ -758,6 +758,15 @@ impl<T: InvokeUiSession> Remote<T> {
         match data {
             Data::Close => {
                 self.send_close_reason(peer, "").await;
+                if peer.is_webrtc() {
+                    // Dropping the stream can discard the queued reason, and then the controlled
+                    // side keeps this session for a password-free reconnect. It closes once it
+                    // has read the reason.
+                    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                        while let Some(Ok(_)) = peer.next().await {}
+                    })
+                    .await;
+                }
                 return false;
             }
             Data::Login((os_username, os_password, password, remember)) => {
