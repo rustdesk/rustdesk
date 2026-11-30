@@ -712,7 +712,7 @@ pub fn session_input_string(session_id: SessionID, value: String) {
     }
 }
 
-pub fn session_submit_text(session_id: SessionID, value: String) -> ResultType<()> {
+pub fn session_submit_text(session_id: SessionID, value: String) -> hbb_common::anyhow::Result<()> {
     let session = sessions::get_session_by_session_id(&session_id)
         .ok_or_else(|| hbb_common::anyhow::anyhow!("Session has closed"))?;
     let mut event = KeyEvent::new();
