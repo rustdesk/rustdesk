@@ -209,6 +209,19 @@ const String kOptionHideProxySetting = "hide-proxy-settings";
 const String kOptionHideWebSocketSetting = "hide-websocket-settings";
 const String kOptionHideStopService = "hide-stop-service";
 const String kOptionHideAccountPasswordLogin = "hide-account-password-login";
+const String kOptionHideToolbarOsPassword = "hide-toolbar-os-password";
+const String kOptionHideToolbarSendClipboardKeystrokes =
+    "hide-toolbar-send-clipboard-keystrokes";
+const String kOptionHideToolbarViewCamera = "hide-toolbar-view-camera";
+const String kOptionHideToolbarTerminal = "hide-toolbar-terminal";
+const String kOptionHideToolbarTcpTunneling = "hide-toolbar-tcp-tunneling";
+const String kOptionHideToolbarSwitchSides = "hide-toolbar-switch-sides";
+const String kOptionHideToolbarScreenshot = "hide-toolbar-screenshot";
+const String kOptionHideToolbarVoiceCall = "hide-toolbar-voice-call";
+const String kOptionHideToolbarDisplaySettings =
+    "hide-toolbar-display-settings";
+const String kOptionHideToolbarKeyboardSettings =
+    "hide-toolbar-keyboard-settings";
 const String kOptionQuitButtonText = "quit-button-text";
 const String kOptionHideRemotePrinterSetting = "hide-remote-printer-settings";
 const String kOptionHideGeneralSetting = "hide-general-settings";

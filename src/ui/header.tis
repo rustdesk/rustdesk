@@ -149,8 +149,8 @@ class Header: Reactor.Component {
             </div>
             <span #chat>{svg_chat}</span>
             <span #action>{svg_action}</span>
-            <span #display>{svg_display}</span>
-            <span #keyboard>{svg_keyboard}</span>
+            {handler.get_builtin_option("hide-toolbar-display-settings") != "Y" ? <span #display>{svg_display}</span> : ""}
+            {handler.get_builtin_option("hide-toolbar-keyboard-settings") != "Y" ? <span #keyboard>{svg_keyboard}</span> : ""}
             {recording_enabled && show_recording_button ? <span #recording>{recording ? svg_recording_on : svg_recording_off}</span> : ""}
             {this.renderKeyboardPop()}
             {this.renderDisplayPop()}
@@ -228,16 +228,16 @@ class Header: Reactor.Component {
     function renderActionPop() {
         return <popup>
             <menu.context #action-options>
-                {keyboard_enabled ? <li #os-password>{translate('OS Password')}<EditOsPassword /></li> : ""}
+                {keyboard_enabled && handler.get_builtin_option("hide-toolbar-os-password") != "Y" ? <li #os-password>{translate('OS Password')}<EditOsPassword /></li> : ""}
                 <li #transfer-file>{translate('Transfer file')}</li> 
-                <li #tunnel>{translate('TCP tunneling')}</li> 
+                {handler.get_builtin_option("hide-toolbar-tcp-tunneling") != "Y" ? <li #tunnel>{translate('TCP tunneling')}</li> : ""}
                 {handler.get_audit_server("conn") && <li #note>{translate('Note')}</li>}
                 <div .separator />
                 {keyboard_enabled && (pi.platform == "Linux" || pi.sas_enabled) ? <li #ctrl-alt-del>{translate('Insert')} Ctrl + Alt + Del</li> : ""}
                 {restart_enabled && (pi.platform == "Linux" || pi.platform == "Windows" || pi.platform == "Mac OS") ? <li #restart_remote_device>{translate('Restart remote device')}</li> : ""}
                 {keyboard_enabled ? <li #lock-screen>{translate('Insert Lock')}</li> : ""}
                 {keyboard_enabled && pi.platform == "Windows" && pi.sas_enabled ? <li #block-input>{translate("Block user input")}</li> : ""}
-                {handler.is_screenshot_supported() ? <li #take-screenshot>{translate('Take screenshot')}</li> : "" }
+                {handler.is_screenshot_supported() && handler.get_builtin_option("hide-toolbar-screenshot") != "Y" ? <li #take-screenshot>{translate('Take screenshot')}</li> : "" }
                 <li #refresh>{translate('Refresh')}</li>
             </menu>
         </popup>;
