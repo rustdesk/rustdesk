@@ -1739,13 +1739,23 @@ where
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) async fn send_takeover_close(&mut self, ms_timeout: u64) -> ResultType<()> {
-        // The listener needs our PID for its executable check before it can reply.
+    async fn send_after_main_listener_ready(
+        &mut self,
+        data: &Data,
+        ms_timeout: u64,
+    ) -> ResultType<()> {
+        // Keep the sender verifiable until admission. On macOS its peer PID disappears on close.
         self.send(&Data::OnlineStatus(None)).await?;
         let Some(Data::OnlineStatus(Some(_))) = self.next_timeout(ms_timeout).await? else {
-            bail!("Unexpected status response during main IPC takeover");
+            bail!("Unexpected status response from main IPC listener");
         };
-        self.send(&Data::Close).await
+        self.send(data).await
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn send_takeover_close(&mut self, ms_timeout: u64) -> ResultType<()> {
+        self.send_after_main_listener_ready(&Data::Close, ms_timeout)
+            .await
     }
 
     #[cfg(any(
@@ -1829,9 +1839,7 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
 }
 
 pub async fn set_config_async(name: &str, value: String) -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send_config(name, value).await?;
-    Ok(())
+    set_data_async(&Data::Config((name.to_owned(), Some(value)))).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -1840,9 +1848,13 @@ pub async fn set_data(data: &Data) -> ResultType<()> {
 }
 
 async fn set_data_async(data: &Data) -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send(data).await?;
-    Ok(())
+    const TIMEOUT_MS: u64 = 1_000;
+    let mut c = connect(TIMEOUT_MS, "").await?;
+    #[cfg(target_os = "macos")]
+    if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {
+        return c.send_after_main_listener_ready(data, TIMEOUT_MS).await;
+    }
+    c.send(data).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -2219,11 +2231,7 @@ pub async fn set_socks(value: config::Socks5Server) -> ResultType<()> {
     } else {
         Some(value.clone())
     });
-    connect(1_000, "")
-        .await?
-        .send(&Data::Socks(Some(value)))
-        .await?;
-    Ok(())
+    set_data_async(&Data::Socks(Some(value))).await
 }
 
 async fn get_socks_ws_(ms_timeout: u64) -> ResultType<(Option<config::Socks5Server>, String)> {
@@ -2254,16 +2262,12 @@ pub fn get_proxy_status() -> bool {
 }
 #[tokio::main(flavor = "current_thread")]
 pub async fn test_rendezvous_server() -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send(&Data::TestRendezvousServer).await?;
-    Ok(())
+    set_data_async(&Data::TestRendezvousServer).await
 }
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn notify_deployed() -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send(&Data::Deployed).await?;
-    Ok(())
+    set_data_async(&Data::Deployed).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -2293,8 +2297,7 @@ pub async fn connect_to_user_session(usid: Option<u32>) -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn notify_server_to_check_hwcodec() -> ResultType<()> {
-    connect(1_000, "").await?.send(&&Data::CheckHwcodec).await?;
-    Ok(())
+    set_data_async(&Data::CheckHwcodec).await
 }
 
 #[cfg(target_os = "windows")]
@@ -2409,9 +2412,7 @@ pub async fn clear_wayland_screencast_restore_token(key: String) -> ResultType<b
 ))]
 #[tokio::main(flavor = "current_thread")]
 pub async fn update_controlling_session_count(count: usize) -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send(&Data::ControllingSessionCount(count)).await?;
-    Ok(())
+    set_data_async(&Data::ControllingSessionCount(count)).await
 }
 
 #[cfg(target_os = "linux")]
@@ -2518,6 +2519,27 @@ pub async fn set_install_option(k: String, v: String) -> ResultType<()> {
 mod test {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn one_way_password_refresh_reports_listener_disconnect() {
+        const TIMEOUT_MS: u64 = 1_000;
+        let (gui, host) = tokio::net::UnixStream::pair().unwrap();
+        let mut host = ConnectionTmpl::new(host);
+        let gui = tokio::spawn(async move {
+            let refresh = Data::Config(("temporary-password".into(), Some(String::new())));
+            ConnectionTmpl::new(gui)
+                .send_after_main_listener_ready(&refresh, TIMEOUT_MS)
+                .await
+        });
+        assert!(matches!(
+            host.next_timeout(TIMEOUT_MS).await.unwrap(),
+            Some(Data::OnlineStatus(None))
+        ));
+        assert_eq!(host.peer_pid(), Some(std::process::id()));
+        drop(host);
+        assert!(gui.await.unwrap().is_err(), "refresh reported success");
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
