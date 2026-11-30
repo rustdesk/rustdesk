@@ -636,11 +636,15 @@ impl PrivacyMode for PrivacyModeImpl {
         state: Option<PrivacyModeState>,
     ) -> ResultType<()> {
         self.check_off_conn_id(conn_id)?;
-        // An idle shutdown must leave failed startup recovery for the next server start.
         if self.displays.is_empty()
             && self.virtual_displays.is_empty()
             && self.virtual_displays_added.is_empty()
+            && matches!(pending_display_name(), Ok(Some(_)))
         {
+            // This process may own toolbar displays while recovery from its predecessor is pending.
+            if let Err(err) = virtual_display_manager::plug_out_monitor(-1, true, false) {
+                log::trace!("Idle virtual display cleanup: {err}");
+            }
             return Ok(());
         }
         super::win_input::unhook()?;
@@ -706,6 +710,31 @@ fn read_display_recovery(
         Some(serde_json::from_value(fields.into())?)
     };
     Ok((registry, display))
+}
+
+fn pending_display_name() -> serde_json::Result<Option<String>> {
+    let record = Config::get_option(CONFIG_KEY_REG_RECOVERY);
+    if record.is_empty() {
+        return Ok(None);
+    }
+    read_display_recovery(&record).map(|(_, name)| name)
+}
+
+pub(super) fn prepare_privacy_monitor(cancelled: impl Fn() -> bool) -> ResultType<Option<u32>> {
+    {
+        // Activation writes the record and sets its owner while holding this same lock.
+        let current = super::PRIVACY_MODE.lock().unwrap();
+        let owns_record = current.as_ref().is_some_and(|mode| {
+            mode.get_impl_key() == PRIVACY_MODE_IMPL
+                && mode.pre_conn_id() != INVALID_PRIVACY_MODE_CONN_ID
+        });
+        if !owns_record {
+            if let Some(name) = pending_display_name()? {
+                bail!("Privacy display {name} is pending recovery. Restart the RustDesk service to retry.");
+            }
+        }
+    }
+    virtual_display_manager::amyuni_idd::prepare_privacy_monitor(cancelled)
 }
 
 #[inline]
@@ -778,7 +807,17 @@ mod tests {
             .turn_off_privacy(INVALID_PRIVACY_MODE_CONN_ID, None)
             .unwrap();
         assert_eq!(Config::get_option(CONFIG_KEY_REG_RECOVERY), pending);
+        let error = prepare_privacy_monitor(|| true).unwrap_err();
+        assert!(
+            error.to_string().contains("UNENUMERATED_TEST_DISPLAY"),
+            "{error}"
+        );
+        assert_eq!(Config::get_option(CONFIG_KEY_REG_RECOVERY), pending);
         reset_config_reg_connectivity();
+        assert!(prepare_privacy_monitor(|| true)
+            .unwrap_err()
+            .to_string()
+            .contains("cancelled"));
     }
 
     #[test]
