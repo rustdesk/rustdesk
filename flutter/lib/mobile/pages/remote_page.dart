@@ -495,6 +495,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _updateBottomBarHeight() {
     if (!mounted) return;
+    if (_showGestureHelp) return;
     final box = _bottomBarKey.currentContext?.findRenderObject();
     gFFI.canvasModel.setMobileBottomBarHeight(
         box is RenderBox && box.hasSize ? box.size.height : 0.0);
@@ -573,6 +574,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   gFFI.dialogManager
                                       .resetMobileActionsOverlay(ffi: gFFI);
                                   _currentOrientation = orientation;
+                                  _updateBottomBarHeight();
                                   gFFI.canvasModel.updateViewStyle();
                                 });
                               }
