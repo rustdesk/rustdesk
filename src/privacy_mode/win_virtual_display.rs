@@ -32,6 +32,7 @@ use winapi::{
 pub(super) const PRIVACY_MODE_IMPL: &str = super::PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY;
 
 const CONFIG_KEY_REG_RECOVERY: &str = base::config::keys::OPTION_REG_RECOVERY;
+const ADDED_DISPLAY: &str = "added_display";
 const STATE_CHECK_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 fn check_active_displays(displays: impl Iterator<Item = DISPLAY_DEVICEW>) -> ResultType<()> {
@@ -607,11 +608,16 @@ impl PrivacyMode for PrivacyModeImpl {
         let added_display = (virtual_display_manager::is_amyuni_idd()
             && !guard.virtual_displays_added.is_empty()
             && guard.virtual_displays.len() == 1)
-            .then(|| primary_display_name.trim_end_matches('\0').to_owned());
-        Config::set_option(
-            CONFIG_KEY_REG_RECOVERY.to_owned(),
-            encode_display_recovery(registry, added_display)?,
-        );
+            .then(|| primary_display_name.trim_end_matches('\0'));
+        let reg_recovery = display_recovery_value(registry, added_display)?;
+        if !reg_recovery.is_null() {
+            Config::set_option(
+                CONFIG_KEY_REG_RECOVERY.to_owned(),
+                serde_json::to_string(&reg_recovery)?,
+            );
+        } else {
+            reset_config_reg_connectivity();
+        };
 
         check_current_displays()?;
 
@@ -630,6 +636,13 @@ impl PrivacyMode for PrivacyModeImpl {
         state: Option<PrivacyModeState>,
     ) -> ResultType<()> {
         self.check_off_conn_id(conn_id)?;
+        // An idle shutdown must leave failed startup recovery for the next server start.
+        if self.displays.is_empty()
+            && self.virtual_displays.is_empty()
+            && self.virtual_displays_added.is_empty()
+        {
+            return Ok(());
+        }
         super::win_input::unhook()?;
         let _tmp_ignore_changed_holder = crate::display_service::temp_ignore_displays_changed();
         self.restore();
@@ -671,39 +684,28 @@ impl Drop for PrivacyModeImpl {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
-struct DisplayRecovery<T> {
-    // Existing versions read the registry fields at the top level.
-    #[serde(flatten)]
-    registry: T,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    added_display: Option<String>,
-}
-
-fn encode_display_recovery(
+fn display_recovery_value(
     registry: Option<reg_display_settings::RegRecovery>,
-    added_display: Option<String>,
-) -> serde_json::Result<String> {
-    if registry.is_none() && added_display.is_none() {
-        return Ok(String::new());
+    added_display: Option<&str>,
+) -> serde_json::Result<serde_json::Value> {
+    let mut record = serde_json::to_value(registry)?;
+    if let Some(name) = added_display {
+        record[ADDED_DISPLAY] = name.into();
     }
-    serde_json::to_string(&DisplayRecovery {
-        registry,
-        added_display,
-    })
+    Ok(record)
 }
 
-fn decode_display_recovery(
+fn read_display_recovery(
     value: &str,
 ) -> serde_json::Result<(Option<reg_display_settings::RegRecovery>, Option<String>)> {
-    let record: DisplayRecovery<serde_json::Map<String, serde_json::Value>> =
-        serde_json::from_str(value)?;
-    let registry = if record.registry.is_empty() {
+    let mut fields: serde_json::Map<_, _> = serde_json::from_str(value)?;
+    let display = serde_json::from_value(fields.remove(ADDED_DISPLAY).unwrap_or_default())?;
+    let registry = if fields.is_empty() {
         None
     } else {
-        Some(serde_json::from_value(record.registry.into())?)
+        Some(serde_json::from_value(fields.into())?)
     };
-    Ok((registry, record.added_display))
+    Ok((registry, display))
 }
 
 #[inline]
@@ -716,7 +718,11 @@ pub fn restore_reg_connectivity(plug_out_monitors: bool, force: bool) {
     if config_recovery_value.is_empty() {
         return;
     }
-    let (registry, added_display) = match decode_display_recovery(&config_recovery_value) {
+    let amyuni = virtual_display_manager::is_amyuni_idd();
+    if plug_out_monitors && !amyuni {
+        allow_err!(virtual_display_manager::plug_out_monitor(-1, true, false));
+    }
+    let (registry, added_display) = match read_display_recovery(&config_recovery_value) {
         Ok(record) => record,
         Err(err) => {
             log::error!("Invalid privacy mode recovery record: {err}");
@@ -724,10 +730,6 @@ pub fn restore_reg_connectivity(plug_out_monitors: bool, force: bool) {
             return;
         }
     };
-    let amyuni = virtual_display_manager::is_amyuni_idd();
-    if plug_out_monitors && !amyuni {
-        allow_err!(virtual_display_manager::plug_out_monitor(-1, true, false));
-    }
     let unplug_result = match added_display {
         Some(name) if plug_out_monitors && amyuni => {
             virtual_display_manager::amyuni_idd::recover_privacy_monitor(&name)
@@ -753,41 +755,44 @@ mod tests {
     use hbb_common::tokio::sync::mpsc::{error::TryRecvError, unbounded_channel};
 
     #[test]
-    fn restart_recovers_the_display_added_by_privacy_mode() {
-        let display = r"\\.\DISPLAY2";
-        let legacy = serde_json::json!({
-            "path": r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Connectivity\monitor",
-            "key": "Recent", "old": [[1], 3], "new": [[2], 3],
-        });
-        for (registry, added) in [
-            (Some(&legacy), Some(display)),
-            (None, Some(display)),
-            (Some(&legacy), None),
-        ] {
-            let stored = encode_display_recovery(
-                registry
-                    .cloned()
-                    .map(|v| serde_json::from_value(v).unwrap()),
-                added.map(str::to_owned),
-            )
-            .unwrap();
-            let (connectivity, to_unplug) = decode_display_recovery(&stored).unwrap();
-            assert_eq!(to_unplug.as_deref(), added);
-            assert_eq!(
-                connectivity
-                    .map(|v| serde_json::to_value(v).unwrap())
-                    .as_ref(),
-                registry
-            );
-            if registry.is_some() {
-                assert!(serde_json::from_str::<reg_display_settings::RegRecovery>(&stored).is_ok());
-            }
+    fn pending_display_recovery_survives_idle_shutdown() {
+        // Config is process-global. Isolate this record from the IPC configuration tests.
+        const CHILD: &str = "RUSTDESK_TEST_PENDING_DISPLAY_RECOVERY";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
         }
-        assert!(decode_display_recovery(&legacy.to_string())
+        crate::trusted_devices::tests::initialize_config();
+        let pending = display_recovery_value(None, Some("UNENUMERATED_TEST_DISPLAY"))
             .unwrap()
-            .1
-            .is_none());
-        assert!(encode_display_recovery(None, None).unwrap().is_empty());
+            .to_string();
+        Config::set_option(CONFIG_KEY_REG_RECOVERY.into(), pending.clone());
+        restore_reg_connectivity(true, false);
+        assert_eq!(Config::get_option(CONFIG_KEY_REG_RECOVERY), pending);
+        PrivacyModeImpl::new(PRIVACY_MODE_IMPL)
+            .turn_off_privacy(INVALID_PRIVACY_MODE_CONN_ID, None)
+            .unwrap();
+        assert_eq!(Config::get_option(CONFIG_KEY_REG_RECOVERY), pending);
+        reset_config_reg_connectivity();
+    }
+
+    #[test]
+    fn display_recovery_preserves_legacy_registry_fields() {
+        let mut legacy =
+            serde_json::json!({"path":"monitor","key":"Recent","old":[[1],3],"new":[[2],3]});
+        let (registry, display) = read_display_recovery(&legacy.to_string()).unwrap();
+        assert!(display.is_none());
+        legacy[ADDED_DISPLAY] = "DISPLAY2".into();
+        assert_eq!(
+            display_recovery_value(registry, Some("DISPLAY2")).unwrap(),
+            legacy
+        );
+        assert!(display_recovery_value(None, None).unwrap().is_null());
     }
 
     #[test]

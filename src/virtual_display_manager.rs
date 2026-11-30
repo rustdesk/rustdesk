@@ -937,27 +937,20 @@ pub mod amyuni_idd {
         Ok(())
     }
 
-    fn recovery_monitor_attached(active: &[String], name: &str) -> ResultType<bool> {
-        if !active
-            .iter()
-            .any(|device| windows::is_device_name(device, name))
-        {
-            return Ok(false);
-        }
+    fn check_recovery_monitor(active: &[String], name: &str) -> ResultType<()> {
         // The Amyuni unplug request takes no monitor identifier.
-        if active.len() > 1 {
-            bail!("Cannot select {name} among multiple active Amyuni displays");
+        match active {
+            [device] if windows::is_device_name(device, name) => Ok(()),
+            _ => bail!("Cannot identify {name} as the sole active Amyuni display"),
         }
-        Ok(true)
     }
 
     pub(crate) fn recover_privacy_monitor(name: &str) -> ResultType<()> {
         let active = windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING));
-        if recovery_monitor_attached(&active, name)? {
-            plug_monitor_(false, Some(PRIVACY_MONITOR_TIMEOUT))?;
-            if is_my_display(name) {
-                bail!("Privacy mode display {name} is still attached");
-            }
+        check_recovery_monitor(&active, name)?;
+        plug_monitor_(false, Some(PRIVACY_MONITOR_TIMEOUT))?;
+        if is_my_display(name) {
+            bail!("Privacy mode display {name} is still attached");
         }
         Ok(())
     }
@@ -984,10 +977,10 @@ pub mod amyuni_idd {
             let saved = r"\\.\DISPLAY2";
             let display = format!("{saved}\0");
             let other = String::from("\\\\.\\DISPLAY3\0");
-            assert!(recovery_monitor_attached(std::slice::from_ref(&display), saved).unwrap());
-            assert!(!recovery_monitor_attached(std::slice::from_ref(&other), saved).unwrap());
-            assert!(!recovery_monitor_attached(&[], saved).unwrap());
-            assert!(recovery_monitor_attached(&[display, other], saved).is_err());
+            assert!(check_recovery_monitor(std::slice::from_ref(&display), saved).is_ok());
+            assert!(check_recovery_monitor(std::slice::from_ref(&other), saved).is_err());
+            assert!(check_recovery_monitor(&[], saved).is_err());
+            assert!(check_recovery_monitor(&[display, other], saved).is_err());
         }
 
         #[test]
