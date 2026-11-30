@@ -44,7 +44,7 @@ pub fn is_prelogin() -> bool {
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicI32, Ordering},
-        OnceLock,
+        Mutex, OnceLock,
     },
     time::Duration,
 };
@@ -246,6 +246,10 @@ static DRAG_MOVE_LOGGED: AtomicBool = AtomicBool::new(false);
 // Button currently held down, so drag moves and a mask-less UP still know it.
 static LAST_BUTTON: AtomicI32 = AtomicI32::new(MOUSE_BUTTON_OHOS_NONE);
 static KEY_EVENTS: AtomicI32 = AtomicI32::new(0);
+// Keys this process pressed and has not released yet. A connection that ends
+// between a down and its up leaves the key held down in the system, and the
+// lock screen then drops every later key while the stale one keeps repeating.
+static PRESSED_KEYS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 static KEY_EVENT_LOGGED: AtomicBool = AtomicBool::new(false);
 
 fn load_api() -> Option<InputApi> {
@@ -416,10 +420,45 @@ fn inject_key(code: i32, down: bool) {
         }
         let rc = (api.inject_key)(ev);
         (api.destroy_key)(&mut ev);
+        if rc == INPUT_RESULT_SUCCESS {
+            track_pressed_key(code, down);
+        }
         if KEY_EVENTS.fetch_add(1, Ordering::Relaxed) < 12 {
             log::info!("ohos input: key code {} down={} rc={}", code, down, rc);
         }
         report("key", rc);
+    }
+}
+
+fn track_pressed_key(code: i32, down: bool) {
+    let Ok(mut keys) = PRESSED_KEYS.lock() else {
+        return;
+    };
+    if down {
+        if !keys.contains(&code) {
+            keys.push(code);
+        }
+    } else if let Some(pos) = keys.iter().position(|pressed| *pressed == code) {
+        keys.remove(pos);
+    }
+}
+
+/// Release every key and mouse button this process still holds down. Called
+/// when a session ends: the peer may disconnect before sending the matching
+/// key up, and a key left down makes the system repeat it forever, which in
+/// turn blocks the lock screen from accepting any further input.
+pub fn release_pressed_input() {
+    let keys = match PRESSED_KEYS.lock() {
+        Ok(mut keys) => std::mem::take(&mut *keys),
+        Err(_) => Vec::new(),
+    };
+    for code in keys {
+        inject_key(code, false);
+    }
+    SHIFT_DOWN.store(false, Ordering::Relaxed);
+    let button = LAST_BUTTON.swap(MOUSE_BUTTON_OHOS_NONE, Ordering::Relaxed);
+    if button != MOUSE_BUTTON_OHOS_NONE {
+        inject_mouse_button(button, false, 0, 0);
     }
 }
 
