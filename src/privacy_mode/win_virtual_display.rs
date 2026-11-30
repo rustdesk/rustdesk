@@ -601,16 +601,17 @@ impl PrivacyMode for PrivacyModeImpl {
         ));
         let reg_connectivity_2 = reg_display_settings::read_reg_connectivity()?;
 
-        if let Some(reg_recovery) =
-            reg_display_settings::diff_recent_connectivity(reg_connectivity_1, reg_connectivity_2)
-        {
-            Config::set_option(
-                CONFIG_KEY_REG_RECOVERY.to_owned(),
-                serde_json::to_string(&reg_recovery)?,
-            );
-        } else {
-            reset_config_reg_connectivity();
-        };
+        let registry =
+            reg_display_settings::diff_recent_connectivity(reg_connectivity_1, reg_connectivity_2);
+        // Amyuni reports index zero for every monitor. Only a sole display can be identified here.
+        let added_display = (virtual_display_manager::is_amyuni_idd()
+            && !guard.virtual_displays_added.is_empty()
+            && guard.virtual_displays.len() == 1)
+            .then(|| primary_display_name.trim_end_matches('\0').to_owned());
+        Config::set_option(
+            CONFIG_KEY_REG_RECOVERY.to_owned(),
+            encode_display_recovery(registry, added_display)?,
+        );
 
         check_current_displays()?;
 
@@ -670,6 +671,41 @@ impl Drop for PrivacyModeImpl {
     }
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+struct DisplayRecovery<T> {
+    // Existing versions read the registry fields at the top level.
+    #[serde(flatten)]
+    registry: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added_display: Option<String>,
+}
+
+fn encode_display_recovery(
+    registry: Option<reg_display_settings::RegRecovery>,
+    added_display: Option<String>,
+) -> serde_json::Result<String> {
+    if registry.is_none() && added_display.is_none() {
+        return Ok(String::new());
+    }
+    serde_json::to_string(&DisplayRecovery {
+        registry,
+        added_display,
+    })
+}
+
+fn decode_display_recovery(
+    value: &str,
+) -> serde_json::Result<(Option<reg_display_settings::RegRecovery>, Option<String>)> {
+    let record: DisplayRecovery<serde_json::Map<String, serde_json::Value>> =
+        serde_json::from_str(value)?;
+    let registry = if record.registry.is_empty() {
+        None
+    } else {
+        Some(serde_json::from_value(record.registry.into())?)
+    };
+    Ok((registry, record.added_display))
+}
+
 #[inline]
 fn reset_config_reg_connectivity() {
     Config::set_option(CONFIG_KEY_REG_RECOVERY.to_owned(), "".to_owned());
@@ -680,23 +716,79 @@ pub fn restore_reg_connectivity(plug_out_monitors: bool, force: bool) {
     if config_recovery_value.is_empty() {
         return;
     }
-    if plug_out_monitors {
-        let _ = virtual_display_manager::plug_out_monitor(-1, true, false);
+    let (registry, added_display) = match decode_display_recovery(&config_recovery_value) {
+        Ok(record) => record,
+        Err(err) => {
+            log::error!("Invalid privacy mode recovery record: {err}");
+            reset_config_reg_connectivity();
+            return;
+        }
+    };
+    let amyuni = virtual_display_manager::is_amyuni_idd();
+    if plug_out_monitors && !amyuni {
+        allow_err!(virtual_display_manager::plug_out_monitor(-1, true, false));
     }
-    if let Ok(reg_recovery) =
-        serde_json::from_str::<reg_display_settings::RegRecovery>(&config_recovery_value)
-    {
+    let unplug_result = match added_display {
+        Some(name) if plug_out_monitors && amyuni => {
+            virtual_display_manager::amyuni_idd::recover_privacy_monitor(&name)
+        }
+        _ => Ok(()),
+    };
+    // Unplugging can change Recent. Restore the recorded value after the driver finishes.
+    if let Some(reg_recovery) = registry {
         if let Err(e) = reg_display_settings::restore_reg_connectivity(reg_recovery, force) {
             log::error!("Failed restore_reg_connectivity, error: {}", e);
         }
     }
-    reset_config_reg_connectivity();
+    if let Err(err) = unplug_result {
+        log::error!("Failed to unplug the privacy mode display: {err}");
+    } else {
+        reset_config_reg_connectivity();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use hbb_common::tokio::sync::mpsc::{error::TryRecvError, unbounded_channel};
+
+    #[test]
+    fn restart_recovers_the_display_added_by_privacy_mode() {
+        let display = r"\\.\DISPLAY2";
+        let legacy = serde_json::json!({
+            "path": r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Connectivity\monitor",
+            "key": "Recent", "old": [[1], 3], "new": [[2], 3],
+        });
+        for (registry, added) in [
+            (Some(&legacy), Some(display)),
+            (None, Some(display)),
+            (Some(&legacy), None),
+        ] {
+            let stored = encode_display_recovery(
+                registry
+                    .cloned()
+                    .map(|v| serde_json::from_value(v).unwrap()),
+                added.map(str::to_owned),
+            )
+            .unwrap();
+            let (connectivity, to_unplug) = decode_display_recovery(&stored).unwrap();
+            assert_eq!(to_unplug.as_deref(), added);
+            assert_eq!(
+                connectivity
+                    .map(|v| serde_json::to_value(v).unwrap())
+                    .as_ref(),
+                registry
+            );
+            if registry.is_some() {
+                assert!(serde_json::from_str::<reg_display_settings::RegRecovery>(&stored).is_ok());
+            }
+        }
+        assert!(decode_display_recovery(&legacy.to_string())
+            .unwrap()
+            .1
+            .is_none());
+        assert!(encode_display_recovery(None, None).unwrap().is_empty());
+    }
 
     #[test]
     fn privacy_mode_checks_active_displays() {
