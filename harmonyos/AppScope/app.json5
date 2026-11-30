@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.rustdesk.ohos",
     "vendor": "rustdesk",
-    "versionCode": 1000004,
-    "versionName": "1.0.4",
+    "versionCode": 1000005,
+    "versionName": "1.0.5",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }
