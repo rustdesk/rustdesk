@@ -227,10 +227,10 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 async fn wait_for_peer_close(stream: &mut Stream, is_kcp: bool) {
-    if is_kcp || matches!(stream, Stream::WebRTC(_)) {
-        // The controller closes after reading CloseReason. Closing our side first can
-        // discard the queued reason and make the controller reconnect.
-        // This wait timed out in all six KCP tests.
+    if is_kcp || stream.is_webrtc() {
+        // Dropping these transports can discard a message still queued, so the controller
+        // sees a reset instead of the reason and reconnects. Wait for the controller to close
+        // its side; it sends nothing on closing a KCP stream, so there the full second passes.
         let _ = time::timeout(Duration::from_secs(1), async {
             while let Some(Ok(_)) = stream.next().await {}
         })
@@ -552,12 +552,16 @@ impl Connection<'_> {
         unauthorized: UnauthorizedID,
     ) {
         let is_kcp = meta.is_kcp;
-        // The admission place stays held while the transport drains.
-        let (sent_final_message, _unauthorized) =
+        // The admission place stays held while the transport drains, unless a newer
+        // connection needs it.
+        let (sent_final_message, unauthorized) =
             Self::_start(addr, &mut stream, id, server, meta, unauthorized).await;
         if sent_final_message {
             // Only the transport is needed here. Session cleanup must not wait for the peer.
-            wait_for_peer_close(&mut stream, is_kcp).await;
+            tokio::select! {
+                _ = wait_for_peer_close(&mut stream, is_kcp) => {}
+                _ = unauthorized_evicted(&unauthorized) => {}
+            }
         }
     }
 
@@ -7422,9 +7426,9 @@ mod test {
         use hbb_common::webrtc::WebRTCStream;
 
         let (mut controller, mut controlled) = timeout(30_000, async {
-            let offerer = WebRTCStream::new("", false, 5000).await.unwrap();
+            let offerer = WebRTCStream::new("", false, 20000).await.unwrap();
             let offer = offerer.get_local_endpoint().await.unwrap();
-            let answerer = WebRTCStream::new(&offer, false, 5000).await.unwrap();
+            let answerer = WebRTCStream::new(&offer, false, 20000).await.unwrap();
             let answer = answerer.get_local_endpoint().await.unwrap();
             offerer.set_remote_endpoint(&answer).await.unwrap();
             (Stream::WebRTC(offerer), Stream::WebRTC(answerer))
