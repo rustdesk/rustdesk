@@ -230,7 +230,8 @@ async fn wait_for_peer_close(stream: &mut Stream, is_kcp: bool) {
     if is_kcp || stream.is_webrtc() {
         // Dropping these transports can discard a message still queued, so the controller
         // sees a reset instead of the reason and reconnects. Wait for the controller to close
-        // its side; it sends nothing on closing a KCP stream, so there the full second passes.
+        // its side. On KCP the controller stops its endpoint before dropping the stream, so
+        // that close never arrives and the full second passes.
         let _ = time::timeout(Duration::from_secs(1), async {
             while let Some(Ok(_)) = stream.next().await {}
         })
