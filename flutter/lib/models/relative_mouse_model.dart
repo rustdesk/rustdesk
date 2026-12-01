@@ -54,6 +54,9 @@ class RelativeMouseModel {
   static RelativeMouseModel? _activeNativeModel;
   static bool _hostChannelInitialized = false;
 
+  double _scrollAccumX = 0.0;
+  double _scrollAccumY = 0.0;
+
   /// Initialize the host channel for native relative mouse mode.
   /// Called on macOS and Android.
   static void initHostChannel() {
@@ -65,30 +68,38 @@ class RelativeMouseModel {
         ? 'org.rustdesk.rustdesk/android_input'
         : 'org.rustdesk.rustdesk/host');
     _hostChannel!.setMethodCallHandler((call) async {
+      final args = call.arguments;
       switch (call.method) {
         case 'onMouseDelta':
-          final args = call.arguments as Map<dynamic, dynamic>;
-          final dx = args['dx'] as int;
-          final dy = args['dy'] as int;
-          _activeNativeModel?._onNativeMouseDelta(dx, dy);
+          if (args is Map) {
+            final dx = (args['dx'] as num?)?.toInt();
+            final dy = (args['dy'] as num?)?.toInt();
+            if (dx != null && dy != null) {
+              _activeNativeModel?._onNativeMouseDelta(dx, dy);
+            }
+          }
           break;
         case 'onMouseButton':
-          final args = call.arguments as Map<dynamic, dynamic>;
-          final button = args['button'] as String?;
-          final down = args['down'] as bool?;
-          if (button != null && down != null) {
-            _activeNativeModel?._onNativeMouseButton(button, down);
+          if (args is Map) {
+            final button = args['button'];
+            final down = args['down'];
+            if (button is String && down is bool) {
+              _activeNativeModel?._onNativeMouseButton(button, down);
+            }
           }
           break;
         case 'onMouseScroll':
-          final args = call.arguments as Map<dynamic, dynamic>;
-          final dx = (args['dx'] as num?)?.toDouble() ?? 0.0;
-          final dy = (args['dy'] as num?)?.toDouble() ?? 0.0;
-          _activeNativeModel?._onNativeMouseScroll(dx, dy);
+          if (args is Map) {
+            final dx = (args['dx'] as num?)?.toDouble() ?? 0.0;
+            final dy = (args['dy'] as num?)?.toDouble() ?? 0.0;
+            _activeNativeModel?._onNativeMouseScroll(dx, dy);
+          }
           break;
         case 'onPointerCaptureReleased':
-          if (_activeNativeModel != null && _activeNativeModel!.enabled.value) {
-            _activeNativeModel!._disableWithCleanup();
+          final active = _activeNativeModel;
+          _activeNativeModel = null;
+          if (active != null && active.enabled.value) {
+            active._disableWithCleanup();
           }
           break;
       }
@@ -106,9 +117,14 @@ class RelativeMouseModel {
 
   void _onNativeMouseScroll(double dx, double dy) {
     if (!enabled.value) return;
-    final iy = (dy * 120).round();
-    final ix = (dx * 120).round();
+    // Negate horizontal scroll to match input_service.rs (`let mut x = -evt.x;`).
+    _scrollAccumX += -dx;
+    _scrollAccumY += dy;
+    final ix = _scrollAccumX.truncate();
+    final iy = _scrollAccumY.truncate();
     if (ix == 0 && iy == 0) return;
+    _scrollAccumX -= ix;
+    _scrollAccumY -= iy;
     _sendMouseMessageToSession({
       'type': 'wheel',
       if (ix != 0) 'x': '$ix',
@@ -279,7 +295,9 @@ class RelativeMouseModel {
     required bool altPressed,
     required bool commandPressed,
   }) {
-    if (!isDesktop || !keyboardPerm() || isViewCamera()) return false;
+    if ((!isDesktop && !isAndroid) || !keyboardPerm() || isViewCamera()) {
+      return false;
+    }
 
     // Only handle exit shortcuts when relative mouse mode is active
     if (!enabled.value) return false;
@@ -448,43 +466,40 @@ class RelativeMouseModel {
 
     if (value) {
       try {
-        if (isDesktop) {
-          final requestId = ++_enableRequestId;
-          if (isMacOS) {
-            // macOS: Use native relative mouse mode with CGAssociateMouseAndMouseCursorPosition
-            // This locks the cursor in place and provides raw delta via NSEvent monitor.
-            _enableNativeRelativeMouseMode().then((success) {
-              // Guard against stale callback: user may have toggled off relative mode
-              // while the async enable was in progress.
-              if (_enableRequestId != requestId) {
-                return;
-              }
-              if (success) {
-                _completeEnableRelativeMouseMode();
-              }
-              // Note: _enableNativeRelativeMouseMode already handles its own cleanup on failure
-            });
-          } else {
-            // Windows/Linux: Use Flutter-based cursor recenter approach
-            if (!getPointerInsideImage()) {
-              _releaseCursorClip();
+        final requestId = ++_enableRequestId;
+        if (isMacOS || isAndroid) {
+          // macOS / Android: Use native pointer capture when supported.
+          _enableNativeRelativeMouseMode().then((success) {
+            if (_enableRequestId != requestId) {
+              return;
             }
-
-            updatePointerLockCenter().then((_) => _recenterMouse()).then((_) {
-              if (_enableRequestId != requestId) {
-                return;
-              }
+            if (success) {
               _completeEnableRelativeMouseMode();
-            }).catchError((e) {
-              if (_enableRequestId != requestId) {
-                return;
-              }
-              debugPrint('[RelMouse] Platform setup failed: $e');
-              _resetState();
-            });
+            } else if (isAndroid) {
+              // Fallback on Android < API 26 or when focus is unavailable.
+              _completeEnableRelativeMouseMode();
+            }
+          });
+        } else if (isDesktop) {
+          // Windows/Linux: Use Flutter-based cursor recenter approach
+          if (!getPointerInsideImage()) {
+            _releaseCursorClip();
           }
+
+          updatePointerLockCenter().then((_) => _recenterMouse()).then((_) {
+            if (_enableRequestId != requestId) {
+              return;
+            }
+            _completeEnableRelativeMouseMode();
+          }).catchError((e) {
+            if (_enableRequestId != requestId) {
+              return;
+            }
+            debugPrint('[RelMouse] Platform setup failed: $e');
+            _resetState();
+          });
         } else {
-          // Mobile: enable immediately (no platform-specific setup needed)
+          // iOS/other mobile: enable immediately
           _completeEnableRelativeMouseMode();
         }
       } catch (e) {
@@ -503,16 +518,13 @@ class RelativeMouseModel {
         bypassKeyboardPerm: true,
       );
 
-      // Desktop only: cursor manipulation
-      if (isDesktop) {
-        if (isMacOS) {
-          // macOS: Disable native relative mouse mode
-          // This already calls CGAssociateMouseAndMouseCursorPosition(1) to re-associate mouse
-          _disableNativeRelativeMouseMode();
-        } else {
-          _releaseCursorClip();
-        }
+      if (isMacOS || isAndroid) {
+        _disableNativeRelativeMouseMode();
+      } else if (isDesktop) {
+        _releaseCursorClip();
       }
+      _scrollAccumX = 0.0;
+      _scrollAccumY = 0.0;
       enabled.value = false;
       _resetState();
       onDisabled?.call();
@@ -1069,13 +1081,13 @@ class RelativeMouseModel {
       bypassKeyboardPerm: true,
     );
 
-    // macOS: Disable native relative mouse mode
-    // This already calls CGAssociateMouseAndMouseCursorPosition(1) to re-associate mouse
-    if (isMacOS) {
+    if (isMacOS || isAndroid) {
       _disableNativeRelativeMouseMode();
     } else {
       _releaseCursorClip();
     }
+    _scrollAccumX = 0.0;
+    _scrollAccumY = 0.0;
 
     _resetState();
   }

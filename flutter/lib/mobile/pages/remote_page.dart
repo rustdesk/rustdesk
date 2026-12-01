@@ -150,8 +150,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     WakelockManager.enable(_uniqueKey);
     _physicalFocusNode.requestFocus();
     HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
+    gFFI.inputModel.isPhysicalMouse.value = false;
     gFFI.inputModel.listenToMouse(true);
     if (isAndroid) {
+      _syncAndroidSystemCursor(false);
       _physicalMouseWorker = ever(inputModel.isPhysicalMouse, (bool physical) {
         _syncAndroidSystemCursor(physical && gFFI.ffiModel.keyboard);
       });
@@ -213,6 +215,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // "Connecting...". Dispatching it here makes teardown happen synchronously on
     // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
     unawaited(bind.sessionClose(sessionId: sessionId));
+    _waylandKeyboardGateWorker?.dispose();
+    _physicalMouseWorker?.dispose();
+    if (isAndroid) {
+      unawaited(_syncAndroidSystemCursor(false));
+    }
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
@@ -223,11 +230,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _mobileFocusNode.dispose();
     _physicalFocusNode.dispose();
     clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
-    _waylandKeyboardGateWorker?.dispose();
-    _physicalMouseWorker?.dispose();
-    if (isAndroid) {
-      unawaited(_syncAndroidSystemCursor(false));
-    }
     inputModel.keyboardInputAllowed = true;
     await gFFI.close();
     _timer?.cancel();
@@ -587,12 +589,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               }
                               return Container(
                                 color: MyTheme.canvasColor,
-                                child: inputModel.isPhysicalMouse.value
-                                    ? getBodyForMobile()
-                                    : RawTouchGestureDetectorRegion(
-                                        child: getBodyForMobile(),
-                                        ffi: gFFI,
-                                      ),
+                                child: RawTouchGestureDetectorRegion(
+                                  child: getBodyForMobile(),
+                                  ffi: gFFI,
+                                ),
                               );
                             }),
                           ),

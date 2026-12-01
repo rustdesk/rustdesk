@@ -88,6 +88,7 @@ class MainActivity : FlutterActivity() {
     private var isPointerCaptureActive = false
     private var capturedDeltaX = 0.0
     private var capturedDeltaY = 0.0
+    private val pressedCapturedButtons = mutableSetOf<String>()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -126,9 +127,12 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val fromMouse = event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE))
         if ((hideSystemCursor || isPointerCaptureActive) &&
             event.keyCode == KeyEvent.KEYCODE_BACK &&
-            event.isFromSource(InputDevice.SOURCE_MOUSE)
+            fromMouse
         ) {
             // Prevent external mouse right-click / side-back button from triggering Android back.
             return true
@@ -144,7 +148,23 @@ class MainActivity : FlutterActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus && isPointerCaptureActive) {
-            disablePointerCapture()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                disablePointerCapture()
+            }
+            androidInputChannel?.invokeMethod("onPointerCaptureReleased", null)
+        }
+    }
+
+    override fun onPointerCaptureChanged(hasCapture: Boolean) {
+        super.onPointerCaptureChanged(hasCapture)
+        val wasActive = isPointerCaptureActive
+        isPointerCaptureActive = hasCapture
+        if (!hasCapture && wasActive) {
+            releaseCapturedButtons()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                findFlutterView()?.setOnCapturedPointerListener(null)
+            }
+            applySystemCursorIcon(hideSystemCursor)
             androidInputChannel?.invokeMethod("onPointerCaptureReleased", null)
         }
     }
@@ -153,42 +173,64 @@ class MainActivity : FlutterActivity() {
         return findViewById(FlutterActivity.FLUTTER_VIEW_ID)
     }
 
-    private fun setHideSystemCursor(hide: Boolean) {
-        hideSystemCursor = hide
+    private fun applySystemCursorIcon(hide: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val icon = if (hide) {
                 PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL)
             } else {
                 null
             }
-            runOnUiThread {
-                findFlutterView()?.pointerIcon = icon
-                window?.decorView?.pointerIcon = icon
-            }
+            findFlutterView()?.pointerIcon = icon
         }
     }
 
+    private fun setHideSystemCursor(hide: Boolean) {
+        hideSystemCursor = hide
+        applySystemCursorIcon(hide)
+    }
+
+    private fun releaseCapturedButtons() {
+        if (pressedCapturedButtons.isEmpty()) return
+        val toRelease = pressedCapturedButtons.toList()
+        pressedCapturedButtons.clear()
+        for (button in toRelease) {
+            androidInputChannel?.invokeMethod(
+                "onMouseButton",
+                mapOf("button" to button, "down" to false)
+            )
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.M)
     private fun mapAndroidMouseButton(button: Int): String? {
         return when (button) {
             MotionEvent.BUTTON_PRIMARY -> "left"
             MotionEvent.BUTTON_SECONDARY -> "right"
-            MotionEvent.BUTTON_TERTIARY -> "middle"
+            MotionEvent.BUTTON_TERTIARY -> "wheel"
             MotionEvent.BUTTON_BACK -> "back"
             MotionEvent.BUTTON_FORWARD -> "forward"
             else -> null
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.O)
     private fun enablePointerCapture(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            return false
-        }
         val view = findFlutterView() ?: return false
         capturedDeltaX = 0.0
         capturedDeltaY = 0.0
+        pressedCapturedButtons.clear()
         view.setOnCapturedPointerListener { _, event ->
+            val isRelativeSource = event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE) ||
+                event.isFromSource(InputDevice.SOURCE_MOUSE)
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
+                    if (!isRelativeSource) {
+                        return@setOnCapturedPointerListener true
+                    }
+                    for (i in 0 until event.historySize) {
+                        capturedDeltaX += event.getHistoricalX(i).toDouble()
+                        capturedDeltaY += event.getHistoricalY(i).toDouble()
+                    }
                     capturedDeltaX += event.x.toDouble()
                     capturedDeltaY += event.y.toDouble()
                     val dx = capturedDeltaX.roundToInt()
@@ -203,15 +245,19 @@ class MainActivity : FlutterActivity() {
                     }
                     true
                 }
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP -> true
                 MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
                     val button = mapAndroidMouseButton(event.actionButton)
+                    val down = event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS
                     if (button != null) {
+                        if (down) {
+                            pressedCapturedButtons.add(button)
+                        } else {
+                            pressedCapturedButtons.remove(button)
+                        }
                         androidInputChannel?.invokeMethod(
                             "onMouseButton",
-                            mapOf(
-                                "button" to button,
-                                "down" to (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS)
-                            )
+                            mapOf("button" to button, "down" to down)
                         )
                     }
                     true
@@ -233,22 +279,23 @@ class MainActivity : FlutterActivity() {
         view.requestFocus()
         view.requestPointerCapture()
         isPointerCaptureActive = true
-        setHideSystemCursor(true)
+        applySystemCursorIcon(true)
         return true
     }
 
+    @RequiresApi(Build.VERSION_CODES.O)
     private fun disablePointerCapture() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            findFlutterView()?.let { view ->
-                if (view.hasPointerCapture()) {
-                    view.releasePointerCapture()
-                }
-                view.setOnCapturedPointerListener(null)
+        releaseCapturedButtons()
+        findFlutterView()?.let { view ->
+            if (view.hasPointerCapture()) {
+                view.releasePointerCapture()
             }
+            view.setOnCapturedPointerListener(null)
         }
         isPointerCaptureActive = false
         capturedDeltaX = 0.0
         capturedDeltaY = 0.0
+        applySystemCursorIcon(hideSystemCursor)
     }
 
     private fun initAndroidInputChannel(channel: MethodChannel) {
@@ -260,10 +307,16 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "enableNativeRelativeMouseMode" -> {
-                    result.success(enablePointerCapture())
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        result.success(enablePointerCapture())
+                    } else {
+                        result.success(false)
+                    }
                 }
                 "disableNativeRelativeMouseMode" -> {
-                    disablePointerCapture()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        disablePointerCapture()
+                    }
                     result.success(true)
                 }
                 else -> result.notImplemented()
@@ -405,8 +458,12 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        disablePointerCapture()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            disablePointerCapture()
+        }
         setHideSystemCursor(false)
+        androidInputChannel?.setMethodCallHandler(null)
+        androidInputChannel = null
         documentPicker.close()
         Log.e(logTag, "onDestroy")
         // The process can outlive the UI whenever something keeps it alive:

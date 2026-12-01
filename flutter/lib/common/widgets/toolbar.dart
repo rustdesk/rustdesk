@@ -1376,7 +1376,7 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
   // Wayland is not supported due to cursor warping limitations.
   // Mobile: This option is now in GestureHelp widget, shown only when joystick is visible.
   final isWayland = isDesktop && isLinux && bind.mainCurrentIsWayland();
-  if (isDesktop &&
+  if ((isDesktop || (isAndroid && ffi.inputModel.isPhysicalMouse.value)) &&
       isDefaultConn &&
       !isWeb &&
       !isWayland &&
