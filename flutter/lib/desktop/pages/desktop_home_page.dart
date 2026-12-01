@@ -92,6 +92,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       buildTip(context),
       if (!isOutgoingOnly) buildIDBoard(context),
       if (!isOutgoingOnly) buildPasswordBoard(context),
+      if (Platform.isLinux && bind.mainCurrentIsWayland())
+        buildWaylandScreenCard(context),
       FutureBuilder<Widget>(
         future: Future.value(
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
@@ -375,6 +377,85 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                               SettingsTabKey.safety),
                           onHover: (value) => editHover.value = value,
                         ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Wayland hosts: pick the screens to share ahead of an incoming connection.
+  // The buttons write a request option the --server process consumes (see
+  // `selection_request_watcher` in src/server/wayland.rs); the portal dialog
+  // opens on this screen and the choice is cached for future sessions.
+  buildWaylandScreenCard(BuildContext context) {
+    final textColor = Theme.of(context).textTheme.titleLarge?.color;
+    return Container(
+      margin: EdgeInsets.only(left: 20.0, right: 16, top: 13, bottom: 13),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 2,
+            height: 52,
+            decoration: BoxDecoration(color: MyTheme.accent),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.only(left: 7),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AutoSizeText(
+                    translate("Screen Sharing"),
+                    style: TextStyle(
+                        fontSize: 14, color: textColor?.withOpacity(0.5)),
+                    maxLines: 1,
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Wrap(
+                          children: [
+                            InkWell(
+                              onTap: () async {
+                                await bind.mainSetLocalOption(
+                                    key: kWaylandSelectScreensRequest,
+                                    value: "Y");
+                                showToast(translate(
+                                    "The screen selection dialog will open on this screen. The choice is saved for future connections."));
+                              },
+                              child: Text(
+                                translate("Select screens"),
+                                style: TextStyle(
+                                    fontSize: 13,
+                                    color: MyTheme.button,
+                                    decoration: TextDecoration.underline),
+                              ).marginOnly(top: 8, right: 16),
+                            ),
+                            InkWell(
+                              onTap: () async {
+                                await bind.mainSetLocalOption(
+                                    key: kWaylandSelectScreensRequest,
+                                    value: "clear");
+                                showToast(translate(
+                                    "Cached screen selection cleared. The next connection will ask for screens again."));
+                              },
+                              child: Text(
+                                translate("Clear saved selection"),
+                                style: TextStyle(
+                                    fontSize: 13,
+                                    color: MyTheme.button,
+                                    decoration: TextDecoration.underline),
+                              ).marginOnly(top: 8),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ],

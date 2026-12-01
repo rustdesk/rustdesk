@@ -758,8 +758,17 @@ fn streams_from_response(response: OrgFreedesktopPortalRequestResponse) -> Vec<P
 
 static mut INIT: bool = false;
 const RESTORE_TOKEN: &str = "restore_token";
-const RESTORE_TOKEN_CONF_KEY: &str = "wayland-restore-token";
+pub const RESTORE_TOKEN_CONF_KEY: &str = "wayland-restore-token";
 const PIPEWIRE_DISPLAY_OFFSET_CONF_KEY: &str = "wayland-pipewire-display-offset";
+
+// Set while the host UI asks the user to (re)select screens: the cached restore
+// token is withheld for the next portal request, so the dialog always shows and
+// the new selection is cached when its response arrives.
+static FORCE_SELECT_DIALOG: AtomicBool = AtomicBool::new(false);
+
+pub fn set_force_select_dialog(force: bool) {
+    FORCE_SELECT_DIALOG.store(force, Ordering::SeqCst);
+}
 
 pub fn get_available_cursor_modes() -> Result<u32, dbus::Error> {
     let conn = SyncConnection::new_session()?;
@@ -920,7 +929,15 @@ fn on_create_session_response(
         // See `is_server_running()` to understand the following code.
         if is_server_running() {
             if is_support_restore_token {
-                let restore_token = config::LocalConfig::get_option(RESTORE_TOKEN_CONF_KEY);
+                // Fresh read from the file: the host UI process may have just cleared or
+                // replaced the token while this process holds an older cached copy.
+                // With FORCE_SELECT_DIALOG set, the token is withheld entirely so the
+                // portal dialog shows even though a valid token is cached.
+                let restore_token = if FORCE_SELECT_DIALOG.load(Ordering::SeqCst) {
+                    String::new()
+                } else {
+                    config::LocalConfig::get_option_from_file(RESTORE_TOKEN_CONF_KEY)
+                };
                 if !restore_token.is_empty() {
                     args.insert(RESTORE_TOKEN.to_string(), Variant(Box::new(restore_token)));
                 }

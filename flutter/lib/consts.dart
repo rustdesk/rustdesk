@@ -20,6 +20,10 @@ const kKeyMapMode = 'map';
 const kKeyTranslateMode = 'translate';
 
 const String kPlatformAdditionsIsWayland = "is_wayland";
+// Consumed by the --server process (selection_request_watcher): asks it to run
+// a fresh Wayland portal screen selection ("Y") or drop the cached selection
+// and token ("clear").
+const String kWaylandSelectScreensRequest = "wayland-select-screens-request";
 const String kPlatformAdditionsIsInstalled = "is_installed";
 const String kPlatformAdditionsIddImpl = "idd_impl";
 const String kPlatformAdditionsRustDeskVirtualDisplays =

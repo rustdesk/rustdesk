@@ -671,6 +671,75 @@ pub fn clear() {
     *PIPEWIRE_INITIALIZED.write().unwrap() = false;
 }
 
+// Written by the host UI's "select screens" / "clear saved selection" buttons
+// (plain `mainSetLocalOption` calls from the GUI process); consumed here. The
+// option reads in scrap (`wayland-restore-token`) go to the file, not a process
+// cache, so the two processes coordinate through this file alone.
+pub(crate) const SELECT_SCREENS_REQUEST_KEY: &str = "wayland-select-screens-request";
+
+// Run a fresh portal selection now: drop the running captures, withhold the
+// cached restore token for the next request so the dialog shows even though a
+// valid token is cached, and let the response cache the new token. The
+// captures left behind are exactly the ones a normal connection init creates,
+// so the next remote session starts from the freshly picked screens at once.
+pub(super) async fn preselect_screens() -> ResultType<()> {
+    if is_x11() {
+        return Err(anyhow::anyhow!(
+            "Screen selection is only available on Wayland sessions"
+        ));
+    }
+    clear();
+    scrap::wayland::pipewire::set_force_select_dialog(true);
+    let res = check_init().await;
+    scrap::wayland::pipewire::set_force_select_dialog(false);
+    match &res {
+        Ok(_) => log::info!("Wayland screen selection saved"),
+        Err(err) => log::info!("Wayland screen selection cancelled or failed: {err}"),
+    }
+    res
+}
+
+// Consumes the host UI's selection requests. 1s polling: the request is a
+// file-backed option write from the GUI process, and the portal dialog opening
+// a second after the click is imperceptible.
+pub(super) async fn selection_request_watcher() {
+    if is_x11() {
+        return;
+    }
+    loop {
+        hbb_common::sleep(1.0).await;
+        if !crate::is_server() || !input_service::wayland_use_uinput() {
+            continue;
+        }
+        let Ok(req) = hbb_common::tokio::task::spawn_blocking(|| {
+            hbb_common::config::LocalConfig::get_option_from_file(SELECT_SCREENS_REQUEST_KEY)
+        })
+        .await
+        else {
+            continue;
+        };
+        if req.is_empty() {
+            continue;
+        }
+        let _ = hbb_common::config::LocalConfig::set_option(
+            SELECT_SCREENS_REQUEST_KEY.to_owned(),
+            "".to_owned(),
+        );
+        let res = match req.as_str() {
+            "clear" => {
+                hbb_common::config::LocalConfig::set_option(
+                    scrap::wayland::pipewire::RESTORE_TOKEN_CONF_KEY.to_owned(),
+                    "".to_owned(),
+                );
+                clear();
+                Ok(())
+            }
+            _ => preselect_screens().await,
+        };
+        allow_err!(res);
+    }
+}
+
 /// The portal session close when the last remote connection goes (`AuthedConnID::drop`). A portal
 /// request waiting for the user holds the session slot for up to 3 minutes, and the drop can run
 /// on a tokio worker: the close waits on its own thread, and one runs at a time.

@@ -75,11 +75,29 @@ fn make_tray() -> hbb_common::ResultType<()> {
         None
     };
     let open_i = MenuItem::new(translate("Open".to_owned()), true, None);
-    if let Some(quit_i) = &quit_i {
-        tray_menu.append_items(&[&open_i, quit_i]).ok();
+    // Wayland hosts: pick the screens to share ahead of an incoming connection.
+    // Writes a request option the --server consumes (see
+    // `selection_request_watcher` in src/server/wayland.rs); the portal dialog
+    // opens on this screen and the choice is cached for future sessions.
+    #[cfg(target_os = "linux")]
+    let select_screen_i = if !crate::platform::linux::is_x11() {
+        Some(MenuItem::new(
+            translate("Select screens to share".to_owned()),
+            true,
+            None,
+        ))
     } else {
-        tray_menu.append_items(&[&open_i]).ok();
+        None
+    };
+    let mut menu_items: Vec<&dyn tray_icon::menu::IsMenuItem> = vec![&open_i];
+    if let Some(quit_i) = &quit_i {
+        menu_items.push(quit_i);
     }
+    #[cfg(target_os = "linux")]
+    if let Some(select_screen_i) = &select_screen_i {
+        menu_items.push(select_screen_i);
+    }
+    tray_menu.append_items(&menu_items).ok();
     let tooltip = |count: usize| {
         if count == 0 {
             format!(
@@ -221,6 +239,15 @@ fn make_tray() -> hbb_common::ResultType<()> {
                 }
             } else if event.id == open_i.id() {
                 open_func();
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(select_screen_i) = &select_screen_i {
+                if event.id == select_screen_i.id() {
+                    crate::ui_interface::set_local_option(
+                        crate::server::wayland::SELECT_SCREENS_REQUEST_KEY.to_owned(),
+                        "Y".to_owned(),
+                    );
+                }
             }
         }
 
