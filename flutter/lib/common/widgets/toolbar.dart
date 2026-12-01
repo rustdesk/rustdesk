@@ -572,6 +572,20 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
         child: Text(translate('Reset canvas')),
         onPressed: () => ffi.cursorModel.reset(),
         actionId: kShortcutActionResetCanvas));
+    // https://github.com/rustdesk/rustdesk/issues/576
+    // https://github.com/rustdesk/rustdesk/issues/3273
+    v.add(TTextMenu(
+        child: Text(translate('Rotate screen')),
+        onPressed: () {
+          final isLandscape =
+              MediaQuery.of(context).orientation == Orientation.landscape;
+          SystemChrome.setPreferredOrientations(isLandscape
+              ? [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]
+              : [
+                  DeviceOrientation.landscapeLeft,
+                  DeviceOrientation.landscapeRight
+                ]);
+        }));
   }
 
   // https://github.com/rustdesk/rustdesk/pull/9731

@@ -188,6 +188,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Future<void> dispose() async {
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
+    // Restore sensor-driven orientation when leaving the session, in case
+    // the "Rotate screen" toolbar action pinned it to portrait/landscape.
+    SystemChrome.setPreferredOrientations([]);
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
     // after several awaits (canvas save, image update, the `enable_soft_keyboard`
     // platform call), so if the app is backgrounded while this page is disposing,
