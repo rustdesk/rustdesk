@@ -239,7 +239,10 @@ pub fn prepare_virtual_display(
     std::thread::Builder::new()
         .name("privacy-prepare".to_owned())
         .spawn(move || {
-            let result = win_virtual_display::prepare_privacy_monitor(|| tx.is_closed());
+            let result =
+                crate::virtual_display_manager::amyuni_idd::prepare_privacy_monitor(|| {
+                    tx.is_closed()
+                });
             if let Err(Err(error)) = tx.send(result) {
                 hbb_common::throttled_log!(
                     LOG_INTERVAL,

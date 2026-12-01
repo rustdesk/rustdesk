@@ -254,14 +254,6 @@ impl PrivacyModeImpl {
         }
     }
 
-    fn set_displays_for_activation(&mut self) -> ResultType<()> {
-        if virtual_display_manager::is_amyuni_idd() {
-            ensure_no_pending_display()?;
-        }
-        self.set_displays();
-        Ok(())
-    }
-
     fn restore_plug_out_monitor(&mut self) {
         let _ = virtual_display_manager::plug_out_monitor_indices(
             &self.virtual_displays_added,
@@ -584,7 +576,7 @@ impl PrivacyMode for PrivacyModeImpl {
             log::debug!("Privacy mode of conn {} is already on", conn_id);
             return Ok(true);
         }
-        self.set_displays_for_activation()?;
+        self.set_displays();
         if self.displays.is_empty() {
             log::debug!("{}", NO_PHYSICAL_DISPLAYS);
             bail!(NO_PHYSICAL_DISPLAYS);
@@ -648,17 +640,6 @@ impl PrivacyMode for PrivacyModeImpl {
         state: Option<PrivacyModeState>,
     ) -> ResultType<()> {
         self.check_off_conn_id(conn_id)?;
-        if self.displays.is_empty()
-            && self.virtual_displays.is_empty()
-            && self.virtual_displays_added.is_empty()
-            && matches!(pending_display_name(), Ok(Some(_)))
-        {
-            // This process may own toolbar displays while recovery from its predecessor is pending.
-            if let Err(err) = virtual_display_manager::plug_out_monitor(-1, true, false) {
-                log::trace!("Idle virtual display cleanup: {err}");
-            }
-            return Ok(());
-        }
         super::win_input::unhook()?;
         let _tmp_ignore_changed_holder = crate::display_service::temp_ignore_displays_changed();
         self.restore();
@@ -724,36 +705,6 @@ fn read_display_recovery(
     Ok((registry, display))
 }
 
-fn pending_display_name() -> serde_json::Result<Option<String>> {
-    let record = Config::get_option(CONFIG_KEY_REG_RECOVERY);
-    if record.is_empty() {
-        return Ok(None);
-    }
-    read_display_recovery(&record).map(|(_, name)| name)
-}
-
-fn ensure_no_pending_display() -> ResultType<()> {
-    if let Some(name) = pending_display_name()? {
-        bail!("Privacy display {name} is pending recovery. Restart the RustDesk service to retry.");
-    }
-    Ok(())
-}
-
-pub(super) fn prepare_privacy_monitor(cancelled: impl Fn() -> bool) -> ResultType<Option<u32>> {
-    {
-        // Activation writes the record and sets its owner while holding this same lock.
-        let current = super::PRIVACY_MODE.lock().unwrap();
-        let owns_record = current.as_ref().is_some_and(|mode| {
-            mode.get_impl_key() == PRIVACY_MODE_IMPL
-                && mode.pre_conn_id() != INVALID_PRIVACY_MODE_CONN_ID
-        });
-        if !owns_record {
-            ensure_no_pending_display()?;
-        }
-    }
-    virtual_display_manager::amyuni_idd::prepare_privacy_monitor(cancelled)
-}
-
 #[inline]
 fn reset_config_reg_connectivity() {
     Config::set_option(CONFIG_KEY_REG_RECOVERY.to_owned(), "".to_owned());
@@ -789,18 +740,16 @@ fn restore_display_recovery(
             return;
         }
     };
-    let unplug_result = added_display.as_deref().map_or(Ok(()), recover_monitor);
+    if let Err(err) = added_display.as_deref().map_or(Ok(()), recover_monitor) {
+        log::error!("Failed to unplug the privacy mode display: {err}");
+    }
     // Startup restores Recent only if it still matches the recorded new value after unplugging.
     if let Some(reg_recovery) = registry {
         if let Err(e) = reg_display_settings::restore_reg_connectivity(reg_recovery, force) {
             log::error!("Failed restore_reg_connectivity, error: {}", e);
         }
     }
-    if let Err(err) = unplug_result {
-        log::error!("Failed to unplug the privacy mode display: {err}");
-    } else {
-        reset_config_reg_connectivity();
-    }
+    reset_config_reg_connectivity();
 }
 
 #[cfg(test)]
@@ -817,10 +766,9 @@ mod tests {
     }
 
     #[test]
-    fn pending_display_recovery_survives_idle_shutdown() {
+    fn failed_startup_unplug_clears_recovery_record() {
         // Config is process-global. Isolate this record from the IPC configuration tests.
-        const CHILD: &str = "RUSTDESK_TEST_PENDING_DISPLAY_RECOVERY";
-        const REQUESTING_CONN_ID: i32 = 1;
+        const CHILD: &str = "RUSTDESK_TEST_FAILED_DISPLAY_RECOVERY";
         if std::env::var_os(CHILD).is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", std::thread::current().name().unwrap()])
@@ -831,36 +779,18 @@ mod tests {
             return;
         }
         crate::trusted_devices::tests::initialize_config();
-        let pending = display_recovery_value(None, Some("UNENUMERATED_TEST_DISPLAY"))
+        let saved = r"\\.\DISPLAY2";
+        let record = display_recovery_value(None, Some(saved))
             .unwrap()
             .to_string();
-        Config::set_option(CONFIG_KEY_REG_RECOVERY.into(), pending.clone());
-        restore_display_recovery(&pending, false, |_| bail!("unplug failed"));
-        assert_eq!(Config::get_option(CONFIG_KEY_REG_RECOVERY), pending);
-        PrivacyModeImpl::new(PRIVACY_MODE_IMPL)
-            .turn_off_privacy(INVALID_PRIVACY_MODE_CONN_ID, None)
-            .unwrap();
-        assert_eq!(Config::get_option(CONFIG_KEY_REG_RECOVERY), pending);
-        let error = prepare_privacy_monitor(|| true).unwrap_err();
-        assert!(
-            error.to_string().contains("UNENUMERATED_TEST_DISPLAY"),
-            "{error}"
-        );
-        let mut mode = PrivacyModeImpl::new(PRIVACY_MODE_IMPL);
-        // A missing guard must fail the test before activation can change the test desktop.
-        let activation_error = mode.set_displays_for_activation().unwrap_err();
-        assert_eq!(activation_error.to_string(), error.to_string());
-        if virtual_display_manager::is_virtual_display_supported() {
-            let activation_error = mode.turn_on_privacy(REQUESTING_CONN_ID).unwrap_err();
-            assert_eq!(activation_error.to_string(), error.to_string());
-        }
-        assert_eq!(Config::get_option(CONFIG_KEY_REG_RECOVERY), pending);
-        restore_display_recovery(&pending, false, |_| Ok(()));
+        Config::set_option(CONFIG_KEY_REG_RECOVERY.into(), record.clone());
+        let mut attempted = None;
+        restore_display_recovery(&record, false, |name| {
+            attempted = Some(name.to_owned());
+            bail!("unplug failed")
+        });
+        assert_eq!(attempted.as_deref(), Some(saved));
         assert!(Config::get_option(CONFIG_KEY_REG_RECOVERY).is_empty());
-        assert!(prepare_privacy_monitor(|| true)
-            .unwrap_err()
-            .to_string()
-            .contains("cancelled"));
     }
 
     #[test]
