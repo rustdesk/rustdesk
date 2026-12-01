@@ -421,11 +421,21 @@ impl PrivacyModeImpl {
         Ok(())
     }
 
+    fn physical_resolution(&self) -> (u32, u32) {
+        self.displays
+            .iter()
+            .find(|display| display.primary)
+            .or_else(|| self.displays.first())
+            .map(|display| (display.dm.dmPelsWidth, display.dm.dmPelsHeight))
+            .filter(|(width, height)| *width > 0 && *height > 0)
+            .unwrap_or((1920, 1080))
+    }
+
     #[inline]
-    fn default_display_modes() -> Vec<MonitorMode> {
+    fn default_display_modes(width: u32, height: u32) -> Vec<MonitorMode> {
         vec![MonitorMode {
-            width: 1920,
-            height: 1080,
+            width,
+            height,
             sync: 60,
         }]
     }
@@ -434,10 +444,17 @@ impl PrivacyModeImpl {
     // It's ok to wait, because:
     // 1. A new thread is created to handle the async privacy mode.
     // 2. The user is usually not in a hurry to turn on the privacy mode.
-    pub fn ensure_virtual_display(&mut self, is_async_mode: bool) -> ResultType<()> {
+    pub fn ensure_virtual_display(
+        &mut self,
+        is_async_mode: bool,
+        width: u32,
+        height: u32,
+    ) -> ResultType<()> {
         if self.virtual_displays.is_empty() {
             let displays =
-                virtual_display_manager::plug_in_peer_request(vec![Self::default_display_modes()])?;
+                virtual_display_manager::plug_in_peer_request(vec![Self::default_display_modes(
+                    width, height,
+                )])?;
             if is_async_mode {
                 thread::sleep(Duration::from_secs(1));
             }
@@ -577,13 +594,14 @@ impl PrivacyMode for PrivacyModeImpl {
             bail!(NO_PHYSICAL_DISPLAYS);
         }
 
+        let (width, height) = self.physical_resolution();
         let is_async_mode = self.is_async_privacy_mode();
         let mut guard = TurnOnGuard {
             privacy_mode: self,
             succeeded: false,
         };
 
-        guard.ensure_virtual_display(is_async_mode)?;
+        guard.ensure_virtual_display(is_async_mode, width, height)?;
         if guard.virtual_displays.is_empty() {
             log::debug!("No virtual displays");
             bail!("No virtual displays.");
@@ -593,11 +611,11 @@ impl PrivacyMode for PrivacyModeImpl {
         let primary_display_name = guard.set_primary_display()?;
         guard.disable_physical_displays()?;
         Self::commit_change_display(CDS_RESET)?;
-        // Explicitly set the resolution(virtual display) to 1920x1080.
+        // Explicitly match the virtual display resolution to the primary physical display.
         allow_err!(crate::platform::change_resolution(
             &primary_display_name,
-            1920,
-            1080
+            width as usize,
+            height as usize
         ));
         let reg_connectivity_2 = reg_display_settings::read_reg_connectivity()?;
 
