@@ -74,7 +74,7 @@ class _AddressBookState extends State<AddressBook> {
       });
 
   Widget _buildAddressBookLandscape() {
-    return Row(
+    return ResizablePanelRow(
       children: [
         Offstage(
             offstage: hideAbTagsPanel.value,

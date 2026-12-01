@@ -60,7 +60,7 @@ class _MyGroupState extends State<MyGroup> {
   }
 
   Widget _buildLandscape() {
-    return Row(
+    return ResizablePanelRow(
       children: [
         Container(
           decoration: BoxDecoration(
