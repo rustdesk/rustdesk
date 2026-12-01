@@ -657,6 +657,9 @@ fn run(vs: VideoService) -> ResultType<()> {
         &Config::get_option("allow-auto-record-incoming"),
     );
     let client_record = video_qos.record();
+    // A hardware encoder budgets its bitrate for the frame rate it is created with.
+    let encoder_fps = video_qos.encoder_fps();
+    scrap::codec::set_hw_encoder_fps(encoder_fps);
     drop(video_qos);
     let (mut encoder, encoder_cfg, codec_format, use_i444, recorder) = match setup_encoder(
         &c,
@@ -784,6 +787,21 @@ fn run(vs: VideoService) -> ResultType<()> {
         }
         if Encoder::use_i444(&encoder_cfg) != use_i444 {
             log::info!("switch due to i444 changed");
+            bail!("SWITCH");
+        }
+        // The frame rate is fixed when a hardware encoder is created, so a viewer that changes
+        // its frame rate setting needs a new one. Deferred like a refresh while VideoToolbox
+        // warms up.
+        let wanted_encoder_fps = VIDEO_QOS.lock().unwrap().encoder_fps();
+        if wanted_encoder_fps != encoder_fps
+            && encoder.is_hardware()
+            && refresh_allowed(first_frame, encoder_warmed_up, encoder.latency_free())
+        {
+            log::info!(
+                "switch due to encoder fps changed, {} -> {}",
+                encoder_fps,
+                wanted_encoder_fps
+            );
             bail!("SWITCH");
         }
         #[cfg(all(windows, feature = "vram"))]

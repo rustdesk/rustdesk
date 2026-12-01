@@ -75,7 +75,7 @@ impl EncoderApi for VRamEncoder {
                         width: config.width as _,
                         height: config.height as _,
                         kbitrate: bitrate as _,
-                        framerate: 30,
+                        framerate: crate::codec::hw_encoder_fps() as i32,
                         gop,
                     },
                 };

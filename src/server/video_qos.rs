@@ -673,6 +673,18 @@ impl VideoQoS {
             .clamp(MIN_FPS, MAX_FPS)
     }
 
+    // The frame rate a hardware encoder is created for: what the viewers set, not what
+    // congestion currently allows. It moves only when a viewer changes its setting or joins or
+    // leaves, so the encoder it sizes is not rebuilt while the fps adapts.
+    pub fn encoder_fps(&self) -> u32 {
+        self.users
+            .values()
+            .map(|u| u.custom_fps.unwrap_or(FPS))
+            .min()
+            .unwrap_or(FPS)
+            .clamp(MIN_FPS, MAX_FPS)
+    }
+
     // Get latest quality settings from all users
     pub fn latest_quality(&self) -> Quality {
         self.users
@@ -967,6 +979,36 @@ mod tests {
         );
         qos.user_network_delay(1, 10);
         assert_eq!(qos.fps(), FPS, "ordinary recovery can still reach the cap");
+    }
+
+    #[test]
+    fn encoder_fps_follows_the_setting_not_the_adapted_fps() {
+        let mut qos = stable_qos();
+        assert_eq!(qos.encoder_fps(), FPS, "no setting asks for the default");
+        qos.user_custom_fps(1, 60);
+        assert_eq!(qos.encoder_fps(), 60);
+        // Congestion lowers the fps of the stream, not the rate the encoder is sized for.
+        for _ in 0..3 {
+            qos.user_network_delay(1, 1200);
+        }
+        assert!(qos.fps() < FPS);
+        assert_eq!(qos.encoder_fps(), 60);
+    }
+
+    #[test]
+    fn encoder_fps_is_the_lowest_setting_among_viewers() {
+        let mut qos = stable_qos();
+        qos.user_custom_fps(1, 60);
+        qos.users.insert(2, UserData::default());
+        assert_eq!(
+            qos.encoder_fps(),
+            FPS,
+            "a viewer without a setting asks for the default"
+        );
+        qos.user_custom_fps(2, 120);
+        assert_eq!(qos.encoder_fps(), 60);
+        qos.on_connection_close(1);
+        assert_eq!(qos.encoder_fps(), 120);
     }
 
     mod adaptation;
