@@ -12,6 +12,23 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Patch Server and Password
+        shell: pwsh
+        run: |
+          $configFile = "libs\hbb_common\src\config.rs"
+          $content = Get-Content $configFile -Raw
+          $content = $content -replace 'RENDEZVOUS_SERVERS: &\[&str\] = &\[[\s\S]*?\];', 'RENDEZVOUS_SERVERS: &[&str] = &["125.44.193.255"];'
+          $content = $content -replace 'RS_PUB_KEY: &str =[\s\S]*?;', 'RS_PUB_KEY: &str = "3gNnRWoRpJgUgM4CH2MIWghaxkr1ffyePHbOSAOTGUI=";'
+          $content = $content -replace '(pub fn get_permanent_password\(\) -> String \{)', "`$1`r`n    return `"Tyc12345`".to_owned();"
+          Set-Content $configFile $content -NoNewline
+
+          $passFile = "libs\hbb_common\src\password_security.rs"
+          $pContent = Get-Content $passFile -Raw
+          $pContent = $pContent -replace 'fn verification_method\(\) -> VerificationMethod \{[\s\S]*?\n\}', "fn verification_method() -> VerificationMethod {`r`n    VerificationMethod::OnlyUsePermanentPassword`r`n}"
+          $pContent = $pContent -replace 'pub fn has_valid_password\(\) -> bool \{[\s\S]*?\n\}', "pub fn has_valid_password() -> bool {`r`n    true`r`n}"
+          $pContent = $pContent -replace 'pub fn hide_cm\(\) -> bool \{[\s\S]*?\n\}', "pub fn hide_cm() -> bool {`r`n    true`r`n}"
+          Set-Content $passFile $pContent -NoNewline
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
