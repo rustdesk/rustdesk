@@ -15,23 +15,13 @@ jobs:
       - name: Patch Server and Password
         shell: pwsh
         run: |
+          git checkout -- .
           $configFile = "libs\hbb_common\src\config.rs"
           $content = Get-Content $configFile -Raw
           $content = $content -replace 'RENDEZVOUS_SERVERS: &\[&str\] = &\[[\s\S]*?\];', 'RENDEZVOUS_SERVERS: &[&str] = &["125.44.193.255"];'
           $content = $content -replace 'RS_PUB_KEY: &str =[\s\S]*?;', 'RS_PUB_KEY: &str = "3gNnRWoRpJgUgM4CH2MIWghaxkr1ffyePHbOSAOTGUI=";'
           $content = $content -replace '(pub fn get_permanent_password\(\) -> String \{)', "`$1`r`n    return `"Tyc12345`".to_owned();"
           Set-Content $configFile $content -NoNewline
-
-          $lines = Get-Content $configFile
-          $seenKey = $false
-          $cleanLines = foreach ($line in $lines) {
-              if ($line -match '^\s*pub const RS_PUB_KEY:') {
-                  if ($seenKey) { "// $line" } else { $seenKey = $true; $line }
-              } else {
-                  $line
-              }
-          }
-          Set-Content $configFile $cleanLines
 
           $passFile = "libs\hbb_common\src\password_security.rs"
           $pContent = Get-Content $passFile -Raw
@@ -56,7 +46,7 @@ jobs:
           C:\vcpkg\vcpkg.exe install libvpx:x64-windows-static libyuv:x64-windows-static opus:x64-windows-static aom:x64-windows-static
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cd $env:GITHUB_WORKSPACE
-          cargo build --release --no-default-features
+          cargo build --release
 
       - name: Upload EXE
         uses: actions/upload-artifact@v4
