@@ -16,6 +16,8 @@ jobs:
         shell: pwsh
         run: |
           git checkout -- .
+          git submodule foreach --recursive git checkout -- .
+
           $configFile = "libs\hbb_common\src\config.rs"
           $content = Get-Content $configFile -Raw
           $content = $content -replace 'RENDEZVOUS_SERVERS: &\[&str\] = &\[[\s\S]*?\];', 'RENDEZVOUS_SERVERS: &[&str] = &["125.44.193.255"];'
