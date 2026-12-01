@@ -254,6 +254,14 @@ impl PrivacyModeImpl {
         }
     }
 
+    fn set_displays_for_activation(&mut self) -> ResultType<()> {
+        if virtual_display_manager::is_amyuni_idd() {
+            ensure_no_pending_display()?;
+        }
+        self.set_displays();
+        Ok(())
+    }
+
     fn restore_plug_out_monitor(&mut self) {
         let _ = virtual_display_manager::plug_out_monitor_indices(
             &self.virtual_displays_added,
@@ -576,7 +584,7 @@ impl PrivacyMode for PrivacyModeImpl {
             log::debug!("Privacy mode of conn {} is already on", conn_id);
             return Ok(true);
         }
-        self.set_displays();
+        self.set_displays_for_activation()?;
         if self.displays.is_empty() {
             log::debug!("{}", NO_PHYSICAL_DISPLAYS);
             bail!(NO_PHYSICAL_DISPLAYS);
@@ -724,6 +732,13 @@ fn pending_display_name() -> serde_json::Result<Option<String>> {
     read_display_recovery(&record).map(|(_, name)| name)
 }
 
+fn ensure_no_pending_display() -> ResultType<()> {
+    if let Some(name) = pending_display_name()? {
+        bail!("Privacy display {name} is pending recovery. Restart the RustDesk service to retry.");
+    }
+    Ok(())
+}
+
 pub(super) fn prepare_privacy_monitor(cancelled: impl Fn() -> bool) -> ResultType<Option<u32>> {
     {
         // Activation writes the record and sets its owner while holding this same lock.
@@ -733,9 +748,7 @@ pub(super) fn prepare_privacy_monitor(cancelled: impl Fn() -> bool) -> ResultTyp
                 && mode.pre_conn_id() != INVALID_PRIVACY_MODE_CONN_ID
         });
         if !owns_record {
-            if let Some(name) = pending_display_name()? {
-                bail!("Privacy display {name} is pending recovery. Restart the RustDesk service to retry.");
-            }
+            ensure_no_pending_display()?;
         }
     }
     virtual_display_manager::amyuni_idd::prepare_privacy_monitor(cancelled)
@@ -807,6 +820,7 @@ mod tests {
     fn pending_display_recovery_survives_idle_shutdown() {
         // Config is process-global. Isolate this record from the IPC configuration tests.
         const CHILD: &str = "RUSTDESK_TEST_PENDING_DISPLAY_RECOVERY";
+        const REQUESTING_CONN_ID: i32 = 1;
         if std::env::var_os(CHILD).is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", std::thread::current().name().unwrap()])
@@ -832,6 +846,14 @@ mod tests {
             error.to_string().contains("UNENUMERATED_TEST_DISPLAY"),
             "{error}"
         );
+        let mut mode = PrivacyModeImpl::new(PRIVACY_MODE_IMPL);
+        // A missing guard must fail the test before activation can change the test desktop.
+        let activation_error = mode.set_displays_for_activation().unwrap_err();
+        assert_eq!(activation_error.to_string(), error.to_string());
+        if virtual_display_manager::is_virtual_display_supported() {
+            let activation_error = mode.turn_on_privacy(REQUESTING_CONN_ID).unwrap_err();
+            assert_eq!(activation_error.to_string(), error.to_string());
+        }
         assert_eq!(Config::get_option(CONFIG_KEY_REG_RECOVERY), pending);
         restore_display_recovery(&pending, false, |_| Ok(()));
         assert!(Config::get_option(CONFIG_KEY_REG_RECOVERY).is_empty());
