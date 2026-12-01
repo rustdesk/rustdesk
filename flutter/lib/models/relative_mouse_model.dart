@@ -55,21 +55,64 @@ class RelativeMouseModel {
   static bool _hostChannelInitialized = false;
 
   /// Initialize the host channel for native relative mouse mode.
-  /// This should be called once when the app starts on macOS.
+  /// Called on macOS and Android.
   static void initHostChannel() {
-    if (!isMacOS) return;
+    if (!isMacOS && !isAndroid) return;
     if (_hostChannelInitialized) return;
     _hostChannelInitialized = true;
 
-    _hostChannel = const MethodChannel('org.rustdesk.rustdesk/host');
+    _hostChannel = MethodChannel(isAndroid
+        ? 'org.rustdesk.rustdesk/android_input'
+        : 'org.rustdesk.rustdesk/host');
     _hostChannel!.setMethodCallHandler((call) async {
-      if (call.method == 'onMouseDelta') {
-        final args = call.arguments as Map<dynamic, dynamic>;
-        final dx = args['dx'] as int;
-        final dy = args['dy'] as int;
-        _activeNativeModel?._onNativeMouseDelta(dx, dy);
+      switch (call.method) {
+        case 'onMouseDelta':
+          final args = call.arguments as Map<dynamic, dynamic>;
+          final dx = args['dx'] as int;
+          final dy = args['dy'] as int;
+          _activeNativeModel?._onNativeMouseDelta(dx, dy);
+          break;
+        case 'onMouseButton':
+          final args = call.arguments as Map<dynamic, dynamic>;
+          final button = args['button'] as String?;
+          final down = args['down'] as bool?;
+          if (button != null && down != null) {
+            _activeNativeModel?._onNativeMouseButton(button, down);
+          }
+          break;
+        case 'onMouseScroll':
+          final args = call.arguments as Map<dynamic, dynamic>;
+          final dx = (args['dx'] as num?)?.toDouble() ?? 0.0;
+          final dy = (args['dy'] as num?)?.toDouble() ?? 0.0;
+          _activeNativeModel?._onNativeMouseScroll(dx, dy);
+          break;
+        case 'onPointerCaptureReleased':
+          if (_activeNativeModel != null && _activeNativeModel!.enabled.value) {
+            _activeNativeModel!._disableWithCleanup();
+          }
+          break;
       }
       return null;
+    });
+  }
+
+  void _onNativeMouseButton(String button, bool down) {
+    if (!enabled.value) return;
+    _sendMouseMessageToSession({
+      'type': down ? kMouseEventTypeDown : kMouseEventTypeUp,
+      'buttons': button,
+    });
+  }
+
+  void _onNativeMouseScroll(double dx, double dy) {
+    if (!enabled.value) return;
+    final iy = (dy * 120).round();
+    final ix = (dx * 120).round();
+    if (ix == 0 && iy == 0) return;
+    _sendMouseMessageToSession({
+      'type': 'wheel',
+      if (ix != 0) 'x': '$ix',
+      if (iy != 0) 'y': '$iy',
     });
   }
 
@@ -86,7 +129,7 @@ class RelativeMouseModel {
   }
 
   Future<bool> _enableNativeRelativeMouseMode() async {
-    if (!isMacOS) return false;
+    if (!isMacOS && !isAndroid) return false;
     if (_hostChannel == null) {
       initHostChannel();
       if (_hostChannel == null) return false;
@@ -117,7 +160,7 @@ class RelativeMouseModel {
   }
 
   Future<void> _disableNativeRelativeMouseMode() async {
-    if (!isMacOS) return;
+    if (!isMacOS && !isAndroid) return;
     if (_hostChannel == null) return;
 
     // Only the owning model should disable native mode to avoid
@@ -139,7 +182,7 @@ class RelativeMouseModel {
 
   // Whether native relative mouse mode is currently active for this model
   bool get _isNativeRelativeMouseModeActive =>
-      isMacOS && _activeNativeModel == this;
+      (isMacOS || isAndroid) && _activeNativeModel == this;
 
   // Pointer lock center in LOCAL widget coordinates (for delta calculation)
   Offset? _pointerLockCenterLocal;

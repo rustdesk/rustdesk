@@ -106,6 +106,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
+  Worker? _physicalMouseWorker;
+  static const MethodChannel _androidInputChannel =
+      MethodChannel('org.rustdesk.rustdesk/android_input');
+
+  Future<void> _syncAndroidSystemCursor(bool hide) async {
+    if (!isAndroid) return;
+    try {
+      await _androidInputChannel.invokeMethod('setHideSystemCursor', hide);
+    } catch (e) {
+      debugPrint('Failed to setHideSystemCursor: $e');
+    }
+  }
 
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
@@ -139,6 +151,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _physicalFocusNode.requestFocus();
     HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
     gFFI.inputModel.listenToMouse(true);
+    if (isAndroid) {
+      _physicalMouseWorker = ever(inputModel.isPhysicalMouse, (bool physical) {
+        _syncAndroidSystemCursor(physical && gFFI.ffiModel.keyboard);
+      });
+    }
     gFFI.qualityMonitorModel.checkShowQualityMonitor(sessionId);
     keyboardSubscription =
         keyboardVisibilityController.onChange.listen(onSoftKeyboardChanged);
@@ -207,6 +224,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _physicalFocusNode.dispose();
     clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     _waylandKeyboardGateWorker?.dispose();
+    _physicalMouseWorker?.dispose();
+    if (isAndroid) {
+      unawaited(_syncAndroidSystemCursor(false));
+    }
     inputModel.keyboardInputAllowed = true;
     await gFFI.close();
     _timer?.cancel();
@@ -765,14 +786,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           if (showCursorPaint) {
             paints.add(CursorPaint(widget.id));
           }
-          if (gFFI.ffiModel.touchMode) {
-            paints.add(FloatingMouse(
-              ffi: gFFI,
-            ));
-          } else {
-            paints.add(FloatingMouseWidgets(
-              ffi: gFFI,
-            ));
+          if (!inputModel.isPhysicalMouse.value) {
+            if (gFFI.ffiModel.touchMode) {
+              paints.add(FloatingMouse(
+                ffi: gFFI,
+              ));
+            } else {
+              paints.add(FloatingMouseWidgets(
+                ffi: gFFI,
+              ));
+            }
           }
           return paints;
         }()));
