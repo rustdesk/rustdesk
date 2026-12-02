@@ -25,7 +25,7 @@ pub fn settings_lock() -> MutexGuard<'static, ()> {
     SETTINGS.lock().unwrap()
 }
 
-pub fn restore(targets: &[Target]) -> ResultType<Vec<State>> {
+pub fn restore(targets: Vec<Target>) -> ResultType<Vec<State>> {
     if targets.is_empty() {
         return Ok(Vec::new());
     }
@@ -45,6 +45,31 @@ pub fn restore(targets: &[Target]) -> ResultType<Vec<State>> {
     } else {
         bail!(UNSUPPORTED)
     }
+}
+
+fn restore_connected<S>(
+    targets: Vec<Target>,
+    snapshot: impl Fn() -> ResultType<S>,
+    connected: impl Fn(&S, Vec<Target>) -> ResultType<Vec<Target>>,
+    commit: impl Fn(&S, &[Target]) -> ResultType<Vec<State>>,
+) -> ResultType<Vec<State>> {
+    let mut before = snapshot()?;
+    let mut targets = connected(&before, targets)?;
+    while !targets.is_empty() {
+        match commit(&before, &targets) {
+            Ok(restored) => return Ok(restored),
+            Err(error) => {
+                // Hotplug can also invalidate a batch between the snapshot and commit.
+                let count = targets.len();
+                before = snapshot()?;
+                targets = connected(&before, targets)?;
+                if targets.len() == count {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(Vec::new())
 }
 
 fn valid_resolution((w, h): (u32, u32)) -> bool {

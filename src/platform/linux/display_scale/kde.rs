@@ -482,8 +482,28 @@ fn commit(before: &Value, targets: &[Target]) -> ResultType<Vec<State>> {
     }
 }
 
-pub fn restore(targets: &[Target]) -> ResultType<Vec<State>> {
-    commit(&serde_json::from_slice(&doctor(&["--json"])?)?, targets)
+fn connected_targets(data: &Value, mut targets: Vec<Target>) -> ResultType<Vec<Target>> {
+    let outputs = data["outputs"].as_array().ok_or(UNSUPPORTED)?;
+    targets.retain(|target| {
+        outputs.iter().any(|o| {
+            o["connected"] == true
+                && o["enabled"] != false
+                && o["id"]
+                    .as_i64()
+                    .zip(o["name"].as_str())
+                    .is_some_and(|(id, name)| super::token(("kde", id, name)) == target.identity)
+        })
+    });
+    Ok(targets)
+}
+
+pub fn restore(targets: Vec<Target>) -> ResultType<Vec<State>> {
+    super::restore_connected(
+        targets,
+        || Ok(serde_json::from_slice(&doctor(&["--json"])?)?),
+        connected_targets,
+        commit,
+    )
 }
 
 pub fn set_resolution(display: &Display, resolution: (u32, u32)) -> ResultType<State> {
@@ -601,6 +621,27 @@ mod tests {
         json!({"id": id, "name": format!("DP-{id}"), "connected": true, "enabled": true,
             "pos": {"x": x, "y": 0}, "scale": 1.5, "rotation": 1, "replicationSource": 0,
             "currentModeId": "mode", "modes": [{"id": "mode", "size": {"width": 3840, "height": 2160}}]})
+    }
+
+    #[test]
+    fn restores_the_remaining_output_after_unplug() {
+        let mut data = json!({"screen": {"maxSize": {"width": 64000, "height": 64000}}, "outputs": [output(1, 0), output(2, 2560)]});
+        let outputs = data["outputs"].as_array().unwrap();
+        let targets = outputs
+            .iter()
+            .map(|output| {
+                let state = state_for(outputs, output).unwrap().0;
+                Target {
+                    identity: state.identity,
+                    resolution: state.resolution,
+                    percent: 100.0,
+                }
+            })
+            .collect();
+        data["outputs"][1]["connected"] = json!(false);
+        let targets = connected_targets(&data, targets).unwrap();
+        let (args, _) = configuration(&data, &targets).unwrap();
+        assert_eq!(args, ["output.DP-1.scale.1"]);
     }
 
     #[test]

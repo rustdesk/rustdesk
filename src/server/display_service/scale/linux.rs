@@ -39,7 +39,7 @@ pub(super) fn restore_one(
     if !enabled || !Config::get_bool_option(keys::OPTION_ALLOW_DISPLAY_SCALING) {
         bail!(Disabled);
     }
-    display_scale::restore(&[target(&current.identity, original)])?
+    display_scale::restore(vec![target(&current.identity, original)])?
         .into_iter()
         .find(|state| state.identity == current.identity)
         .ok_or_else(|| hbb_common::anyhow::anyhow!(display_scale::STALE))
@@ -61,12 +61,23 @@ pub(super) fn restore(originals: &HashMap<String, OriginalScale>) {
         .iter()
         .map(|(identity, original)| target(identity, original))
         .collect();
-    if let Err(error) = display_scale::restore(&targets) {
-        throttled_log!(
+    match display_scale::restore(targets) {
+        Ok(restored) if restored.len() < originals.len() => throttled_log!(
             Duration::from_secs(60),
             warn,
-            "Could not restore original display settings: {error}"
-        );
+            "Skipped {} inactive display(s) during restoration",
+            originals.len() - restored.len()
+        ),
+        Ok(_) => {}
+        Err(error) => throttled_log!(
+            Duration::from_secs(60),
+            warn,
+            "Could not restore original display settings: {error}. Saved settings: {:?}",
+            originals
+                .iter()
+                .map(|(id, o)| (id, &o.display_name, o.resolution, o.percent))
+                .collect::<Vec<_>>()
+        ),
     }
     // A separate resolution-only pass would reintroduce invalid intermediate layouts.
     let mut resolutions = super::super::CHANGED_RESOLUTIONS.write().unwrap();

@@ -2,6 +2,7 @@ use super::UNSUPPORTED;
 use hbb_common::{bail, ResultType};
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Rect {
     pub x: i32,
     pub y: i32,
@@ -18,20 +19,23 @@ impl Rect {
         i64::from(self.y) + i64::from(self.height)
     }
 
+    fn overlaps_x(self, other: Self) -> bool {
+        i64::from(self.x) < other.right() && i64::from(other.x) < self.right()
+    }
+
+    fn overlaps_y(self, other: Self) -> bool {
+        i64::from(self.y) < other.bottom() && i64::from(other.y) < self.bottom()
+    }
+
     fn overlaps(self, other: Self) -> bool {
-        i64::from(self.x) < other.right()
-            && i64::from(other.x) < self.right()
-            && i64::from(self.y) < other.bottom()
-            && i64::from(other.y) < self.bottom()
+        self.overlaps_x(other) && self.overlaps_y(other)
     }
 
     fn adjacent(self, other: Self) -> bool {
         ((self.right() == i64::from(other.x) || other.right() == i64::from(self.x))
-            && i64::from(self.y) < other.bottom()
-            && i64::from(other.y) < self.bottom())
+            && self.overlaps_y(other))
             || ((self.bottom() == i64::from(other.y) || other.bottom() == i64::from(self.y))
-                && i64::from(self.x) < other.right()
-                && i64::from(other.x) < self.right())
+                && self.overlaps_x(other))
     }
 }
 
@@ -77,7 +81,15 @@ pub(super) fn resize(current: &[Rect], index: usize, size: (i32, i32)) -> Result
     }
     let dx = i64::from(size.0) - i64::from(target.width);
     let dy = i64::from(size.1) - i64::from(target.height);
-    for (horizontal, vertical) in [(true, true), (true, false), (false, true), (false, false)] {
+    // First move only screens in the target's row or column. An independent
+    // column can start at the same bottom edge after the target shrinks.
+    for global_axes in [
+        None,
+        Some((true, true)),
+        Some((true, false)),
+        Some((false, true)),
+        Some((false, false)),
+    ] {
         let next: Option<Vec<_>> = current
             .iter()
             .enumerate()
@@ -86,6 +98,8 @@ pub(super) fn resize(current: &[Rect], index: usize, size: (i32, i32)) -> Result
                 if i == index {
                     (rect.width, rect.height) = size;
                 } else {
+                    let (horizontal, vertical) = global_axes
+                        .unwrap_or_else(|| (target.overlaps_y(rect), target.overlaps_x(rect)));
                     if horizontal && i64::from(rect.x) >= target.right() {
                         rect.x = (i64::from(rect.x) + dx).try_into().ok()?;
                     }
@@ -180,6 +194,16 @@ pub(super) fn plan(
         if valid(current, &next) && within(&next) {
             return Ok(next);
         }
+        // Reflow neighbors for each resized monitor in memory. The compositor
+        // receives only the final layout, even when several scales are restored.
+        let reflow = changed
+            .into_iter()
+            .try_fold(current.to_vec(), |rects, i| resize(&rects, i, sizes[i]));
+        if let Ok(next) = reflow {
+            if valid(current, &next) && within(&next) {
+                return Ok(next);
+            }
+        }
     }
     let mut order: Vec<_> = (0..current.len()).collect();
     order.sort_by(|&a, &b| identities[a].cmp(&identities[b]));
@@ -259,21 +283,26 @@ mod tests {
                     }
                 }));
                 let original: Vec<_> = current.iter().map(|r| (r.width, r.height)).collect();
-                let mut sizes = original.clone();
-                sizes[2] = (original[2].0 * 2 / 3, original[2].1 * 2 / 3);
-                let scaled = planned(&current, &sizes);
-                sizes[2] = (original[2].0 * 4 / 5, original[2].1 * 4 / 5);
-                let scaled = planned(&scaled, &sizes);
-                let restored = planned(&scaled, &original);
-                assert_eq!(
-                    restored
-                        .iter()
-                        .map(|r| (r.width, r.height))
-                        .collect::<Vec<_>>(),
-                    original
-                );
+                for scales in [&[200][..], &[150, 125]] {
+                    let mut scaled = current.clone();
+                    let mut sizes = original.clone();
+                    for percent in scales {
+                        sizes[2] = (original[2].0 * 100 / percent, original[2].1 * 100 / percent);
+                        scaled = planned(&scaled, &sizes);
+                    }
+                    assert_eq!(planned(&scaled, &original), current);
+                }
             }
         }
+    }
+
+    #[test]
+    fn batch_restore_preserves_stacked_display_positions() {
+        let original = rectangles(&[(0, 1080, 1920, 1080), (0, 0, 1920, 1080)]);
+        let first = planned(&original, &[(1920, 1080), (960, 540)]);
+        let both = planned(&first, &[(960, 540), (960, 540)]);
+        let restored = planned(&both, &[(1920, 1080), (1920, 1080)]);
+        assert_eq!(restored, original);
     }
 
     #[test]

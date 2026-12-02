@@ -436,8 +436,25 @@ fn commit(connection: &Connection, before: &Current, targets: &[Target]) -> Resu
     }
 }
 
-pub fn restore(connection: &Connection, targets: &[Target]) -> ResultType<Vec<State>> {
-    commit(connection, &current(connection)?, targets)
+fn connected_targets(current: &Current, mut targets: Vec<Target>) -> Vec<Target> {
+    targets.retain(|target| {
+        current.2.iter().any(|logical| {
+            logical
+                .5
+                .iter()
+                .any(|spec| super::token(("gnome", spec)) == target.identity)
+        })
+    });
+    targets
+}
+
+pub fn restore(connection: &Connection, targets: Vec<Target>) -> ResultType<Vec<State>> {
+    super::restore_connected(
+        targets,
+        || current(connection),
+        |before, targets| Ok(connected_targets(before, targets)),
+        |before, targets| commit(connection, before, targets),
+    )
 }
 
 fn resolution_target(
@@ -589,6 +606,26 @@ mod tests {
             })
             .collect();
         (42, monitors, logicals, PropMap::new())
+    }
+
+    #[test]
+    fn restores_the_remaining_monitor_after_unplug() {
+        let mut current = fixture();
+        let targets = (0..2)
+            .map(|index| {
+                let state = state_at(&current, index).unwrap();
+                Target {
+                    identity: state.identity,
+                    resolution: state.resolution,
+                    percent: 100.0,
+                }
+            })
+            .collect();
+        current.1.pop();
+        current.2.pop();
+        let targets = connected_targets(&current, targets);
+        let (config, _) = batch_configuration(&current, &targets).unwrap();
+        assert_eq!((config.len(), config[0].2), (1, 1.0));
     }
 
     #[test]
