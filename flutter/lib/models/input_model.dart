@@ -1492,6 +1492,62 @@ class InputModel {
         msg: json.encode(modify({'x': '$x2', 'y': '$y2'})));
   }
 
+  bool get canCaptureAndroidMouse {
+    final ffi = parent.target;
+    return ffi != null &&
+        ffi.ffiModel.keyboard &&
+        !ffi.ffiModel.viewOnly &&
+        ffi.connType != ConnType.viewCamera &&
+        !relativeMouseMode.value;
+  }
+
+  final _androidCapturedButtons = <MouseButtons>{};
+  Offset _androidCapturedScroll = Offset.zero;
+
+  void moveAndroidCapturedMouse(Offset delta) {
+    if (!canCaptureAndroidMouse) return;
+    final cursor = parent.target?.cursorModel;
+    if (cursor == null || cursor.isPeerControlProtected) return;
+    cursor.gotMouseControl = true;
+    // Use the mobile trackpad's absolute cursor and canvas panning.
+    unawaited(cursor.updatePan(delta, Offset.zero, false));
+  }
+
+  void buttonAndroidCapturedMouse(String name, bool down) {
+    final button = MouseButtons.values.asNameMap()[name];
+    if (button == null) return;
+    if (down) {
+      if (!canCaptureAndroidMouse ||
+          parent.target?.cursorModel.isPeerControlProtected != false ||
+          !_androidCapturedButtons.add(button)) {
+        return;
+      }
+    } else if (!_androidCapturedButtons.remove(button)) {
+      return;
+    }
+    unawaited(_sendMouseUnchecked(down ? 'down' : 'up', button));
+  }
+
+  void scrollAndroidCapturedMouse(Offset delta) {
+    if (!canCaptureAndroidMouse) return;
+    _androidCapturedScroll += delta;
+    final x = _androidCapturedScroll.dx.truncate();
+    final y = _androidCapturedScroll.dy.truncate();
+    if (x == 0 && y == 0) return;
+    _androidCapturedScroll -= Offset(x.toDouble(), y.toDouble());
+    unawaited(bind.sessionSendMouse(
+        sessionId: sessionId,
+        msg: json.encode(modify({'type': 'wheel', 'x': '$x', 'y': '$y'}))));
+  }
+
+  void releaseAndroidCapturedMouseButtons() {
+    for (final button in _androidCapturedButtons) {
+      unawaited(_sendMouseUnchecked('up', button));
+    }
+    _androidCapturedButtons.clear();
+    _androidCapturedScroll = Offset.zero;
+  }
+
   /// Send relative mouse movement for mobile clients (virtual joystick).
   /// This method is for touch-based controls that want to send delta values.
   /// Uses the 'move_relative' type which bypasses absolute position tracking.

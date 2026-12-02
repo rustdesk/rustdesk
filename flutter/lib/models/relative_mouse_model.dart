@@ -108,11 +108,11 @@ class RelativeMouseModel {
   }
 
   void _onNativeMouseButton(String button, bool down) {
-    if (!enabled.value) return;
+    if (down && !enabled.value) return;
     _sendMouseMessageToSession({
       'type': down ? kMouseEventTypeDown : kMouseEventTypeUp,
       'buttons': button,
-    });
+    }, bypassKeyboardPerm: !down);
   }
 
   void _onNativeMouseScroll(double dx, double dy) {
