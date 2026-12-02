@@ -87,6 +87,8 @@ class MainActivity : FlutterActivity() {
     private var androidInputChannel: MethodChannel? = null
     private var absoluteMouseChannel: MethodChannel? = null
     private var hideSystemCursor = false
+    private var desktopControlActive = false
+    private var autoCaptureSuspended = false
     private var pointerCaptureChannel: MethodChannel? = null
     private var capturedDeltaX = 0.0
     private var capturedDeltaY = 0.0
@@ -152,6 +154,7 @@ class MainActivity : FlutterActivity() {
                     event.keyCode == KeyEvent.KEYCODE_ALT_RIGHT)
             ) {
                 // Release the local pointer while leaving the shortcut available to the peer.
+                autoCaptureSuspended = true
                 releaseAndroidMouse()
             }
             if (currentFocus == null &&
@@ -164,31 +167,74 @@ class MainActivity : FlutterActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    private fun isMouseMotionEvent(event: MotionEvent): Boolean {
+        return event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE))
+    }
+
+    private fun hasConnectedMouseDevice(): Boolean {
+        for (id in InputDevice.getDeviceIds()) {
+            val device = InputDevice.getDevice(id) ?: continue
+            if (device.isVirtual) continue
+            val sources = device.sources
+            if ((sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+                (sources and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun tryAutoCaptureDesktopMouse() {
+        val channel = absoluteMouseChannel ?: return
+        if (!desktopControlActive || autoCaptureSuspended || pointerCaptureChannel != null) return
+        if (findFlutterView()?.hasWindowFocus() != true) return
+        setHideSystemCursor(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (enablePointerCapture(channel)) {
+                channel.invokeMethod("onPointerCaptureAcquired", null)
+            }
+        }
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             if (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
-                releaseAndroidMouse()
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                event.isFromSource(InputDevice.SOURCE_MOUSE) &&
-                pointerCaptureChannel != null && findFlutterView()?.hasPointerCapture() != true
-            ) {
-                // Let Flutter handle the full click if it began before Android granted capture.
-                releaseAndroidMouse()
+                if (pointerCaptureChannel != null || hideSystemCursor) {
+                    autoCaptureSuspended = true
+                    releaseAndroidMouse()
+                }
+            }
+        } else if (event.actionMasked == MotionEvent.ACTION_UP) {
+            if (desktopControlActive && isMouseMotionEvent(event) && pointerCaptureChannel == null) {
+                autoCaptureSuspended = false
             }
         }
         return super.dispatchTouchEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (hideSystemCursor && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
-            applySystemCursorIcon(true)
+        if (isMouseMotionEvent(event)) {
+            if (desktopControlActive && !autoCaptureSuspended && pointerCaptureChannel == null) {
+                tryAutoCaptureDesktopMouse()
+            }
+            if (hideSystemCursor) {
+                applySystemCursorIcon(true)
+            }
         }
         return super.dispatchGenericMotionEvent(event)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) releaseAndroidMouse()
+        if (!hasFocus) {
+            releaseAndroidMouse()
+        } else if (desktopControlActive && !autoCaptureSuspended && hasConnectedMouseDevice()) {
+            tryAutoCaptureDesktopMouse()
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
@@ -270,12 +316,18 @@ class MainActivity : FlutterActivity() {
     private fun enablePointerCapture(channel: MethodChannel): Boolean {
         pointerCaptureChannel?.let { return it === channel }
         val view = findFlutterView() ?: return false
-        if (!view.hasWindowFocus() || !view.requestFocus()) return false
+        if (!view.hasWindowFocus()) return false
+        if (!view.isFocusable) view.isFocusable = true
+        if (!view.isFocusableInTouchMode) view.isFocusableInTouchMode = true
+        if (!view.hasFocus() && !view.requestFocus()) return false
         capturedDeltaX = 0.0
         capturedDeltaY = 0.0
         view.setOnCapturedPointerListener { _, event ->
             val relative = event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
-            if (!relative && !event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            if (!relative &&
+                !event.isFromSource(InputDevice.SOURCE_MOUSE) &&
+                !event.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+            ) {
                 return@setOnCapturedPointerListener false
             }
             val xAxis = if (relative) MotionEvent.AXIS_X else MotionEvent.AXIS_RELATIVE_X
@@ -341,11 +393,30 @@ class MainActivity : FlutterActivity() {
     private fun initAbsoluteMouseChannel(channel: MethodChannel) {
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "setDesktopControlActive" -> {
+                    val active = call.arguments as? Boolean ?: false
+                    desktopControlActive = active
+                    if (active) {
+                        autoCaptureSuspended = false
+                        if (hasConnectedMouseDevice()) {
+                            tryAutoCaptureDesktopMouse()
+                        }
+                    } else {
+                        autoCaptureSuspended = false
+                        if (pointerCaptureChannel === channel || (pointerCaptureChannel == null && hideSystemCursor)) {
+                            releaseAndroidMouse(notifyFlutter = false)
+                        }
+                    }
+                    result.success(null)
+                }
                 "enterCanvas" -> {
+                    autoCaptureSuspended = false
                     if (pointerCaptureChannel == null && findFlutterView()?.hasWindowFocus() == true) {
                         setHideSystemCursor(true)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            enablePointerCapture(channel)
+                            if (enablePointerCapture(channel)) {
+                                channel.invokeMethod("onPointerCaptureAcquired", null)
+                            }
                         }
                     } else if (pointerCaptureChannel !== channel) {
                         channel.invokeMethod("onPointerCaptureReleased", false)

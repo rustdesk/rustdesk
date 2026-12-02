@@ -108,12 +108,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
   Worker? _physicalMouseWorker;
+  Worker? _androidRelativeMouseWorker;
+  Worker? _androidFirstImageWorker;
+  Worker? _androidPeerInfoWorker;
   static const _androidInputChannel =
       MethodChannel('org.rustdesk.rustdesk/android_input');
   static const _absoluteMouseChannel =
       MethodChannel('org.rustdesk.rustdesk/android_input/absolute');
   bool _androidMouseOnCanvas = false;
   bool _androidCaptureOnHover = true;
+  bool _androidDesktopControlActive = false;
 
   Future<void> _syncAndroidSystemCursor(bool hide) async {
     if (!isAndroid) return;
@@ -162,7 +166,33 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     unawaited(_callAbsoluteMouse('release'));
   }
 
+  void _syncAndroidDesktopControl() {
+    if (!isAndroid || !mounted) return;
+    final active = _canCaptureAndroidMouse &&
+        ModalRoute.of(context)?.isCurrent != false;
+    if (_androidDesktopControlActive == active) return;
+    _androidDesktopControlActive = active;
+    if (!active) {
+      _androidMouseOnCanvas = false;
+      inputModel.releaseAndroidCapturedMouseButtons();
+    }
+    unawaited(_absoluteMouseChannel
+        .invokeMethod<void>('setDesktopControlActive', active)
+        .catchError((e) {
+      debugPrint('Android mouse setDesktopControlActive failed: $e');
+    }));
+  }
+
   Future<void> _handleAndroidCapturedMouse(MethodCall call) async {
+    if (call.method == 'onPointerCaptureAcquired') {
+      _androidMouseOnCanvas = true;
+      _androidCaptureOnHover = true;
+      inputModel.isPhysicalMouse.value = true;
+      if (!_physicalFocusNode.hasPrimaryFocus) {
+        _physicalFocusNode.requestFocus();
+      }
+      return;
+    }
     if (call.method == 'onPointerCaptureReleased') {
       _androidMouseOnCanvas = false;
       // Allow the Android toolbar to be reached after a local release.
@@ -196,6 +226,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _onAndroidMousePermissionChanged() {
     if (!_canCaptureAndroidMouse) _releaseAndroidMouse();
+    _syncAndroidDesktopControl();
   }
 
   InputModel get inputModel => gFFI.inputModel;
@@ -240,6 +271,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           _syncAndroidSystemCursor(physical && gFFI.ffiModel.keyboard);
         }
       });
+      _androidRelativeMouseWorker = ever(inputModel.relativeMouseMode, (_) {
+        _syncAndroidDesktopControl();
+      });
+      _androidFirstImageWorker = ever(gFFI.ffiModel.waitForFirstImage, (_) {
+        _syncAndroidDesktopControl();
+      });
+      _androidPeerInfoWorker = ever(gFFI.ffiModel.pi.isSet, (_) {
+        _syncAndroidDesktopControl();
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _syncAndroidDesktopControl();
+      });
     }
     gFFI.qualityMonitorModel.checkShowQualityMonitor(sessionId);
     keyboardSubscription =
@@ -267,6 +310,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         registerSessionShortcutActions(gFFI);
         _registerMobileChatShortcut();
         registerToolbarShortcuts(context, widget.id, gFFI);
+        _syncAndroidDesktopControl();
       }
     });
     WidgetsBinding.instance.addObserver(this);
@@ -292,6 +336,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     if (isAndroid) {
       gFFI.ffiModel.removeListener(_onAndroidMousePermissionChanged);
+      _androidDesktopControlActive = false;
+      unawaited(_absoluteMouseChannel
+          .invokeMethod<void>('setDesktopControlActive', false)
+          .catchError((_) {}));
       _releaseAndroidMouse();
       _absoluteMouseChannel.setMethodCallHandler(null);
     }
@@ -305,6 +353,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     unawaited(bind.sessionClose(sessionId: sessionId));
     _waylandKeyboardGateWorker?.dispose();
     _physicalMouseWorker?.dispose();
+    _androidRelativeMouseWorker?.dispose();
+    _androidFirstImageWorker?.dispose();
+    _androidPeerInfoWorker?.dispose();
     if (isAndroid) {
       unawaited(_syncAndroidSystemCursor(false));
     }
