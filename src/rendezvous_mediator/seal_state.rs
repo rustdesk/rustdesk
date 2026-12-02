@@ -7,8 +7,8 @@
 //! missed answer while sealed is retried both under the session and with a hello, since a server
 //! restart retires every session; the session stays for pushes until a welcome replaces it. Such
 //! a socket never falls back: its server seals. Only a new socket, which may reach another
-//! server, probes afresh. A server past its hello budget answers with a cookie, which only a
-//! server that seals sends: the hello goes again with it and the socket is sealed.
+//! server, probes afresh. A server past its hello budget answers with a cookie: the hello goes
+//! again with it. Anyone who saw the hello can forge one, so a cookie seals nothing.
 
 use super::{Sink, TargetAddr};
 use hbb_common::{
@@ -19,7 +19,7 @@ use hbb_common::{
     rendezvous_proto::{rendezvous_message, RendezvousMessage},
     sodiumoxide::crypto::sign,
     udp::FramedSocket,
-    udp_seal::{self, ClientSeal, Cookie, OneShot},
+    udp_seal::{self, ClientSeal, OneShot},
     ResultType,
 };
 use std::sync::Mutex;
@@ -27,11 +27,9 @@ use std::sync::Mutex;
 const PROBE_TRIES: u8 = 2;
 const PROBE_EVERY: u8 = 4;
 
-// The hosts whose registration is sealed now, their keys, cookies and sessions: a one-off datagram
-// to one of them may go sealed too. Only a socket with a session or a cookie adds its host, so an
-// older server never gets one.
-static SEALED: Mutex<Vec<(String, sign::PublicKey, Option<Cookie>, Option<OneShot>)>> =
-    Mutex::new(Vec::new());
+// The hosts whose registration is sealed now and their sessions: a one-off datagram to one of them
+// goes under it too. Only a socket with a session adds its host, so an older server never gets one.
+static SEALED: Mutex<Vec<(String, OneShot)>> = Mutex::new(Vec::new());
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
@@ -160,12 +158,7 @@ impl SealState {
             return Ok(false);
         };
         if let Some(again) = seal.on_cookie(bytes) {
-            let cookie = seal.cookie();
             socket.send_bytes(again.into(), addr.to_owned()).await?;
-            self.set_mode(Mode::Sealed);
-            if let Some(entry) = SEALED.lock().unwrap().iter_mut().find(|e| e.0 == self.host) {
-                entry.2 = cookie;
-            }
         }
         Ok(true)
     }
@@ -210,12 +203,12 @@ impl SealState {
     }
 
     fn publish(&self) {
-        let (Some(server), Some(seal)) = (self.server, self.seal.as_ref()) else {
+        let Some(one_shot) = self.seal.as_ref().and_then(ClientSeal::one_shot) else {
             return;
         };
         let mut sealed = SEALED.lock().unwrap();
         sealed.retain(|e| e.0 != self.host);
-        sealed.push((self.host.clone(), server, seal.cookie(), seal.one_shot()));
+        sealed.push((self.host.clone(), one_shot));
     }
 
     fn forget_sealed(&self) {
@@ -284,23 +277,15 @@ pub(super) fn probe(seal: &mut ClientSeal) -> ResultType<Vec<u8>> {
 
 /// A one-off datagram to `host`, the PunchHoleSent of a UDP punch, goes sealed only while that
 /// host's registration is: an older server would drop it, and the punch with it. It goes under the
-/// registration's session; with none yet, as right after a cookie, it goes as a hello, 0-RTT data
-/// without forward secrecy (RFC 8446 §2.3).
+/// registration's session.
 pub(super) fn seal_one_shot(host: &str, data: Vec<u8>) -> Vec<u8> {
-    let server = SEALED
+    let one_shot = SEALED
         .lock()
         .unwrap()
         .iter()
         .find(|e| e.0 == host)
-        .map(|e| (e.1, e.2, e.3.clone()));
-    let sealed = server.and_then(|(pk, cookie, one_shot)| match one_shot {
-        Some(one_shot) => one_shot.seal(&data),
-        None => {
-            let mut seal = ClientSeal::new(&pk, None)?;
-            seal.set_cookie(cookie);
-            seal.seal(&data)
-        }
-    });
+        .map(|e| e.1.clone());
+    let sealed = one_shot.and_then(|one_shot| one_shot.seal(&data));
     match sealed {
         Some(sealed) => sealed,
         None => data,
@@ -486,7 +471,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cookie_sends_the_hello_again_and_the_socket_stays_sealed() {
+    async fn a_cookie_sends_the_hello_again_and_the_probe_still_falls_back() {
         let (mut state, server) = state("cookie");
         let register_peer = message(|m| m.set_register_peer(RegisterPeer::default()));
         let hello = registration(&mut state, &register_peer).await;
@@ -504,12 +489,12 @@ mod tests {
         assert_eq!(udp_seal::hello_cookie(&buf[..n]), Some([5u8; 16]));
         assert!(server.open(&buf[..n], || 1).is_some());
         assert_eq!(
-            rounds(&mut state, &[true; 4]).await,
-            [true; 4],
-            "only a server that seals sends a cookie"
+            rounds(&mut state, &[true, true]).await,
+            [true, false],
+            "anyone who saw the hello can send a cookie"
         );
-        let punch = seal_one_shot("cookie", b"\x0a\x00".to_vec());
-        assert_eq!(udp_seal::hello_cookie(&punch), Some([5u8; 16]));
+        let punch = b"\x0a\x00".to_vec();
+        assert_eq!(seal_one_shot("cookie", punch.clone()), punch);
     }
 
     #[tokio::test]
