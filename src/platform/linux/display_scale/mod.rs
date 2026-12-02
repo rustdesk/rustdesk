@@ -22,12 +22,6 @@ pub struct Target {
     pub percent: f64,
 }
 
-#[derive(Debug, Default)]
-pub struct RestoreOutcome {
-    pub restored: Vec<State>,
-    pub unsupported: Vec<String>,
-}
-
 #[derive(Debug)]
 struct UnavailableMode(String);
 
@@ -46,9 +40,9 @@ pub fn settings_lock() -> MutexGuard<'static, ()> {
     SETTINGS.lock().unwrap()
 }
 
-pub fn restore(targets: Vec<Target>) -> ResultType<RestoreOutcome> {
+pub fn restore(targets: Vec<Target>) -> ResultType<Vec<State>> {
     if targets.is_empty() {
-        return Ok(RestoreOutcome::default());
+        return Ok(Vec::new());
     }
     if targets.iter().any(|t| {
         t.identity.is_empty()
@@ -73,18 +67,13 @@ fn restore_connected<S>(
     snapshot: impl Fn() -> ResultType<S>,
     connected: impl Fn(&S, Vec<Target>) -> ResultType<Vec<Target>>,
     commit: impl Fn(&S, &[Target]) -> ResultType<Vec<State>>,
-) -> ResultType<RestoreOutcome> {
+) -> ResultType<Vec<State>> {
     let mut before = snapshot()?;
     let mut targets = connected(&before, targets)?;
     let mut unsupported = Vec::<Target>::new();
     while !targets.is_empty() {
         match commit(&before, &targets) {
-            Ok(restored) => {
-                return Ok(RestoreOutcome {
-                    restored,
-                    unsupported: unsupported.into_iter().map(|t| t.identity).collect(),
-                });
-            }
+            Ok(restored) => return Ok(restored),
             Err(error) => {
                 // A mode lookup fails while planning, before either backend applies anything.
                 if let Some(mode) = error.downcast_ref::<UnavailableMode>() {
@@ -106,7 +95,7 @@ fn restore_connected<S>(
             }
         }
     }
-    Ok(RestoreOutcome::default())
+    Ok(Vec::new())
 }
 
 fn valid_resolution((w, h): (u32, u32)) -> bool {

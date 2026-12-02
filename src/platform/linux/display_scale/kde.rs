@@ -335,8 +335,6 @@ fn configuration(data: &Value, targets: &[Target]) -> ResultType<(Vec<String>, V
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut rects: Vec<layout::Rect> = Vec::new();
     let mut sizes = Vec::new();
-    let mut maximum: Vec<(i32, i32)> = Vec::new();
-    let mut identities: Vec<String> = Vec::new();
     for &(index, output) in &active {
         let source = output["replicationSource"].as_i64().unwrap_or(0);
         if source != 0 {
@@ -349,22 +347,12 @@ fn configuration(data: &Value, targets: &[Target]) -> ResultType<(Vec<String>, V
             continue;
         }
         let id = output["id"].as_i64().ok_or(UNSUPPORTED)?;
-        let name = command_name(outputs, id)?;
+        command_name(outputs, id)?;
         let x = i32::try_from(output["pos"]["x"].as_i64().ok_or(UNSUPPORTED)?)?;
         let y = i32::try_from(output["pos"]["y"].as_i64().ok_or(UNSUPPORTED)?)?;
         let (width, height) = logical_size(output, output["scale"].as_f64().ok_or(UNSUPPORTED)?)?;
         let after = &expected["outputs"][index];
         let size = logical_size(after, after["scale"].as_f64().ok_or(UNSUPPORTED)?)?;
-        let (mut max_width, mut max_height) = (0, 0);
-        let mut candidate = output.clone();
-        for mode in output["modes"].as_array().ok_or(UNSUPPORTED)? {
-            candidate["currentModeId"] = mode["id"].clone();
-            // A previously existing scale down to 50% remains restorable after
-            // it disappears from the current scale choices.
-            let (w, h) = logical_size(&candidate, 0.5)?;
-            max_width = max_width.max(w);
-            max_height = max_height.max(h);
-        }
         if let Some(group) = rects
             .iter()
             .position(|r| (r.x, r.y, r.width, r.height) == (x, y, width, height))
@@ -373,11 +361,6 @@ fn configuration(data: &Value, targets: &[Target]) -> ResultType<(Vec<String>, V
                 bail!(UNSUPPORTED);
             }
             groups[group].push(index);
-            if name < identities[group].as_str() {
-                identities[group] = name.to_owned();
-            }
-            maximum[group].0 = maximum[group].0.max(max_width);
-            maximum[group].1 = maximum[group].1.max(max_height);
         } else {
             groups.push(vec![index]);
             rects.push(layout::Rect {
@@ -387,11 +370,9 @@ fn configuration(data: &Value, targets: &[Target]) -> ResultType<(Vec<String>, V
                 height,
             });
             sizes.push(size);
-            maximum.push((max_width, max_height));
-            identities.push(name.to_owned());
         }
     }
-    let next = layout::plan(&rects, &sizes, &maximum, limit, &identities)?;
+    let next = layout::plan(&rects, &sizes, limit)?;
     for ((group, before), after) in groups.iter().zip(&rects).zip(next) {
         for &index in group {
             if (before.x, before.y) != (after.x, after.y) {
@@ -497,7 +478,7 @@ fn connected_targets(data: &Value, mut targets: Vec<Target>) -> ResultType<Vec<T
     Ok(targets)
 }
 
-pub fn restore(targets: Vec<Target>) -> ResultType<super::RestoreOutcome> {
+pub fn restore(targets: Vec<Target>) -> ResultType<Vec<State>> {
     super::restore_connected(
         targets,
         || Ok(serde_json::from_slice(&doctor(&["--json"])?)?),
@@ -660,8 +641,7 @@ mod tests {
             })
             .collect();
         targets[0].resolution = (1920, 1080);
-        let unsupported = targets[0].identity.clone();
-        let outcome = super::super::restore_connected(
+        let restored = super::super::restore_connected(
             targets,
             || Ok(data.clone()),
             connected_targets,
@@ -673,8 +653,8 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(outcome.restored[0].percent, 100.0);
-        assert_eq!(outcome.unsupported, [unsupported]);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].percent, 100.0);
     }
 
     #[test]

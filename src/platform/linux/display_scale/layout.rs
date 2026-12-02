@@ -37,194 +37,212 @@ impl Rect {
             || ((self.bottom() == i64::from(other.y) || other.bottom() == i64::from(self.y))
                 && self.overlaps_x(other))
     }
+
+    fn span(self, axis: usize) -> (i64, i64) {
+        if axis == 0 {
+            (i64::from(self.x), self.right())
+        } else {
+            (i64::from(self.y), self.bottom())
+        }
+    }
 }
 
-fn valid(current: &[Rect], next: &[Rect]) -> bool {
-    let mut groups = vec![usize::MAX; next.len()];
-    for start in 0..next.len() {
-        if groups[start] != usize::MAX {
+fn span(rects: &[Rect], indices: &[usize], axis: usize) -> (i64, i64) {
+    indices.iter().fold((i64::MAX, i64::MIN), |(lo, hi), &i| {
+        let (start, end) = rects[i].span(axis);
+        (lo.min(start), hi.max(end))
+    })
+}
+
+fn components(rects: &[Rect]) -> Vec<Vec<usize>> {
+    let mut groups = Vec::new();
+    let mut seen = vec![false; rects.len()];
+    for i in 0..rects.len() {
+        if seen[i] {
             continue;
         }
-        groups[start] = start;
-        let mut pending = vec![start];
-        while let Some(index) = pending.pop() {
-            for other in 0..next.len() {
-                if groups[other] == usize::MAX && next[index].adjacent(next[other]) {
-                    groups[other] = start;
-                    pending.push(other);
+        let mut group = vec![i];
+        seen[i] = true;
+        let mut j = 0;
+        while j < group.len() {
+            for k in 0..rects.len() {
+                if !seen[k] && rects[group[j]].adjacent(rects[k]) {
+                    seen[k] = true;
+                    group.push(k);
                 }
             }
+            j += 1;
         }
+        group.sort_unstable();
+        groups.push(group);
     }
-    for i in 0..next.len() {
-        for j in i + 1..next.len() {
-            if next[i].overlaps(next[j])
-                || (current[i].adjacent(current[j]) && groups[i] != groups[j])
-            {
-                return false;
-            }
-        }
-    }
-    true
+    groups
 }
 
-pub(super) fn resize(current: &[Rect], index: usize, size: (i32, i32)) -> ResultType<Vec<Rect>> {
-    let Some(target) = current.get(index) else {
-        bail!(UNSUPPORTED);
-    };
-    if size.0 <= 0
-        || size.1 <= 0
-        || current.iter().any(|r| r.width <= 0 || r.height <= 0)
-        || !valid(current, current)
-    {
-        bail!(UNSUPPORTED);
-    }
-    let dx = i64::from(size.0) - i64::from(target.width);
-    let dy = i64::from(size.1) - i64::from(target.height);
-    // First move only screens in the target's row or column. An independent
-    // column can start at the same bottom edge after the target shrinks.
-    for global_axes in [
-        None,
-        Some((true, true)),
-        Some((true, false)),
-        Some((false, true)),
-        Some((false, false)),
-    ] {
-        let next: Option<Vec<_>> = current
-            .iter()
-            .enumerate()
-            .map(|(i, rect)| {
-                let mut rect = *rect;
-                if i == index {
-                    (rect.width, rect.height) = size;
-                } else {
-                    let (horizontal, vertical) = global_axes
-                        .unwrap_or_else(|| (target.overlaps_y(rect), target.overlaps_x(rect)));
-                    if horizontal && i64::from(rect.x) >= target.right() {
-                        rect.x = (i64::from(rect.x) + dx).try_into().ok()?;
-                    }
-                    if vertical && i64::from(rect.y) >= target.bottom() {
-                        rect.y = (i64::from(rect.y) + dy).try_into().ok()?;
-                    }
-                }
-                Some(rect)
-            })
-            .collect();
-        if let Some(next) = next.filter(|next| valid(current, next)) {
-            return Ok(next);
+#[derive(PartialEq)]
+struct Split {
+    axis: usize,
+    first: Vec<usize>,
+    second: Vec<usize>,
+    aligned: Option<(usize, usize)>,
+}
+
+fn split(rects: &[Rect], indices: &[usize]) -> ResultType<Split> {
+    let mut best = None;
+    for axis in 0..2 {
+        let mut cuts: Vec<_> = indices.iter().map(|&i| rects[i].span(axis).0).collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        for cut in cuts.into_iter().skip(1) {
+            let (first, second): (Vec<_>, Vec<_>) = indices
+                .iter()
+                .copied()
+                .partition(|&j| rects[j].span(axis).0 < cut);
+            if span(rects, &first, axis).1 > cut {
+                continue;
+            }
+            let contacts = first
+                .iter()
+                .copied()
+                .filter(|&i| rects[i].span(axis).1 == cut)
+                .flat_map(|a| {
+                    second
+                        .iter()
+                        .copied()
+                        .filter(move |&b| rects[a].adjacent(rects[b]))
+                        .map(move |b| (a, b))
+                });
+            // Prefer balanced groups, then the seam with fewer contacts. Resolve ties
+            // geometrically so reordering compositor outputs leaves the same split.
+            let rank = (
+                first.len().abs_diff(second.len()),
+                contacts.clone().count(),
+                axis,
+                cut,
+            );
+            if best.as_ref().is_some_and(|(previous, _)| *previous <= rank) {
+                continue;
+            }
+            let cross = 1 - axis;
+            let aligned = if span(rects, &first, cross).0 == span(rects, &second, cross).0 {
+                None
+            } else {
+                contacts
+                    .filter(|&(a, b)| rects[a].span(cross).0 == rects[b].span(cross).0)
+                    .min_by_key(|&(a, _)| rects[a].span(cross).0)
+            };
+            best = Some((
+                rank,
+                Split {
+                    axis,
+                    first,
+                    second,
+                    aligned,
+                },
+            ));
         }
     }
-    bail!(UNSUPPORTED)
+    best.map(|(_, split)| split)
+        .ok_or_else(|| UNSUPPORTED.into())
+}
+
+fn arrange(current: &[Rect], indices: &[usize], next: &mut [Rect]) -> ResultType<()> {
+    if indices.len() < 2 {
+        return Ok(());
+    }
+    let cut = split(current, indices)?;
+    arrange(current, &cut.first, next)?;
+    arrange(current, &cut.second, next)?;
+    for axis in 0..2 {
+        let (first, first_end) = span(current, &cut.first, axis);
+        let (second, second_end) = span(current, &cut.second, axis);
+        let (next_first, next_first_end) = span(next, &cut.first, axis);
+        let (next_second, next_second_end) = span(next, &cut.second, axis);
+        let distance = if axis == cut.axis {
+            next_first_end - next_first + (second - first_end)
+        } else if let Some((i, j)) = cut.aligned {
+            next[i].span(axis).0 - next_first - (next[j].span(axis).0 - next_second)
+        } else {
+            // Preserve the exact fractional offset on the shared edge. Rounding would
+            // erase part of the offset before the next change or disconnect restoration.
+            let (old, new) = if first <= second {
+                (first_end - first, next_first_end - next_first)
+            } else {
+                (second_end - second, next_second_end - next_second)
+            };
+            let numerator = i128::from(second - first) * i128::from(new);
+            if numerator % i128::from(old) != 0 {
+                bail!(UNSUPPORTED);
+            }
+            // The distance between two nonnegative compositor coordinates must fit i32.
+            i64::from(i32::try_from(numerator / i128::from(old)).map_err(|_| UNSUPPORTED)?)
+        };
+        let origin = first.min(second) - distance.min(0);
+        for (group, delta) in [
+            (&cut.first, origin - next_first),
+            (&cut.second, origin + distance - next_second),
+        ] {
+            for &i in group {
+                let coordinate = if axis == 0 {
+                    &mut next[i].x
+                } else {
+                    &mut next[i].y
+                };
+                *coordinate =
+                    i32::try_from(i64::from(*coordinate) + delta).map_err(|_| UNSUPPORTED)?;
+            }
+        }
+    }
+    // A different decomposition on the next snapshot would interpret these offsets
+    // differently and could not reconstruct the original layout on disconnect.
+    if split(next, indices)? != cut {
+        bail!(UNSUPPORTED);
+    }
+    Ok(())
 }
 
 pub(super) fn plan(
     current: &[Rect],
     sizes: &[(i32, i32)],
-    maximum: &[(i32, i32)],
     limit: (i32, i32),
-    identities: &[String],
 ) -> ResultType<Vec<Rect>> {
     if current.is_empty()
         || current.len() != sizes.len()
-        || current.len() != maximum.len()
-        || current.len() != identities.len()
-        || current.iter().any(|r| r.width <= 0 || r.height <= 0)
-        || !valid(current, current)
-        || sizes
+        || current
             .iter()
-            .zip(maximum)
-            .any(|(&(w, h), &(mw, mh))| w <= 0 || h <= 0 || w > mw || h > mh)
+            .any(|r| r.x < 0 || r.y < 0 || r.width <= 0 || r.height <= 0)
+        || sizes.iter().any(|&(w, h)| w <= 0 || h <= 0)
     {
         bail!(UNSUPPORTED);
     }
-    // Certify the entire mode/scale range before accepting any change, so
-    // restoring a different combination does not depend on the path taken.
-    let fits = |horizontal| {
-        let (mut width, mut height) = (0i64, 0i64);
-        for &(w, h) in maximum {
-            if horizontal {
-                width += i64::from(w);
-                height = height.max(i64::from(h));
-            } else {
-                width = width.max(i64::from(w));
-                height += i64::from(h);
-            }
-        }
-        width <= i64::from(limit.0) && height <= i64::from(limit.1)
-    };
-    let horizontal = if fits(true) {
-        true
-    } else if fits(false) {
-        false
-    } else {
-        bail!(UNSUPPORTED);
-    };
-    let within = |rects: &[Rect]| {
-        rects.iter().all(|r| {
-            r.x >= 0
-                && r.y >= 0
-                && r.right() <= i64::from(limit.0)
-                && r.bottom() <= i64::from(limit.1)
-        })
-    };
-    let changed: Vec<_> = current
+    let mut next: Vec<_> = current
         .iter()
         .zip(sizes)
-        .enumerate()
-        .filter(|(_, (r, size))| (r.width, r.height) != **size)
-        .map(|(i, _)| i)
-        .collect();
-    if changed.len() == 1 {
-        let index = changed[0];
-        if let Ok(next) = resize(current, index, sizes[index]) {
-            if within(&next) {
-                return Ok(next);
-            }
-        }
-    } else {
-        let next: Vec<_> = current
-            .iter()
-            .zip(sizes)
-            .map(|(r, &(width, height))| Rect {
-                width,
-                height,
-                ..*r
-            })
-            .collect();
-        if valid(current, &next) && within(&next) {
-            return Ok(next);
-        }
-        // Reflow neighbors for each resized monitor in memory. The compositor
-        // receives only the final layout, even when several scales are restored.
-        let reflow = changed
-            .into_iter()
-            .try_fold(current.to_vec(), |rects, i| resize(&rects, i, sizes[i]));
-        if let Ok(next) = reflow {
-            if valid(current, &next) && within(&next) {
-                return Ok(next);
-            }
-        }
-    }
-    let mut order: Vec<_> = (0..current.len()).collect();
-    order.sort_by(|&a, &b| identities[a].cmp(&identities[b]));
-    if order
-        .windows(2)
-        .any(|p| identities[p[0]] == identities[p[1]])
-    {
-        bail!(UNSUPPORTED);
-    }
-    let mut next = current.to_vec();
-    let mut offset = 0i64;
-    for index in order {
-        let (width, height) = sizes[index];
-        let coordinate = i32::try_from(offset)?;
-        next[index] = Rect {
-            x: if horizontal { coordinate } else { 0 },
-            y: if horizontal { 0 } else { coordinate },
+        .map(|(r, &(width, height))| Rect {
             width,
             height,
-        };
-        offset += i64::from(if horizontal { width } else { height });
+            ..*r
+        })
+        .collect();
+    let groups = components(current);
+    for group in &groups {
+        if group
+            .iter()
+            .any(|&i| (current[i].width, current[i].height) != sizes[i])
+        {
+            arrange(current, group, &mut next)?;
+        }
+    }
+    if components(&next) != groups
+        || next.iter().enumerate().any(|(i, r)| {
+            r.x < 0
+                || r.y < 0
+                || r.right() > i64::from(limit.0)
+                || r.bottom() > i64::from(limit.1)
+                || (0..i).any(|j| r.overlaps(next[j]) || current[i].overlaps(current[j]))
+        })
+    {
+        bail!(UNSUPPORTED);
     }
     Ok(next)
 }
@@ -246,16 +264,15 @@ mod tests {
     }
 
     fn planned(current: &[Rect], sizes: &[(i32, i32)]) -> Vec<Rect> {
-        plan(
-            current,
-            sizes,
-            &vec![(16384, 16384); current.len()],
-            (131072, 131072),
-            &(0..current.len())
-                .map(|i| i.to_string())
-                .collect::<Vec<_>>(),
-        )
-        .unwrap()
+        plan(current, sizes, (131072, 131072)).unwrap()
+    }
+
+    #[test]
+    fn offset_survives_scaling_and_restoration() {
+        let original = rectangles(&[(0, 0, 1920, 1080), (1920, 800, 1920, 1080)]);
+        let scaled = planned(&original, &[(960, 540), (1920, 1080)]);
+        assert_eq!((scaled[1].x, scaled[1].y), (960, 400));
+        assert_eq!(planned(&scaled, &[(1920, 1080); 2]), original);
     }
 
     #[test]
@@ -327,35 +344,14 @@ mod tests {
                 (next[order[1]].width, next[order[1]].height),
                 sizes[order[1]]
             );
-            let restored = planned(&next, &original);
-            assert_eq!(
-                restored
-                    .iter()
-                    .map(|r| (r.width, r.height))
-                    .collect::<Vec<_>>(),
-                original
-            );
+            assert_eq!(planned(&next, &original), current);
         }
         // A mode change and restoring a pre-existing 50% scale can enlarge
         // several screens at once; no intermediate per-screen layout is needed.
         let larger = vec![(3840, 2160), (1280, 720), (5120, 2880), (2560, 1440)];
         let changed = planned(&both, &larger);
-        let restored = planned(&changed, &original);
-        assert_eq!(
-            restored
-                .iter()
-                .map(|r| (r.width, r.height))
-                .collect::<Vec<_>>(),
-            original
-        );
-        assert!(plan(
-            &current,
-            &sizes,
-            &vec![(7680, 4320); 4],
-            (16384, 16384),
-            &["a".into(), "b".into(), "c".into(), "d".into()]
-        )
-        .is_err());
+        assert_eq!(planned(&changed, &original), current);
+        assert!(plan(&current, &larger, (1920, 1080)).is_err());
     }
 
     #[test]
@@ -382,14 +378,19 @@ mod tests {
             (
                 vec![(-1920, 0, 1920, 1080), (0, 0, 1920, 1080)],
                 (1280, 720),
-                Some(vec![(-1920, 0), (-640, 0)]),
+                None,
             ),
             (
                 vec![(0, 0, 100, 100), (300, 0, 100, 100)],
                 (50, 50),
-                Some(vec![(0, 0), (250, 0)]),
+                Some(vec![(0, 0), (300, 0)]),
             ),
-            (vec![(0, 0, 100, 100), (100, 50, 100, 50)], (50, 50), None),
+            (
+                vec![(0, 0, 100, 100), (100, 50, 100, 50)],
+                (50, 50),
+                Some(vec![(0, 0), (50, 25)]),
+            ),
+            (vec![(0, 0, 100, 100), (100, 51, 100, 50)], (50, 50), None),
             (vec![(0, 0, 100, 100), (50, 0, 100, 100)], (50, 50), None),
             (
                 vec![(i32::MAX - 100, 0, 100, 100), (i32::MAX, 0, 100, 100)],
@@ -397,16 +398,10 @@ mod tests {
                 None,
             ),
         ] {
-            let current: Vec<_> = rects
-                .into_iter()
-                .map(|(x, y, width, height)| Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                })
-                .collect();
-            let result = resize(&current, 0, size);
+            let current = rectangles(&rects);
+            let mut sizes: Vec<_> = current.iter().map(|r| (r.width, r.height)).collect();
+            sizes[0] = size;
+            let result = plan(&current, &sizes, (i32::MAX, i32::MAX));
             match expected {
                 Some(positions) => {
                     let next = result.unwrap();

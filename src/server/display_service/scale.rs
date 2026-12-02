@@ -89,6 +89,7 @@ pub(in crate::server) fn reserve_resolution() -> Option<ResolutionReservation> {
 
 fn remember(state: &crate::platform::display_scale::State, display_name: &str) {
     // Resolution may already have changed before display scaling was enabled.
+    #[cfg(windows)]
     let resolution = super::CHANGED_RESOLUTIONS
         .read()
         .unwrap()
@@ -98,8 +99,7 @@ fn remember(state: &crate::platform::display_scale::State, display_name: &str) {
         });
     let mut tracking = tracking().0.lock().unwrap();
     #[cfg(target_os = "linux")]
-    let resolution =
-        linux::original_resolution(&tracking.originals, state, display_name, resolution);
+    let resolution = linux::original_resolution(&tracking.originals, state, display_name);
     tracking
         .originals
         .entry(state.identity.clone())

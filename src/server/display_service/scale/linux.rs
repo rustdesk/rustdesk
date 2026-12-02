@@ -1,5 +1,5 @@
 use super::{Disabled, OriginalScale};
-use crate::platform::display_scale::{self, Display, RestoreOutcome, State, Target};
+use crate::platform::display_scale::{self, Display, State, Target};
 use base::config::keys;
 use hbb_common::{bail, config::Config, log, throttled_log, ResultType};
 use std::{collections::HashMap, time::Duration};
@@ -8,31 +8,26 @@ pub(super) fn original_resolution(
     originals: &HashMap<String, OriginalScale>,
     state: &State,
     name: &str,
-    recorded: (u32, u32),
 ) -> (u32, u32) {
     // PipeWire names are empty, so the legacy record is not per monitor.
     if name.is_empty() {
         return state.resolution;
     }
-    if !originals
+    let mut resolutions = super::super::CHANGED_RESOLUTIONS.write().unwrap();
+    let Some(record) = resolutions.get_mut(name) else {
+        return state.resolution;
+    };
+    if originals
         .iter()
         .any(|(id, o)| id != &state.identity && o.display_name == name)
     {
-        return recorded;
+        // The original-resolution field advertised by name must follow the monitor on that port.
+        let (w, h) = originals
+            .get(&state.identity)
+            .map_or(state.resolution, |o| o.resolution);
+        record.original = (w as _, h as _);
     }
-    // The X11 connector is shared by different monitor identities over this session.
-    let saved = originals
-        .get(&state.identity)
-        .map_or(state.resolution, |o| o.resolution);
-    if let Some(record) = super::super::CHANGED_RESOLUTIONS
-        .write()
-        .unwrap()
-        .get_mut(name)
-    {
-        record.original = (saved.0 as _, saved.1 as _);
-        record.changed = (state.resolution.0 as _, state.resolution.1 as _);
-    }
-    saved
+    (record.original.0 as _, record.original.1 as _)
 }
 
 pub(super) fn change_resolution(
@@ -71,7 +66,6 @@ pub(super) fn restore_one(
         bail!(Disabled);
     }
     display_scale::restore(vec![target(&current.identity, original)])?
-        .restored
         .into_iter()
         .find(|state| state.identity == current.identity)
         .ok_or_else(|| hbb_common::anyhow::anyhow!(display_scale::STALE))
@@ -103,11 +97,11 @@ pub(super) fn restore(originals: &HashMap<String, OriginalScale>) {
         restore_batch()
     });
     match &result {
-        Ok(outcome) if outcome.restored.len() < originals.len() => throttled_log!(
+        Ok(restored) if restored.len() < originals.len() => throttled_log!(
             Duration::from_secs(60),
             warn,
             "Skipped {} unavailable display(s) during restoration",
-            originals.len() - outcome.restored.len()
+            originals.len() - restored.len()
         ),
         Ok(_) => {}
         Err(error) => throttled_log!(
@@ -120,41 +114,35 @@ pub(super) fn restore(originals: &HashMap<String, OriginalScale>) {
                 .collect::<Vec<_>>()
         ),
     }
+    let restored = result.as_deref().unwrap_or_default();
     for (id, original) in originals {
-        if xrandr_fallback_name(originals, id, &result)
-            .is_some_and(|connector| xrandr_target_matches(connector, id))
+        if restored.iter().any(|s| &s.identity == id)
+            || !keep_xrandr_fallback(originals, id, &original.display_name, result.is_err())
         {
-            continue;
+            super::super::CHANGED_RESOLUTIONS
+                .write()
+                .unwrap()
+                .remove(&original.display_name);
         }
-        super::super::CHANGED_RESOLUTIONS
-            .write()
-            .unwrap()
-            .remove(&original.display_name);
     }
 }
 
-fn xrandr_fallback_name<'a>(
-    originals: &'a HashMap<String, OriginalScale>,
+fn keep_xrandr_fallback(
+    originals: &HashMap<String, OriginalScale>,
     identity: &str,
-    result: &ResultType<RestoreOutcome>,
-) -> Option<&'a str> {
-    let name = &originals.get(identity)?.display_name;
+    name: &str,
+    batch_failed: bool,
+) -> bool {
     if name.is_empty()
-        || result
-            .as_ref()
-            .is_ok_and(|r| !r.unsupported.iter().any(|id| id == identity))
+        || crate::platform::current_is_wayland()
         || originals
             .values()
-            .filter(|o| &o.display_name == name)
+            .filter(|o| o.display_name == name)
             .count()
             != 1
     {
-        return None;
+        return false;
     }
-    Some(name)
-}
-
-fn xrandr_target_matches(name: &str, identity: &str) -> bool {
     let changed = super::super::CHANGED_RESOLUTIONS
         .read()
         .unwrap()
@@ -163,14 +151,15 @@ fn xrandr_target_matches(name: &str, identity: &str) -> bool {
     let Some(changed) = changed else {
         return false;
     };
-    if crate::platform::current_is_wayland() {
-        return false;
-    }
     match display_scale::x11_connector_matches(name, identity) {
         Ok(matches) => matches,
         Err(error) => {
-            // Without Mutter, xrandr can still confirm the last mode set on this connector.
             log::trace!("Could not confirm the monitor on {name}: {error}");
+            // A successful batch can omit an unplugged monitor. Use its connector alone
+            // only when the whole native restore failed and RandR still sees our mode.
+            if !batch_failed {
+                return false;
+            }
             match crate::platform::current_resolution(name) {
                 Ok(mode) => (mode.width, mode.height) == changed,
                 Err(error) => {
@@ -179,34 +168,5 @@ fn xrandr_target_matches(name: &str, identity: &str) -> bool {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn failed_batch_offers_the_named_output_for_resolution_fallback() {
-        let originals = HashMap::from([(
-            "monitor".into(),
-            OriginalScale {
-                display_name: "DP-1".into(),
-                resolution: (1920, 1080),
-                percent: 100.0,
-            },
-        )]);
-        assert_eq!(
-            xrandr_fallback_name(
-                &originals,
-                "monitor",
-                &Err(display_scale::UNSUPPORTED.into())
-            ),
-            Some("DP-1")
-        );
-        assert_eq!(
-            xrandr_fallback_name(&originals, "monitor", &Ok(RestoreOutcome::default())),
-            None
-        );
     }
 }

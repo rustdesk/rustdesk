@@ -174,34 +174,11 @@ pub fn read_confirmed(
     confirmed(&current(connection)?, display, identity)
 }
 
-fn logical_size(current: &Current, logical: &Logical, scale: f64) -> ResultType<(i32, i32)> {
-    if !scale.is_finite() || scale <= 0.0 || logical.3 > 7 {
-        bail!(UNSUPPORTED);
-    }
-    let mut size = None;
-    for spec in &logical.5 {
-        let Some(monitor) = current.1.iter().find(|m| &m.0 == spec) else {
-            bail!(UNSUPPORTED);
-        };
-        let mode = mode(monitor)?;
-        let dimensions = (mode.1, mode.2);
-        if dimensions.0 <= 0 || dimensions.1 <= 0 || size.is_some_and(|size| size != dimensions) {
-            bail!(UNSUPPORTED);
-        }
-        size = Some(dimensions);
-    }
-    let Some((width, height)) = size else {
-        bail!(UNSUPPORTED);
-    };
-    let (width, height) = if logical.3 % 2 == 1 {
-        (height, width)
-    } else {
-        (width, height)
-    };
+fn logical_size((width, height): (i32, i32), scale: f64) -> ResultType<(i32, i32)> {
     let width = (f64::from(width) / scale).round();
     let height = (f64::from(height) / scale).round();
-    if !width.is_finite()
-        || !height.is_finite()
+    if !scale.is_finite()
+        || scale <= 0.0
         || !(1.0..=f64::from(i32::MAX)).contains(&width)
         || !(1.0..=f64::from(i32::MAX)).contains(&height)
     {
@@ -246,12 +223,7 @@ fn batch_configuration(
     let mut logicals = Vec::new();
     let mut rectangles = Vec::new();
     let mut sizes = Vec::new();
-    let mut maximum = Vec::new();
-    let mut identities = Vec::new();
     for (index, logical) in current.2.iter().enumerate() {
-        let mut specs = logical.5.clone();
-        specs.sort();
-        identities.push(super::token(&specs));
         let identity = (logical.5.len() == 1).then(|| super::token(("gnome", &logical.5[0])));
         let matches: Vec<_> = targets
             .iter()
@@ -269,11 +241,10 @@ fn batch_configuration(
             state_at(current, index)?;
         }
         let scale = target.map_or(logical.2, |t| t.percent / 100.0);
-        if percent(scale).is_none() {
+        if percent(scale).is_none() || logical.3 > 7 {
             bail!(UNSUPPORTED);
         }
-        let (mut max_width, mut max_height) = (0, 0);
-        let mut desired_size = None;
+        let mut mode_sizes = None;
         let mut monitors = Vec::new();
         for spec in &logical.5 {
             let Some(monitor) = current.1.iter().find(|m| &m.0 == spec) else {
@@ -303,37 +274,11 @@ fn batch_configuration(
                     .max_by(|a, b| a.3.total_cmp(&b.3))
                     .ok_or_else(|| super::unavailable_mode(super::token(("gnome", spec))))?
             };
-            let dimensions = |m: &Mode, scale: f64| -> ResultType<(i32, i32)> {
-                let (w, h) = oriented(m);
-                if w <= 0 || h <= 0 {
-                    bail!(UNSUPPORTED);
-                }
-                let divisor = if layout_mode == 1 { scale } else { 1.0 };
-                let (w, h) = (
-                    (f64::from(w) / divisor).round(),
-                    (f64::from(h) / divisor).round(),
-                );
-                if !(1.0..=f64::from(i32::MAX)).contains(&w)
-                    || !(1.0..=f64::from(i32::MAX)).contains(&h)
-                {
-                    bail!(UNSUPPORTED);
-                }
-                Ok((w as i32, h as i32))
-            };
-            let size = dimensions(selected, scale)?;
-            if desired_size.is_some_and(|before| before != size) {
+            let pair = (oriented(current_mode), oriented(selected));
+            if mode_sizes.is_some_and(|sizes| sizes != pair) {
                 bail!(UNSUPPORTED);
             }
-            desired_size = Some(size);
-            // Include every advertised mode and restorable scale, not just the
-            // current one: resolution changes use this same admitted range.
-            for m in &monitor.1 {
-                for &s in m.5.iter().filter(|s| percent(**s).is_some()) {
-                    let (w, h) = dimensions(m, s)?;
-                    max_width = max_width.max(w);
-                    max_height = max_height.max(h);
-                }
-            }
+            mode_sizes = Some(pair);
             let mut props = PropMap::new();
             for (from, to) in [
                 ("is-underscanning", "underscanning"),
@@ -347,27 +292,23 @@ fn batch_configuration(
             monitors.push((spec.0.clone(), selected.0.clone(), props));
         }
         let before_scale = if layout_mode == 1 { logical.2 } else { 1.0 };
-        let (width, height) = logical_size(current, logical, before_scale)?;
+        let after_scale = if layout_mode == 1 { scale } else { 1.0 };
+        let (before, after) = mode_sizes.ok_or(UNSUPPORTED)?;
+        let (width, height) = logical_size(before, before_scale)?;
         rectangles.push(layout::Rect {
             x: logical.0,
             y: logical.1,
             width,
             height,
         });
-        sizes.push(desired_size.ok_or(UNSUPPORTED)?);
-        maximum.push((max_width, max_height));
+        sizes.push(logical_size(after, after_scale)?);
         logicals.push((logical.0, logical.1, scale, logical.3, logical.4, monitors));
     }
     if found.iter().any(|found| !found) {
         bail!(STALE);
     }
-    for (logical, rect) in logicals.iter_mut().zip(layout::plan(
-        &rectangles,
-        &sizes,
-        &maximum,
-        limit,
-        &identities,
-    )?) {
+    let planned = layout::plan(&rectangles, &sizes, limit)?;
+    for (logical, rect) in logicals.iter_mut().zip(planned) {
         logical.0 = rect.x;
         logical.1 = rect.y;
     }
@@ -456,7 +397,7 @@ fn connected_targets(current: &Current, mut targets: Vec<Target>) -> Vec<Target>
     targets
 }
 
-pub fn restore(connection: &Connection, targets: Vec<Target>) -> ResultType<super::RestoreOutcome> {
+pub fn restore(connection: &Connection, targets: Vec<Target>) -> ResultType<Vec<State>> {
     super::restore_connected(
         targets,
         || current(connection),
