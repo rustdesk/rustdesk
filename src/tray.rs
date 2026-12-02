@@ -209,13 +209,18 @@ fn make_tray() -> hbb_common::ResultType<()> {
                         *control_flow = ControlFlow::Exit;
                     }
                     // Still alive, so stopping the service failed or was cancelled
-                    // in the UAC prompt. Show the icon again.
+                    // in the UAC prompt. Show the icon again and tell the user.
                     #[cfg(windows)]
-                    let _ = _tray_icon
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .map(|t| t.set_visible(true));
+                    {
+                        let _ = _tray_icon
+                            .lock()
+                            .unwrap()
+                            .as_mut()
+                            .map(|t| t.set_visible(true));
+                        crate::platform::message_box(
+                            "Failed to stop the service. It may be running as an elevated process, or the UAC prompt was denied.",
+                        );
+                    }
                 } else if event.id == open_i.id() {
                     open_func();
                 }
