@@ -1930,7 +1930,76 @@ fn process_seq(en: &mut Enigo, sequence: &str) {
         return;
     }
 
+    // On X11, libxdo types text by temporarily remapping a spare keycode for every
+    // character. Receivers that resolve that keycode asynchronously (input methods,
+    // Chromium, lock screens) drop all but the first character of a multi-character
+    // non-ASCII sequence. Paste such text through the clipboard instead, like the
+    // Wayland path above does. Hotkey chords keep the key path: inserting Shift
+    // there would change the shortcut.
+    #[cfg(target_os = "linux")]
+    if crate::platform::linux::is_x11()
+        && needs_clipboard_paste(sequence)
+        && !is_hotkey_modifier_pressed(en)
+        && paste_text_x11(en, sequence)
+    {
+        return;
+    }
+
     en.key_sequence(&sequence);
+}
+
+/// Text that has to go through the clipboard on X11: more than one character and at
+/// least one non-ASCII character. libxdo's per-character keycode remapping loses all
+/// but the first one on receivers that resolve keycodes asynchronously.
+#[cfg(target_os = "linux")]
+fn needs_clipboard_paste(sequence: &str) -> bool {
+    sequence.chars().count() > 1 && sequence.chars().any(|c| !c.is_ascii())
+}
+
+/// Settle time after Shift+Insert so the target application can read the clipboard.
+/// Empirical value: X11 gives no notification when a paste has been consumed.
+#[cfg(target_os = "linux")]
+const X11_PASTE_SETTLE_MS: u64 = 50;
+
+/// Paste `text` with Shift+Insert on X11. Returns false when the clipboard or the
+/// Shift key could not be set, so the caller can fall back to key events.
+///
+/// Not reusing `input_text_via_clipboard_server` on purpose: that one presses
+/// `Key::Raw(XKB_KEY_INSERT)`, and xdo formats raw keys as decimal keycodes, which is
+/// not a valid keysym on X11.
+#[cfg(target_os = "linux")]
+fn paste_text_x11(en: &mut Enigo, text: &str) -> bool {
+    if !set_clipboard_for_paste_sync(text) {
+        return false;
+    }
+    // `get_modifier_state` checks both Shift keys.
+    let shift_down = get_modifier_state(Key::Shift, en);
+    if !shift_down && en.key_down(Key::Shift).is_err() {
+        log::warn!("failed to press Shift for clipboard paste, falling back to key events");
+        return false;
+    }
+    en.key_click(Key::Insert);
+    if !shift_down {
+        en.key_up(Key::Shift);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(X11_PASTE_SETTLE_MS));
+    true
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::needs_clipboard_paste;
+
+    #[test]
+    fn clipboard_paste_only_for_multi_char_non_ascii() {
+        assert!(needs_clipboard_paste("中文句子"));
+        assert!(needs_clipboard_paste("abc中文"));
+        assert!(!needs_clipboard_paste("中"));
+        assert!(!needs_clipboard_paste("é"));
+        assert!(!needs_clipboard_paste("hello world"));
+        assert!(!needs_clipboard_paste("a\nb"));
+        assert!(!needs_clipboard_paste(""));
+    }
 }
 
 /// Delay in milliseconds to wait for clipboard to sync on Wayland.
