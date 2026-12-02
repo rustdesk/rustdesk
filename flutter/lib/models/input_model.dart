@@ -513,6 +513,7 @@ class InputModel {
       enabled: relativeMouseMode,
       keyboardPerm: () => keyboardPerm,
       isViewCamera: () => isViewCamera,
+      isPhysicalMouse: () => isPhysicalMouse.value,
       peerVersion: () => peerVersion,
       peerPlatform: () => peerPlatform,
       modify: (msg) => modify(msg),
@@ -1554,6 +1555,10 @@ class InputModel {
     }
     _androidCapturedButtons.clear();
     _androidCapturedScroll = Offset.zero;
+  }
+
+  void releaseAndroidRelativeMouseCapture() {
+    _relativeMouse.releaseAndroidRelativeMouseCapture();
   }
 
   /// Send relative mouse movement for mobile clients (virtual joystick).

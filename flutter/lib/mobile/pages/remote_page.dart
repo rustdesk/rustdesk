@@ -128,15 +128,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
+  bool get _androidLocalUiOpen =>
+      _showEdit ||
+      _showGestureHelp ||
+      gFFI.dialogManager.hasDialogs.value ||
+      gFFI.chatModel.chatWindowOverlayEntry != null;
+
   bool get _canCaptureAndroidMouse =>
       inputModel.canCaptureAndroidMouse &&
       gFFI.ffiModel.pi.isSet.isTrue &&
       gFFI.ffiModel.waitForFirstImage.isFalse &&
       !gFFI.ffiModel.isPeerMobile &&
-      !_showEdit &&
-      !_showGestureHelp &&
-      !gFFI.dialogManager.hasDialogs.value &&
-      gFFI.chatModel.chatWindowOverlayEntry == null;
+      !_androidLocalUiOpen;
 
   Future<void> _callAbsoluteMouse(String method) async {
     try {
@@ -162,9 +165,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _syncAndroidDesktopControl() {
     if (!isAndroid || !mounted) return;
-    final active = _canCaptureAndroidMouse &&
-        _androidRoute?.isCurrent != false &&
-        _physicalFocusNode.hasFocus;
+    final routeFocused =
+        _androidRoute?.isCurrent != false && _physicalFocusNode.hasFocus;
+    if (!routeFocused || _androidLocalUiOpen) {
+      inputModel.releaseAndroidRelativeMouseCapture();
+    }
+    final active = routeFocused && _canCaptureAndroidMouse;
     if (_androidDesktopControlActive == active) return;
     _androidDesktopControlActive = active;
     if (!active) {
@@ -937,17 +943,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           if (showCursorPaint) {
             paints.add(CursorPaint(widget.id));
           }
-          if (!isAndroid || !inputModel.isPhysicalMouse.value) {
-            if (gFFI.ffiModel.touchMode) {
-              paints.add(FloatingMouse(
-                ffi: gFFI,
-              ));
-            } else {
-              paints.add(FloatingMouseWidgets(
-                ffi: gFFI,
-              ));
-            }
-          }
+          Widget floatingMouse() => gFFI.ffiModel.touchMode
+              ? FloatingMouse(ffi: gFFI)
+              : FloatingMouseWidgets(ffi: gFFI);
+          paints.add(isAndroid
+              ? Obx(() => inputModel.isPhysicalMouse.value
+                  ? const SizedBox.shrink()
+                  : floatingMouse())
+              : floatingMouse());
           return paints;
         }()));
   }

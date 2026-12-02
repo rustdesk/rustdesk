@@ -20,6 +20,7 @@ class RelativeMouseModel {
 
   final bool Function() keyboardPerm;
   final bool Function() isViewCamera;
+  final bool Function() isPhysicalMouse;
   final String Function() peerVersion;
   final String? Function() peerPlatform;
 
@@ -33,6 +34,7 @@ class RelativeMouseModel {
     required this.enabled,
     required this.keyboardPerm,
     required this.isViewCamera,
+    required this.isPhysicalMouse,
     required this.peerVersion,
     required this.peerPlatform,
     required this.modify,
@@ -204,6 +206,12 @@ class RelativeMouseModel {
   // Whether native relative mouse mode is currently active for this model
   bool get _isNativeRelativeMouseModeActive =>
       _nativeModel == this && (isMacOS || _androidCaptureAcquired);
+
+  void releaseAndroidRelativeMouseCapture() {
+    if (isAndroid && _nativeModel == this && enabled.value) {
+      setRelativeMouseMode(false);
+    }
+  }
 
   // Pointer lock center in LOCAL widget coordinates (for delta calculation)
   Offset? _pointerLockCenterLocal;
@@ -474,7 +482,9 @@ class RelativeMouseModel {
         if (isAndroid) {
           // Flutter mouse deltas and the touch joystick work while capture is pending.
           _completeEnableRelativeMouseMode();
-          unawaited(_enableNativeRelativeMouseMode(requestId));
+          if (isPhysicalMouse()) {
+            unawaited(_enableNativeRelativeMouseMode(requestId));
+          }
         } else if (isMacOS) {
           _enableNativeRelativeMouseMode(requestId).then((success) {
             if (_enableRequestId == requestId && success) {
@@ -572,7 +582,7 @@ class RelativeMouseModel {
   bool handleRelativeMouseMove(Offset localPosition) {
     if (!enabled.value) return false;
 
-    // macOS: Native mode handles delta via callback, skip Flutter-based handling.
+    // Active native capture sends movement through the platform channel.
     if (_isNativeRelativeMouseModeActive) {
       return true;
     }
@@ -629,7 +639,7 @@ class RelativeMouseModel {
   }
 
   void sendRelativeMouseMove(double dx, double dy) {
-    if (!isDesktop) return;
+    if (!isDesktop && !isAndroid) return;
 
     final delta = _accumulator.add(dx, dy, maxDelta: kMaxRelativeMouseDelta);
     if (delta == null) return;
@@ -645,7 +655,7 @@ class RelativeMouseModel {
   }
 
   Future<void> _flushPendingDelta() async {
-    if (!isDesktop) return;
+    if (!isDesktop && !isAndroid) return;
     if (_pendingDeltaX == 0 && _pendingDeltaY == 0) return;
 
     final x = _pendingDeltaX;
@@ -658,7 +668,7 @@ class RelativeMouseModel {
       'x': '$x',
       'y': '$y',
     });
-    if (!ok) return;
+    if (!ok || !isDesktop) return;
 
     // Only recenter when mouse is near the edge of the image widget.
     // This allows smooth mouse movement without constant recentering.
