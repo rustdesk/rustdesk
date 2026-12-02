@@ -127,6 +127,14 @@ fn current(connection: &Connection) -> ResultType<Current> {
     Ok(proxy.method_call(BUS, "GetCurrentState", ())?)
 }
 
+pub fn x11_connector_matches(name: &str, identity: &str) -> ResultType<bool> {
+    let snapshot = current(&super::connection()?)?;
+    Ok(snapshot.2.iter().any(|logical| {
+        matches!(logical.5.as_slice(), [spec] if super::same_connector(name, &spec.0)
+            && super::token(("gnome", spec)) == identity)
+    }))
+}
+
 pub fn read(connection: &Connection, display: &Display) -> ResultType<State> {
     Ok(state(&current(connection)?, display)?.0)
 }
@@ -293,7 +301,7 @@ fn batch_configuration(
                     .iter()
                     .filter(supported)
                     .max_by(|a, b| a.3.total_cmp(&b.3))
-                    .ok_or(UNSUPPORTED)?
+                    .ok_or_else(|| super::unavailable_mode(super::token(("gnome", spec))))?
             };
             let dimensions = |m: &Mode, scale: f64| -> ResultType<(i32, i32)> {
                 let (w, h) = oriented(m);
@@ -448,7 +456,7 @@ fn connected_targets(current: &Current, mut targets: Vec<Target>) -> Vec<Target>
     targets
 }
 
-pub fn restore(connection: &Connection, targets: Vec<Target>) -> ResultType<Vec<State>> {
+pub fn restore(connection: &Connection, targets: Vec<Target>) -> ResultType<super::RestoreOutcome> {
     super::restore_connected(
         targets,
         || current(connection),

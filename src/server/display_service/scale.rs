@@ -96,14 +96,10 @@ fn remember(state: &crate::platform::display_scale::State, display_name: &str) {
         .map_or(state.resolution, |original| {
             (original.original.0 as _, original.original.1 as _)
         });
-    // PipeWire names are empty, so the legacy name-keyed record is not per monitor.
-    #[cfg(target_os = "linux")]
-    let resolution = if display_name.is_empty() {
-        state.resolution
-    } else {
-        resolution
-    };
     let mut tracking = tracking().0.lock().unwrap();
+    #[cfg(target_os = "linux")]
+    let resolution =
+        linux::original_resolution(&tracking.originals, state, display_name, resolution);
     tracking
         .originals
         .entry(state.identity.clone())
@@ -135,7 +131,12 @@ pub(in crate::server) fn change_resolution_after_capture(
             Ok(state) => {
                 remember(&state, &name);
                 #[cfg(target_os = "linux")]
-                return linux::change_resolution(&captured, &name, original, requested);
+                return linux::change_resolution(
+                    &captured,
+                    &name,
+                    (state.resolution.0 as _, state.resolution.1 as _),
+                    requested,
+                );
             }
             Err(error) => {
                 log::trace!("Could not record original display scale: {error}");
@@ -482,5 +483,47 @@ pub(in crate::server) fn request(
         let mut message = Message::new();
         message.set_misc(misc);
         message
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::platform::display_scale::State;
+
+    #[test]
+    fn reused_x11_connector_reports_each_monitors_original_mode() {
+        let name = "test-scale-replaced-connector";
+        let observe = |identity: &str, width| {
+            remember(
+                &State {
+                    identity: identity.to_owned(),
+                    resolution: (width, 1080),
+                    percent: 100.0,
+                    recommended: None,
+                    options: vec![],
+                    token: String::new(),
+                    custom: None,
+                },
+                name,
+            );
+            super::super::get_original_resolution(name, width as _, 1080)
+                .unwrap()
+                .width
+        };
+        let (a, b) = ("test-scale-first-monitor", "test-scale-next-monitor");
+        observe(a, 1920);
+        super::super::set_last_changed_resolution(name, (1920, 1080), (1280, 1080));
+        let replacement = observe(b, 2560);
+        super::super::set_last_changed_resolution(name, (2560, 1080), (1600, 1080));
+        let returned = observe(a, 1280);
+        super::super::CHANGED_RESOLUTIONS
+            .write()
+            .unwrap()
+            .remove(name);
+        let mut tracking = tracking().0.lock().unwrap();
+        tracking.originals.remove(a);
+        tracking.originals.remove(b);
+        assert_eq!((replacement, returned), (2560, 1920));
     }
 }

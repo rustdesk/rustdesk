@@ -305,7 +305,7 @@ fn configuration(data: &Value, targets: &[Target]) -> ResultType<(Vec<String>, V
                             .total_cmp(&b["refreshRate"].as_f64().unwrap_or(0.0))
                     })
             })
-            .ok_or(UNSUPPORTED)?;
+            .ok_or_else(|| super::unavailable_mode(target.identity.clone()))?;
         if selected["id"] != output["currentModeId"] {
             let mode_id = selected["id"]
                 .as_str()
@@ -497,7 +497,7 @@ fn connected_targets(data: &Value, mut targets: Vec<Target>) -> ResultType<Vec<T
     Ok(targets)
 }
 
-pub fn restore(targets: Vec<Target>) -> ResultType<Vec<State>> {
+pub fn restore(targets: Vec<Target>) -> ResultType<super::RestoreOutcome> {
     super::restore_connected(
         targets,
         || Ok(serde_json::from_slice(&doctor(&["--json"])?)?),
@@ -642,6 +642,39 @@ mod tests {
         let targets = connected_targets(&data, targets).unwrap();
         let (args, _) = configuration(&data, &targets).unwrap();
         assert_eq!(args, ["output.DP-1.scale.1"]);
+    }
+
+    #[test]
+    fn restores_the_other_output_when_a_saved_mode_is_unavailable() {
+        let data = json!({"screen": {"maxSize": {"width": 64000, "height": 64000}}, "outputs": [output(1, 0), output(2, 2560)]});
+        let outputs = data["outputs"].as_array().unwrap();
+        let mut targets: Vec<_> = outputs
+            .iter()
+            .map(|output| {
+                let state = state_for(outputs, output).unwrap().0;
+                Target {
+                    identity: state.identity,
+                    resolution: state.resolution,
+                    percent: 100.0,
+                }
+            })
+            .collect();
+        targets[0].resolution = (1920, 1080);
+        let unsupported = targets[0].identity.clone();
+        let outcome = super::super::restore_connected(
+            targets,
+            || Ok(data.clone()),
+            connected_targets,
+            |before, targets| {
+                let (args, after) = configuration(before, targets)?;
+                assert_eq!(args, ["output.DP-2.scale.1"]);
+                let outputs = after["outputs"].as_array().unwrap();
+                Ok(vec![state_for(outputs, &outputs[1])?.0])
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome.restored[0].percent, 100.0);
+        assert_eq!(outcome.unsupported, [unsupported]);
     }
 
     #[test]

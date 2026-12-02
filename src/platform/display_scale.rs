@@ -8,7 +8,9 @@ use super::linux::display_scale as backend;
 use super::windows::display_scale as backend;
 
 #[cfg(target_os = "linux")]
-pub(crate) use backend::{restore, set_resolution, settings_lock, Target};
+pub(crate) use backend::{
+    restore, set_resolution, settings_lock, x11_connector_matches, RestoreOutcome, Target,
+};
 
 #[derive(Debug)]
 pub struct Unsupported;

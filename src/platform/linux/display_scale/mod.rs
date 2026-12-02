@@ -12,6 +12,8 @@ mod gnome;
 mod kde;
 mod layout;
 
+pub use gnome::x11_connector_matches;
+
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct Target {
@@ -20,14 +22,33 @@ pub struct Target {
     pub percent: f64,
 }
 
+#[derive(Debug, Default)]
+pub struct RestoreOutcome {
+    pub restored: Vec<State>,
+    pub unsupported: Vec<String>,
+}
+
+#[derive(Debug)]
+struct UnavailableMode(String);
+
+impl std::fmt::Display for UnavailableMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Saved display mode is unavailable on {}", self.0)
+    }
+}
+
+fn unavailable_mode(identity: String) -> hbb_common::anyhow::Error {
+    hbb_common::anyhow::Error::msg(UnavailableMode(identity)).context(UNSUPPORTED)
+}
+
 pub fn settings_lock() -> MutexGuard<'static, ()> {
     static SETTINGS: Mutex<()> = Mutex::new(());
     SETTINGS.lock().unwrap()
 }
 
-pub fn restore(targets: Vec<Target>) -> ResultType<Vec<State>> {
+pub fn restore(targets: Vec<Target>) -> ResultType<RestoreOutcome> {
     if targets.is_empty() {
-        return Ok(Vec::new());
+        return Ok(RestoreOutcome::default());
     }
     if targets.iter().any(|t| {
         t.identity.is_empty()
@@ -52,14 +73,30 @@ fn restore_connected<S>(
     snapshot: impl Fn() -> ResultType<S>,
     connected: impl Fn(&S, Vec<Target>) -> ResultType<Vec<Target>>,
     commit: impl Fn(&S, &[Target]) -> ResultType<Vec<State>>,
-) -> ResultType<Vec<State>> {
+) -> ResultType<RestoreOutcome> {
     let mut before = snapshot()?;
     let mut targets = connected(&before, targets)?;
+    let mut unsupported = Vec::<Target>::new();
     while !targets.is_empty() {
         match commit(&before, &targets) {
-            Ok(restored) => return Ok(restored),
+            Ok(restored) => {
+                return Ok(RestoreOutcome {
+                    restored,
+                    unsupported: unsupported.into_iter().map(|t| t.identity).collect(),
+                });
+            }
             Err(error) => {
+                // A mode lookup fails while planning, before either backend applies anything.
+                if let Some(mode) = error.downcast_ref::<UnavailableMode>() {
+                    if targets.len() > 1 {
+                        if let Some(index) = targets.iter().position(|t| t.identity == mode.0) {
+                            unsupported.push(targets.remove(index));
+                            continue;
+                        }
+                    }
+                }
                 // Hotplug can also invalidate a batch between the snapshot and commit.
+                targets.append(&mut unsupported);
                 let count = targets.len();
                 before = snapshot()?;
                 targets = connected(&before, targets)?;
@@ -69,7 +106,7 @@ fn restore_connected<S>(
             }
         }
     }
-    Ok(Vec::new())
+    Ok(RestoreOutcome::default())
 }
 
 fn valid_resolution((w, h): (u32, u32)) -> bool {
