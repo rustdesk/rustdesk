@@ -281,10 +281,16 @@ fn do_update_clipboard_(mut to_update_data: Vec<ClipboardData>, side: ClipboardS
 
 #[cfg(not(target_os = "android"))]
 fn append_owner_marker(mut data: Vec<ClipboardData>, side: ClipboardSide) -> Vec<ClipboardData> {
-    data.push(ClipboardData::Special((
+    let marker = ClipboardData::Special((
         RUSTDESK_CLIPBOARD_OWNER_FORMAT.to_owned(),
         side.get_owner_data(),
-    )));
+    ));
+    // The Windows setter stops at the first format it fails to write, so a marker placed
+    // last can be skipped, leaving content RustDesk no longer recognizes as its own.
+    #[cfg(target_os = "windows")]
+    data.insert(0, marker);
+    #[cfg(not(target_os = "windows"))]
+    data.push(marker);
     data
 }
 
@@ -402,6 +408,14 @@ impl ClipboardContext {
         side: ClipboardSide,
         force: bool,
     ) -> ResultType<Vec<ClipboardData>> {
+        #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
+        {
+            if formats.iter().any(|f| matches!(f, ClipboardFormat::FileUrl))
+                && clipboard::platform::unix::macos::has_rustdesk_file_url_owner()
+            {
+                return Ok(vec![]);
+            }
+        }
         let _lock = ARBOARD_MTX.lock().unwrap();
         let data = self.get_formats(formats)?;
         if data.is_empty() {
@@ -506,6 +520,21 @@ impl ClipboardContext {
     #[cfg(feature = "unix-file-copy-paste")]
     fn try_empty_clipboard_files(&mut self, side: ClipboardSide) {
         let _lock = ARBOARD_MTX.lock().unwrap();
+        #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
+        {
+            if clipboard::platform::unix::macos::has_rustdesk_file_url_owner() {
+                if let Err(e) = self.inner.set_formats(&[
+                    ClipboardData::Text("".to_string()),
+                    ClipboardData::Special((
+                        RUSTDESK_CLIPBOARD_OWNER_FORMAT.to_owned(),
+                        side.get_owner_data(),
+                    )),
+                ]) {
+                    log::error!("Failed to empty clipboard files: {}", e);
+                }
+                return;
+            }
+        }
         if let Ok(data) = self.get_formats(&[ClipboardFormat::FileUrl]) {
             let urls = Self::get_file_urls_set_by_rustdesk(data, side);
             if !urls.is_empty() {

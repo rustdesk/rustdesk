@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dash_chat_2/dash_chat_2.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/common.dart' show SessionID;
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/shortcut_constants.dart';
+import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
@@ -40,6 +42,35 @@ class _ChatBinding extends Fake implements RustdeskImpl {
   }
 }
 
+class _ToolbarBinding extends _ChatBinding {
+  String option = '';
+  int voiceCallRequests = 0;
+  @override
+  Future<void> sessionRequestVoiceCall(
+      {required SessionID sessionId, dynamic hint}) async {
+    voiceCallRequests++;
+  }
+
+  @override
+  String mainGetBuildinOption({required String key, dynamic hint}) =>
+      key == option ? 'Y' : '';
+  @override
+  bool isDisableAccount({dynamic hint}) => false;
+  @override
+  int versionToNumber({required String v, dynamic hint}) => 1;
+  @override
+  int peerGetSessionsCount(
+          {required String id, required int connType, dynamic hint}) =>
+      1;
+  @override
+  String? sessionGetCommonSync(
+          {required SessionID sessionId,
+          required String key,
+          required String param,
+          dynamic hint}) =>
+      key == 'is_screenshot_supported' ? 'true' : null;
+}
+
 class _Chat extends ChatModel {
   _Chat(FFI session) : super(WeakReference(session));
 
@@ -53,6 +84,9 @@ class _Chat extends ChatModel {
 }
 
 class _LegacyBinding extends _ChatBinding {
+  @override
+  String mainGetBuildinOption({required String key, dynamic hint}) => '';
+
   final keys = <(String, bool, bool)>[];
 
   @override
@@ -120,9 +154,11 @@ class _Session extends Fake implements FFI {
   @override
   late final _Chat chatModel = _Chat(this);
   @override
+  late final ElevationModel elevationModel = ElevationModel(WeakReference(this));
+  @override
   late ShortcutModel shortcutModel;
   @override
-  ConnType get connType => ConnType.defaultConn;
+  ConnType connType = ConnType.defaultConn;
 }
 
 void main() {
@@ -188,6 +224,92 @@ void main() {
       });
     }
   }
+
+  for (final (option, label) in [
+    (kOptionHideToolbarOsPassword, 'OS Password'),
+    (kOptionHideToolbarSendClipboardKeystrokes, 'Send clipboard keystrokes'),
+    (kOptionHideToolbarViewCamera, 'View camera'),
+    (kOptionHideToolbarTerminal, 'Terminal (beta)'),
+    (kOptionHideToolbarTcpTunneling, 'TCP tunneling'),
+  ]) {
+    testWidgets('hiding $label leaves file transfer available', (tester) async {
+      final binding = _ToolbarBinding();
+      platformFFI.setBindingForTesting(binding);
+      Future<void> showControls() => tester.pumpWidget(MaterialApp(
+            home: Builder(builder: (context) {
+              return Column(children: [
+                for (final item in toolbarControls(context, session.id, session))
+                  item.getChild(),
+              ]);
+            }),
+          ));
+
+      await showControls();
+      expect(find.text(label), findsOneWidget);
+      binding.option = option;
+      await showControls();
+      expect(find.text(label), findsNothing);
+      expect(find.text('Transfer file'), findsOneWidget);
+    });
+  }
+
+  for (final (option, action) in [
+    (kOptionHideToolbarSwitchSides, kShortcutActionSwitchSides),
+    (kOptionHideToolbarScreenshot, kShortcutActionScreenshot),
+  ]) {
+    testWidgets('hiding $action removes its menu entry', (tester) async {
+      final binding = _ToolbarBinding();
+      platformFFI.setBindingForTesting(binding);
+      await tester.pumpWidget(const SizedBox());
+      final context = tester.element(find.byType(SizedBox));
+      bool hasEntry() => toolbarControls(context, session.id, session)
+          .any((item) => item.actionId == action);
+
+      expect(hasEntry(), isTrue);
+      binding.option = option;
+      expect(hasEntry(), isFalse);
+      if (action == kShortcutActionScreenshot) {
+        session.connType = ConnType.viewCamera;
+        expect(hasEntry(), isFalse);
+        binding.option = '';
+        expect(hasEntry(), isTrue);
+      }
+    });
+  }
+
+  for (final (option, action) in [
+    (kOptionHideToolbarDisplaySettings, kShortcutActionToggleMute),
+    (kOptionHideToolbarKeyboardSettings, kShortcutActionKeyboardModeMap),
+  ]) {
+    test('$option blocks $action but allows text chat',
+        () async {
+      final binding = _ToolbarBinding();
+      platformFFI.setBindingForTesting(binding);
+      final calls = <String>[];
+      model.register(action, () => calls.add(action));
+      model.register(kShortcutActionToggleChat, () => calls.add('chat'));
+      model.onTriggered(action);
+      await pumpEventQueue();
+      binding.option = option;
+      model.onTriggered(action);
+      model.onTriggered(kShortcutActionToggleChat);
+      await pumpEventQueue();
+      expect(calls, [action, 'chat']);
+    });
+  }
+
+  test('the voice call shortcut respects the toolbar option', () async {
+    final binding = _ToolbarBinding();
+    platformFFI.setBindingForTesting(binding);
+    registerSessionShortcutActions(session);
+    model.onTriggered(kShortcutActionToggleVoiceCall);
+    await pumpEventQueue();
+    expect(binding.voiceCallRequests, 1);
+    binding.option = kOptionHideToolbarVoiceCall;
+    model.onTriggered(kShortcutActionToggleVoiceCall);
+    await pumpEventQueue();
+    expect(binding.voiceCallRequests, 1);
+  });
 
   test('fresh Chat shortcut sends through its outgoing session', () async {
     final binding = _ChatBinding();

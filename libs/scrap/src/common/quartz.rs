@@ -1,5 +1,4 @@
 use crate::{quartz, Frame, Pixfmt};
-use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, TryLockError};
 use std::{io, mem};
 
@@ -63,8 +62,7 @@ impl crate::TraitCapturer for Capturer {
                         crate::would_block_if_equal(&mut self.saved_raw_data, frame.inner())?;
                         frame.surface_to_bgra(self.height());
                         Ok(Frame::PixelBuffer(PixelBuffer {
-                            frame,
-                            data: PhantomData,
+                            source: PixelSource::Screen(frame),
                             width: self.width(),
                             height: self.height(),
                         }))
@@ -81,9 +79,17 @@ impl crate::TraitCapturer for Capturer {
     }
 }
 
+enum PixelSource<'a> {
+    Screen(quartz::Frame),
+    Bytes {
+        data: &'a [u8],
+        pixfmt: Pixfmt,
+        stride: usize,
+    },
+}
+
 pub struct PixelBuffer<'a> {
-    frame: quartz::Frame,
-    data: PhantomData<&'a [u8]>,
+    source: PixelSource<'a>,
     width: usize,
     height: usize,
 }
@@ -92,8 +98,21 @@ impl<'a> PixelBuffer<'a> {
     pub fn from_frame(mut frame: quartz::Frame, width: usize, height: usize) -> Self {
         frame.surface_to_bgra(height);
         Self {
-            frame,
-            data: PhantomData,
+            source: PixelSource::Screen(frame),
+            width,
+            height,
+        }
+    }
+
+    /// Wraps tightly packed data (e.g. RGBA from a camera).
+    pub fn new(data: &'a [u8], pixfmt: Pixfmt, width: usize, height: usize) -> Self {
+        let stride = width * pixfmt.bytes_per_pixel();
+        PixelBuffer {
+            source: PixelSource::Bytes {
+                data,
+                pixfmt,
+                stride,
+            },
             width,
             height,
         }
@@ -102,7 +121,10 @@ impl<'a> PixelBuffer<'a> {
 
 impl<'a> crate::TraitPixelBuffer for PixelBuffer<'a> {
     fn data(&self) -> &[u8] {
-        &*self.frame
+        match &self.source {
+            PixelSource::Screen(frame) => &**frame,
+            PixelSource::Bytes { data, .. } => data,
+        }
     }
 
     fn width(&self) -> usize {
@@ -114,13 +136,17 @@ impl<'a> crate::TraitPixelBuffer for PixelBuffer<'a> {
     }
 
     fn stride(&self) -> Vec<usize> {
-        let mut v = Vec::new();
-        v.push(self.frame.stride());
-        v
+        match &self.source {
+            PixelSource::Screen(frame) => vec![frame.stride()],
+            PixelSource::Bytes { stride, .. } => vec![*stride],
+        }
     }
 
     fn pixfmt(&self) -> Pixfmt {
-        Pixfmt::BGRA
+        match &self.source {
+            PixelSource::Screen(_) => Pixfmt::BGRA,
+            PixelSource::Bytes { pixfmt, .. } => *pixfmt,
+        }
     }
 }
 

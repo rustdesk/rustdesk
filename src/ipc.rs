@@ -1,5 +1,14 @@
 #[path = "ipc/auth.rs"]
 mod ipc_auth;
+#[cfg(all(windows, test))]
+#[path = "ipc/config_tests.rs"]
+pub(crate) mod config_tests;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "ipc/unix_credentials.rs"]
+pub(crate) mod unix_credentials;
+#[cfg(windows)]
+#[path = "ipc/windows.rs"]
+mod ipc_windows;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "ipc/fs.rs"]
 mod ipc_fs;
@@ -24,6 +33,7 @@ use crate::{
     privacy_mode,
     privacy_mode::PrivacyModeState,
     rendezvous_mediator::RendezvousMediator,
+    trusted_devices::authority,
     ui_interface::{get_local_option, set_local_option},
 };
 use bytes::Bytes;
@@ -53,13 +63,15 @@ pub(crate) use ipc_auth::ensure_peer_executable_matches_current_by_pid_opt;
 #[cfg(windows)]
 pub(crate) use ipc_auth::log_rejected_windows_ipc_connection;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use ipc_auth::{active_uid, authorize_service_scoped_ipc_connection};
+use ipc_auth::{
+    active_uid, authorize_service_scoped_ipc_connection, authorize_unix_main_ipc_connection,
+};
 #[cfg(target_os = "macos")]
 use ipc_auth::authorize_user_server_process;
 #[cfg(windows)]
 use ipc_auth::{
-    authorize_windows_main_ipc_connection, portable_service_listener_security_attributes,
-    should_allow_everyone_create_on_windows,
+    authorize_windows_main_ipc_connection, is_windows_main_or_service_ipc,
+    portable_service_listener_security_attributes,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use ipc_auth::{
@@ -135,6 +147,17 @@ impl Drop for UserMainIpcScope {
 #[inline]
 pub async fn connect_service(ms_timeout: u64) -> ResultType<ConnectionTmpl<ConnClient>> {
     connect(ms_timeout, crate::POSTFIX_SERVICE).await
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn connect_root_service(
+    ms_timeout: u64,
+) -> ResultType<ConnectionTmpl<ConnClient>> {
+    let connection = connect_with_path(ms_timeout, &Config::ipc_path(crate::POSTFIX_SERVICE))
+        .await
+        .map_err(crate::trusted_devices::authority::Unavailable)?;
+    ipc_auth::verify_service_uid(connection.peer_uid())?;
+    Ok(connection)
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -482,8 +505,9 @@ pub enum Data {
     // Although the key is not necessary, it is used to avoid hardcoding the key.
     WaylandScreencastRestoreToken((String, String)),
     HwCodecConfig(Option<String>),
-    RemoveTrustedDevices(Vec<Bytes>),
-    ClearTrustedDevices,
+    TrustedDeviceManagement(Box<authority::Request>),
+    TrustedDeviceResponse(Result<crate::trusted_devices::authority::Response, String>),
+    SecurityConfigError(String),
     #[cfg(all(target_os = "windows", feature = "flutter"))]
     PrinterData(Vec<u8>),
     InstallOption(Option<(String, String)>),
@@ -532,7 +556,13 @@ pub enum Data {
     // (drmtap_open_render failed, e.g. no /dev/dri/renderD* access). The service then streams the
     // CPU-converted `DrmFrame` path for this connection instead of a dma-buf fd the consumer cannot
     // detile, so a render-node-less seat still captures instead of losing the stream.
-    DrmStart { display: i32, need_cpu: bool },
+    // `no_packet`: a libdrmtap packet failed to convert here, so stream one descriptor instead.
+    DrmStart {
+        display: i32,
+        need_cpu: bool,
+        #[serde(default)]
+        no_packet: bool,
+    },
     /// Service -> client: the enumerated DRM displays (sent once, before frames).
     #[cfg(all(target_os = "linux", feature = "drm"))]
     DrmDisplayList(Vec<DrmDisplayInfo>),
@@ -596,7 +626,12 @@ fn legacy_hot_measured() -> bool {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn start(postfix: &str) -> ResultType<()> {
-    let mut incoming = new_listener(postfix).await?;
+    let incoming = new_listener(postfix).await?;
+    start_with_listener(postfix, incoming).await;
+    Ok(())
+}
+
+pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
     loop {
         if let Some(result) = incoming.next().await {
             match result {
@@ -608,6 +643,10 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                         if !authorize_service_scoped_ipc_connection(&stream, &postfix) {
                             continue;
                         }
+                    }
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    if postfix.is_empty() && !authorize_unix_main_ipc_connection(&stream) {
+                        continue;
                     }
                     #[cfg(windows)]
                     if postfix.is_empty() {
@@ -641,6 +680,10 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                                     if postfix == crate::POSTFIX_SERVICE {
                                         if matches!(&data, Data::SyncConfig(_)) {
+                                            if let Err(err) = unix_credentials::verify_sync_client(&stream).await {
+                                                ipc_auth::log_rejected_sync_client(err);
+                                                break;
+                                            }
                                             handle(data, &mut stream).await;
                                         } else {
                                             log::warn!(
@@ -700,8 +743,8 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
         {
             if postfix == "_portable_service" {
                 portable_service_listener_security_attributes()
-            } else if should_allow_everyone_create_on_windows(postfix) {
-                SecurityAttributes::allow_everyone_create()
+            } else if is_windows_main_or_service_ipc(postfix) {
+                ipc_windows::listener_security_attributes()
             } else {
                 Ok(SecurityAttributes::empty())
             }
@@ -716,9 +759,8 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
         Err(err) => {
             log::error!("Failed to set ipc{} security: {}", postfix, err);
             #[cfg(windows)]
-            if postfix == "_portable_service" {
-                // Fail closed for `_portable_service` when SDDL construction fails.
-                // This endpoint is security-critical and must not start with default ACLs.
+            if postfix == "_portable_service" || is_windows_main_or_service_ipc(postfix) {
+                // Protected endpoints must not start with default ACLs.
                 return Err(err.into());
             }
         }
@@ -986,8 +1028,6 @@ async fn handle(data: Data, stream: &mut Connection) {
                     value = crate::audio_service::get_voice_call_input_device();
                 } else if name == "unlock-pin" {
                     value = Some(Config::get_unlock_pin());
-                } else if name == "trusted-devices" {
-                    value = Some(Config::get_trusted_devices_json());
                 } else {
                     value = None;
                 }
@@ -1011,7 +1051,19 @@ async fn handle(data: Data, stream: &mut Connection) {
                         log::warn!("Changing permanent password is disabled");
                         updated = false;
                     } else {
-                        updated = Config::set_permanent_password(&value);
+                        let affected = crate::trusted_devices::config::changes_password(&value);
+                        updated =
+                            match crate::trusted_devices::config::update_auth(affected, move || {
+                                crate::trusted_devices::config::set_password(&value)
+                            })
+                            .await
+                            {
+                                Ok(updated) => updated,
+                                Err(error) => {
+                                    log::error!("Password change rejected: {error}");
+                                    false
+                                }
+                            };
                     }
                     // Explicitly ACK/NACK permanent-password writes. This allows UIs/FFI to
                     // distinguish "accepted by daemon" vs "IPC send succeeded" without
@@ -1019,7 +1071,21 @@ async fn handle(data: Data, stream: &mut Connection) {
                     let ack = if updated { "Y" } else { "N" }.to_owned();
                     allow_err!(stream.send(&Data::Config((name.clone(), Some(ack)))).await);
                 } else if name == "salt" {
-                    Config::set_salt(&value);
+                    let affected =
+                        Config::get_local_permanent_password_storage_and_salt().1 != value;
+                    if let Err(error) =
+                        crate::trusted_devices::config::update_auth(affected, move || {
+                            crate::trusted_devices::config::set_salt(&value)
+                        })
+                        .await
+                    {
+                        allow_err!(
+                            stream
+                                .send(&Data::SecurityConfigError(error.to_string()))
+                                .await
+                        );
+                        return;
+                    }
                 } else if name == "voice-call-input" {
                     crate::audio_service::set_voice_call_input_device(Some(value), true);
                 } else if name == "unlock-pin" {
@@ -1034,7 +1100,8 @@ async fn handle(data: Data, stream: &mut Connection) {
         },
         Data::Options(value) => match value {
             None => {
-                let v = Config::get_options();
+                let mut v = Config::get_options();
+                remove_preserved_keys(&mut v);
                 allow_err!(stream.send(&Data::Options(Some(v))).await);
             }
             Some(value) => {
@@ -1043,8 +1110,29 @@ async fn handle(data: Data, stream: &mut Connection) {
                 if let Some(v) = value.get("privacy-mode-impl-key") {
                     crate::privacy_mode::switch(v);
                 }
-                Config::set_options(value);
+                #[cfg(all(target_os = "linux", feature = "drm"))]
+                let drm_capture_was_on = crate::platform::linux::drm_capture_enabled();
+                if let Err(error) = crate::trusted_devices::config::update_options(value).await {
+                    allow_err!(
+                        stream
+                            .send(&Data::SecurityConfigError(error.to_string()))
+                            .await
+                    );
+                    // Also after a rejected update: the options can be applied by then.
+                    #[cfg(all(target_os = "linux", feature = "drm"))]
+                    if crate::is_server() {
+                        crate::platform::linux::sync_drm_capture_to_service(drm_capture_was_on)
+                            .await;
+                    }
+                    return;
+                }
                 allow_err!(stream.send(&Data::Options(None)).await);
+                // Not from a UI that hosts this IPC itself: its copy of the config can be older
+                // than the service's, and the sync sends all of it.
+                #[cfg(all(target_os = "linux", feature = "drm"))]
+                if crate::is_server() {
+                    crate::platform::linux::sync_drm_capture_to_service(drm_capture_was_on).await;
+                }
             }
         },
         Data::NatType(_) => {
@@ -1054,16 +1142,49 @@ async fn handle(data: Data, stream: &mut Connection) {
         Data::SyncConfig(Some(configs)) => {
             let (config, config2) = *configs;
             let _chk = CheckIfRestart::new();
-            Config::set(config);
-            Config2::set(config2);
+            if let Err(error) = crate::trusted_devices::config::update(move || {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                {
+                    crate::trusted_devices::config::sync_config(config, config2)
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                {
+                    crate::trusted_devices::config::set_config(config)
+                        .and_then(|_| crate::trusted_devices::config::set_config2(config2))
+                }
+            })
+            .await
+            {
+                allow_err!(
+                    stream
+                        .send(&Data::SecurityConfigError(error.to_string()))
+                        .await
+                );
+                return;
+            }
             allow_err!(stream.send(&Data::SyncConfig(None)).await);
         }
         Data::SyncConfig(None) => {
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+            let config2 = match crate::trusted_devices::config::update(Config2::get_for_sync).await
+            {
+                Ok(config2) => config2,
+                Err(error) => {
+                    allow_err!(
+                        stream
+                            .send(&Data::SecurityConfigError(error.to_string()))
+                            .await
+                    );
+                    return;
+                }
+            };
+            #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+            let config2 = Config2::get();
+            let mut config2 = config2;
+            remove_preserved_keys(&mut config2.options);
             allow_err!(
                 stream
-                    .send(&Data::SyncConfig(Some(
-                        (Config::get(), Config2::get()).into()
-                    )))
+                    .send(&Data::SyncConfig(Some((Config::get(), config2).into())))
                     .await
             );
         }
@@ -1214,11 +1335,11 @@ async fn handle(data: Data, stream: &mut Connection) {
                 );
             }
         }
-        Data::RemoveTrustedDevices(v) => {
-            Config::remove_trusted_devices(&v);
-        }
-        Data::ClearTrustedDevices => {
-            Config::clear_trusted_devices();
+        Data::TrustedDeviceManagement(request) => {
+            let result = authority::request(*request)
+                .await
+                .map_err(|error| error.to_string());
+            allow_err!(stream.send(&Data::TrustedDeviceResponse(result)).await);
         }
         Data::InstallOption(opt) => match opt {
             Some((_k, _v)) => {
@@ -1458,15 +1579,27 @@ fn user_main_ipc_server_uid() -> ResultType<u32> {
 }
 
 pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmpl<ConnClient>> {
+    #[cfg(windows)]
+    if is_windows_main_or_service_ipc(postfix) {
+        return Ok(ConnectionTmpl::new(
+            timeout(
+                ms_timeout,
+                ipc_windows::connect(&Config::ipc_path(postfix), postfix),
+            )
+            .await??,
+        ));
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
+        if postfix == crate::POSTFIX_SERVICE {
+            return connect_root_service(ms_timeout).await;
+        }
         let use_user_main_ipc = USE_USER_MAIN_IPC.with(|use_user_main| use_user_main.get());
         let is_root_main_ipc =
             unsafe { hbb_common::libc::geteuid() == 0 } && postfix.is_empty() && use_user_main_ipc;
         if is_root_main_ipc {
             let uid = user_main_ipc_server_uid()?;
-            let path = Config::ipc_path_for_uid(uid, postfix);
-            return connect_with_path(ms_timeout, &path).await;
+            return unix_credentials::verified_main(ms_timeout, uid).await;
         }
         let path = Config::ipc_path(postfix);
         return connect_with_path(ms_timeout, &path).await;
@@ -1605,6 +1738,46 @@ where
             .await
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn send_after_main_listener_ready(
+        &mut self,
+        data: &Data,
+        ms_timeout: u64,
+    ) -> ResultType<()> {
+        // Keep the sender verifiable until admission. On macOS its peer PID disappears on close.
+        self.send(&Data::OnlineStatus(None)).await?;
+        let Some(Data::OnlineStatus(Some(_))) = self.next_timeout(ms_timeout).await? else {
+            bail!("Unexpected status response from main IPC listener");
+        };
+        self.send(data).await
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn send_takeover_close(&mut self, ms_timeout: u64) -> ResultType<()> {
+        self.send_after_main_listener_ready(&Data::Close, ms_timeout)
+            .await
+    }
+
+    #[cfg(any(
+        feature = "hwcodec",
+        all(test, any(target_os = "linux", target_os = "macos"))
+    ))]
+    async fn send_hwcodec_config(
+        &mut self,
+        value: String,
+        readback_timeout_ms: Option<u64>,
+    ) -> ResultType<()> {
+        self.send(&Data::HwCodecConfig(Some(value))).await?;
+        if let Some(ms) = readback_timeout_ms {
+            // The host must resolve this process's executable before it can consume the report.
+            self.send(&Data::HwCodecConfig(None)).await?;
+            let Some(Data::HwCodecConfig(Some(_))) = self.next_timeout(ms).await? else {
+                bail!("Host did not confirm the hardware codec configuration");
+            };
+        }
+        Ok(())
+    }
+
     pub async fn next_timeout(&mut self, ms_timeout: u64) -> ResultType<Option<Data>> {
         Ok(timeout(ms_timeout, self.next()).await??)
     }
@@ -1666,9 +1839,7 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
 }
 
 pub async fn set_config_async(name: &str, value: String) -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send_config(name, value).await?;
-    Ok(())
+    set_data_async(&Data::Config((name.to_owned(), Some(value)))).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -1677,9 +1848,13 @@ pub async fn set_data(data: &Data) -> ResultType<()> {
 }
 
 async fn set_data_async(data: &Data) -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send(data).await?;
-    Ok(())
+    const TIMEOUT_MS: u64 = 1_000;
+    let mut c = connect(TIMEOUT_MS, "").await?;
+    #[cfg(target_os = "macos")]
+    if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {
+        return c.send_after_main_listener_ready(data, TIMEOUT_MS).await;
+    }
+    c.send(data).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -1708,6 +1883,7 @@ pub fn sync_permanent_password_storage_from_daemon() -> ResultType<()> {
     apply_permanent_password_storage_and_salt_payload(v.as_deref())
 }
 
+#[cfg(not(target_os = "windows"))]
 async fn sync_permanent_password_storage_from_daemon_async() -> ResultType<()> {
     let ms_timeout = 1_000;
     let v = get_config_async("permanent-password-storage-and-salt", ms_timeout).await?;
@@ -1771,8 +1947,11 @@ async fn set_permanent_password_with_ack_async(v: String) -> ResultType<bool> {
             let v = v.trim();
             let ok = v == "Y";
             if ok {
+                #[cfg(target_os = "windows")]
+                sync_security_config_from_server(&mut c).await?;
                 // Ensure the hashed permanent password storage is written to the user config file.
                 // This sync must not affect the daemon ACK outcome.
+                #[cfg(not(target_os = "windows"))]
                 if let Err(err) = sync_permanent_password_storage_from_daemon_async().await {
                     log::warn!("Failed to sync permanent password storage from daemon: {err}");
                 }
@@ -1823,26 +2002,54 @@ pub fn get_unlock_pin() -> String {
 
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn get_trusted_devices() -> String {
-    if let Ok(Some(v)) = get_config("trusted-devices") {
-        v
-    } else {
-        Config::get_trusted_devices_json()
+pub async fn trusted_devices(request: authority::Request) -> ResultType<String> {
+    const TIMEOUT_MS: u64 = 1000;
+    let list = matches!(request, authority::Request::List);
+    let mut connection = connect(TIMEOUT_MS, "").await?;
+    connection
+        .send(&Data::TrustedDeviceManagement(Box::new(request)))
+        .await?;
+    let response = match connection.next_timeout(TIMEOUT_MS).await? {
+        Some(Data::TrustedDeviceResponse(result)) => {
+            match result.map_err(|error| hbb_common::anyhow::anyhow!(error))? {
+                authority::Response::Devices(devices) if list => devices,
+                authority::Response::Done if !list => String::new(),
+                _ => bail!("Invalid trusted-device management response"),
+            }
+        }
+        _ => bail!("The host did not confirm the trusted-device operation"),
+    };
+    #[cfg(target_os = "windows")]
+    if !list {
+        sync_security_config_from_server(&mut connection).await?;
     }
+    Ok(response)
 }
 
-#[cfg(feature = "flutter")]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn remove_trusted_devices(hwids: Vec<Bytes>) {
-    Config::remove_trusted_devices(&hwids);
-    allow_err!(set_data(&Data::RemoveTrustedDevices(hwids)));
-}
+#[cfg(target_os = "windows")]
+async fn sync_security_config_from_server(
+    connection: &mut ConnectionTmpl<ConnClient>,
+) -> ResultType<()> {
+    use hbb_common::anyhow::Context;
 
-#[cfg(feature = "flutter")]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn clear_trusted_devices() {
-    Config::clear_trusted_devices();
-    allow_err!(set_data(&Data::ClearTrustedDevices));
+    const TIMEOUT_MS: u64 = 1000;
+    // MSI removal can reactivate this user copy without running our uninstall hooks.
+    async {
+        connection.send(&Data::SyncConfig(None)).await?;
+        match connection.next_timeout(TIMEOUT_MS).await? {
+            Some(Data::SyncConfig(Some(configs))) => {
+                let (config, config2) = *configs;
+                crate::trusted_devices::config::update(move || {
+                    crate::trusted_devices::config::sync_config(config, config2)
+                })
+                .await
+            }
+            Some(Data::SecurityConfigError(error)) => bail!(error),
+            _ => bail!("The host did not provide its current configuration"),
+        }
+    }
+    .await
+    .context("Host security update succeeded, but updating the local configuration failed")
 }
 
 pub fn get_id() -> String {
@@ -1880,11 +2087,25 @@ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>) {
     }
 }
 
+fn remove_preserved_keys(options: &mut HashMap<String, String>) {
+    for &key in keys::IPC_PRESERVED_KEYS {
+        options.remove(key);
+    }
+}
+
+fn cache_ipc_options(options: HashMap<String, String>) {
+    if crate::trusted_devices::config::uses_windows_host_profile() {
+        Config::set_options_preserving_keys(options, keys::IPC_PRESERVED_KEYS);
+    } else {
+        Config::set_options(options);
+    }
+}
+
 async fn get_options_(ms_timeout: u64) -> ResultType<HashMap<String, String>> {
     let mut c = connect(ms_timeout, "").await?;
     c.send(&Data::Options(None)).await?;
     if let Some(Data::Options(Some(value))) = c.next_timeout(ms_timeout).await? {
-        Config::set_options(value.clone());
+        cache_ipc_options(value.clone());
         Ok(value)
     } else {
         Ok(Config::get_options())
@@ -1915,19 +2136,45 @@ pub fn set_option(key: &str, value: &str) {
     } else {
         options.insert(key.to_owned(), value.to_owned());
     }
-    set_options(options).ok();
+    allow_err!(set_options(options));
 }
 
 #[tokio::main(flavor = "current_thread")]
-pub async fn set_options(value: HashMap<String, String>) -> ResultType<()> {
+pub async fn set_options(mut value: HashMap<String, String>) -> ResultType<()> {
+    remove_preserved_keys(&mut value);
     let _nat = CheckTestNatType::new();
-    if let Ok(mut c) = connect(1000, "").await {
+    let affected = crate::trusted_devices::config::changes_authentication(&value);
+    let connection = connect(1000, "").await;
+    if affected && connection.is_err() {
+        bail!("The host is unavailable; authentication settings were not changed");
+    }
+    if let Ok(mut c) = connection {
         c.send(&Data::Options(Some(value.clone()))).await?;
         // do not put below before connect, because we need to check should_exit
-        c.next_timeout(1000).await.ok();
+        match c.next_timeout(1000).await {
+            #[cfg(target_os = "windows")]
+            Ok(Some(Data::Options(None))) if affected => {
+                sync_security_config_from_server(&mut c).await?;
+            }
+            Ok(Some(Data::Options(None))) => {}
+            Ok(Some(Data::SecurityConfigError(error))) => bail!(error),
+            Err(error) if affected => return Err(error),
+            _ if affected => bail!("The host did not confirm the configuration update"),
+            _ => {}
+        }
+        cache_ipc_options(value);
+    } else {
+        Config::set_options_preserving_keys(value, keys::IPC_PRESERVED_KEYS);
     }
-    Config::set_options(value);
     Ok(())
+}
+
+/// For the CLI, a process that just loaded the config. With no `--server` up to apply the change,
+/// as right after an install, nothing else tells the service.
+#[cfg(all(target_os = "linux", feature = "drm"))]
+#[tokio::main(flavor = "current_thread")]
+pub async fn sync_drm_capture_to_service_blocking(was_on: bool) {
+    crate::platform::linux::sync_drm_capture_to_service(was_on).await
 }
 
 #[inline]
@@ -1984,11 +2231,7 @@ pub async fn set_socks(value: config::Socks5Server) -> ResultType<()> {
     } else {
         Some(value.clone())
     });
-    connect(1_000, "")
-        .await?
-        .send(&Data::Socks(Some(value)))
-        .await?;
-    Ok(())
+    set_data_async(&Data::Socks(Some(value))).await
 }
 
 async fn get_socks_ws_(ms_timeout: u64) -> ResultType<(Option<config::Socks5Server>, String)> {
@@ -2019,16 +2262,12 @@ pub fn get_proxy_status() -> bool {
 }
 #[tokio::main(flavor = "current_thread")]
 pub async fn test_rendezvous_server() -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send(&Data::TestRendezvousServer).await?;
-    Ok(())
+    set_data_async(&Data::TestRendezvousServer).await
 }
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn notify_deployed() -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send(&Data::Deployed).await?;
-    Ok(())
+    set_data_async(&Data::Deployed).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -2058,8 +2297,7 @@ pub async fn connect_to_user_session(usid: Option<u32>) -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn notify_server_to_check_hwcodec() -> ResultType<()> {
-    connect(1_000, "").await?.send(&&Data::CheckHwcodec).await?;
-    Ok(())
+    set_data_async(&Data::CheckHwcodec).await
 }
 
 #[cfg(target_os = "windows")]
@@ -2124,12 +2362,17 @@ pub fn client_get_hwcodec_config_thread(wait_sec: u64) {
 #[cfg(feature = "hwcodec")]
 #[tokio::main(flavor = "current_thread")]
 pub async fn hwcodec_process() {
+    const IPC_TIMEOUT_MS: u64 = 1_000;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let readback_timeout_ms = crate::platform::is_installed().then_some(IPC_TIMEOUT_MS);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let readback_timeout_ms = None;
     let s = scrap::hwcodec::check_available_hwcodec();
     for _ in 0..5 {
-        match crate::ipc::connect(1000, "").await {
+        match crate::ipc::connect(IPC_TIMEOUT_MS, "").await {
             Ok(mut conn) => {
                 match conn
-                    .send(&crate::ipc::Data::HwCodecConfig(Some(s.clone())))
+                    .send_hwcodec_config(s.clone(), readback_timeout_ms)
                     .await
                 {
                     Ok(()) => {
@@ -2169,9 +2412,7 @@ pub async fn clear_wayland_screencast_restore_token(key: String) -> ResultType<b
 ))]
 #[tokio::main(flavor = "current_thread")]
 pub async fn update_controlling_session_count(count: usize) -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send(&Data::ControllingSessionCount(count)).await?;
-    Ok(())
+    set_data_async(&Data::ControllingSessionCount(count)).await
 }
 
 #[cfg(target_os = "linux")]
@@ -2278,6 +2519,78 @@ pub async fn set_install_option(k: String, v: String) -> ResultType<()> {
 mod test {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn one_way_password_refresh_reports_listener_disconnect() {
+        const TIMEOUT_MS: u64 = 1_000;
+        let (gui, host) = tokio::net::UnixStream::pair().unwrap();
+        let mut host = ConnectionTmpl::new(host);
+        let gui = tokio::spawn(async move {
+            let refresh = Data::Config(("temporary-password".into(), Some(String::new())));
+            ConnectionTmpl::new(gui)
+                .send_after_main_listener_ready(&refresh, TIMEOUT_MS)
+                .await
+        });
+        assert!(matches!(
+            host.next_timeout(TIMEOUT_MS).await.unwrap(),
+            Some(Data::OnlineStatus(None))
+        ));
+        assert_eq!(host.peer_pid(), Some(std::process::id()));
+        drop(host);
+        assert!(gui.await.unwrap().is_err(), "refresh reported success");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn takeover_waits_for_listener_before_sending_close() {
+        const TIMEOUT_MS: u64 = 1_000;
+        let (sender, listener) = tokio::net::UnixStream::pair().unwrap();
+        let mut listener = ConnectionTmpl::new(listener);
+        let sender = tokio::spawn(async move {
+            ConnectionTmpl::new(sender)
+                .send_takeover_close(TIMEOUT_MS)
+                .await
+        });
+        assert!(matches!(
+            listener.next_timeout(TIMEOUT_MS).await.unwrap(),
+            Some(Data::OnlineStatus(None))
+        ));
+        assert!(!sender.is_finished());
+        listener
+            .send(&Data::OnlineStatus(Some((0, false))))
+            .await
+            .unwrap();
+        assert!(matches!(
+            listener.next_timeout(TIMEOUT_MS).await.unwrap(),
+            Some(Data::Close)
+        ));
+        sender.await.unwrap().unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn codec_probe_waits_for_host_readback() {
+        const TIMEOUT_MS: u64 = 1_000;
+        let (probe, host) = tokio::net::UnixStream::pair().unwrap();
+        let mut host = ConnectionTmpl::new(host);
+        let probe = tokio::spawn(async move {
+            ConnectionTmpl::new(probe)
+                .send_hwcodec_config("{}".into(), Some(TIMEOUT_MS))
+                .await
+        });
+        assert!(matches!(host.next_timeout(TIMEOUT_MS).await.unwrap(),
+            Some(Data::HwCodecConfig(Some(value))) if value == "{}"));
+        assert!(matches!(
+            host.next_timeout(TIMEOUT_MS).await.unwrap(),
+            Some(Data::HwCodecConfig(None))
+        ));
+        assert!(!probe.is_finished());
+        host.send(&Data::HwCodecConfig(Some("{}".into())))
+            .await
+            .unwrap();
+        probe.await.unwrap().unwrap();
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
