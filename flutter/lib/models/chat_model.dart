@@ -248,6 +248,7 @@ class ChatModel with ChangeNotifier {
       _updateChatInputControl();
     }
     requestChatInputFocus();
+    if (isAndroid) notifyListeners();
   }
 
   hideChatWindowOverlay() {
@@ -258,6 +259,7 @@ class ChatModel with ChangeNotifier {
       _softKeyboardRequested.value = false;
       inputNode.removeListener(_updateChatInputControl);
       _restoreChatInputControl();
+      if (isAndroid) notifyListeners();
       return;
     }
   }

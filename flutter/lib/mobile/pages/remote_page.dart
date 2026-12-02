@@ -115,8 +115,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       MethodChannel('org.rustdesk.rustdesk/android_input');
   static const _absoluteMouseChannel =
       MethodChannel('org.rustdesk.rustdesk/android_input/absolute');
-  bool _androidMouseOnCanvas = false;
-  bool _androidCaptureOnHover = true;
+  bool _androidMouseCaptured = false;
+  ModalRoute<dynamic>? _androidRoute;
   bool _androidDesktopControlActive = false;
 
   Future<void> _syncAndroidSystemCursor(bool hide) async {
@@ -134,6 +134,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       gFFI.ffiModel.waitForFirstImage.isFalse &&
       !gFFI.ffiModel.isPeerMobile &&
       !_showEdit &&
+      !_showGestureHelp &&
+      !gFFI.dialogManager.hasDialogs.value &&
       gFFI.chatModel.chatWindowOverlayEntry == null;
 
   Future<void> _callAbsoluteMouse(String method) async {
@@ -144,7 +146,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
-  void _enterAndroidMouseCanvas(Offset position, {required bool clicked}) {
+  void _enterAndroidMouseCanvas(Offset position) {
     if (!_canCaptureAndroidMouse ||
         ModalRoute.of(context)?.isCurrent == false ||
         !gFFI.cursorModel.isInRemoteRect(position)) {
@@ -153,27 +155,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (!_physicalFocusNode.hasPrimaryFocus) {
       _physicalFocusNode.requestFocus();
     }
-    if (_androidMouseOnCanvas || (!_androidCaptureOnHover && !clicked)) return;
-    _androidMouseOnCanvas = true;
-    unawaited(_callAbsoluteMouse('enterCanvas'));
-  }
-
-  void _releaseAndroidMouse() {
-    if (!_androidMouseOnCanvas) return;
-    _androidMouseOnCanvas = false;
-    _androidCaptureOnHover = false;
-    inputModel.releaseAndroidCapturedMouseButtons();
-    unawaited(_callAbsoluteMouse('release'));
+    if (!_androidMouseCaptured) {
+      unawaited(_callAbsoluteMouse('enterCanvas'));
+    }
   }
 
   void _syncAndroidDesktopControl() {
     if (!isAndroid || !mounted) return;
     final active = _canCaptureAndroidMouse &&
-        ModalRoute.of(context)?.isCurrent != false;
+        _androidRoute?.isCurrent != false &&
+        _physicalFocusNode.hasFocus;
     if (_androidDesktopControlActive == active) return;
     _androidDesktopControlActive = active;
     if (!active) {
-      _androidMouseOnCanvas = false;
+      _androidMouseCaptured = false;
       inputModel.releaseAndroidCapturedMouseButtons();
     }
     unawaited(_absoluteMouseChannel
@@ -185,8 +180,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Future<void> _handleAndroidCapturedMouse(MethodCall call) async {
     if (call.method == 'onPointerCaptureAcquired') {
-      _androidMouseOnCanvas = true;
-      _androidCaptureOnHover = true;
+      if (!_androidDesktopControlActive) return;
+      _androidMouseCaptured = true;
       inputModel.isPhysicalMouse.value = true;
       if (!_physicalFocusNode.hasPrimaryFocus) {
         _physicalFocusNode.requestFocus();
@@ -194,13 +189,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       return;
     }
     if (call.method == 'onPointerCaptureReleased') {
-      _androidMouseOnCanvas = false;
-      // Allow the Android toolbar to be reached after a local release.
-      if (call.arguments != false) _androidCaptureOnHover = false;
+      _androidMouseCaptured = false;
       inputModel.releaseAndroidCapturedMouseButtons();
       return;
     }
-    final canForward = _androidMouseOnCanvas && _canCaptureAndroidMouse;
+    final canForward = _androidMouseCaptured && _canCaptureAndroidMouse;
     switch (call.method) {
       case 'onMouseDelta':
         if (call.arguments case {'dx': num dx, 'dy': num dy} when canForward) {
@@ -211,7 +204,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         break;
       case 'onMouseButton':
         if (call.arguments case {'button': String button, 'down': bool down}
-            when !down || canForward) {
+            when _androidMouseCaptured && (!down || canForward)) {
           inputModel.buttonAndroidCapturedMouse(button, down);
         }
         break;
@@ -222,11 +215,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         }
         break;
     }
-  }
-
-  void _onAndroidMousePermissionChanged() {
-    if (!_canCaptureAndroidMouse) _releaseAndroidMouse();
-    _syncAndroidDesktopControl();
   }
 
   InputModel get inputModel => gFFI.inputModel;
@@ -260,11 +248,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     WakelockManager.enable(_uniqueKey);
     _physicalFocusNode.requestFocus();
     HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
-    gFFI.inputModel.isPhysicalMouse.value = false;
+    if (isAndroid) inputModel.isPhysicalMouse.value = false;
     gFFI.inputModel.listenToMouse(true);
     if (isAndroid) {
       _absoluteMouseChannel.setMethodCallHandler(_handleAndroidCapturedMouse);
-      gFFI.ffiModel.addListener(_onAndroidMousePermissionChanged);
+      gFFI.ffiModel.addListener(_syncAndroidDesktopControl);
+      gFFI.dialogManager.hasDialogs.addListener(_syncAndroidDesktopControl);
+      gFFI.chatModel.addListener(_syncAndroidDesktopControl);
       _syncAndroidSystemCursor(false);
       _physicalMouseWorker = ever(inputModel.isPhysicalMouse, (bool physical) {
         if (gFFI.ffiModel.isPeerMobile) {
@@ -278,9 +268,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         _syncAndroidDesktopControl();
       });
       _androidPeerInfoWorker = ever(gFFI.ffiModel.pi.isSet, (_) {
-        _syncAndroidDesktopControl();
-      });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
         _syncAndroidDesktopControl();
       });
     }
@@ -331,16 +318,27 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (isAndroid) {
+      _androidRoute = ModalRoute.of(context);
+      _syncAndroidDesktopControl();
+    }
+  }
+
+  @override
   Future<void> dispose() async {
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
     if (isAndroid) {
-      gFFI.ffiModel.removeListener(_onAndroidMousePermissionChanged);
+      gFFI.ffiModel.removeListener(_syncAndroidDesktopControl);
+      gFFI.dialogManager.hasDialogs.removeListener(_syncAndroidDesktopControl);
+      gFFI.chatModel.removeListener(_syncAndroidDesktopControl);
+      _androidRelativeMouseWorker?.dispose();
       _androidDesktopControlActive = false;
-      unawaited(_absoluteMouseChannel
-          .invokeMethod<void>('setDesktopControlActive', false)
-          .catchError((_) {}));
-      _releaseAndroidMouse();
+      inputModel.releaseAndroidCapturedMouseButtons();
+      inputModel.setRelativeMouseMode(false);
+      unawaited(_callAbsoluteMouse('release'));
       _absoluteMouseChannel.setMethodCallHandler(null);
     }
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
@@ -353,7 +351,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     unawaited(bind.sessionClose(sessionId: sessionId));
     _waylandKeyboardGateWorker?.dispose();
     _physicalMouseWorker?.dispose();
-    _androidRelativeMouseWorker?.dispose();
     _androidFirstImageWorker?.dispose();
     _androidPeerInfoWorker?.dispose();
     if (isAndroid) {
@@ -652,6 +649,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    _syncAndroidDesktopControl();
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
     final showActionButton = !_showBar || keyboardIsVisible || _showGestureHelp;
@@ -728,10 +726,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               }
                               return Container(
                                 color: MyTheme.canvasColor,
-                                child: RawTouchGestureDetectorRegion(
-                                  child: getBodyForMobile(),
-                                  ffi: gFFI,
-                                ),
+                                child: !isAndroid &&
+                                        inputModel.isPhysicalMouse.value
+                                    ? getBodyForMobile()
+                                    : RawTouchGestureDetectorRegion(
+                                        child: getBodyForMobile(),
+                                        ffi: gFFI,
+                                      ),
                               );
                             }),
                           ),
@@ -758,11 +759,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       child: gFFI.ffiModel.pi.isSet.isTrue
           ? RawKeyFocusScope(
               focusNode: _physicalFocusNode,
-              onFocusChange: isAndroid
-                  ? (focused) {
-                      if (!focused) _releaseAndroidMouse();
-                    }
-                  : null,
+              onFocusChange:
+                  isAndroid ? (_) => _syncAndroidDesktopControl() : null,
               inputModel: inputModel,
               child: child)
           : child,
@@ -888,12 +886,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             if (isAndroid)
               Positioned.fill(
                 child: AndroidMouseCaptureRegion(
-                  onMouseInteract: _enterAndroidMouseCanvas,
-                  onExit: (_) {
-                    if (_androidMouseOnCanvas) {
-                      unawaited(_callAbsoluteMouse('leaveCanvas'));
-                    }
-                  },
+                  onMouseClick: _enterAndroidMouseCanvas,
                   child: const SizedBox.expand(),
                 ),
               ),
@@ -944,7 +937,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           if (showCursorPaint) {
             paints.add(CursorPaint(widget.id));
           }
-          if (!inputModel.isPhysicalMouse.value) {
+          if (!isAndroid || !inputModel.isPhysicalMouse.value) {
             if (gFFI.ffiModel.touchMode) {
               paints.add(FloatingMouse(
                 ffi: gFFI,
@@ -1032,12 +1025,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           .toList(),
     ];
     () async {
-      var index = await showMenu(
+      final menu = showMenu(
         context: context,
         position: RelativeRect.fromLTRB(x, y, x, y),
         items: more,
         elevation: 8,
       );
+      _syncAndroidDesktopControl();
+      final index = await menu;
       if (index != null) {
         if (index < mobileActionMenus.length) {
           mobileActionMenus[index].onPressed?.call();
@@ -1122,12 +1117,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       final size = MediaQuery.of(context).size;
       final x = 120.0;
       final y = size.height;
-      var index = await showMenu(
+      final menu = showMenu(
         context: context,
         position: RelativeRect.fromLTRB(x, y, x, y),
         items: menuItems,
         elevation: 8,
       );
+      _syncAndroidDesktopControl();
+      final index = await menu;
       if (index != null && index < menus.length) {
         menus[index].onPressed?.call();
       }

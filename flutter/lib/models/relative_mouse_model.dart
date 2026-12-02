@@ -42,18 +42,12 @@ class RelativeMouseModel {
 
   final RelativeMouseAccumulator _accumulator = RelativeMouseAccumulator();
 
-  // Native relative mouse mode support (macOS only)
-  // Uses CGAssociateMouseAndMouseCursorPosition to lock cursor and NSEvent monitor for raw delta.
   static MethodChannel? _hostChannel;
-  // The currently active model receiving native mouse delta events.
-  // Note: Race condition between multiple sessions is not a concern here because
-  // when relative mouse mode is active, the cursor is locked and the user cannot
-  // switch to another session window. The user must first exit relative mouse mode
-  // (via Cmd+G on macOS or Ctrl+Alt on Windows/Linux) before they can interact
-  // with a different session.
-  static RelativeMouseModel? _activeNativeModel;
+  // Reserve the channel during setup so teardown can cancel a pending capture.
+  static RelativeMouseModel? _nativeModel;
   static bool _hostChannelInitialized = false;
 
+  bool _androidCaptureAcquired = false;
   double _scrollAccumX = 0.0;
   double _scrollAccumY = 0.0;
 
@@ -75,7 +69,7 @@ class RelativeMouseModel {
             final dx = (args['dx'] as num?)?.toInt();
             final dy = (args['dy'] as num?)?.toInt();
             if (dx != null && dy != null) {
-              _activeNativeModel?._onNativeMouseDelta(dx, dy);
+              _nativeModel?._onNativeMouseDelta(dx, dy);
             }
           }
           break;
@@ -84,7 +78,7 @@ class RelativeMouseModel {
             final button = args['button'];
             final down = args['down'];
             if (button is String && down is bool) {
-              _activeNativeModel?._onNativeMouseButton(button, down);
+              _nativeModel?._onNativeMouseButton(button, down);
             }
           }
           break;
@@ -92,14 +86,25 @@ class RelativeMouseModel {
           if (args is Map) {
             final dx = (args['dx'] as num?)?.toDouble() ?? 0.0;
             final dy = (args['dy'] as num?)?.toDouble() ?? 0.0;
-            _activeNativeModel?._onNativeMouseScroll(dx, dy);
+            _nativeModel?._onNativeMouseScroll(dx, dy);
+          }
+          break;
+        case 'onPointerCaptureAcquired':
+          final model = _nativeModel;
+          if (isAndroid && model != null && model.enabled.value) {
+            model._lastPointerLocalPos = null;
+            model._androidCaptureAcquired = true;
           }
           break;
         case 'onPointerCaptureReleased':
-          final active = _activeNativeModel;
-          _activeNativeModel = null;
-          if (active != null && active.enabled.value) {
-            active._disableWithCleanup();
+          final model = _nativeModel;
+          _nativeModel = null;
+          if (model != null) {
+            final acquired = model._androidCaptureAcquired;
+            model._androidCaptureAcquired = false;
+            if ((!isAndroid || acquired) && model.enabled.value) {
+              model._disableWithCleanup();
+            }
           }
           break;
       }
@@ -144,61 +149,61 @@ class RelativeMouseModel {
     });
   }
 
-  Future<bool> _enableNativeRelativeMouseMode() async {
+  Future<bool> _enableNativeRelativeMouseMode(int requestId) async {
     if (!isMacOS && !isAndroid) return false;
-    if (_hostChannel == null) {
-      initHostChannel();
-      if (_hostChannel == null) return false;
-    }
+    initHostChannel();
+    final channel = _hostChannel;
+    if (channel == null) return false;
 
-    // Defensive guard: prevent overwriting an already-active native session.
-    // In practice, this should not happen because when relative mouse mode is active,
-    // the cursor is locked and the user cannot switch to another session window.
-    // The user must first exit relative mouse mode (via Cmd+G on macOS or Ctrl+Alt on
-    // Windows/Linux) before interacting with a different session.
-    if (_activeNativeModel != null && _activeNativeModel != this) {
+    if (_nativeModel != null && _nativeModel != this) {
       debugPrint(
           '[RelMouse] Another model already has native relative mouse mode active');
       return false;
     }
 
+    _nativeModel = this;
     try {
-      final result =
-          await _hostChannel!.invokeMethod('enableNativeRelativeMouseMode');
-      if (result == true) {
-        _activeNativeModel = this;
+      if (await channel.invokeMethod<bool>('enableNativeRelativeMouseMode') ==
+          true) {
         return true;
       }
     } catch (e) {
       debugPrint('[RelMouse] Failed to enable native relative mouse mode: $e');
+    }
+    if (_enableRequestId == requestId && _nativeModel == this) {
+      _nativeModel = null;
+      _androidCaptureAcquired = false;
     }
     return false;
   }
 
   Future<void> _disableNativeRelativeMouseMode() async {
     if (!isMacOS && !isAndroid) return;
-    if (_hostChannel == null) return;
+    final channel = _hostChannel;
+    if (channel == null) return;
 
     // Only the owning model should disable native mode to avoid
     // one session inadvertently disrupting another's native relative mouse state.
-    if (_activeNativeModel != this) {
+    if (_nativeModel != this) {
       return;
     }
 
+    final requestId = _enableRequestId;
+    _androidCaptureAcquired = false;
     try {
-      await _hostChannel!.invokeMethod('disableNativeRelativeMouseMode');
+      await channel.invokeMethod('disableNativeRelativeMouseMode');
     } catch (e) {
       debugPrint('[RelMouse] Failed to disable native relative mouse mode: $e');
     } finally {
-      if (_activeNativeModel == this) {
-        _activeNativeModel = null;
+      if (_enableRequestId == requestId && _nativeModel == this) {
+        _nativeModel = null;
       }
     }
   }
 
   // Whether native relative mouse mode is currently active for this model
   bool get _isNativeRelativeMouseModeActive =>
-      (isMacOS || isAndroid) && _activeNativeModel == this;
+      _nativeModel == this && (isMacOS || _androidCaptureAcquired);
 
   // Pointer lock center in LOCAL widget coordinates (for delta calculation)
   Offset? _pointerLockCenterLocal;
@@ -220,7 +225,7 @@ class RelativeMouseModel {
   bool _recenterInProgress = false;
 
   // Request token for async enable operation to prevent stale callbacks.
-  // Incremented on each enable attempt, callbacks check if token still matches.
+  // Changed on enable and cleanup so callbacks cannot revive a closed mode.
   int _enableRequestId = 0;
 
   // Throttle buffer for batching mouse move messages (reduces network flooding).
@@ -375,9 +380,8 @@ class RelativeMouseModel {
     // Keep the shared pointer-in-image flag in sync.
     setPointerInsideImage(enter);
 
-    // macOS native mode: cursor is locked by CGAssociateMouseAndMouseCursorPosition,
-    // no need for recenter logic.
-    if (_isNativeRelativeMouseModeActive) {
+    // Android fallback uses local deltas without warping the cursor.
+    if (isAndroid || _isNativeRelativeMouseModeActive) {
       return;
     }
 
@@ -467,16 +471,13 @@ class RelativeMouseModel {
     if (value) {
       try {
         final requestId = ++_enableRequestId;
-        if (isMacOS || isAndroid) {
-          // macOS / Android: Use native pointer capture when supported.
-          _enableNativeRelativeMouseMode().then((success) {
-            if (_enableRequestId != requestId) {
-              return;
-            }
-            if (success) {
-              _completeEnableRelativeMouseMode();
-            } else if (isAndroid) {
-              // Fallback on Android < API 26 or when focus is unavailable.
+        if (isAndroid) {
+          // Flutter mouse deltas and the touch joystick work while capture is pending.
+          _completeEnableRelativeMouseMode();
+          unawaited(_enableNativeRelativeMouseMode(requestId));
+        } else if (isMacOS) {
+          _enableNativeRelativeMouseMode(requestId).then((success) {
+            if (_enableRequestId == requestId && success) {
               _completeEnableRelativeMouseMode();
             }
           });
@@ -507,6 +508,7 @@ class RelativeMouseModel {
         return false;
       }
     } else {
+      ++_enableRequestId;
       // Best-effort marker for Rust rdev grab loop (ESC behavior).
       // Bypass keyboardPerm check to ensure Rust state is always synced,
       // even if permission was revoked while relative mode was active.
@@ -1071,6 +1073,7 @@ class RelativeMouseModel {
   /// Core cleanup logic shared by [_disableWithCleanup] and [dispose].
   /// Sends disable message to Rust, releases platform resources, and resets state.
   void _performCleanupCore() {
+    ++_enableRequestId;
     // Best-effort marker for Rust rdev grab loop (ESC behavior).
     // Bypass keyboardPerm check to ensure Rust state is always synced.
     _sendMouseMessageToSession(

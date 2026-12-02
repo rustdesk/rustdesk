@@ -1523,14 +1523,22 @@ class InputModel {
         return;
       }
     } else if (!_androidCapturedButtons.remove(button)) {
-      return;
+      final mask = switch (button) {
+        MouseButtons.left => kPrimaryMouseButton,
+        MouseButtons.right => kSecondaryMouseButton,
+        MouseButtons.wheel => kMiddleMouseButton,
+        MouseButtons.back => kBackMouseButton,
+        MouseButtons.forward => kForwardMouseButton,
+      };
+      if (_lastButtons & mask == 0) return;
+      _lastButtons &= ~mask;
     }
     unawaited(_sendMouseUnchecked(down ? 'down' : 'up', button));
   }
 
   void scrollAndroidCapturedMouse(Offset delta) {
     if (!canCaptureAndroidMouse) return;
-    _androidCapturedScroll += delta;
+    _androidCapturedScroll += Offset(-delta.dx, delta.dy);
     final x = _androidCapturedScroll.dx.truncate();
     final y = _androidCapturedScroll.dy.truncate();
     if (x == 0 && y == 0) return;

@@ -5,16 +5,15 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets(
-      'only physical mouse hover and click up on the canvas engage capture',
+      'only a completed physical mouse click on the canvas reengages capture',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(800, 600));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final interactions = <bool>[];
+    final clicks = <Offset>[];
     await tester.pumpWidget(Align(
       alignment: Alignment.topLeft,
       child: AndroidMouseCaptureRegion(
-        onMouseInteract: (_, {required clicked}) => interactions.add(clicked),
-        onExit: (_) {},
+        onMouseClick: clicks.add,
         child: const SizedBox(width: 100, height: 100),
       ),
     ));
@@ -25,15 +24,39 @@ void main() {
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: toolbar);
     await mouse.moveTo(const Offset(160, 50));
-    expect(interactions, isEmpty);
+    await mouse.down(toolbar);
+    await mouse.up();
+    expect(clicks, isEmpty);
 
     await mouse.moveTo(canvas);
-    expect(interactions, [false]);
+    expect(clicks, isEmpty);
 
     await mouse.down(canvas);
-    expect(interactions, [false]);
+    expect(clicks, isEmpty);
     await mouse.up();
-    expect(interactions, [false, true]);
+    expect(clicks, [canvas]);
     await mouse.removePointer();
+  });
+
+  testWidgets('a local overlay receives clicks over the canvas', (tester) async {
+    final clicks = <Offset>[];
+    var overlayClicks = 0;
+    await tester.pumpWidget(Stack(
+      alignment: Alignment.topLeft,
+      children: [
+        AndroidMouseCaptureRegion(
+          onMouseClick: clicks.add,
+          child: const SizedBox(width: 100, height: 100),
+        ),
+        Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerUp: (_) => overlayClicks++,
+          child: const SizedBox(width: 100, height: 100),
+        ),
+      ],
+    ));
+    await tester.tapAt(const Offset(50, 50), kind: PointerDeviceKind.mouse);
+    expect(overlayClicks, 1);
+    expect(clicks, isEmpty);
   });
 }
