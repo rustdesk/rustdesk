@@ -23,6 +23,7 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
+import '../utils/android_soft_keyboard_backspace.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 
@@ -112,6 +113,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   final TextEditingController _textController =
       TextEditingController(text: initText);
+  final _androidSoftKeyboardBackspace = AndroidSoftKeyboardBackspaceHandler();
 
   _RemotePageState(String id) {
     initSharedStates(id);
@@ -439,6 +441,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     inputModel.inputKey(char);
   }
 
+  KeyEventResult _handleSoftKeyboardBackspaceKey(FocusNode _, KeyEvent event) {
+    if (!isAndroid) return KeyEventResult.ignored;
+    return _androidSoftKeyboardBackspace.handle(
+        event, _textController, handleSoftKeyboardInput,
+        inputAllowed: inputModel.keyboardInputAllowed,
+        shortcutModifierPressed: inputModel.ctrl ||
+            inputModel.alt ||
+            inputModel.command ||
+            HardwareKeyboard.instance.isControlPressed ||
+            HardwareKeyboard.instance.isAltPressed ||
+            HardwareKeyboard.instance.isMetaPressed);
+  }
+
   void openKeyboard() {
     final allowWaylandKeyboard =
         mainGetPeerBoolOptionSync(widget.id, kPeerOptionAllowWaylandKeyboard);
@@ -736,7 +751,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               height: 0,
               child: !_showEdit
                   ? Container()
-                  : TextFormField(
+                  : Focus(
+                      canRequestFocus: false,
+                      skipTraversal: true,
+                      onKeyEvent: _handleSoftKeyboardBackspaceKey,
+                      child: TextFormField(
                       textInputAction: TextInputAction.newline,
                       autocorrect: false,
                       // Flutter 3.16.9 Android.
@@ -759,7 +778,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       // ko/zh/ja input method: the button will trigger `onKeyEvent`
                       //                     and the event will not popup if `KeyEventResult.handled` is returned.
                       onChanged: handleSoftKeyboardInput,
-                    ).workaroundFreezeLinuxMint(),
+                    ).workaroundFreezeLinuxMint()),
             ),
           ];
           if (showCursorPaint) {
