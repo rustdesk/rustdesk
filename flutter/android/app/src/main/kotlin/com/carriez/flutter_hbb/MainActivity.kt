@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import android.view.KeyEvent
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -376,6 +377,19 @@ class MainActivity : FlutterActivity() {
                         mainService?.cancelNotification(id)
                     } else {
                         result.success(true)
+                    }
+                }
+                "is_soft_keyboard_visible" -> {
+                    // Older APIs infer visibility from window size, including IME switches.
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                        result.success(null)
+                    } else {
+                        val insets = window.decorView.rootWindowInsets
+                        if (insets == null) {
+                            result.error("IME_INSETS_UNAVAILABLE", "Window insets are unavailable", null)
+                        } else {
+                            result.success(insets.isVisible(WindowInsets.Type.ime()))
+                        }
                     }
                 }
                 "enable_soft_keyboard" -> {
