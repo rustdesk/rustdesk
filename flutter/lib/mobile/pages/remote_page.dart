@@ -375,8 +375,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (text.runes.length == 1 &&
         (inputModel.ctrl || inputModel.alt || inputModel.command)) {
       _textController.resetContext();
-      return _mobileKey(text);
+      return _mobileKey(text == ' ' ? 'VK_SPACE' : text);
     }
+    if (text == ' ') return _mobileKey('VK_SPACE');
     return _mobileInput.submit(text);
   }
 
