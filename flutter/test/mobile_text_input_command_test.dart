@@ -11,6 +11,10 @@ void main() {
       verifyCommandMode,
       variant:
           TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+  testWidgets('View Mode shortcut remains usable after disabling mobile input',
+      verifyViewModeShortcut,
+      variant:
+          TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
   testWidgets('physical shortcuts work during Android predictive composition',
       (tester) async {
     final input = InputFixture();
@@ -34,6 +38,64 @@ void main() {
     expect(input.errors, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+}
+
+Future<void> verifyViewModeShortcut(WidgetTester tester) async {
+  final input = InputFixture();
+  final canvasFocus = FocusNode();
+  final enabled = ValueNotifier(true);
+  for (final state in [input.controller, input.focus, canvasFocus, enabled]) {
+    addTearDown(state.dispose);
+  }
+  KeyEventResult handleKey(KeyEvent event) => toggleViewMode(enabled, event);
+
+  await tester.pumpWidget(MaterialApp(
+    home: ValueListenableBuilder<bool>(
+      valueListenable: enabled,
+      builder: (_, active, __) => Stack(children: [
+        FocusScope(
+          autofocus: true,
+          child: Focus(
+            autofocus: true,
+            focusNode: canvasFocus,
+            onKeyEvent: (_, event) => handleKey(event),
+            child: Text(active ? 'Control mode' : 'View mode'),
+          ),
+        ),
+        MobileTextInput(
+          controller: input.controller,
+          focusNode: input.focus,
+          enabled: active,
+          onSubmit: (text, enter) async => input.sent.add((text, enter)),
+          onRemoteBackspace: () async {},
+          onRemoteKey: handleKey,
+          onError: (error, _) => input.errors.add(error),
+        ),
+      ]),
+    ),
+  ));
+  await tester.pump();
+  input.focus.requestFocus();
+  await tester.pump();
+  for (final mode in ['View mode', 'Control mode']) {
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.pump();
+    expect(find.text(mode), findsOneWidget);
+    expect(tester.testTextInput.hasAnyClients, isFalse);
+  }
+  expect(input.errors, isEmpty);
+  await tester.pumpWidget(const SizedBox.shrink());
+}
+
+KeyEventResult toggleViewMode(ValueNotifier<bool> enabled, KeyEvent event) {
+  if (event is KeyDownEvent &&
+      event.logicalKey == LogicalKeyboardKey.keyS &&
+      HardwareKeyboard.instance.isAltPressed) {
+    enabled.value = !enabled.value;
+  }
+  return KeyEventResult.handled;
 }
 
 Future<void> verifyCommandMode(WidgetTester tester) async {

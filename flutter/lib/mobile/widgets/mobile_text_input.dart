@@ -297,6 +297,7 @@ class _MobileTextInputState extends State<MobileTextInput>
   @override
   Widget build(BuildContext context) => Focus(
         focusNode: widget.focusNode,
+        canRequestFocus: widget.enabled,
         onKeyEvent: _keyEvent,
         child: const SizedBox.shrink(),
       );
