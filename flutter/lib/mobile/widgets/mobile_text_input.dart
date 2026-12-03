@@ -108,7 +108,7 @@ class _MobileTextInputState extends State<MobileTextInput>
     _attach();
   }
 
-  void _attach() {
+  void _attach({bool showKeyboard = true}) {
     _connection = TextInput.attach(
       this,
       TextInputConfiguration(
@@ -126,7 +126,7 @@ class _MobileTextInputState extends State<MobileTextInput>
       ),
     );
     _connection!.setEditingState(_ime.value);
-    _connection!.show();
+    if (showKeyboard) _connection!.show();
   }
 
   void _reset() {
@@ -135,7 +135,7 @@ class _MobileTextInputState extends State<MobileTextInput>
     if (_connection?.attached != true) return;
     // A new native client lets Flutter reject callbacks queued before reset.
     // Clearing the client first gives Gboard a null editor and hides the IME.
-    _attach();
+    _attach(showKeyboard: defaultTargetPlatform != TargetPlatform.android);
   }
 
   @override
