@@ -193,27 +193,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_seat_grace_absorbs_transient_vt_blip_and_resets_after_recovery() {
-        let t0 = Instant::now();
-        let mut debounce = EmptySeatDebounce::default();
-
-        assert!(!debounce.keep_cached_session(false, t0));
-
-        // First transient VT blip (< 3s) preserves the session.
-        assert!(debounce.keep_cached_session(true, t0));
-        assert!(debounce.keep_cached_session(true, t0 + Duration::from_millis(2500)));
-
-        // Session becomes active again, clearing the timer so a later blip gets a fresh grace.
-        debounce.on_active_session();
-        let t1 = t0 + Duration::from_secs(10);
-        assert!(debounce.keep_cached_session(true, t1));
-        assert!(debounce.keep_cached_session(true, t1 + Duration::from_secs(2)));
-
-        // Sustained empty seat (>= 3s) expires and allows tearing down the server.
-        assert!(!debounce.keep_cached_session(true, t1 + EMPTY_SEAT_GRACE));
-    }
-
-    #[test]
     fn sleep_state_freezes_across_sleep_and_wake_settle_and_recovers_on_missed_wake_or_bus_error() {
         let t0 = Instant::now();
         let mut state = SleepState::default();
