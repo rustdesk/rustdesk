@@ -8,7 +8,8 @@
   และ GitHub บล็อกไม่ให้อ่าน source ใน `flutter/` ของ fork
 - โค้ดยังไม่ได้คอมไพล์/ทดสอบ ควรรัน `flutter analyze` แล้วแก้ error เล็กน้อยก่อน
 - `kvm_theme.dart`, `kvm_device_list_page.dart`, `kvm_controller_page.dart` เป็น UI ล้วน (ไม่พึ่ง API ของ RustDesk)
-- `kvm_bridge.dart` คือจุดต่อกับ core ของ RustDesk ทุกจุดที่ต้องแก้มี `TODO` ชื่อ API ต้องเทียบกับ commit ของ fork คุณ
+- `kvm_bridge.dart` และ `kvm_remote_page.dart` เขียนจาก `remote_page.dart` / `input_model.dart` ของ fork คุณจริงแล้ว
+  (ยังไม่ได้เห็น `model.dart`, `common.dart`, `connection_page.dart` — ดูหัวข้อ "ที่ยังไม่ได้ยืนยัน")
 
 ## ไฟล์
 | ไฟล์ | หน้าที่ |
@@ -16,16 +17,23 @@
 | `kvm_theme.dart` | สี ฟอนต์ ปุ่ม tactile ตามดีไซน์ (ดำ/เหลืองอำพัน/เขียวออนไลน์) |
 | `kvm_device_list_page.dart` | หน้ารายการเครื่อง: ป้ายออนไลน์สีเขียว, Device ID, ช่องเชื่อมต่อด้วย ID, ป๊อปอัปรหัสผ่าน |
 | `kvm_controller_page.dart` | หน้าควบคุมแบ่ง 50/50: จอคอมครึ่งบน + ทัชแพด/แป้นพิมพ์ไทย-EN ครึ่งล่าง, สลับจอ 1/2 |
-| `kvm_bridge.dart` | เชื่อม callback ของ UI เข้ากับ `gFFI` / `InputModel` |
+| `kvm_bridge.dart` | เชื่อม callback ของ UI เข้ากับ `gFFI` / `InputModel` (เมาส์ ทัชแพด เลื่อน พิมพ์ ปุ่มลัด สลับจอ) |
+| `kvm_remote_page.dart` | แทน `RemotePage` บนมือถือ: เริ่ม/ปิดเซสชันเหมือนเดิม แต่แสดงหน้าควบคุมแบบ KVM |
 
 ## วิธีใส่ใน fork
 1. คัดลอกโฟลเดอร์ `flutter/lib/mobile/kvm/` ไปไว้ใน repo ที่ `flutter/lib/mobile/`
 2. ใน `flutter/lib/mobile/pages/home_page.dart` (หรือที่ที่เรียก `ConnectionPage`) สลับหน้าแรกเป็น `KvmDeviceListPage`
    โดยป้อนรายการเครื่องจาก `gFFI.recentPeersModel` / `favoritePeersModel` และสถานะออนไลน์จาก `bind.queryOnlines`
-3. ตอนกดเชื่อมต่อ ให้ push หน้า `KvmBridge(peerId).buildControllerPage(...)` แทน `RemotePage`
-   และส่งวิดีโอรีโมตเดิม (`ImagePaint()`) เข้าพารามิเตอร์ `mirror`
-4. เติม `TODO` ใน `kvm_bridge.dart` ให้ตรงกับ `remote_page.dart` / `input_model.dart` ของ repo
-5. รัน `cd flutter && flutter analyze`
+3. ตอนกดเชื่อมต่อ ให้ push `KvmRemotePage(id: ..., password: ...)` แทน `RemotePage(...)`
+4. รัน `cd flutter && flutter analyze`
+
+## ที่ยังไม่ได้ยืนยัน (ต้องดูไฟล์เพิ่ม)
+- **พิกัดเคอร์เซอร์เมื่อจอแบ่งครึ่ง** — `handleMouse` แปลงตำแหน่งนิ้วเป็นพิกัดรีโมตผ่าน `CanvasModel`
+  ซึ่งอาจคำนวณจากขนาดทั้งหน้าจอ ไม่ใช่ครึ่งบน ถ้าเคอร์เซอร์เลื่อนไม่ตรงจุดแตะ ต้องดู `CanvasModel`
+  ใน `models/model.dart` เพื่อบังคับขนาดแคนวาสให้เท่ากรอบครึ่งบน
+- `kvm_remote_page.dart` ข้ามบางส่วนของ RemotePage เดิม (แชท, quality monitor overlay, Wayland keyboard prompt, FloatingMouse, ปุ่มสลับ touch mode)
+- ชื่อ import (`common.dart`, `common/widgets/overlay.dart` ฯลฯ) อ้างตาม import ใน `remote_page.dart`; `openMonitorInTheSameTab`, `clientClose`, `showCursorPaint`, `WakelockManager` ต้องมองเห็นผ่าน import เหล่านั้น
+- หน้ารายการเครื่อง (`KvmDeviceListPage`) ยังไม่ได้ผูกกับข้อมูลเพื่อน/สถานะออนไลน์ เพราะยังไม่ได้เห็น `connection_page.dart` และ peer models
 
 ## Build APK
 ไม่ต้อง build บนเครื่องเอง ใช้ GitHub Actions ของ fork ได้:

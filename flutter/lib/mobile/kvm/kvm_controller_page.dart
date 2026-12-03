@@ -15,12 +15,14 @@ class KvmControllerPage extends StatefulWidget {
   final VoidCallback onDisconnect;
 
   final void Function(double dx, double dy) onMoveDelta; // ทัชแพด (พิกเซล)
-  final void Function(double nx, double ny) onTapAbsolute; // แตะจอครึ่งบน 0..1
+  final void Function(Offset local, Size size) onTapAbsolute; // แตะจอครึ่งบน (พิกเซลในกรอบจอ)
+  final void Function(Size size)? onMirrorSize; // ขนาดกรอบจอ (ใช้กับทัชแพด)
   final void Function(bool right) onClick;
   final void Function(double dy) onScroll;
   final void Function(String text) onType;
   final VoidCallback onBackspace, onSpace, onEnter;
-  final void Function(String shortcut) onShortcut;
+  final void Function(String shortcut) onShortcut; // Tab / Esc
+  final void Function(String name, bool on) onModifier; // Ctrl / Alt / Win
 
   const KvmControllerPage({
     super.key,
@@ -37,6 +39,8 @@ class KvmControllerPage extends StatefulWidget {
     required this.onSpace,
     required this.onEnter,
     required this.onShortcut,
+    required this.onModifier,
+    this.onMirrorSize,
     this.route = 'WAN',
     this.monitorCount = 1,
     this.activeMonitor = 0,
@@ -140,13 +144,17 @@ class _KvmControllerPageState extends State<KvmControllerPage> {
               decoration:
                   Kvm.box(bg: const Color(0xFF101013), border: Kvm.hairlineStrong),
               child: LayoutBuilder(
-                builder: (ctx, c) => GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTapDown: (d) => widget.onTapAbsolute(
-                      (d.localPosition.dx / c.maxWidth).clamp(0.0, 1.0),
-                      (d.localPosition.dy / c.maxHeight).clamp(0.0, 1.0)),
-                  child: ClipRect(child: widget.mirror),
-                ),
+                builder: (ctx, c) {
+                  final size = Size(c.maxWidth, c.maxHeight);
+                  WidgetsBinding.instance.addPostFrameCallback(
+                      (_) => widget.onMirrorSize?.call(size));
+                  return GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapDown: (d) =>
+                        widget.onTapAbsolute(d.localPosition, size),
+                    child: ClipRect(child: widget.mirror),
+                  );
+                },
               ),
             ),
           ),
@@ -179,6 +187,7 @@ class _KvmControllerPageState extends State<KvmControllerPage> {
                     onSpace: widget.onSpace,
                     onEnter: widget.onEnter,
                     onShortcut: widget.onShortcut,
+                    onModifier: widget.onModifier,
                     onBack: () => setState(() => keyboardMode = false))
                 : _KvmTouchpad(
                     onMoveDelta: widget.onMoveDelta,
@@ -404,10 +413,12 @@ const _kb = {
 
 class _KvmKeyboard extends StatefulWidget {
   final void Function(String) onType, onShortcut;
+  final void Function(String, bool) onModifier;
   final VoidCallback onBackspace, onSpace, onEnter, onBack;
   const _KvmKeyboard(
       {required this.onType,
       required this.onShortcut,
+      required this.onModifier,
       required this.onBackspace,
       required this.onSpace,
       required this.onEnter,
@@ -419,6 +430,24 @@ class _KvmKeyboard extends StatefulWidget {
 class _KvmKeyboardState extends State<_KvmKeyboard> {
   String lang = 'th';
   bool shift = false;
+  final Set<String> mods = {};
+
+  void _toggleMod(String n) {
+    setState(() {
+      final on = !mods.contains(n);
+      on ? mods.add(n) : mods.remove(n);
+      widget.onModifier(n, on);
+    });
+  }
+
+  @override
+  void dispose() {
+    // ปล่อย modifier ที่ค้างอยู่ตอนออกจากโหมดแป้นพิมพ์
+    for (final n in mods) {
+      widget.onModifier(n, false);
+    }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -443,9 +472,9 @@ class _KvmKeyboardState extends State<_KvmKeyboard> {
                       TextSpan(text: lang == 'th' ? ' / EN' : ' / ไทย'),
                     ]))),
                 _mod('SHIFT', () => setState(() => shift = !shift), on: shift),
-                _mod('Win', () => widget.onShortcut('Win')),
-                _mod('Ctrl', () => widget.onShortcut('Ctrl+C')),
-                _mod('Alt', () => widget.onShortcut('Alt+Tab')),
+                _mod('Win', () => _toggleMod('Win'), on: mods.contains('Win')),
+                _mod('Ctrl', () => _toggleMod('Ctrl'), on: mods.contains('Ctrl')),
+                _mod('Alt', () => _toggleMod('Alt'), on: mods.contains('Alt')),
                 _mod('Tab', () => widget.onShortcut('Tab')),
                 _mod('Esc', () => widget.onShortcut('Esc')),
               ]),
