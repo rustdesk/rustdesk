@@ -28,6 +28,7 @@ pub enum Request {
     Verify(PinProof),
     Approve(Grant),
     Authorize(Grant),
+    IsActive(Grant),
     ReadSnapshot(String),
 }
 
@@ -71,6 +72,7 @@ pub(super) async fn perform(peer: u32, request: &Request) -> Data {
         }
         Request::Approve(_) => Err(anyhow!(REQUIRED)),
         Request::Authorize(token) => Ok(authenticate(peer, token)),
+        Request::IsActive(token) => Ok(approvals().is_active(peer, token, Instant::now())),
         Request::ReadSnapshot(pin) => return read_snapshot(peer, pin).await,
     };
     Data::CredentialGrantResult(result.map_err(|err| err.to_string()))
@@ -100,7 +102,40 @@ pub(super) fn cache_confirmed_pin(stream: &Connection, pin: &str) {
     }
 }
 
-async fn unlock(stream: &mut Connection, candidate: Option<String>) -> ResultType<bool> {
+async fn confirm_existing(
+    stream: &mut Connection,
+    candidate: Option<String>,
+    token: Grant,
+) -> ResultType<bool> {
+    let confirmed = if let Some(pin) = candidate {
+        exchange(
+            stream,
+            Request::Verify(PinProof {
+                candidate: pin,
+                grant: None,
+            }),
+        )
+        .await?
+    } else {
+        tokio::task::spawn_blocking(crate::platform::unix_approval::confirm).await??;
+        true
+    };
+    if confirmed {
+        ensure!(
+            exchange(stream, Request::Authorize(token)).await?,
+            "{REQUIRED}"
+        );
+    }
+    Ok(confirmed)
+}
+
+pub(super) async fn unlock(stream: &mut Connection, candidate: Option<String>) -> ResultType<bool> {
+    let cached = *CLIENT.lock().unwrap();
+    if let Some(token) = cached {
+        if exchange(stream, Request::IsActive(token)).await? {
+            return confirm_existing(stream, candidate, token).await;
+        }
+    }
     let mut token = Grant::default();
     OsRng
         .try_fill_bytes(&mut token)

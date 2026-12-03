@@ -758,7 +758,18 @@ pub async fn start_server(is_server: bool, no_server: bool) {
                                     if Config::set(config) {
                                         log::info!("config synced");
                                     }
-                                    if Config2::set(config2) {
+                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                    let saved = if crate::platform::is_installed()
+                                        && unsafe { hbb_common::libc::geteuid() } != 0
+                                    {
+                                        Config2::cache_from_shared_profile(config2);
+                                        false
+                                    } else {
+                                        Config2::set(config2)
+                                    };
+                                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                                    let saved = Config2::set(config2);
+                                    if saved {
                                         log::info!("config2 synced");
                                     }
                                 }
@@ -948,7 +959,17 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
                         } else {
                             log::info!("config updated, sync to root");
                         }
-                        match conn.send(&Data::SyncConfig(Some(cfg.clone().into()))).await {
+                        let snapshot =
+                            match crate::trusted_devices::config::update(Config2::get_for_sync)
+                                .await
+                            {
+                                Ok(config2) => (cfg.0.clone(), config2),
+                                Err(err) => {
+                                    crate::trusted_devices::config::log_sync_error(err);
+                                    continue;
+                                }
+                            };
+                        match conn.send(&Data::SyncConfig(Some(snapshot.into()))).await {
                             Err(e) => {
                                 log::error!("sync config to root failed: {}", e);
                                 match crate::ipc::connect_root_service(1000).await {

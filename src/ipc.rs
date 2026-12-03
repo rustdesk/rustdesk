@@ -1112,14 +1112,26 @@ async fn handle(data: Data, stream: &mut Connection) {
                 } else if name == "voice-call-input" {
                     crate::audio_service::set_voice_call_input_device(Some(value), true);
                 } else if name == "unlock-pin" {
-                    Config::set_unlock_pin(&value);
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     if crate::platform::is_installed() {
-                        let accepted =
-                            !Config::is_disable_unlock_pin() && Config::get_unlock_pin() == value;
-                        let ack = if accepted { "Y" } else { "N" };
-                        allow_err!(stream.send_config(&name, ack.into()).await);
+                        let result = crate::trusted_devices::config::update(move || {
+                            Config::try_set_unlock_pin(&value)
+                        })
+                        .await;
+                        if let Err(err) = result {
+                            allow_err!(
+                                stream
+                                    .send(&Data::SecurityConfigError(err.to_string()))
+                                    .await
+                            );
+                            return;
+                        }
+                        allow_err!(stream.send_config(&name, "Y".into()).await);
+                    } else {
+                        Config::set_unlock_pin(&value);
                     }
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    Config::set_unlock_pin(&value);
                 } else {
                     return;
                 }
@@ -2051,7 +2063,10 @@ pub fn set_unlock_pin(v: String, translate: bool) -> ResultType<()> {
         }
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if crate::platform::is_installed() && unsafe { hbb_common::libc::geteuid() } != 0 {
+    if crate::platform::is_installed() {
+        if unsafe { hbb_common::libc::geteuid() } == 0 {
+            Config::try_set_unlock_pin(&v)?;
+        }
         return set_config("unlock-pin", v);
     }
     Config::set_unlock_pin(&v);
@@ -2062,6 +2077,11 @@ pub fn set_unlock_pin(v: String, translate: bool) -> ResultType<()> {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn get_unlock_pin() -> String {
     if let Ok(Some(v)) = get_config("unlock-pin") {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if crate::platform::is_installed() {
+            Config::cache_unlock_pin(&v);
+            return v;
+        }
         Config::set_unlock_pin(&v);
         v
     } else {

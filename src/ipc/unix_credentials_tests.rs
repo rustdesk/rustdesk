@@ -4,17 +4,21 @@ use hbb_common::tokio;
 use parity_tokio_ipc::Endpoint;
 
 async fn private_peers(case: &str) -> (Connection, Connection) {
-    use std::{fs, os::unix::fs::DirBuilderExt};
+    use tokio::fs;
 
     let dir = std::env::temp_dir().join(format!("rd-{case}-{}", std::process::id()));
-    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .await
+        .unwrap();
     let path = dir.join("ipc");
     let mut endpoint = Endpoint::new(path.to_string_lossy().into_owned());
     let mut incoming = endpoint.incoming().unwrap();
     let (client, server) = tokio::join!(Endpoint::connect(&path), incoming.next());
     drop(incoming);
-    fs::remove_file(path).unwrap();
-    fs::remove_dir(dir).unwrap();
+    fs::remove_file(path).await.unwrap();
+    fs::remove_dir(dir).await.unwrap();
     (
         Connection::new(client.unwrap()),
         Connection::new(server.unwrap().unwrap()),
@@ -49,6 +53,39 @@ async fn locked_password_writer_requires_settings_unlock() {
     let (mut client, _server) = private_peers("locked-writer").await;
     let error = super::use_cached(&mut client).await.unwrap_err();
     assert_eq!(error.to_string(), AUTH_REQUIRED);
+}
+
+#[tokio::test]
+async fn reopening_security_can_unlock_twenty_times() {
+    use super::super::{credential_grants::unlock, credentials::enter_pin_test_profile};
+
+    const TEST_PIN: &str = "settings-test-pin";
+    const REOPENS: usize = 20;
+    const TEST: &str =
+        "ipc::unix_credentials::grant_tests::reopening_security_can_unlock_twenty_times";
+    if !tokio::task::spawn_blocking(|| enter_pin_test_profile(TEST))
+        .await
+        .unwrap()
+    {
+        return;
+    }
+    tokio::task::spawn_blocking(|| hbb_common::config::Config::try_set_unlock_pin(TEST_PIN))
+        .await
+        .unwrap()
+        .unwrap();
+    let (mut client, mut server) = private_peers("reopen").await;
+    let host = tokio::spawn(async move {
+        let mut session = Session::new(&server);
+        while let Ok(Some(request)) = server.next().await {
+            assert!(session.handle(&request, &mut server).await);
+        }
+    });
+    for _ in 0..REOPENS {
+        assert!(unlock(&mut client, Some(TEST_PIN.into())).await.unwrap());
+    }
+    assert!(!unlock(&mut client, Some("wrong".into())).await.unwrap());
+    drop(client);
+    host.await.unwrap();
 }
 
 #[tokio::test]

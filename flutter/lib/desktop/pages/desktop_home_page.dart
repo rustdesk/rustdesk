@@ -953,7 +953,7 @@ void setPasswordDialog(
             return false;
           }
         } catch (error) {
-          message = error.toString();
+          message = error is StateError ? error.message : error.toString();
         }
       }
       setState(() => errMsg0 = '${translate('Prompt')}: ${translate(message)}');

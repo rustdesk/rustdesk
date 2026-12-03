@@ -129,6 +129,12 @@ impl Approvals {
         true
     }
 
+    pub(super) fn is_active(&self, uid: u32, token: &Grant, now: Instant) -> bool {
+        self.grants
+            .get(&(uid, digest(token)))
+            .is_some_and(|deadline| *deadline > now)
+    }
+
     pub(super) fn authenticate(&mut self, uid: u32, token: &Grant, now: Instant) -> bool {
         let Some(deadline) = self.grants.get_mut(&(uid, digest(token))) else {
             return false;
@@ -142,35 +148,46 @@ impl Approvals {
 }
 
 #[cfg(test)]
+pub(super) fn enter_pin_test_profile(test: &str) -> bool {
+    use hbb_common::config::APP_NAME;
+    use std::{env, fs, process::Command};
+
+    const PROFILE: &str = "RUSTDESK_TEST_STARTUP_PIN_PROFILE";
+    let test_dir = |id: uuid::Uuid| env::temp_dir().join(format!("rd-pin-{id}"));
+    let Ok(id) = env::var(PROFILE) else {
+        let id = uuid::Uuid::new_v4();
+        let dir = test_dir(id);
+        fs::create_dir(&dir).unwrap();
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(PROFILE, id.to_string())
+            .status();
+        let used = fs::read_dir(&dir).unwrap().next().is_some();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(status.unwrap().success() && used);
+        return false;
+    };
+    let dir = test_dir(uuid::Uuid::parse_str(&id).unwrap());
+    *APP_NAME.write().unwrap() = dir.join("settings").to_str().unwrap().to_owned();
+    assert_eq!(Config2::file().parent(), Some(dir.as_path()));
+    true
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn gui_startup_preserves_a_pin_rotated_by_an_administrator() {
-        use hbb_common::config::{store_path, Config, APP_NAME};
+        use hbb_common::config::{store_path, Config};
         use std::{env, fs, process::Command};
 
-        const PROFILE: &str = "RUSTDESK_TEST_STARTUP_PIN_PROFILE";
         const ADMIN: &str = "RUSTDESK_TEST_STARTUP_PIN_ADMIN";
         const TEST: &str =
             "ipc::credentials::tests::gui_startup_preserves_a_pin_rotated_by_an_administrator";
-        let run = || {
-            let mut child = Command::new(env::current_exe().unwrap());
-            child.args(["--exact", TEST, "--nocapture"]);
-            child
-        };
-        let Ok(profile) = env::var(PROFILE) else {
-            assert!(run()
-                .env(PROFILE, uuid::Uuid::new_v4().to_string())
-                .status()
-                .unwrap()
-                .success());
+        if !enter_pin_test_profile(TEST) {
             return;
-        };
-        *APP_NAME.write().unwrap() = format!(
-            "RustDeskPinTest{}",
-            uuid::Uuid::parse_str(&profile).unwrap()
-        );
+        }
         let response = Config2::file().with_extension("snapshot");
         if env::var_os(ADMIN).is_some() {
             Config::set_unlock_pin("rotated-test-pin");
@@ -179,9 +196,15 @@ mod tests {
         }
 
         Config::set_unlock_pin("old-test-pin");
-        assert!(run().env(ADMIN, "1").status().unwrap().success());
+        assert!(Command::new(env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(ADMIN, "1")
+            .status()
+            .unwrap()
+            .success());
+        Config::set_option("adaptive-bitrate".into(), "N".into());
+        assert_eq!(startup_pin().unwrap(), "rotated-test-pin");
         let host = hbb_common::toml::from_str(&fs::read_to_string(&response).unwrap()).unwrap();
-        fs::remove_file(response).unwrap();
         let proof = startup_pin().unwrap();
         assert_eq!(
             proof, "rotated-test-pin",
@@ -218,6 +241,7 @@ mod tests {
         assert!(approvals.authenticate(uid, &token, now));
         let next_write = now + IDLE_TIMEOUT / 2;
         assert!(approvals.authenticate(uid, &token, next_write));
+        assert!(approvals.is_active(uid, &token, next_write + IDLE_TIMEOUT / 2));
         assert!(!approvals.authenticate(uid, &token, next_write + IDLE_TIMEOUT));
     }
 
