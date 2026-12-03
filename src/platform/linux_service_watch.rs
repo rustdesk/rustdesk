@@ -29,7 +29,8 @@ pub(super) fn restore_missing_wayland_env(
     if current.display.is_empty() && !prev.display.is_empty() {
         current.display.clone_from(&prev.display);
     }
-    if current.xauth.is_empty() && !prev.xauth.is_empty() {
+    // An XAUTHORITY belongs to its DISPLAY: never pair it with another one.
+    if current.xauth.is_empty() && !prev.xauth.is_empty() && current.display == prev.display {
         current.xauth.clone_from(&prev.xauth);
     }
     if current.wl_display.is_empty() && !prev.wl_display.is_empty() {
@@ -52,9 +53,7 @@ pub(super) fn is_zombie_proc_stat(stat: &str) -> bool {
     let Some(close_paren) = stat.rfind(')') else {
         return false;
     };
-    stat[close_paren + 1..]
-        .trim_start()
-        .starts_with('Z')
+    stat[close_paren + 1..].trim_start().starts_with('Z')
 }
 
 #[derive(Debug, Clone, Default)]
@@ -237,11 +236,15 @@ mod tests {
         assert!(is_hwcodec_check_cmdline(
             b"/usr/lib/rustdesk/rustdesk\0--check-hwcodec-config\0"
         ));
-        assert!(!is_hwcodec_check_cmdline(b"/usr/lib/rustdesk/rustdesk\0--server\0"));
+        assert!(!is_hwcodec_check_cmdline(
+            b"/usr/lib/rustdesk/rustdesk\0--server\0"
+        ));
         assert!(!is_hwcodec_check_cmdline(
             b"grep\0--color\0--check-hwcodec-config\0"
         ));
-        assert!(is_zombie_proc_stat("944563 (rustdesk (old)) Z 944417 944417 0"));
+        assert!(is_zombie_proc_stat(
+            "944563 (rustdesk (old)) Z 944417 944417 0"
+        ));
         assert!(!is_zombie_proc_stat("944563 (rustdesk) R 944417 944417 0"));
     }
 }
