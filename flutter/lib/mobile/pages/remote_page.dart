@@ -566,12 +566,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               }
                               return Container(
                                 color: MyTheme.canvasColor,
-                                child: inputModel.isPhysicalMouse.value
-                                    ? getBodyForMobile()
-                                    : RawTouchGestureDetectorRegion(
-                                        child: getBodyForMobile(),
-                                        ffi: gFFI,
-                                      ),
+                                child: withKeyHelpTools(
+                                    inputModel.isPhysicalMouse.value
+                                        ? getBodyForMobile()
+                                        : RawTouchGestureDetectorRegion(
+                                            child: getBodyForMobile(),
+                                            ffi: gFFI,
+                                          )),
                               );
                             }),
                           ),
@@ -712,6 +713,30 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !gFFI.canvasModel.cursorEmbedded &&
       !gFFI.inputModel.relativeMouseMode.value;
 
+  // The key bar sits above the canvas, outside its gesture region: a touch on the bar must not
+  // also reach the canvas recognizers, which would send it to the remote as a mouse event.
+  // The cursor and the virtual mouse stay above the bar, as they were inside the canvas stack.
+  Widget withKeyHelpTools(Widget body) => Stack(children: [
+        Positioned.fill(child: body),
+        Obx(() {
+          final chatKeyboardRequested =
+              gFFI.chatModel.softKeyboardRequested.value;
+          return KeyHelpTools(
+              keyboardIsVisible: keyboardVisibilityController.isVisible &&
+                  (_showEdit || chatKeyboardRequested),
+              showGestureHelp: _showGestureHelp);
+        }),
+        if (showCursorPaint) CursorPaint(widget.id),
+        if (gFFI.ffiModel.touchMode)
+          FloatingMouse(
+            ffi: gFFI,
+          )
+        else
+          FloatingMouseWidgets(
+            ffi: gFFI,
+          ),
+      ]);
+
   Widget getBodyForMobile() {
     return Container(
         color: MyTheme.canvasColor,
@@ -723,14 +748,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               right: 10,
               child: QualityMonitor(gFFI.qualityMonitorModel),
             ),
-            Obx(() {
-              final chatKeyboardRequested =
-                  gFFI.chatModel.softKeyboardRequested.value;
-              return KeyHelpTools(
-                  keyboardIsVisible: keyboardVisibilityController.isVisible &&
-                      (_showEdit || chatKeyboardRequested),
-                  showGestureHelp: _showGestureHelp);
-            }),
             SizedBox(
               width: 0,
               height: 0,
@@ -762,18 +779,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     ).workaroundFreezeLinuxMint(),
             ),
           ];
-          if (showCursorPaint) {
-            paints.add(CursorPaint(widget.id));
-          }
-          if (gFFI.ffiModel.touchMode) {
-            paints.add(FloatingMouse(
-              ffi: gFFI,
-            ));
-          } else {
-            paints.add(FloatingMouseWidgets(
-              ffi: gFFI,
-            ));
-          }
           return paints;
         }()));
   }
@@ -1198,7 +1203,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
     Future.delayed(Duration(milliseconds: 500), () {
       _updateRect();
     });
-    return _claimCanvasGestures(Container(
+    return Container(
         key: _key,
         color: Color(0xAA000000),
         padding: EdgeInsets.only(
@@ -1211,18 +1216,8 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
               keys +
               (_fn ? fn : []) +
               (_more ? more : []),
-        )));
+        ));
   }
-
-  // The bar sits inside the remote canvas's gesture region. Claim the taps, double taps and
-  // long presses the keys do not take, so they do not reach the remote as mouse clicks.
-  Widget _claimCanvasGestures(Widget child) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () {},
-        onDoubleTap: () {},
-        onLongPress: () {},
-        child: child,
-      );
 }
 
 class ImagePaint extends StatelessWidget {
