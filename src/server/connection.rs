@@ -347,6 +347,19 @@ enum TerminalUserToken {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl TerminalUserToken {
+    #[cfg(target_os = "linux")]
+    async fn for_linux_session(
+        uid: u32,
+        root_desktop: impl std::future::Future<Output = ResultType<bool>>,
+    ) -> Option<Self> {
+        let allowed = uid != 0
+            || root_desktop.await.unwrap_or_else(|err| {
+                log::trace!("Could not verify the root terminal session: {err}");
+                false
+            });
+        allowed.then_some(Self::SelfUser)
+    }
+
     fn to_terminal_service_token(&self) -> Option<crate::terminal_service::UserToken> {
         match self {
             TerminalUserToken::SelfUser => None,
@@ -4209,16 +4222,12 @@ impl Connection {
         true
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    async fn fill_terminal_user_token(
+    #[cfg(target_os = "macos")]
+    fn fill_terminal_user_token(
         &mut self,
         _username: &str,
         _password: &str,
     ) -> Option<&'static str> {
-        #[cfg(target_os = "linux")]
-        if let Some(error) = crate::platform::linux::terminal::login_error().await {
-            return Some(error);
-        }
         self.terminal_user_token = Some(TerminalUserToken::SelfUser);
         None
     }
@@ -4359,8 +4368,8 @@ impl Connection {
             TerminalAuthorizationMode::SessionUser => FailureScope::Default,
         };
 
-        let username = normalized_username;
-        let password = self.lr.os_login.password.clone();
+        #[cfg(not(target_os = "linux"))]
+        let (username, password) = (normalized_username, self.lr.os_login.password.clone());
         let terminal_login_error = {
             #[cfg(target_os = "windows")]
             {
@@ -4392,9 +4401,20 @@ impl Connection {
                 };
                 self.fill_terminal_user_token(&username, &password)
             }
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(target_os = "linux")]
             {
-                self.fill_terminal_user_token(&username, &password).await
+                self.terminal_user_token = TerminalUserToken::for_linux_session(
+                    hbb_common::users::get_effective_uid(),
+                    crate::platform::linux::terminal::active_root_desktop(),
+                )
+                .await;
+                self.terminal_user_token.is_none().then_some(
+                    "Remote terminal access as root requires a verified active root desktop session.",
+                )
+            }
+            #[cfg(target_os = "macos")]
+            {
+                self.fill_terminal_user_token(&username, &password)
             }
         };
         if let Some(msg) = terminal_login_error {
@@ -7388,6 +7408,23 @@ mod test {
 
     fn unauthorized_count() -> usize {
         UNAUTHORIZED_CONNS.lock().unwrap().len()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_terminal_grants_only_an_authorized_token() {
+        use std::future::ready;
+
+        for (uid, verified, allowed) in [(0, false, false), (0, true, true), (1000, false, true)] {
+            let token = TerminalUserToken::for_linux_session(uid, ready(Ok(verified))).await;
+            assert_eq!(matches!(token, Some(TerminalUserToken::SelfUser)), allowed);
+        }
+        let unavailable = std::io::Error::other("logind unavailable").into();
+        assert!(
+            TerminalUserToken::for_linux_session(0, ready(Err(unavailable)))
+                .await
+                .is_none()
+        );
     }
 
     #[test]

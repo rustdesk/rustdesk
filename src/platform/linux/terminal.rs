@@ -1,105 +1,105 @@
-use dbus::{
-    arg::{cast, prop_cast, PropMap},
-    blocking::{stdintf::org_freedesktop_dbus::Properties, Connection},
-    Path,
-};
-use hbb_common::{log, tokio, users::get_effective_uid, ResultType};
-use std::time::Duration;
+use hbb_common::{anyhow::ensure, timeout, tokio, ResultType};
+use std::{ffi::OsStr, process::Child};
 
-pub(crate) async fn login_error() -> Option<&'static str> {
-    if get_effective_uid() != 0 {
-        return None;
-    }
-    match active_root_desktop().await {
-        Ok(true) => None,
-        Ok(false) => {
-            Some("Remote terminal access as root requires an active root desktop session.")
-        }
-        Err(err) => {
-            log::trace!("Could not verify the active desktop for a root terminal: {err}");
-            Some("Could not verify the active root desktop session.")
-        }
-    }
+const SESSION_ARG: &str = "--logind-session=";
+const LOGINCTL_TIMEOUT_MS: u64 = 2_000;
+
+pub(super) fn start_root_server(id: &str) -> std::io::Result<Child> {
+    crate::run_me(vec!["--server", &format!("{SESSION_ARG}{id}")])
 }
 
-async fn active_root_desktop() -> ResultType<bool> {
-    const LOGIND: &str = "org.freedesktop.login1";
-    const TIMEOUT: Duration = Duration::from_secs(2);
-
-    tokio::task::spawn_blocking(|| {
-        let bus = Connection::new_system()?;
-        let seat = bus.with_proxy(LOGIND, "/org/freedesktop/login1/seat/seat0", TIMEOUT);
-        let (id, path): (String, Path<'static>) =
-            seat.get("org.freedesktop.login1.Seat", "ActiveSession")?;
-        if id.is_empty() {
-            return Ok(false);
-        }
-        let session = bus.with_proxy(LOGIND, path, TIMEOUT);
-        let properties = session.get_all("org.freedesktop.login1.Session")?;
-        Ok(is_active_root_desktop(&properties))
-    })
-    .await?
+pub(crate) async fn active_root_desktop() -> ResultType<bool> {
+    let arg = std::env::args_os().nth(2);
+    let id = arg
+        .as_deref()
+        .and_then(OsStr::to_str)
+        .and_then(|arg| arg.strip_prefix(SESSION_ARG))
+        .filter(|_| crate::is_server());
+    verify_session(id).await
 }
 
-fn is_active_root_desktop(properties: &PropMap) -> bool {
-    // logind returns User and Seat as (identifier, object path) pairs.
-    let id = |name: &str| properties.get(name)?.0.as_static_inner(0);
-    let text = |name: &str| prop_cast::<String>(properties, name).map(String::as_str);
-    id("User").and_then(cast::<u32>) == Some(&0)
-        && id("Seat").and_then(cast::<String>).map(String::as_str) == Some("seat0")
-        && prop_cast::<bool>(properties, "Active") == Some(&true)
-        && prop_cast::<bool>(properties, "Remote") == Some(&false)
-        && matches!(text("Type"), Some("x11" | "wayland"))
+async fn verify_session(id: Option<&str>) -> ResultType<bool> {
+    if id == Some("") {
+        return Ok(false);
+    }
+    // A standalone process uses its own logind session. A greeter fallback has an empty ID.
+    let mut cmd = tokio::process::Command::new(super::CMD_LOGINCTL.as_str());
+    cmd.kill_on_drop(true).args(["show-session", "--all"]);
+    for property in [
+        "Id", "User", "Class", "Active", "Remote", "Seat", "Type", "Display",
+    ] {
+        cmd.args(["-p", property]);
+    }
+    cmd.args(["--", id.unwrap_or("self")]);
+    let output = timeout(LOGINCTL_TIMEOUT_MS, cmd.output()).await??;
+    ensure!(
+        output.status.success(),
+        "loginctl show-session failed: {}",
+        output.status
+    );
+    Ok(verified_root_desktop(
+        std::str::from_utf8(&output.stdout)?,
+        id,
+        std::env::var("DISPLAY").ok().as_deref(),
+    ))
+}
+
+fn verified_root_desktop(properties: &str, id: Option<&str>, display: Option<&str>) -> bool {
+    let value = |key: &str| {
+        let mut fields = properties.lines().filter_map(|line| line.strip_prefix(key));
+        let first = fields.next()?;
+        fields.next().is_none().then_some(first)
+    };
+    let graphical = match value("Type=") {
+        Some("wayland") => true,
+        Some("x11") => display
+            .and_then(x11_server)
+            .is_some_and(|x| value("Display=").and_then(x11_server) == Some(x)),
+        _ => false,
+    };
+    graphical
+        && id.map_or(true, |id| value("Id=") == Some(id))
+        && value("User=") == Some("0")
+        && value("Active=") == Some("yes")
+        && value("Remote=") == Some("no")
+        && value("Seat=").is_some_and(|seat| !seat.is_empty())
         && matches!(
-            text("Class"),
+            value("Class="),
             Some("user" | "user-early" | "user-light" | "user-early-light")
         )
+}
+
+fn x11_server(display: &str) -> Option<(&str, &str)> {
+    let (host, number) = display.rsplit_once(':')?;
+    let number = number.split('.').next()?;
+    (!number.is_empty()).then_some((if host == "unix" { "" } else { host }, number))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dbus::arg::{RefArg, Variant};
 
-    fn desktop(class: &str, kind: &str) -> PropMap {
-        let mut properties = PropMap::new();
-        let mut set = |name: &str, value: Box<dyn RefArg>| {
-            properties.insert(name.to_owned(), Variant(value));
-        };
-        set("User", Box::new((0u32, Path::from("/user"))));
-        set("Seat", Box::new(("seat0".to_owned(), Path::from("/seat"))));
-        set("Active", Box::new(true));
-        set("Remote", Box::new(false));
-        set("Type", Box::new(kind.to_owned()));
-        set("Class", Box::new(class.to_owned()));
-        properties
-    }
-
-    #[test]
-    fn allows_logged_in_root_desktop() {
-        assert!(is_active_root_desktop(&desktop("user", "x11")));
-        assert!(is_active_root_desktop(&desktop("user-early", "wayland")));
-    }
-
-    #[test]
-    fn rejects_greeter_and_unverified_sessions() {
-        assert!(!is_active_root_desktop(&desktop("greeter", "wayland")));
-        assert!(!is_active_root_desktop(&PropMap::new()));
-    }
-
-    #[test]
-    fn rejects_sessions_outside_the_active_local_root_desktop() {
-        let other_properties: [(&str, Box<dyn RefArg>); 5] = [
-            ("User", Box::new((1000u32, Path::from("/user")))),
-            ("Seat", Box::new(("seat1".to_owned(), Path::from("/seat")))),
-            ("Active", Box::new(false)),
-            ("Remote", Box::new(true)),
-            ("Type", Box::new("tty".to_owned())),
-        ];
-        for (name, value) in other_properties {
-            let mut session = desktop("user", "wayland");
-            session.insert(name.to_owned(), Variant(value));
-            assert!(!is_active_root_desktop(&session), "{name}");
+    #[tokio::test]
+    async fn root_terminal_requires_its_own_local_desktop() {
+        assert!(!verify_session(Some("")).await.unwrap());
+        let root =
+            "Id=7\nUser=0\nClass=user\nSeat=seat1\nActive=yes\nRemote=no\nType=x11\nDisplay=:0";
+        assert!(verified_root_desktop(root, Some("7"), Some(":0.0")));
+        assert!(!verified_root_desktop(root, Some("8"), Some(":0")));
+        assert!(!verified_root_desktop(root, None, Some(":1")));
+        let wayland = root.replace("Type=x11", "Type=wayland");
+        assert!(verified_root_desktop(&wayland, None, None));
+        for (from, to) in [
+            ("Class=user", "Class=greeter"),
+            ("User=0", "User=117"),
+            ("Active=yes", "Active=no"),
+            ("Remote=no", "Remote=yes"),
+            ("Seat=seat1", "Seat="),
+        ] {
+            assert!(
+                !verified_root_desktop(&wayland.replace(from, to), Some("7"), None),
+                "{to}"
+            );
         }
     }
 }

@@ -1094,6 +1094,9 @@ mod audio_latency_env_tests {
 #[inline]
 fn try_start_server_(desktop: Option<&Desktop>) -> ResultType<Option<Child>> {
     match desktop {
+        Some(desktop) if desktop.uid == "0" && desktop.username == "root" => {
+            Ok(Some(terminal::start_root_server(&desktop.sid)?))
+        }
         Some(desktop) => {
             let mut envs = vec![];
             if !desktop.display.is_empty() {
@@ -1138,7 +1141,7 @@ fn try_start_server_(desktop: Option<&Desktop>) -> ResultType<Option<Child>> {
                 envs,
             )
         }
-        None => Ok(Some(crate::run_me(vec!["--server"])?)),
+        None => Ok(Some(terminal::start_root_server("")?)),
     }
 }
 
@@ -1335,10 +1338,10 @@ pub fn start_os_service() {
             // try kill subprocess "--server"
             stop_server(&mut user_server);
             // try start subprocess "--server"
-            // No need to check is_display_changed here.
+            // A switch between root logins needs a new server bound to the selected session.
             if should_start_server(
                 true,
-                false,
+                desktop.username == "root" && !sid.is_empty() && sid != desktop.sid,
                 &mut uid,
                 &desktop,
                 &mut cm0,
@@ -1354,10 +1357,11 @@ pub fn start_os_service() {
                 // A greeter neither recognizes (e.g. LightDM) never reaches this branch -- it takes
                 // the unprivileged else-branch below already. A genuine root graphical session (username=="root")
                 // has no lower uid to drop to, so it stays root. The whole branch is gated on the drm
-                // feature and on allow-drm-capture; otherwise it is upstream's single
-                // `start_server(None, ..)` line.
+                // feature and on allow-drm-capture. Only a root desktop supplies a session ID for terminals.
+                let root_desktop =
+                    (desktop.username == "root" && desktop.uid == "0").then_some(&desktop);
                 #[cfg(not(feature = "drm"))]
-                start_server(None, &mut server);
+                start_server(root_desktop, &mut server);
                 #[cfg(feature = "drm")]
                 if drm_capture_enabled() && desktop.username != "root" && !desktop.uid.is_empty() {
                     start_server(Some(&desktop), &mut server);
@@ -1377,7 +1381,7 @@ pub fn start_os_service() {
                         start_server(None, &mut server);
                     }
                 } else {
-                    start_server(None, &mut server);
+                    start_server(root_desktop, &mut server);
                 }
             }
         } else if desktop.username != "" {
