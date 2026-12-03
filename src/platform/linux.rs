@@ -1313,7 +1313,11 @@ pub fn start_os_service() {
     let mut last_restart = Instant::now();
     #[cfg(feature = "drm")]
     let mut drm_capture = DrmCaptureSwitch::new();
+    let mut sleep_monitor = SleepMonitor::new();
     while running.load(Ordering::SeqCst) {
+        if should_pause_for_system_sleep(&mut sleep_monitor) {
+            continue;
+        }
         #[cfg(feature = "drm")]
         if drm_capture.poll() {
             log::info!(
@@ -2432,9 +2436,31 @@ mod desktop {
         /// `Class=greeter` with `Type=tty`, see `is_wayland_tty_greeter`.
         #[cfg(feature = "drm")]
         tty_greeter: bool,
+        empty_seat_debounce: crate::platform::linux_service_watch::EmptySeatDebounce,
     }
 
     impl Desktop {
+        fn wayland_env_snapshot(&self) -> crate::platform::linux_service_watch::WaylandEnvSnapshot {
+            crate::platform::linux_service_watch::WaylandEnvSnapshot {
+                display: self.display.clone(),
+                xauth: self.xauth.clone(),
+                wl_display: self.wl_display.clone(),
+                dbus: self.dbus.clone(),
+            }
+        }
+
+        fn restore_missing_wayland_env(
+            &mut self,
+            prev: &crate::platform::linux_service_watch::WaylandEnvSnapshot,
+        ) {
+            let mut cur = self.wayland_env_snapshot();
+            crate::platform::linux_service_watch::restore_missing_wayland_env(prev, &mut cur);
+            self.display = cur.display;
+            self.xauth = cur.xauth;
+            self.wl_display = cur.wl_display;
+            self.dbus = cur.dbus;
+        }
+
         #[inline]
         pub fn is_wayland(&self) -> bool {
             self.protocol == DISPLAY_SERVER_WAYLAND
@@ -2812,6 +2838,7 @@ mod desktop {
         /// late Wayland display discovery instead of repeating the full seat lookup.
         pub fn refresh(&mut self) {
             if !self.sid.is_empty() && is_active_and_seat0(&self.sid) {
+                self.empty_seat_debounce.on_active_session();
                 #[cfg(feature = "drm")]
                 if self.tty_greeter {
                     self.adopt_wayland_tty_greeter();
@@ -2820,11 +2847,22 @@ mod desktop {
                 // Xwayland display and xauth may not be available in a short time after login.
                 // Avoid scanning processes on X11, where Xwayland discovery cannot provide any
                 // useful session information.
-                if self.is_wayland()
-                    && !self.is_login_wayland()
-                    && is_xwayland_running(&self.uid)
-                {
-                    self.get_display_xauth_xwayland();
+                if self.is_wayland() && !self.is_login_wayland() {
+                    let prev = self.wayland_env_snapshot();
+                    let xwayland = (prev.wl_display.is_empty()
+                        || prev.dbus.is_empty()
+                        || prev.display.is_empty())
+                        && is_xwayland_running(&self.uid);
+                    if crate::platform::linux_service_watch::wayland_session_needs_probe(
+                        &prev, xwayland,
+                    ) {
+                        if xwayland {
+                            self.get_display_xauth_xwayland();
+                        } else {
+                            self.get_display_xauth_wayland();
+                        }
+                        self.restore_missing_wayland_env(&prev);
+                    }
                 } else if self.is_wayland() {
                     self.get_display_xauth_wayland();
                 }
@@ -2833,10 +2871,17 @@ mod desktop {
 
             let seat0_values = get_values_of_seat0_with_gdm_wayland(&[0, 1, 2]);
             if seat0_values[0].is_empty() {
+                if self
+                    .empty_seat_debounce
+                    .keep_cached_session(!self.sid.is_empty(), Instant::now())
+                {
+                    return;
+                }
                 *self = Self::default();
                 return;
             }
 
+            *self = Self::default();
             self.sid = seat0_values[0].clone();
             self.uid = seat0_values[1].clone();
             self.username = seat0_values[2].clone();
@@ -3377,3 +3422,414 @@ pub fn has_gnome_shortcuts_inhibitor_permission() -> bool {
         }
     }
 }
+
+const LOGIN1_DEST: &str = "org.freedesktop.login1";
+const LOGIN1_PATH: &str = "/org/freedesktop/login1";
+const LOGIN1_MANAGER_IFACE: &str = "org.freedesktop.login1.Manager";
+const HWCODEC_CHECK_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct SleepMonitor {
+    conn: dbus::blocking::Connection,
+    dest: String,
+    inhibit_fd: Option<dbus::arg::OwnedFd>,
+    signal_rx: std::sync::mpsc::Receiver<bool>,
+    state: super::linux_service_watch::SleepState,
+}
+
+impl SleepMonitor {
+    fn new() -> Option<Self> {
+        let conn = match dbus::blocking::Connection::new_system() {
+            Ok(conn) => conn,
+            Err(err) => {
+                log::info!("sleep monitor: no system D-Bus connection ({err})");
+                return None;
+            }
+        };
+        Self::with_connection(conn, LOGIN1_DEST)
+    }
+
+    fn with_connection(conn: dbus::blocking::Connection, dest: &str) -> Option<Self> {
+        let (signal_tx, signal_rx) = std::sync::mpsc::channel();
+        let mut rule = dbus::message::MatchRule::new_signal(LOGIN1_MANAGER_IFACE, "PrepareForSleep");
+        rule.sender = Some(dest.to_owned().into());
+        rule.path = Some(LOGIN1_PATH.into());
+        if let Err(err) = conn.add_match(rule, move |(going_to_sleep,): (bool,), _, msg| {
+            if msg.destination().is_none() {
+                let _ = signal_tx.send(going_to_sleep);
+            }
+            true
+        }) {
+            log::info!("sleep monitor: failed to subscribe to PrepareForSleep ({err})");
+            return None;
+        }
+        let inhibit_fd = match Self::acquire_inhibit_fd(&conn, dest) {
+            Ok(fd) => Some(fd),
+            Err(err) => {
+                log::info!("sleep monitor: logind sleep inhibitor unavailable ({err})");
+                return None;
+            }
+        };
+        Some(Self {
+            conn,
+            dest: dest.to_owned(),
+            inhibit_fd,
+            signal_rx,
+            state: super::linux_service_watch::SleepState::default(),
+        })
+    }
+
+    fn acquire_inhibit_fd(
+        conn: &dbus::blocking::Connection,
+        dest: &str,
+    ) -> Result<dbus::arg::OwnedFd, dbus::Error> {
+        let proxy = conn.with_proxy(dest, LOGIN1_PATH, Duration::from_secs(3));
+        let (fd,): (dbus::arg::OwnedFd,) = proxy.method_call(
+            LOGIN1_MANAGER_IFACE,
+            "Inhibit",
+            (
+                "sleep",
+                crate::get_app_name(),
+                "Pause session monitor across system sleep",
+                "delay",
+            ),
+        )?;
+        Ok(fd)
+    }
+
+    fn handle_signal(&mut self, going_to_sleep: bool) {
+        use super::linux_service_watch::SleepTransition;
+        match self
+            .state
+            .on_prepare_for_sleep(going_to_sleep, Instant::now())
+        {
+            SleepTransition::EnteredSleep => {
+                log::info!("System entering sleep; pausing --server monitor");
+                drain_hwcodec_checks_before_sleep();
+                self.inhibit_fd = None;
+            }
+            SleepTransition::WokeUp => {
+                log::info!("System resumed from sleep; holding --server monitor briefly");
+                if self.inhibit_fd.is_none() {
+                    match Self::acquire_inhibit_fd(&self.conn, &self.dest) {
+                        Ok(fd) => self.inhibit_fd = Some(fd),
+                        Err(err) => {
+                            log::warn!(
+                                "sleep monitor: failed to re-acquire delay inhibitor ({err})"
+                            );
+                        }
+                    }
+                }
+            }
+            SleepTransition::Unchanged => {}
+        }
+    }
+
+    fn drain_signals(&mut self) {
+        while let Ok(going_to_sleep) = self.signal_rx.try_recv() {
+            self.handle_signal(going_to_sleep);
+        }
+    }
+
+    fn poll(&mut self) -> Result<bool, dbus::Error> {
+        let wait = if self.state.is_sleeping() {
+            Duration::from_millis(500)
+        } else if self.state.should_pause_service_loop(Instant::now()) {
+            Duration::from_millis(super::SERVICE_INTERVAL)
+        } else {
+            Duration::ZERO
+        };
+
+        if self.conn.process(wait)? {
+            self.drain_signals();
+            while self.conn.process(Duration::ZERO)? {
+                self.drain_signals();
+            }
+        } else {
+            self.drain_signals();
+        }
+
+        let now = Instant::now();
+        if self.state.needs_property_recheck(now) {
+            use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
+            let proxy = self
+                .conn
+                .with_proxy(&self.dest, LOGIN1_PATH, Duration::from_secs(2));
+            match proxy.get::<bool>(LOGIN1_MANAGER_IFACE, "PreparingForSleep") {
+                Ok(false) => {
+                    log::info!("PreparingForSleep is false on recheck; resuming --server monitor");
+                    self.handle_signal(false);
+                }
+                Ok(true) => {}
+                Err(err) if !self.conn.channel().is_connected() => return Err(err),
+                Err(err)
+                    if matches!(
+                        err.name(),
+                        Some(
+                            "org.freedesktop.DBus.Error.NoReply"
+                                | "org.freedesktop.DBus.Error.TimedOut"
+                        )
+                    ) =>
+                {
+                    log::debug!(
+                        "sleep monitor: PreparingForSleep recheck timed out ({err}); staying paused"
+                    );
+                }
+                Err(err) => {
+                    log::warn!(
+                        "sleep monitor: PreparingForSleep recheck failed ({err}); resuming --server monitor"
+                    );
+                    self.handle_signal(false);
+                }
+            }
+        }
+
+        Ok(self.state.should_pause_service_loop(Instant::now()))
+    }
+}
+
+fn should_pause_for_system_sleep(monitor: &mut Option<SleepMonitor>) -> bool {
+    let Some(mon) = monitor.as_mut() else {
+        return false;
+    };
+    match mon.poll() {
+        Ok(pause) => pause,
+        Err(err) => {
+            log::warn!("sleep monitor: D-Bus disconnected ({err}); resuming --server monitor");
+            mon.state.on_bus_error();
+            *monitor = None;
+            false
+        }
+    }
+}
+
+fn live_hwcodec_check_pids() -> Vec<i32> {
+    let Ok(current_exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut pids = Vec::new();
+    for entry in entries.flatten() {
+        let Some(pid_str) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<i32>() else {
+            continue;
+        };
+        if pid <= 0 {
+            continue;
+        }
+        let proc_path = entry.path();
+        let Ok(cmdline) = std::fs::read(proc_path.join("cmdline")) else {
+            continue;
+        };
+        if !super::linux_service_watch::is_hwcodec_check_cmdline(&cmdline) {
+            continue;
+        }
+        let Ok(exe) = std::fs::read_link(proc_path.join("exe")) else {
+            continue;
+        };
+        if exe != current_exe {
+            continue;
+        }
+        if let Ok(stat) = std::fs::read_to_string(proc_path.join("stat")) {
+            if super::linux_service_watch::is_zombie_proc_stat(&stat) {
+                continue;
+            }
+        }
+        pids.push(pid);
+    }
+    pids
+}
+
+fn drain_hwcodec_checks_before_sleep() {
+    let mut pids = live_hwcodec_check_pids();
+    if pids.is_empty() {
+        return;
+    }
+    log::info!(
+        "Waiting up to {:?} for {} in-flight --check-hwcodec-config process(es) before sleep",
+        HWCODEC_CHECK_DRAIN_TIMEOUT,
+        pids.len()
+    );
+    let deadline = Instant::now() + HWCODEC_CHECK_DRAIN_TIMEOUT;
+    while Instant::now() < deadline {
+        sleep_millis(50);
+        pids = live_hwcodec_check_pids();
+        if pids.is_empty() {
+            return;
+        }
+    }
+    for pid in pids {
+        log::warn!("Killing unfinished --check-hwcodec-config (pid {pid}) before system sleep");
+        unsafe {
+            hbb_common::libc::kill(pid, hbb_common::libc::SIGKILL);
+        }
+    }
+    sleep_millis(30);
+}
+
+#[cfg(test)]
+mod sleep_monitor_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc;
+
+    struct TestBusDaemon(Child);
+
+    impl Drop for TestBusDaemon {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn open_bus_conn(addr: &str) -> dbus::blocking::Connection {
+        let mut ch = dbus::channel::Channel::open_private(addr).unwrap();
+        ch.register().unwrap();
+        dbus::blocking::Connection::from(ch)
+    }
+
+    fn pipe_has_eof(read_fd: c_int, timeout_ms: c_int) -> bool {
+        let mut pfd = hbb_common::libc::pollfd {
+            fd: read_fd,
+            events: hbb_common::libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { hbb_common::libc::poll(&mut pfd, 1, timeout_ms) };
+        if rc <= 0 {
+            return false;
+        }
+        let mut byte = 0u8;
+        let n = unsafe { hbb_common::libc::read(read_fd, &mut byte as *mut u8 as *mut c_void, 1) };
+        n == 0
+    }
+
+    #[test]
+    fn pauses_across_prepare_for_sleep_and_releases_delay_inhibitor_fd() {
+        let mut daemon = match Command::new("dbus-daemon")
+            .args(["--session", "--print-address=1", "--nofork"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(err) => panic!("failed to spawn dbus-daemon: {err}"),
+        };
+        let stdout = daemon.stdout.take().unwrap();
+        let mut addr = String::new();
+        BufReader::new(stdout).read_line(&mut addr).unwrap();
+        let _daemon = TestBusDaemon(daemon);
+        let addr = addr.trim().to_owned();
+
+        const TEST_DEST: &str = "org.rustdesk.TestLogin1";
+        let (fd_tx, fd_rx) = mpsc::channel::<c_int>();
+        let (cmd_tx, cmd_rx) = mpsc::channel::<Option<bool>>();
+        let (ready_tx, ready_rx) = mpsc::channel::<()>();
+        let server_addr = addr.clone();
+
+        let server_thread = std::thread::spawn(move || {
+            let conn = open_bus_conn(&server_addr);
+            conn.request_name(TEST_DEST, false, true, false).unwrap();
+            ready_tx.send(()).unwrap();
+            let mut preparing = false;
+            loop {
+                while let Ok(cmd) = cmd_rx.try_recv() {
+                    match cmd {
+                        Some(going) => {
+                            preparing = going;
+                            let sig = dbus::Message::signal(
+                                &LOGIN1_PATH.into(),
+                                &LOGIN1_MANAGER_IFACE.into(),
+                                &"PrepareForSleep".into(),
+                            )
+                            .append1(going);
+                            conn.channel().send(sig).unwrap();
+                        }
+                        None => return,
+                    }
+                }
+                let Ok(maybe_msg) = conn
+                    .channel()
+                    .blocking_pop_message(Duration::from_millis(10))
+                else {
+                    return;
+                };
+                if let Some(msg) = maybe_msg {
+                    if msg.msg_type() == dbus::MessageType::MethodCall {
+                        match msg.member().as_deref() {
+                            Some("Inhibit") => {
+                                let mut fds = [0 as c_int; 2];
+                                assert_eq!(unsafe { hbb_common::libc::pipe(fds.as_mut_ptr()) }, 0);
+                                fd_tx.send(fds[0]).unwrap();
+                                let reply = msg
+                                    .method_return()
+                                    .append1(unsafe { dbus::arg::OwnedFd::new(fds[1]) });
+                                conn.channel().send(reply).unwrap();
+                            }
+                            Some("Get") => {
+                                let reply =
+                                    msg.method_return().append1(dbus::arg::Variant(preparing));
+                                conn.channel().send(reply).unwrap();
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        });
+
+        ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let client_conn = open_bus_conn(&addr);
+        let mut monitor = SleepMonitor::with_connection(client_conn, TEST_DEST);
+        assert!(monitor.is_some());
+
+        // Initial delay inhibitor fd must be acquired and held open while awake.
+        let inhibit_read_1 = fd_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!pipe_has_eof(inhibit_read_1, 20));
+        assert!(!should_pause_for_system_sleep(&mut monitor));
+
+        // Signals from an unprivileged peer not owning TEST_DEST must be ignored.
+        let spoof_conn = open_bus_conn(&addr);
+        let spoof_sig = dbus::Message::signal(
+            &LOGIN1_PATH.into(),
+            &LOGIN1_MANAGER_IFACE.into(),
+            &"PrepareForSleep".into(),
+        )
+        .append1(true);
+        spoof_conn.channel().send(spoof_sig).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!should_pause_for_system_sleep(&mut monitor));
+        assert!(!pipe_has_eof(inhibit_read_1, 20));
+
+        // Entering sleep pauses the service loop and drops the delay inhibitor fd (EOF on pipe).
+        cmd_tx.send(Some(true)).unwrap();
+        let sleep_deadline = Instant::now() + Duration::from_secs(2);
+        while !should_pause_for_system_sleep(&mut monitor) {
+            assert!(Instant::now() < sleep_deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(pipe_has_eof(inhibit_read_1, 500));
+        unsafe { hbb_common::libc::close(inhibit_read_1) };
+
+        // Waking re-acquires a fresh delay inhibitor fd and holds the post-wake settle window.
+        cmd_tx.send(Some(false)).unwrap();
+        let wake_deadline = Instant::now() + Duration::from_secs(2);
+        let inhibit_read_2 = loop {
+            assert!(should_pause_for_system_sleep(&mut monitor));
+            if let Ok(fd) = fd_rx.try_recv() {
+                break fd;
+            }
+            assert!(Instant::now() < wake_deadline);
+        };
+        assert!(!pipe_has_eof(inhibit_read_2, 20));
+        unsafe { hbb_common::libc::close(inhibit_read_2) };
+
+        let _ = cmd_tx.send(None);
+        let _ = server_thread.join();
+    }
+}
+

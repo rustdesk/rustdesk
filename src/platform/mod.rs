@@ -20,6 +20,9 @@ pub mod delegate;
 #[cfg(target_os = "linux")]
 pub mod linux;
 
+#[cfg(any(target_os = "linux", test))]
+mod linux_service_watch;
+
 #[cfg(target_os = "linux")]
 pub mod gtk_sudo;
 
