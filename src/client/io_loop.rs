@@ -1732,7 +1732,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     if !self
                         .handler
                         .handle_hash(
-                            &self.handler.password.clone(),
+                            self.handler.password.as_str(),
                             hash,
                             &mut self.trusted_device,
                             peer,

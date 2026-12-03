@@ -7,7 +7,7 @@ use hbb_common::{
     ResultType,
 };
 use serde_derive::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::{fmt, sync::Mutex};
 use totp_rs::{Algorithm, Secret, TOTP};
 
 lazy_static::lazy_static! {
@@ -111,12 +111,22 @@ pub fn get_2fa(raw: Option<String>) -> Option<TOTP> {
         .unwrap_or_default()
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct TelegramBot {
     #[serde(skip)]
     pub token_str: String,
     pub token: Vec<u8>,
     pub chat_id: String,
+}
+
+impl fmt::Debug for TelegramBot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TelegramBot")
+            .field("token_str", &"[redacted]")
+            .field("token", &"[redacted]")
+            .field("chat_id", &self.chat_id)
+            .finish()
+    }
 }
 
 impl TelegramBot {
@@ -201,4 +211,23 @@ pub fn get_chatid_telegram(bot_token: &str) -> ResultType<Option<String>> {
     }
 
     Ok(chat_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TelegramBot;
+
+    #[test]
+    fn telegram_bot_debug_redacts_both_token_fields() {
+        let bot = TelegramBot {
+            token_str: "test-telegram-token".to_owned(),
+            token: vec![17, 29, 43],
+            chat_id: "test-chat".to_owned(),
+        };
+        let debug = format!("{bot:?}");
+
+        assert!(!debug.contains(&bot.token_str));
+        assert!(!debug.contains(&format!("{:?}", bot.token)));
+        assert!(debug.contains(&bot.chat_id));
+    }
 }
