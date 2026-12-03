@@ -3,6 +3,33 @@ import 'package:flutter_hbb/mobile/utils/mobile_ime_input.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('Backspace at offset zero deletes before the retained remote suffix',
+      () {
+    final input = MobileImeInput(forwardComposing: true);
+    input.update([replacement(oldText: ' ', start: 1, end: 1, text: 'hello')]);
+    input.update([
+      const TextEditingDeltaNonTextUpdate(
+          oldText: ' hello',
+          selection: TextSelection.collapsed(offset: 0),
+          composing: TextRange.empty),
+    ]);
+    for (var press = 0; press < 2; press++) {
+      final edit = input.update([input.backspace()]);
+      expect((edit.backspaces, edit.text, input.value.text), (1, '', ' hello'));
+    }
+  });
+
+  test('batched grapheme and boundary deletion both reach the remote', () {
+    final input = MobileImeInput(forwardComposing: true);
+    const text = '👍🏽';
+    input.update([replacement(oldText: ' ', start: 1, end: 1, text: text)]);
+    final edit = input.update([
+      replacement(oldText: ' $text', start: 1, end: text.length + 1, text: ''),
+      replacement(oldText: ' ', start: 0, end: 1, text: ''),
+    ]);
+    expect(edit.backspaces, 2);
+  });
+
   test('middle composition does not discard a committed suffix', () {
     final input = MobileImeInput();
     input.update([replacement(oldText: ' ', start: 1, end: 1, text: 'abc')]);
