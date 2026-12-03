@@ -52,7 +52,7 @@ _OidcProviderBranding _oidcProviderBranding(String op) {
               'github': 'GitHub',
               'gitlab': 'GitLab',
             }[op.toLowerCase()] ??
-            toCapitalized(op),
+            op,
         iconKey: op.toLowerCase(),
       );
   }
