@@ -1872,7 +1872,10 @@ pub async fn get_config(name: &str) -> ResultType<Option<String>> {
 async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<String>> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut c = match name {
-        "unlock-pin" if crate::platform::is_installed() => unix_credentials::for_write().await?,
+        "unlock-pin" if crate::platform::is_installed() => {
+            let connection = unix_credentials::for_write().await?;
+            return unix_credentials::read_unlock_pin(connection, ms_timeout).await;
+        }
         "permanent-password-storage-and-salt" if crate::platform::is_installed() => {
             unix_credentials::for_read(ms_timeout).await?
         }
@@ -2079,7 +2082,6 @@ pub fn get_unlock_pin() -> String {
     if let Ok(Some(v)) = get_config("unlock-pin") {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if crate::platform::is_installed() {
-            Config::cache_unlock_pin(&v);
             return v;
         }
         Config::set_unlock_pin(&v);

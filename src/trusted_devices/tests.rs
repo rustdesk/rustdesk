@@ -24,7 +24,7 @@ pub(crate) fn initialize_config() {
     });
 }
 
-fn proof(password: &str, token: &[u8]) -> host::LoginProof {
+pub(crate) fn proof(password: &str, token: &[u8]) -> host::LoginProof {
     let salt = Config::get_effective_permanent_password_salt();
     let challenge = "trusted-device-test".to_owned();
     let mut material = hbb_common::config::compute_permanent_password_h1(password, &salt).to_vec();
@@ -40,7 +40,6 @@ fn proof(password: &str, token: &[u8]) -> host::LoginProof {
 }
 
 fn configure() -> std::collections::HashMap<String, String> {
-    initialize_config();
     let totp = crate::auth_2fa::TOTPInfo {
         name: "test".into(),
         secret: vec![1; 20],
@@ -68,6 +67,17 @@ async fn is_trusted(token: &[u8]) -> bool {
     valid
 }
 
+pub(crate) async fn enroll_device_in_current_profile() -> Vec<u8> {
+    configure();
+    let token = begin_enrollment()
+        .await
+        .finish(DeviceInfo::default())
+        .await
+        .unwrap();
+    assert!(is_trusted(&token).await);
+    token
+}
+
 fn legacy_proof(hwid: &[u8], info: &DeviceInfo, supports_v2: bool) -> host::LoginProof {
     host::LoginProof {
         legacy: super::legacy::verifier(hwid, info).unwrap(),
@@ -78,6 +88,7 @@ fn legacy_proof(hwid: &[u8], info: &DeviceInfo, supports_v2: bool) -> host::Logi
 
 #[hbb_common::tokio::test]
 async fn password_and_configuration_revocation_gate_real_persisted_grants() {
+    initialize_config();
     let mut options = configure();
     #[cfg(windows)]
     crate::ipc::config_tests::ipc_preserves_reg_recovery()

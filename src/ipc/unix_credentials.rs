@@ -148,6 +148,21 @@ pub(super) async fn request_snapshot(connection: &mut Connection) -> ResultType<
     connection.send(&request).await
 }
 
+pub(super) async fn read_unlock_pin(
+    mut connection: Connection,
+    ms_timeout: u64,
+) -> ResultType<Option<String>> {
+    const KEY: &str = "unlock-pin";
+    connection.send(&Data::Config((KEY.into(), None))).await?;
+    match connection.next_timeout(ms_timeout).await? {
+        Some(Data::Config((name, Some(pin)))) if name == KEY => {
+            credential_grants::cache_confirmed_pin(&connection, &pin);
+            Ok(Some(pin))
+        }
+        _ => Ok(None),
+    }
+}
+
 #[cfg(test)]
 #[path = "unix_credentials_tests.rs"]
 mod grant_tests;

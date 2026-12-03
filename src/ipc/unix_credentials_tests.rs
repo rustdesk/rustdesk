@@ -55,6 +55,36 @@ async fn locked_password_writer_requires_settings_unlock() {
     assert_eq!(error.to_string(), AUTH_REQUIRED);
 }
 
+#[tokio::test]
+async fn delayed_pin_read_preserves_the_same_process_writers_pin() {
+    use super::super::credentials::enter_pin_test_profile;
+    use hbb_common::config::Config;
+
+    const TEST: &str =
+        "ipc::unix_credentials::grant_tests::delayed_pin_read_preserves_the_same_process_writers_pin";
+    if !tokio::task::spawn_blocking(|| enter_pin_test_profile(TEST))
+        .await
+        .unwrap()
+    {
+        return;
+    }
+    let (client, mut writer) = private_peers("pin-read").await;
+    let read = tokio::spawn(super::read_unlock_pin(client, IPC_TIMEOUT));
+    let request = writer.next_timeout(IPC_TIMEOUT).await.unwrap();
+    assert!(matches!(request, Some(Data::Config((ref name, None))) if name == "unlock-pin"));
+    let previous = Config::get_unlock_pin();
+    tokio::task::spawn_blocking(|| Config::try_set_unlock_pin("rotated-test-pin"))
+        .await
+        .unwrap()
+        .unwrap();
+    writer
+        .send(&Data::Config(("unlock-pin".into(), Some(previous.clone()))))
+        .await
+        .unwrap();
+    assert_eq!(read.await.unwrap().unwrap(), Some(previous));
+    assert_eq!(Config::get_unlock_pin(), "rotated-test-pin");
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn native_admin_approval_is_scoped_to_the_writers_user() {
