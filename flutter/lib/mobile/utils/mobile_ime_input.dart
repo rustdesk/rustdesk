@@ -66,6 +66,7 @@ class MobileImeInput {
       }
       value = delta.apply(value);
     }
+    final syncCursor = _normalizeBoundaryCursor();
     final hold = composing && !forwardComposing;
     if (hold && value.composing.end < value.text.length) {
       return const MobileImeEdit();
@@ -84,7 +85,7 @@ class MobileImeInput {
         cursor: cursor,
         deletedBoundary:
             deletedBoundary && sync && (value.text.isEmpty || target == _sent),
-        sync: sync);
+        sync: sync || syncCursor);
     _sent = target;
     _sentCursor = cursor;
     if (sync) {
@@ -92,6 +93,19 @@ class MobileImeInput {
       _boundaryOffset = 0;
     }
     return edit;
+  }
+
+  bool _normalizeBoundaryCursor() {
+    if (composing ||
+        _boundaryOffset != 0 ||
+        !value.selection.isCollapsed ||
+        value.selection.extentOffset != 0) {
+      return false;
+    }
+    // Both sides of the owned boundary map to the same remote caret.
+    value = value.copyWith(
+        selection: const TextSelection.collapsed(offset: boundary.length));
+    return true;
   }
 
   bool _restoresBoundary(List<TextEditingDelta> deltas, int index) {
@@ -187,7 +201,7 @@ class MobileImeInput {
         before.skip(common).any((grapheme) => grapheme.runes.length > 1)) {
       return MobileImeEdit(
           moveBefore: before.length - _sentCursor,
-          backspaces: before.length - common,
+          backspaces: before.length - common + (deletedBoundary ? 1 : 0),
           resetContext: true);
     }
     if (!deletedBoundary &&

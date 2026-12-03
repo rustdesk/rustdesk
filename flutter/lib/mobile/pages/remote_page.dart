@@ -381,13 +381,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     return _mobileInput.submit(text);
   }
 
-  Future<void> _mobileKey(String name) {
+  Future<void> _mobileKey(String name, {bool withModifiers = true}) {
     final id = sessionId;
     final modifiers = (
-      alt: inputModel.alt,
-      ctrl: inputModel.ctrl,
-      shift: inputModel.shift,
-      command: inputModel.command
+      alt: withModifiers && inputModel.alt,
+      ctrl: withModifiers && inputModel.ctrl,
+      shift: withModifiers && inputModel.shift,
+      command: withModifiers && inputModel.command
     );
     return _mobileInput.dispatch(() => bind.sessionInputKey(
         sessionId: id,
@@ -413,7 +413,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           commandMode: inputModel.ctrl || inputModel.alt || inputModel.command,
           onSubmit: _submitMobileText,
           onRemoteBackspace: () => _mobileKey('VK_BACK'),
-          onRemoteArrow: _mobileKey,
+          onRemoteArrow: (key) => _mobileKey(key, withModifiers: false),
           onClose: _closeMobileTextInput,
           onError: _reportMobileInputError,
           onRemoteKey: _handleMobileCommandKey,
