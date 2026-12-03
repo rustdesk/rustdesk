@@ -116,6 +116,22 @@ extern "C" bool MacCheckAdminAuthorization() {
     return Elevate(NULL, NULL);
 }
 
+extern "C" OSStatus MacAuthorizeCredentialWrite(bool *approved) {
+    AuthorizationItem item = {kAuthorizationRightExecute, 0, NULL, 0};
+    AuthorizationRights rights = {1, &item};
+    AuthorizationRef auth = NULL;
+    const OSStatus status = AuthorizationCreate(&rights, kAuthorizationEmptyEnvironment,
+        kAuthorizationFlagInteractionAllowed | kAuthorizationFlagExtendRights, &auth);
+    if (auth != NULL) {
+        AuthorizationFree(auth, kAuthorizationFlagDefaults);
+    }
+    *approved = status == errAuthorizationSuccess;
+    if (status == errAuthorizationCanceled || status == errAuthorizationDenied) {
+        return errAuthorizationSuccess;
+    }
+    return status;
+}
+
 // https://gist.github.com/briankc/025415e25900750f402235dbf1b74e42
 extern "C" float BackingScaleFactor(uint32_t display) {
     @autoreleasepool {

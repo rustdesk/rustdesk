@@ -55,6 +55,21 @@ async fn locked_password_writer_requires_settings_unlock() {
     assert_eq!(error.to_string(), AUTH_REQUIRED);
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn native_admin_approval_is_scoped_to_the_writers_user() {
+    use super::super::{
+        credential_grants::{authenticate, perform, Request},
+        credentials::digest,
+    };
+
+    let other_uid = uid().wrapping_add(1);
+    let token = [17; 32];
+    let reply = perform(other_uid, &Request::Approve(digest(&token))).await;
+    assert!(matches!(reply, Data::CredentialGrantResult(Err(error)) if error == AUTH_REQUIRED));
+    assert!(!authenticate(other_uid, &token));
+}
+
 #[tokio::test]
 async fn reopening_security_can_unlock_twenty_times() {
     use super::super::{credential_grants::unlock, credentials::enter_pin_test_profile};

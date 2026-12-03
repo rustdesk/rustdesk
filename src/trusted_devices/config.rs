@@ -48,11 +48,12 @@ pub async fn update_auth<T: Send + 'static>(
 pub fn sync_config(value: Config, options: Config2) -> ResultType<()> {
     let _storage = super::storage()?;
     Config::set(value);
-    if uses_windows_host_profile() {
-        Config2::set_preserving_keys(options.clone(), keys::IPC_PRESERVED_KEYS);
+    let preserved_keys = if uses_windows_host_profile() {
+        keys::IPC_PRESERVED_KEYS
     } else {
-        Config2::set(options.clone());
-    }
+        &[]
+    };
+    Config2::set_for_sync(options.clone(), preserved_keys)?;
     snapshot()?;
     // Explicit configuration sync carries the source's grants and removals.
     options.sync_trusted_devices()
@@ -279,10 +280,7 @@ pub fn set_config(value: Config) -> ResultType<bool> {
 
 pub fn set_config2(value: Config2) -> ResultType<bool> {
     policy::change_options(effective_options(value.options.clone()), || {
-        Ok(Config2::set_preserving_keys(
-            value,
-            keys::IPC_PRESERVED_KEYS,
-        ))
+        Config2::set_for_sync(value, keys::IPC_PRESERVED_KEYS)
     })
 }
 

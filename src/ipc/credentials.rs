@@ -174,6 +174,10 @@ pub(super) fn enter_pin_test_profile(test: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "settings_sync_tests.rs"]
+mod sync_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

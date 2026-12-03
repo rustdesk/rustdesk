@@ -1035,7 +1035,9 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
     if (mounted) setState(() => locked = true);
   }
 
-  void changePermanentPassword({VoidCallback? notEmptyCallback}) {
+  void changePermanentPassword({VoidCallback? notEmptyCallback}) async {
+    if (usesUnixCredentialGrants &&
+        (!await authorizeUnixSettings(credentialEdit: true) || !mounted)) return;
     setPasswordDialog(
       notEmptyCallback: notEmptyCallback,
       onUnlockRequired: relock,
@@ -1790,6 +1792,10 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
     }
 
     onChanged(bool? checked) async {
+      if (usesUnixCredentialGrants) {
+        if (!await authorizeUnixSettings(credentialEdit: true) || !mounted) return;
+        unlockPin.value = bind.mainGetUnlockPin();
+      }
       changeUnlockPinDialog(unlockPin.value, update,
           onUnlockRequired: usesUnixCredentialGrants ? relock : null);
     }

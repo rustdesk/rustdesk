@@ -11,9 +11,10 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _SettingsBinding extends Fake implements RustdeskImpl {
-  _SettingsBinding(this.method, {this.verification});
+  _SettingsBinding(this.method, {this.verification, this.hasGrant = false});
   final String method;
   final Future<String>? verification;
+  final bool hasGrant;
   final requests = <String>[];
   int systemPrompts = 0;
   static const pin = '4321';
@@ -44,7 +45,7 @@ class _SettingsBinding extends Fake implements RustdeskImpl {
     final action = key.substring(prefix.length);
     requests.add(action.split(':').first);
     if (action == 'unlock-method') return method;
-    if (action == 'status' && method == 'offline') return 'offline';
+    if (action == 'status') return method == 'offline' ? 'offline' : '$hasGrant';
     if (action == 'admin') return 'true';
     if (action.startsWith('pin:') || action.startsWith('check-pin:')) {
       return await verification ?? (action.split(':').last == pin).toString();
@@ -154,6 +155,31 @@ void main() {
   test('an offline password writer reports no authorization status', () async {
     platformFFI.setBindingForTesting(_SettingsBinding('offline'));
     expect(await unixCredentialStatus(), isNull);
+  });
+
+  testWidgets('credential editing waits for the writer after a local unlock',
+      (tester) async {
+    final offline = _SettingsBinding('offline');
+    await showSettings(tester, offline);
+    final local = authorizeUnixSettings();
+    await enterPin(tester, _SettingsBinding.pin);
+    expect(await local, isTrue);
+    expect(await authorizeUnixSettings(credentialEdit: true), isFalse);
+    await tester.pump();
+    expect(find.text('Service is not running'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+
+    final online = _SettingsBinding('pin');
+    platformFFI.setBindingForTesting(online);
+    final edit = authorizeUnixSettings(credentialEdit: true);
+    await enterPin(tester, _SettingsBinding.pin);
+    expect(await edit, isTrue);
+    expect(online.requests, contains('pin'));
+
+    final active = _SettingsBinding('pin', hasGrant: true);
+    platformFFI.setBindingForTesting(active);
+    expect(await authorizeUnixSettings(credentialEdit: true), isTrue);
+    expect(active.requests, ['status']);
   });
 
   test('without a PIN only Security asks the writer for a grant', () async {

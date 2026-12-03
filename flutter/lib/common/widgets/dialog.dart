@@ -2801,8 +2801,10 @@ Future<bool?> unixCredentialStatus() async {
 String _translateUnlockError(Object error) =>
     translate(error is StateError ? error.message : error.toString());
 
-Future<bool> authorizeUnixSettings({bool networkSettings = false}) async {
+Future<bool> authorizeUnixSettings(
+    {bool networkSettings = false, bool credentialEdit = false}) async {
   try {
+    if (credentialEdit && await unixCredentialStatus() == true) return true;
     switch (await _unixUnlockRequest('unlock-method')) {
       case 'pin':
         final pin = await _verifiedUnlockPinDialog(
@@ -2817,6 +2819,10 @@ Future<bool> authorizeUnixSettings({bool networkSettings = false}) async {
           if (isMacOS) await windowManager.show();
         }
       case 'offline':
+        if (credentialEdit) {
+          showToast(translate('Service is not running'));
+          return false;
+        }
         // A standalone GUI may still edit local settings before its main IPC starts.
         final localPin = bind.mainGetUnlockPin();
         if (localPin.isEmpty || isUnlockPinDisabled()) {

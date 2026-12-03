@@ -70,6 +70,10 @@ pub(super) async fn perform(peer: u32, request: &Request) -> Data {
             let uid = unsafe { libc::geteuid() };
             Ok(approvals().approve(uid, *key, Instant::now()))
         }
+        #[cfg(target_os = "macos")]
+        Request::Approve(key) if peer == unsafe { libc::geteuid() } => {
+            macos_admin(peer, *key).await
+        }
         Request::Approve(_) => Err(anyhow!(REQUIRED)),
         Request::Authorize(token) => Ok(authenticate(peer, token)),
         Request::IsActive(token) => Ok(approvals().is_active(peer, token, Instant::now())),
@@ -78,9 +82,32 @@ pub(super) async fn perform(peer: u32, request: &Request) -> Data {
     Data::CredentialGrantResult(result.map_err(|err| err.to_string()))
 }
 
+#[cfg(target_os = "macos")]
+async fn macos_admin(peer: u32, key: Grant) -> ResultType<bool> {
+    if !tokio::task::spawn_blocking(crate::platform::unix_approval::confirm).await?? {
+        return Ok(false);
+    }
+    ensure!(
+        approvals().approve(peer, key, Instant::now()),
+        "Please try later"
+    );
+    Ok(true)
+}
+
 async fn exchange(stream: &mut Connection, request: Request) -> ResultType<bool> {
+    #[cfg(target_os = "macos")]
+    let interactive = matches!(request, Request::Approve(_)) && unsafe { libc::geteuid() } != 0;
     stream.send(&Data::CredentialGrant(request)).await?;
-    match stream.next_timeout(TIMEOUT_MS).await? {
+    #[cfg(target_os = "macos")]
+    if interactive {
+        // The user may take longer than the IPC timeout to answer the system prompt.
+        return grant_result(stream.next().await?);
+    }
+    grant_result(stream.next_timeout(TIMEOUT_MS).await?)
+}
+
+fn grant_result(reply: Option<Data>) -> ResultType<bool> {
+    match reply {
         Some(Data::CredentialGrantResult(result)) => result.map_err(|err| anyhow!(err)),
         _ => Err(anyhow!("Unexpected settings authorization response")),
     }
@@ -117,8 +144,7 @@ async fn confirm_existing(
         )
         .await?
     } else {
-        tokio::task::spawn_blocking(crate::platform::unix_approval::confirm).await??;
-        true
+        tokio::task::spawn_blocking(crate::platform::unix_approval::confirm).await??
     };
     if confirmed {
         ensure!(
@@ -151,9 +177,16 @@ pub(super) async fn unlock(stream: &mut Connection, candidate: Option<String>) -
         )
         .await?
     } else {
-        let uid = unsafe { libc::geteuid() };
-        tokio::task::spawn_blocking(move || crate::platform::unix_approval::request(uid, &key))
-            .await??;
+        #[cfg(target_os = "linux")]
+        {
+            let uid = unsafe { libc::geteuid() };
+            tokio::task::spawn_blocking(move || crate::platform::unix_approval::request(uid, &key))
+                .await??;
+        }
+        #[cfg(target_os = "macos")]
+        if !exchange(stream, Request::Approve(key)).await? {
+            return Ok(false);
+        }
         exchange(stream, Request::Authorize(token)).await?
     };
     if accepted {
