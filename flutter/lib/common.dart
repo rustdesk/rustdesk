@@ -2252,6 +2252,21 @@ setEnvTerminalAdmin() {
   bind.mainSetEnv(key: 'IS_TERMINAL_ADMIN', value: 'Y');
 }
 
+bool _isConnectionCommandDisabled(String command) {
+  switch (command) {
+    case '--view-camera':
+      return isViewCameraDisabled();
+    case '--terminal':
+    case '--terminal-admin':
+      return isTerminalDisabled();
+    case '--port-forward':
+    case '--rdp':
+      return isTcpTunnelingDisabled();
+    default:
+      return false;
+  }
+}
+
 // uri link handler
 bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   List<String>? args;
@@ -2288,6 +2303,7 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   bool? forceRelay;
   var loginMethod = '';
   for (int i = 0; i < args.length; i++) {
+    if (_isConnectionCommandDisabled(args[i])) return false;
     switch (args[i]) {
       case '--connect':
       case '--play':
@@ -2468,6 +2484,7 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     }
   } else if (options.contains(uri.authority)) {
     command = '--${uri.authority}';
+    if (_isConnectionCommandDisabled(command)) return null;
     if (uri.path.length > 1) {
       id = uri.path.substring(1);
     }
@@ -4007,6 +4024,15 @@ setResizable(bool resizable) {
 }
 
 isOptionFixed(String key) => bind.mainIsOptionFixed(key: key);
+
+bool isViewCameraDisabled() =>
+    bind.mainGetBuildinOption(key: kOptionDisableViewCamera) == 'Y';
+
+bool isTerminalDisabled() =>
+    bind.mainGetBuildinOption(key: kOptionDisableTerminal) == 'Y';
+
+bool isTcpTunnelingDisabled() =>
+    bind.mainGetBuildinOption(key: kOptionDisableTcpTunneling) == 'Y';
 
 bool isChangePermanentPasswordDisabled() =>
     bind.mainGetBuildinOption(key: kOptionDisableChangePermanentPassword) ==

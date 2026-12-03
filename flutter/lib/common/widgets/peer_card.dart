@@ -578,18 +578,22 @@ abstract class BasePeerCard extends StatelessWidget {
     final List<MenuEntryBase<String>> menuItems = [
       _connectAction(context),
       _transferFileAction(context),
-      _viewCameraAction(context),
-      _terminalAction(context),
+      if (!isViewCameraDisabled()) _viewCameraAction(context),
+      if (!isTerminalDisabled()) _terminalAction(context),
     ];
 
-    if (peer.platform == kPeerPlatformWindows) {
+    if (peer.platform == kPeerPlatformWindows && !isTerminalDisabled()) {
       menuItems.add(_terminalRunAsAdminAction(context));
     }
 
-    if (isDesktop && peer.platform != kPeerPlatformAndroid) {
+    if (isDesktop &&
+        peer.platform != kPeerPlatformAndroid &&
+        !isTcpTunnelingDisabled()) {
       menuItems.add(_tcpTunnelingAction(context));
     }
-    if (isWindows && peer.platform == kPeerPlatformWindows) {
+    if (isWindows &&
+        peer.platform == kPeerPlatformWindows &&
+        !isTcpTunnelingDisabled()) {
       menuItems.add(_rdpAction(context, peer.id));
     }
     menuItems.add(MenuEntryDivider<String>());
@@ -665,13 +669,17 @@ abstract class BasePeerCard extends StatelessWidget {
       entries: [
         action('Connect'),
         action('Transfer file', isFileTransfer: true),
-        action('View camera', isViewCamera: true),
-        action('Terminal', isTerminal: true),
-        if (peer.platform == kPeerPlatformWindows)
+        if (!isViewCameraDisabled()) action('View camera', isViewCamera: true),
+        if (!isTerminalDisabled()) action('Terminal', isTerminal: true),
+        if (peer.platform == kPeerPlatformWindows && !isTerminalDisabled())
           action('Terminal (Run as administrator)', isTerminalRunAsAdmin: true),
-        if (isDesktop && peer.platform != kPeerPlatformAndroid)
+        if (isDesktop &&
+            peer.platform != kPeerPlatformAndroid &&
+            !isTcpTunnelingDisabled())
           action('TCP tunneling', isTcpTunneling: true),
-        if (isWindows && peer.platform == kPeerPlatformWindows)
+        if (isWindows &&
+            peer.platform == kPeerPlatformWindows &&
+            !isTcpTunnelingDisabled())
           action('RDP', isRDP: true),
       ],
     );

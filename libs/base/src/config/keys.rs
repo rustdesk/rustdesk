@@ -133,6 +133,9 @@ pub const OPTION_HIDE_TOOLBAR_SEND_CLIPBOARD_KEYSTROKES: &str =
 pub const OPTION_HIDE_TOOLBAR_VIEW_CAMERA: &str = "hide-toolbar-view-camera";
 pub const OPTION_HIDE_TOOLBAR_TERMINAL: &str = "hide-toolbar-terminal";
 pub const OPTION_HIDE_TOOLBAR_TCP_TUNNELING: &str = "hide-toolbar-tcp-tunneling";
+pub const OPTION_DISABLE_VIEW_CAMERA: &str = "disable-view-camera";
+pub const OPTION_DISABLE_TERMINAL: &str = "disable-terminal";
+pub const OPTION_DISABLE_TCP_TUNNELING: &str = "disable-tcp-tunneling";
 pub const OPTION_HIDE_TOOLBAR_SWITCH_SIDES: &str = "hide-toolbar-switch-sides";
 pub const OPTION_HIDE_TOOLBAR_SCREENSHOT: &str = "hide-toolbar-screenshot";
 pub const OPTION_HIDE_TOOLBAR_VOICE_CALL: &str = "hide-toolbar-voice-call";
@@ -379,6 +382,9 @@ pub const KEYS_BUILDIN_SETTINGS: &[&str] = &[
     OPTION_HIDE_TOOLBAR_VIEW_CAMERA,
     OPTION_HIDE_TOOLBAR_TERMINAL,
     OPTION_HIDE_TOOLBAR_TCP_TUNNELING,
+    OPTION_DISABLE_VIEW_CAMERA,
+    OPTION_DISABLE_TERMINAL,
+    OPTION_DISABLE_TCP_TUNNELING,
     OPTION_HIDE_TOOLBAR_SWITCH_SIDES,
     OPTION_HIDE_TOOLBAR_SCREENSHOT,
     OPTION_HIDE_TOOLBAR_VOICE_CALL,

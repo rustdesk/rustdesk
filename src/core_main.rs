@@ -137,13 +137,17 @@ pub fn core_main() -> Option<CoreMainAction> {
             std::env::remove_var(k);
         }
     }
+    #[cfg(not(feature = "flutter"))]
+    if let Some(action) = args.first().and_then(|cmd| reject_disabled_connection(cmd)) {
+        return Some(action);
+    }
     #[cfg(windows)]
     if args.contains(&"--connect".to_string()) || args.contains(&"--view-camera".to_string()) {
         base::platform::windows::start_cpu_performance_monitor();
     }
     #[cfg(feature = "flutter")]
     if _is_flutter_invoke_new_connection {
-        return core_main_invoke_new_connection(std::env::args()).map(CoreMainAction::StartUi);
+        return core_main_invoke_new_connection(std::env::args());
     }
     let click_setup = cfg!(windows) && args.is_empty() && crate::common::is_setup(&arg_exe);
     if click_setup && !config::is_disable_installation() {
@@ -765,14 +769,27 @@ fn import_config(path: &str) {
     }
 }
 
+fn reject_disabled_connection(command: &str) -> Option<CoreMainAction> {
+    let option = match command {
+        "--view-camera" => keys::OPTION_DISABLE_VIEW_CAMERA,
+        "--terminal" | "--terminal-admin" => keys::OPTION_DISABLE_TERMINAL,
+        "--port-forward" | "--rdp" => keys::OPTION_DISABLE_TCP_TUNNELING,
+        _ => return None,
+    };
+    (crate::get_builtin_option(option) == "Y").then(|| {
+        CoreMainAction::ExitFailure(hbb_common::anyhow::anyhow!(
+            "Connection not allowed: {command}"
+        ))
+    })
+}
+
 /// invoke a new connection
 ///
 /// [Note]
 /// this is for invoke new connection from dbus.
 /// If it returns [`None`], then the process will terminate, and flutter gui will not be started.
-/// If it returns [`Some`], then the process will continue, and flutter gui will be started.
 #[cfg(feature = "flutter")]
-fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<String>> {
+fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<CoreMainAction> {
     let mut authority = None;
     let mut id = None;
     let mut param_array = vec![];
@@ -780,6 +797,9 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
         match arg.as_str() {
             "--connect" | "--play" | "--file-transfer" | "--view-camera" | "--port-forward"
             | "--terminal" | "--terminal-admin" | "--rdp" => {
+                if let Some(action) = reject_disabled_connection(&arg) {
+                    return Some(action);
+                }
                 authority = Some((&arg.to_string()[2..]).to_owned());
                 id = args.next();
             }
@@ -828,7 +848,7 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
     }
 
     #[cfg(target_os = "linux")]
-    return try_send_by_dbus(uni_links);
+    return try_send_by_dbus(uni_links).map(CoreMainAction::StartUi);
 
     #[cfg(windows)]
     {
@@ -840,12 +860,16 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             uni_links.as_str(),
             false,
         );
-        return if res { None } else { Some(Vec::new()) };
+        return if res {
+            None
+        } else {
+            Some(CoreMainAction::StartUi(Vec::new()))
+        };
     }
     #[cfg(target_os = "macos")]
     {
         return if let Err(_) = crate::ipc::send_url_scheme(uni_links) {
-            Some(Vec::new())
+            Some(CoreMainAction::StartUi(Vec::new()))
         } else {
             None
         };

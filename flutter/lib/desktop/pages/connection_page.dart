@@ -366,9 +366,11 @@ class _ConnectionPageState extends State<ConnectionPage>
       entries: [
         action('Connect'),
         action('Transfer file', isFileTransfer: true),
-        action('View camera', isViewCamera: true),
-        action('${translate('Terminal')} (beta)', isTerminal: true),
-        if (isDesktop) action('TCP tunneling', isTcpTunneling: true),
+        if (!isViewCameraDisabled()) action('View camera', isViewCamera: true),
+        if (!isTerminalDisabled())
+          action('${translate('Terminal')} (beta)', isTerminal: true),
+        if (isDesktop && !isTcpTunnelingDisabled())
+          action('TCP tunneling', isTcpTunneling: true),
       ],
     );
   }
@@ -595,18 +597,20 @@ class _ConnectionPageState extends State<ConnectionPage>
                                       'Transfer file',
                                       () => onConnect(isFileTransfer: true)
                                     ),
-                                    (
-                                      'View camera',
-                                      () => onConnect(isViewCamera: true)
-                                    ),
-                                    (
-                                      '${translate('Terminal')} (beta)',
-                                      () => onConnect(isTerminal: true)
-                                    ),
+                                    if (!isViewCameraDisabled())
+                                      (
+                                        'View camera',
+                                        () => onConnect(isViewCamera: true)
+                                      ),
+                                    if (!isTerminalDisabled())
+                                      (
+                                        '${translate('Terminal')} (beta)',
+                                        () => onConnect(isTerminal: true)
+                                      ),
                                     // `connect` routes this through the
                                     // desktop path only; the peer card gates
                                     // it the same way.
-                                    if (isDesktop)
+                                    if (isDesktop && !isTcpTunnelingDisabled())
                                       (
                                         'TCP tunneling',
                                         () => onConnect(isTcpTunneling: true)
