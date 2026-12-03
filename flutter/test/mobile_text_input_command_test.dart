@@ -15,6 +15,10 @@ void main() {
       verifyViewModeShortcut,
       variant:
           TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+  testWidgets('AltGr stays with Android IME while iOS Option remains remote',
+      verifyAltGr,
+      variant:
+          TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
   testWidgets('physical shortcuts work during Android predictive composition',
       (tester) async {
     final input = InputFixture();
@@ -38,6 +42,25 @@ void main() {
     expect(input.errors, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+}
+
+Future<void> verifyAltGr(WidgetTester tester) async {
+  final input = InputFixture();
+  final events = <Type>[];
+  await input.mount(tester, onRemoteKey: (event) {
+    events.add(event.runtimeType);
+    return KeyEventResult.handled;
+  });
+  final handled = await tester.sendKeyDownEvent(LogicalKeyboardKey.altRight);
+  await input.type(tester, '@');
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight);
+  await input.type(tester, '@a');
+  final android = defaultTargetPlatform == TargetPlatform.android;
+  expect(handled, !android);
+  expect(events, [if (!android) KeyDownEvent, KeyUpEvent]);
+  expect(input.remoteText, '@a');
+  expect(input.errors, isEmpty);
+  await tester.pumpWidget(const SizedBox.shrink());
 }
 
 Future<void> verifyViewModeShortcut(WidgetTester tester) async {
