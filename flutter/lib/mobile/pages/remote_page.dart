@@ -310,6 +310,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void onSoftKeyboardChanged(bool visible) {
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+      if (isAndroid && _showEdit && _mobileFocusNode.hasFocus) {
+        unawaited(_closeDismissedMobileTextInput()
+            .catchError(_reportMobileInputError));
+      }
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
       if (!_showEdit &&
           gFFI.chatModel.chatWindowOverlayEntry == null &&
@@ -402,7 +406,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _reportMobileInputError(Object error, StackTrace stack) {
     debugPrint('Mobile input failed: $error\n$stack');
-    if (mounted) showToast('${translate('Error')}: $error');
+    final message = error is StateError ? error.message : error.toString();
+    if (mounted) showToast('${translate('Error')}: ${translate(message)}');
   }
 
   Widget _buildMobileTextInput() => Consumer<FfiModel>(
@@ -419,6 +424,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           onRemoteKey: _handleMobileCommandKey,
         ),
       );
+
+  Future<void> _closeDismissedMobileTextInput() async {
+    final visible =
+        await gFFI.invokeMethodWithResult<bool>("is_soft_keyboard_visible");
+    if (mounted &&
+        visible == false &&
+        !keyboardVisibilityController.isVisible &&
+        _showEdit &&
+        _mobileFocusNode.hasFocus) {
+      _closeMobileTextInput();
+    }
+  }
 
   void _closeMobileTextInput() {
     _timer?.cancel();
