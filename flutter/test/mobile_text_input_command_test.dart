@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/mobile/widgets/mobile_text_input.dart';
 
@@ -10,6 +11,29 @@ void main() {
       verifyCommandMode,
       variant:
           TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+  testWidgets('physical shortcuts work during Android predictive composition',
+      (tester) async {
+    final input = InputFixture();
+    final events = <(LogicalKeyboardKey, Type)>[];
+    await input.mount(tester, onRemoteKey: (event) {
+      events.add((event.logicalKey, event.runtimeType));
+      return KeyEventResult.handled;
+    });
+    await input.type(tester, 'hello', composing: true);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect(events, [
+      (LogicalKeyboardKey.controlLeft, KeyDownEvent),
+      (LogicalKeyboardKey.keyA, KeyDownEvent),
+      (LogicalKeyboardKey.keyA, KeyUpEvent),
+      (LogicalKeyboardKey.controlLeft, KeyUpEvent),
+    ]);
+    expect(input.remoteText, 'hello');
+    expect(input.errors, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 }
 
 Future<void> verifyCommandMode(WidgetTester tester) async {

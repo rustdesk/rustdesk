@@ -232,7 +232,11 @@ class _MobileTextInputState extends State<MobileTextInput>
         (_commandKeys.remove(event.physicalKey) || modifier)) {
       return remote?.call(event) ?? KeyEventResult.handled;
     }
-    if (!_ime.composing && remote != null && event is! KeyUpEvent) {
+    final keyboard = HardwareKeyboard.instance;
+    final shortcut = _ime.forwardComposing &&
+        !keyboard.isAltPressed &&
+        (keyboard.isControlPressed || keyboard.isMetaPressed);
+    if ((!_ime.composing || shortcut) && remote != null && event is! KeyUpEvent) {
       final result = remote(event);
       if (result == KeyEventResult.handled) {
         _commandKeys.add(event.physicalKey);

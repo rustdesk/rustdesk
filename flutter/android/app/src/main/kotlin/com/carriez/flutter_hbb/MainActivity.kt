@@ -386,7 +386,7 @@ class MainActivity : FlutterActivity() {
                     } else {
                         val insets = window.decorView.rootWindowInsets
                         if (insets == null) {
-                            result.error("IME_INSETS_UNAVAILABLE", "Window insets are unavailable", null)
+                            result.success(null)
                         } else {
                             result.success(insets.isVisible(WindowInsets.Type.ime()))
                         }
