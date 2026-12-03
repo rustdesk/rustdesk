@@ -237,6 +237,11 @@ class _MobileTextInputState extends State<MobileTextInput>
         (_commandKeys.remove(event.physicalKey) || modifier)) {
       return remote?.call(event) ?? KeyEventResult.handled;
     }
+    // AltGr belongs to Android's IME while this text client has focus.
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        event.logicalKey == LogicalKeyboardKey.altRight) {
+      return KeyEventResult.skipRemainingHandlers;
+    }
     final keyboard = HardwareKeyboard.instance;
     final shortcut = _ime.forwardComposing &&
         !keyboard.isAltPressed &&
