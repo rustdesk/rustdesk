@@ -226,6 +226,11 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     x == 0
 }
 
+#[cfg(target_os = "linux")]
+fn linux_terminal_login_error(effective_uid: u32) -> Option<&'static str> {
+    (effective_uid == 0).then_some("Remote terminal access as root is not allowed.")
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn should_use_terminal_os_login_scope(is_terminal: bool, os_login_username: &str) -> bool {
     cfg!(target_os = "windows") && is_terminal && !os_login_username.trim().is_empty()
@@ -4215,6 +4220,10 @@ impl Connection {
         _username: &str,
         _password: &str,
     ) -> Option<&'static str> {
+        #[cfg(target_os = "linux")]
+        if let Some(error) = linux_terminal_login_error(hbb_common::users::get_effective_uid()) {
+            return Some(error);
+        }
         self.terminal_user_token = Some(TerminalUserToken::SelfUser);
         None
     }
@@ -7384,6 +7393,17 @@ mod test {
 
     fn unauthorized_count() -> usize {
         UNAUTHORIZED_CONNS.lock().unwrap().len()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_terminal_login_rejects_root() {
+        const USER_UID: u32 = 1000;
+        assert_eq!(
+            linux_terminal_login_error(0),
+            Some("Remote terminal access as root is not allowed.")
+        );
+        assert_eq!(linux_terminal_login_error(USER_UID), None);
     }
 
     #[test]
