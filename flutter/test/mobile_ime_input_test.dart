@@ -30,6 +30,36 @@ void main() {
     expect(edit.backspaces, 2);
   });
 
+  test('batched Backspace crosses the boundary before a retained suffix', () {
+    for (final text in ['abc', 'aa']) {
+      final input = MobileImeInput(forwardComposing: true);
+      input.update([replacement(oldText: ' ', start: 1, end: 1, text: text)]);
+      input.update([
+        TextEditingDeltaNonTextUpdate(
+          oldText: ' $text',
+          selection: const TextSelection.collapsed(offset: 2),
+          composing: TextRange.empty,
+        ),
+      ]);
+      final edit = input.update([
+        replacement(oldText: ' $text', start: 1, end: 2, text: ''),
+        replacement(
+            oldText: ' ${text.substring(1)}', start: 0, end: 1, text: ''),
+      ]);
+      expect((
+        edit.moveBefore,
+        edit.backspaces,
+        edit.text,
+        edit.moveAfter
+      ), (
+        0,
+        2,
+        '',
+        0
+      ), reason: text);
+    }
+  });
+
   test('middle composition does not discard a committed suffix', () {
     final input = MobileImeInput();
     input.update([replacement(oldText: ' ', start: 1, end: 1, text: 'abc')]);
