@@ -1345,15 +1345,17 @@ pub fn session_add(
 
     LocalConfig::set_remote_id(&id);
 
-    let (preset_password, shared_password) = if is_shared_password {
+    let mut preset_password = password.clone();
+    let shared_password = if is_shared_password {
         // To achieve a flexible password application order, we don't treat shared password as a preset password.
-        (String::new(), Some(password))
+        preset_password = Default::default();
+        Some(password)
     } else {
-        (password, None)
+        None
     };
 
     let session: Session<FlutterHandler> = Session {
-        password: preset_password.into(),
+        password: preset_password,
         server_keyboard_enabled: Arc::new(RwLock::new(true)),
         server_file_transfer_enabled: Arc::new(RwLock::new(true)),
         server_clipboard_enabled: Arc::new(RwLock::new(true)),

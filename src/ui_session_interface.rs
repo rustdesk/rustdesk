@@ -40,7 +40,6 @@ use std::{
     time::SystemTime,
 };
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 use crate::client::io_loop::Remote;
 use crate::client::{
@@ -61,7 +60,7 @@ const CHANGE_RESOLUTION_VALID_TIMEOUT_SECS: u64 = 15;
 
 #[derive(Clone, Default)]
 pub struct Session<T: InvokeUiSession> {
-    pub password: Zeroizing<String>,
+    pub password: String,
     pub args: Vec<String>,
     pub lc: Arc<RwLock<LoginConfigHandler>>,
     pub sender: Arc<RwLock<Option<mpsc::UnboundedSender<Data>>>>,
@@ -2092,7 +2091,7 @@ async fn start_one_port_forward<T: InvokeUiSession>(
 ) {
     if let Err(err) = crate::port_forward::listen(
         handler.get_id(),
-        handler.password.as_str().to_owned(),
+        handler.password.clone(),
         port,
         handler.clone(),
         receiver,
