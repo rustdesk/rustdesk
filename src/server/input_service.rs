@@ -1278,6 +1278,18 @@ pub fn handle_mouse_(
     }
 }
 
+/// Upper bound for one wheel or trackpad delta from a peer. The Flutter and Sciter wheels send
+/// at most 3 per event and Sciter inertia sends tens. Trackpad deltas are usually in the
+/// hundreds; at the highest trackpad speed a fast swipe can exceed the bound, which then only
+/// caps the scroll distance of that event. The bound stops values that would make the per-unit
+/// backends loop for a long time.
+const MAX_SCROLL_DELTA: i32 = 1000;
+
+#[inline]
+fn clamp_scroll_delta(delta: i32) -> i32 {
+    delta.clamp(-MAX_SCROLL_DELTA, MAX_SCROLL_DELTA)
+}
+
 pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     if !active_mouse_(conn) {
         return;
@@ -1413,10 +1425,13 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
             _ => {}
         },
         MOUSE_TYPE_WHEEL | MOUSE_TYPE_TRACKPAD => {
+            // The X11 and macOS backends post one scroll event per unit while holding the
+            // ENIGO lock, and the uinput service loops per unit too, so an unbounded peer
+            // delta would block input for a long time.
             #[allow(unused_mut)]
-            let mut x = -evt.x;
+            let mut x = -clamp_scroll_delta(evt.x);
             #[allow(unused_mut)]
-            let mut y = evt.y;
+            let mut y = clamp_scroll_delta(evt.y);
             #[cfg(not(windows))]
             {
                 y = -y;
@@ -2721,6 +2736,21 @@ lazy_static::lazy_static! {
         (ControlKey::Insert, true),
         (ControlKey::Delete, true),
     ].iter().map(|(a, b)| (a.value(), b.clone())).collect();
+}
+
+#[cfg(test)]
+mod scroll_delta_tests {
+    use super::*;
+
+    #[test]
+    fn scroll_delta_is_bounded_and_small_values_are_kept() {
+        assert_eq!(clamp_scroll_delta(3), 3);
+        assert_eq!(clamp_scroll_delta(-3), -3);
+        assert_eq!(clamp_scroll_delta(MAX_SCROLL_DELTA), MAX_SCROLL_DELTA);
+        assert_eq!(clamp_scroll_delta(2_000_000_000), MAX_SCROLL_DELTA);
+        // The caller negates the result, which must not overflow.
+        assert_eq!(clamp_scroll_delta(i32::MIN), -MAX_SCROLL_DELTA);
+    }
 }
 
 #[cfg(test)]
