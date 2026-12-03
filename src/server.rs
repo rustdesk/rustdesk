@@ -741,7 +741,7 @@ pub async fn start_server(is_server: bool, no_server: bool) {
     } else {
         match crate::ipc::connect(1000, "").await {
             Ok(mut conn) => {
-                if conn.send(&Data::SyncConfig(None)).await.is_ok() {
+                if crate::ipc::request_main_snapshot(&mut conn).await.is_ok() {
                     if let Ok(Some(data)) = conn.next_timeout(1000).await {
                         match data {
                             Data::SyncConfig(Some(configs)) => {
@@ -762,6 +762,10 @@ pub async fn start_server(is_server: bool, no_server: bool) {
                                         log::info!("config2 synced");
                                     }
                                 }
+                            }
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            Data::SecurityConfigError(err) => {
+                                crate::trusted_devices::config::log_sync_error(err);
                             }
                             _ => {}
                         }

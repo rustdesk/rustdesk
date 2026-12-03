@@ -13,6 +13,7 @@ import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:window_manager/window_manager.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 
 import '../../common.dart';
@@ -2707,7 +2708,8 @@ void CommonConfirmDialog(OverlayDialogManager dialogManager, String content,
   });
 }
 
-void changeUnlockPinDialog(String oldPin, Function() callback) {
+void changeUnlockPinDialog(String oldPin, Function() callback,
+    {VoidCallback? onUnlockRequired}) {
   final pinController = TextEditingController(text: oldPin);
   final confirmController = TextEditingController(text: oldPin);
   String? pinErrorText;
@@ -2727,6 +2729,12 @@ void changeUnlockPinDialog(String oldPin, Function() callback) {
         return;
       }
       final errorMsg = bind.mainSetUnlockPin(pin: pin);
+      if (errorMsg == 'Authentication Required' && onUnlockRequired != null) {
+        close();
+        onUnlockRequired();
+        showToast(translate(errorMsg));
+        return;
+      }
       if (errorMsg != '') {
         setState(() {
           pinErrorText = translate(errorMsg);
@@ -2767,20 +2775,89 @@ void changeUnlockPinDialog(String oldPin, Function() callback) {
   });
 }
 
-void checkUnlockPinDialog(String correctPin, Function() passCallback) {
+bool get usesUnixCredentialGrants =>
+    !isWeb && (isLinux || isMacOS) && bind.mainIsInstalled();
+
+Future<String> _unixUnlockRequest(String action) async {
+  final result = await bind.mainGetCommon(key: 'unix-credential-grant:$action');
+  if (result.startsWith('error:')) throw StateError(result.substring(6));
+  return result;
+}
+
+bool _parseUnixCredentialResult(String result) {
+  if (result == 'true') return true;
+  if (result == 'false') return false;
+  throw StateError('Unexpected settings authorization response');
+}
+
+Future<bool> unixCredentialRequest(String action) async =>
+    _parseUnixCredentialResult(await _unixUnlockRequest(action));
+
+Future<bool?> unixCredentialStatus() async {
+  final result = await _unixUnlockRequest('status');
+  return result == 'offline' ? null : _parseUnixCredentialResult(result);
+}
+
+String _translateUnlockError(Object error) =>
+    translate(error is StateError ? error.message : error.toString());
+
+Future<bool> authorizeUnixSettings({bool networkSettings = false}) async {
+  try {
+    switch (await _unixUnlockRequest('unlock-method')) {
+      case 'pin':
+        final pin = await _verifiedUnlockPinDialog(
+            (pin) => unixCredentialRequest('check-pin:$pin'));
+        if (pin == null) return false;
+        return networkSettings || await unixCredentialRequest('pin:$pin');
+      case 'admin':
+        if (networkSettings) return await callMainCheckSuperUserPermission();
+        try {
+          return await unixCredentialRequest('admin');
+        } finally {
+          if (isMacOS) await windowManager.show();
+        }
+      case 'offline':
+        // A standalone GUI may still edit local settings before its main IPC starts.
+        final localPin = bind.mainGetUnlockPin();
+        if (localPin.isEmpty || isUnlockPinDisabled()) {
+          return await callMainCheckSuperUserPermission();
+        }
+        return await checkUnlockPinDialog((pin) => pin == localPin);
+      default:
+        throw StateError('Unexpected settings authorization response');
+    }
+  } catch (error) {
+    showToast(_translateUnlockError(error));
+    return false;
+  }
+}
+
+Future<bool> checkUnlockPinDialog(
+        FutureOr<bool> Function(String) verify) async =>
+    await _verifiedUnlockPinDialog(verify) != null;
+
+Future<String?> _verifiedUnlockPinDialog(
+    FutureOr<bool> Function(String) verify) async {
   final controller = TextEditingController();
   String? errorText;
-  gFFI.dialogManager.show((setState, close, context) {
+  var open = true;
+  final accepted =
+      await gFFI.dialogManager.show<String>((setState, close, context) {
     submit() async {
       final pin = controller.text.trim();
-      if (correctPin != pin) {
+      try {
+        final valid = await verify(pin);
+        if (!open) return;
+        if (valid) {
+          close(pin);
+          return;
+        }
         setState(() {
           errorText = translate('Wrong PIN');
         });
-        return;
+      } catch (error) {
+        if (open) setState(() => errorText = _translateUnlockError(error));
       }
-      passCallback.call();
-      close();
     }
 
     return CustomAlertDialog(
@@ -2803,6 +2880,8 @@ void checkUnlockPinDialog(String correctPin, Function() passCallback) {
       onCancel: close,
     );
   });
+  open = false;
+  return accepted;
 }
 
 void confrimDeleteTrustedDevicesDialog(

@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/animated_rotation_widget.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
+import 'package:flutter_hbb/common/widgets/dialog.dart'
+    show unixCredentialStatus, usesUnixCredentialGrants;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
@@ -905,7 +907,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   }
 }
 
-void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
+void setPasswordDialog(
+    {VoidCallback? notEmptyCallback, VoidCallback? onUnlockRequired}) async {
   final p0 = TextEditingController(text: "");
   final p1 = TextEditingController(text: "");
   var errMsg0 = "";
@@ -936,6 +939,27 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
       canSubmit = p0.text.trim().isNotEmpty || p1.text.trim().isNotEmpty;
     }
 
+    Future<bool> save(String password) async {
+      if (await bind.mainSetPermanentPasswordWithResult(password: password)) {
+        return true;
+      }
+      var message = 'Failed';
+      if (usesUnixCredentialGrants && onUnlockRequired != null) {
+        try {
+          if (await unixCredentialStatus() == false) {
+            close();
+            onUnlockRequired();
+            showToast(translate('Authentication Required'));
+            return false;
+          }
+        } catch (error) {
+          message = error.toString();
+        }
+      }
+      setState(() => errMsg0 = '${translate('Prompt')}: ${translate(message)}');
+      return false;
+    }
+
     submit() async {
       if (!canSubmit) {
         return;
@@ -962,13 +986,7 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
         });
         return;
       }
-      final ok = await bind.mainSetPermanentPasswordWithResult(password: pass);
-      if (!ok) {
-        setState(() {
-          errMsg0 = '${translate('Prompt')}: ${translate("Failed")}';
-        });
-        return;
-      }
+      if (!await save(pass)) return;
       if (pass.isNotEmpty) {
         notEmptyCallback?.call();
       }
@@ -1092,14 +1110,7 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
               errMsg0 = "";
               errMsg1 = "";
             });
-            final ok =
-                await bind.mainSetPermanentPasswordWithResult(password: "");
-            if (!ok) {
-              setState(() {
-                errMsg0 = '${translate('Prompt')}: ${translate("Failed")}';
-              });
-              return;
-            }
+            if (!await save("")) return;
             close();
           },
           buttonStyle: ButtonStyle(

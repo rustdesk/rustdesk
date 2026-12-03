@@ -1031,6 +1031,17 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
   bool locked = bind.mainIsInstalled();
   final scrollController = ScrollController();
 
+  void relock() {
+    if (mounted) setState(() => locked = true);
+  }
+
+  void changePermanentPassword({VoidCallback? notEmptyCallback}) {
+    setPasswordDialog(
+      notEmptyCallback: notEmptyCallback,
+      onUnlockRequired: relock,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
@@ -1345,7 +1356,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
                                 await callback();
                                 return;
                               }
-                              setPasswordDialog(notEmptyCallback: callback);
+                              changePermanentPassword(notEmptyCallback: callback);
                             } else {
                               await callback();
                             }
@@ -1450,7 +1461,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
             if (usePassword) numericOneTimePassword,
             if (usePassword) radios[1],
             if (usePassword && !isChangePermanentPasswordDisabled())
-              _SubButton('Set permanent password', setPasswordDialog,
+              _SubButton('Set permanent password', changePermanentPassword,
                   permEnabled && !locked),
             // if (usePassword)
             //   hide_cm(!locked).marginOnly(left: _kContentHSubMargin - 6),
@@ -1779,7 +1790,8 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
     }
 
     onChanged(bool? checked) async {
-      changeUnlockPinDialog(unlockPin.value, update);
+      changeUnlockPinDialog(unlockPin.value, update,
+          onUnlockRequired: usesUnixCredentialGrants ? relock : null);
     }
 
     final isOptFixed = isOptionFixed(kOptionWhitelist);
@@ -1827,7 +1839,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
       _lock(locked, 'Unlock Network Settings', () {
         locked = false;
         setState(() => {});
-      }),
+      }, networkSettings: true),
       preventMouseKeyBuilder(
         block: locked,
         child: Column(children: [
@@ -3098,8 +3110,9 @@ Widget _SubLabeledWidget(BuildContext context, String label, Widget child,
 Widget _lock(
   bool locked,
   String label,
-  Function() onUnlock,
-) {
+  Function() onUnlock, {
+  bool networkSettings = false,
+}) {
   return Offstage(
       offstage: !locked,
       child: Row(
@@ -3121,6 +3134,13 @@ Widget _lock(
                             Text(translate(label)).marginOnly(left: 5),
                           ]).marginSymmetric(vertical: 2)),
                   onPressed: () async {
+                    if (usesUnixCredentialGrants) {
+                      if (await authorizeUnixSettings(
+                          networkSettings: networkSettings)) {
+                        onUnlock();
+                      }
+                      return;
+                    }
                     final unlockPin = bind.mainGetUnlockPin();
                     if (unlockPin.isEmpty || isUnlockPinDisabled()) {
                       bool checked = await callMainCheckSuperUserPermission();
@@ -3128,7 +3148,9 @@ Widget _lock(
                         onUnlock();
                       }
                     } else {
-                      checkUnlockPinDialog(unlockPin, onUnlock);
+                      if (await checkUnlockPinDialog((pin) => pin == unlockPin)) {
+                        onUnlock();
+                      }
                     }
                   },
                 ).marginSymmetric(horizontal: 2, vertical: 4),

@@ -1,13 +1,21 @@
 use super::{
-    connect_with_path, ipc_auth::ensure_peer_executable_matches_current_by_pid_opt, Connection,
+    connect_with_path,
+    credential_grants::{self, use_cached, Request},
+    credentials::{requires_approval, Grant, REQUIRED as AUTH_REQUIRED},
+    ipc_auth::ensure_peer_executable_matches_current_by_pid_opt,
+    Connection, Data,
 };
 use hbb_common::{
     anyhow::{anyhow, ensure},
     config::Config,
-    ResultType,
+    libc, log, ResultType,
 };
 
 const IPC_TIMEOUT: u64 = 1_000;
+
+fn uid() -> u32 {
+    unsafe { libc::geteuid() }
+}
 
 pub(super) async fn verified_main(ms_timeout: u64, target: u32) -> ResultType<Connection> {
     let connection = connect_with_path(ms_timeout, &Config::ipc_path_for_uid(target, "")).await?;
@@ -15,7 +23,7 @@ pub(super) async fn verified_main(ms_timeout: u64, target: u32) -> ResultType<Co
     Ok(connection)
 }
 
-fn verify_main_peer(connection: &Connection, target: u32) -> ResultType<()> {
+pub(super) fn verify_main_peer(connection: &Connection, target: u32) -> ResultType<()> {
     ensure!(
         connection.peer_uid() == Some(target),
         "Unexpected main IPC server UID"
@@ -41,6 +49,108 @@ pub(super) async fn verify_sync_client(connection: &Connection) -> ResultType<()
     );
     Ok(())
 }
+
+pub(super) struct Session {
+    peer: Option<u32>,
+    token: Option<Grant>,
+}
+
+impl Session {
+    pub(super) fn new(connection: &Connection) -> Self {
+        Self {
+            peer: connection.peer_uid(),
+            token: None,
+        }
+    }
+
+    fn authorized(&self) -> bool {
+        self.peer.is_some_and(|uid| {
+            uid == 0
+                || self
+                    .token
+                    .as_ref()
+                    .is_some_and(|token| credential_grants::authenticate(uid, token))
+        })
+    }
+
+    pub(super) async fn handle(&mut self, data: &Data, stream: &mut Connection) -> bool {
+        let response = match data {
+            Data::CredentialGrant(request) => {
+                let reply = match self.peer {
+                    Some(uid) => credential_grants::perform(uid, request).await,
+                    None => Data::CredentialGrantResult(Err(AUTH_REQUIRED.into())),
+                };
+                if let Request::Authorize(token) = request {
+                    self.token =
+                        matches!(reply, Data::CredentialGrantResult(Ok(true))).then_some(*token);
+                }
+                reply
+            }
+            _ if requires_approval(data) && !self.authorized() => match (data, self.peer) {
+                (Data::SyncConfig(None), Some(uid)) => {
+                    credential_grants::read_snapshot(uid, "").await
+                }
+                _ => Data::SecurityConfigError(AUTH_REQUIRED.into()),
+            },
+            _ => return false,
+        };
+        if let Err(err) = stream.send(&response).await {
+            log::trace!("Credential authorization response failed: {err}");
+        }
+        true
+    }
+}
+
+pub(super) async fn for_read(ms_timeout: u64) -> ResultType<Connection> {
+    let caller = uid();
+    let target = if caller == 0 && super::USE_USER_MAIN_IPC.with(|scope| scope.get()) {
+        super::user_main_ipc_server_uid()?
+    } else {
+        caller
+    };
+    verified_main(ms_timeout, target).await
+}
+
+pub(super) async fn for_write() -> ResultType<Connection> {
+    let mut connection = for_read(IPC_TIMEOUT).await?;
+    if uid() != 0 {
+        use_cached(&mut connection).await?;
+    }
+    Ok(connection)
+}
+
+pub(super) async fn set_credential(key: &str, value: String) -> ResultType<()> {
+    let mut connection = for_write().await?;
+    let pin = (key == "unlock-pin" && uid() != 0).then(|| value.clone());
+    connection.send_config(key, value).await?;
+    match connection.next_timeout(IPC_TIMEOUT).await? {
+        Some(Data::Config((name, Some(ack)))) if key == name && ack == "Y" => {
+            if let Some(pin) = pin {
+                credential_grants::cache_confirmed_pin(&connection, &pin);
+            }
+            Ok(())
+        }
+        Some(Data::SecurityConfigError(error)) => Err(anyhow!(error)),
+        _ => Err(anyhow!("Credential update rejected")),
+    }
+}
+
+pub(super) async fn request_snapshot(connection: &mut Connection) -> ResultType<()> {
+    verify_main_peer(connection, uid())?;
+    // The ordinary GUI already shares the user's settings file. Prove possession
+    // before receiving a snapshot containing its PIN without granting write access.
+    let pin = crate::trusted_devices::config::update(super::credentials::startup_pin).await?;
+    let request = if pin.is_empty() {
+        Data::SyncConfig(None)
+    } else {
+        Data::CredentialGrant(Request::ReadSnapshot(pin))
+    };
+    connection.send(&request).await
+}
+
+#[cfg(test)]
+#[path = "unix_credentials_tests.rs"]
+mod grant_tests;
 
 #[cfg(test)]
 mod tests {

@@ -161,6 +161,16 @@ pub fn core_main() -> Option<CoreMainAction> {
         flutter_args.retain(|arg| arg != "--install");
     }
     if args.len() > 0 {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if args[0] == crate::platform::unix_approval::COMMAND {
+            let result = match args.as_slice() {
+                [_, uid, digest] => crate::ipc::credential_grants::admin_approve(uid, digest),
+                _ => Err(hbb_common::anyhow::anyhow!(
+                    "Expected a target UID and approval digest"
+                )),
+            };
+            return result.err().map(CoreMainAction::ExitFailure);
+        }
         if args[0] == "--version" {
             println!("{}", crate::VERSION);
             return None;

@@ -2,7 +2,7 @@
 // Sometimes reboot is needed to refresh sudoers.
 
 use crate::lang::translate;
-use base::platform::linux::CMD_SH;
+use base::platform::linux::{shell_quote, CMD_SH};
 use gtk::{glib, prelude::*};
 use hbb_common::{
     anyhow::{bail, Error},
@@ -476,10 +476,13 @@ fn child(su_user: Option<String>, args: Vec<String>) -> ResultType<()> {
     params.push(CMD_SH.to_string());
     params.push("-c".to_string());
 
+    let literal_args = std::env::args().nth(2).as_deref() == Some("credential");
     let command = args
         .iter()
         .map(|s| {
-            if su_user.is_some() {
+            if literal_args {
+                shell_quote(s)
+            } else if su_user.is_some() {
                 s.to_string()
             } else {
                 quote_shell_arg(s, true)
@@ -507,7 +510,7 @@ fn child(su_user: Option<String>, args: Vec<String>) -> ResultType<()> {
         command.to_string()
     };
     if su_user.is_some() {
-        command = format!("'{}'", quote_shell_arg(&command, false));
+        command = quote_command_for_su(&command, literal_args);
     }
     params.push(command);
     std::env::set_var("LC_ALL", "C");
@@ -760,6 +763,15 @@ fn error_dialog_and_exit(err_msg: &str, exit_code: i32) {
     std::process::exit(exit_code);
 }
 
+fn quote_command_for_su(command: &str, literal_args: bool) -> String {
+    if literal_args {
+        // su parses this argument before the inner shell parses the credential command.
+        shell_quote(command)
+    } else {
+        format!("'{}'", quote_shell_arg(command, false))
+    }
+}
+
 fn quote_shell_arg(arg: &str, add_splash_if_match: bool) -> String {
     let mut rv = arg.to_string();
     let re = hbb_common::regex::Regex::new("(\\s|[][!\"#$&'()*,;<=>?\\^`{}|~])");
@@ -773,4 +785,24 @@ fn quote_shell_arg(arg: &str, add_splash_if_match: bool) -> String {
         }
     }
     rv
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn alternate_admin_preserves_the_credential_path() {
+        let path = "/usr/lib/Office's Remote Desktop/rustdesk";
+        let inner = format!("printf %s {}", super::shell_quote(path));
+        let command = format!("sh -c {}", super::quote_command_for_su(&inner, true));
+        let output = std::process::Command::new("sh")
+            .args(["-c", &command])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, path.as_bytes());
+    }
 }
