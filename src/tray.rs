@@ -61,7 +61,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
     let icon = tray_icon::Icon::from_rgba(icon_rgba, icon_width, icon_height)
         .context("Failed to open icon")?;
 
-    let mut event_loop = EventLoopBuilder::new().build();
+    let mut event_loop = EventLoopBuilder::<MenuEvent>::with_user_event().build();
 
     let tray_menu = Menu::new();
     let hide_stop_service = crate::ui_interface::get_builtin_option(
@@ -98,7 +98,13 @@ fn make_tray() -> hbb_common::ResultType<()> {
     };
     let mut _tray_icon: Arc<Mutex<Option<TrayIcon>>> = Default::default();
 
-    let menu_channel = MenuEvent::receiver();
+    // tao's GTK loop ignores WaitUntil while idle (tauri-apps/tao#988, rustdesk#17124).
+    let proxy = event_loop.create_proxy();
+    MenuEvent::set_event_handler(Some(move |event| {
+        if let Err(err) = proxy.send_event(event) {
+            log::debug!("Failed to forward tray menu event: {}", err);
+        }
+    }));
     let tray_channel = TrayEvent::receiver();
     #[cfg(windows)]
     let (ipc_sender, ipc_receiver) = std::sync::mpsc::channel::<Data>();
@@ -187,7 +193,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
             }
         }
 
-        if let Ok(event) = menu_channel.try_recv() {
+        if let tao::event::Event::UserEvent(event) = event {
             if let Some(quit_i) = &quit_i {
                 if event.id == quit_i.id() {
                     /* failed in windows, seems no permission to check system process
