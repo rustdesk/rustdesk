@@ -92,6 +92,11 @@ class _MobileTextInputState extends State<MobileTextInput>
         widget.focusNode.hasFocus) {
       _reset();
     }
+    if (oldWidget.enabled && !widget.enabled && widget.focusNode.hasFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !widget.enabled) widget.onClose?.call();
+      });
+    }
     _focusChanged();
   }
 
