@@ -1,3 +1,5 @@
+pub(crate) mod terminal;
+
 use super::{gtk_sudo, CursorData, ResultType};
 use desktop::Desktop;
 pub use base::platform::linux::*;
