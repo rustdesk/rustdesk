@@ -226,17 +226,12 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     x == 0
 }
 
-async fn wait_for_peer_close(stream: &mut Stream, is_kcp: bool) {
-    if is_kcp || stream.is_webrtc() {
-        // Dropping these transports can discard a message still queued, so the controller
-        // sees a reset instead of the reason and reconnects. Wait for the controller to close
-        // its side. On KCP the controller stops its endpoint before dropping the stream, so
-        // that close never arrives and the full second passes.
-        let _ = time::timeout(Duration::from_secs(1), async {
-            while let Some(Ok(_)) = stream.next().await {}
-        })
-        .await;
-    }
+async fn wait_for_peer_close(stream: &mut Stream) {
+    // The controller stops its KCP endpoint before dropping the stream, so KCP waits the full second.
+    let _ = time::timeout(Duration::from_secs(1), async {
+        while let Some(Ok(_)) = stream.next().await {}
+    })
+    .await;
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -552,15 +547,14 @@ impl Connection<'_> {
         meta: super::ConnectionMeta,
         unauthorized: UnauthorizedID,
     ) {
-        let is_kcp = meta.is_kcp;
         // The admission place stays held while the transport drains, unless a newer
         // connection needs it.
-        let (sent_final_message, unauthorized) =
+        let (wait_for_close, unauthorized) =
             Self::_start(addr, &mut stream, id, server, meta, unauthorized).await;
-        if sent_final_message {
+        if wait_for_close {
             // Only the transport is needed here. Session cleanup must not wait for the peer.
             tokio::select! {
-                _ = wait_for_peer_close(&mut stream, is_kcp) => {}
+                _ = wait_for_peer_close(&mut stream) => {}
                 _ = unauthorized_evicted(&unauthorized) => {}
             }
         }
@@ -577,7 +571,7 @@ impl Connection<'_> {
         let super::ConnectionMeta {
             control_permissions,
             controlled_context,
-            ..
+            is_kcp,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
@@ -781,6 +775,7 @@ impl Connection<'_> {
             (_tx_clip, rx_clip) = mpsc::unbounded_channel::<i32>();
         }
 
+        let mut manual_disconnect = false;
         loop {
             tokio::select! {
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
@@ -812,6 +807,7 @@ impl Connection<'_> {
                         ipc::Data::Close => {
                             conn.chat_unanswered = false; // seen
                             conn.file_transferred = false; //seen
+                            manual_disconnect = true;
                             conn.send_close_reason_no_retry("").await;
                             conn.on_close("connection manager", true).await;
                             break;
@@ -1128,6 +1124,7 @@ impl Connection<'_> {
                 }
                 Ok(conns) = hbbs_rx.recv() => {
                     if conns.contains(&id) {
+                        manual_disconnect = true;
                         conn.send_close_reason_no_retry("Closed manually by web console").await;
                         conn.on_close("web console", true).await;
                         break;
@@ -1320,7 +1317,10 @@ impl Connection<'_> {
         }
         conn.on_close("End", true).await;
         log::info!("#{} connection loop exited", id);
-        (conn.sent_final_message, conn.unauthorized_id.take())
+        (
+            conn.should_wait_for_peer_close(is_kcp, manual_disconnect),
+            conn.unauthorized_id.take(),
+        )
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -5524,6 +5524,14 @@ impl Connection<'_> {
         }
     }
 
+    fn should_wait_for_peer_close(&self, is_kcp: bool, manual_disconnect: bool) -> bool {
+        // The controller or relay may still be writing when an active TCP session is disconnected.
+        let wait_for_tcp =
+            manual_disconnect && self.authorized && matches!(self.stream, Stream::Tcp(_));
+        // Dropping WebRTC or KCP can discard a queued final message.
+        self.sent_final_message && (is_kcp || self.stream.is_webrtc() || wait_for_tcp)
+    }
+
     // The `reason` should be consistent with `check_if_retry` if not empty
     async fn send_close_reason_no_retry(&mut self, reason: &str) {
         let mut misc = Misc::new();
@@ -7423,6 +7431,28 @@ mod test {
     }
 
     #[tokio::test]
+    async fn tcp_upload_receives_manual_disconnect_reason() {
+        let (mut controlled, mut controller, _) = stalled_incoming().await;
+        let reason = "Closed manually by the peer";
+        let message = misc_msg(|m| m.set_close_reason(reason.into()));
+        controlled.send(&message).await.unwrap();
+        let closing = async move { wait_for_peer_close(&mut controlled).await };
+        let uploading = async move {
+            let block = fs::new_block(FileTransferBlock {
+                data: vec![0; 128 * 1024].into(),
+                ..Default::default()
+            });
+            for _ in 0..8 {
+                controller.send(&block).await.unwrap();
+            }
+            let frame = controller.next_timeout(3000).await.unwrap().unwrap();
+            let message = Message::parse_from_bytes(&frame).unwrap();
+            assert_eq!(message.misc().close_reason(), reason);
+        };
+        tokio::join!(closing, uploading);
+    }
+
+    #[tokio::test]
     async fn webrtc_controller_receives_manual_disconnect_reason() {
         use hbb_common::webrtc::WebRTCStream;
 
@@ -7447,7 +7477,7 @@ mod test {
             let frame = controller.next_timeout(3000).await.expect("close reason");
             Message::parse_from_bytes(&frame.unwrap()).unwrap()
         });
-        wait_for_peer_close(&mut controlled, false).await;
+        wait_for_peer_close(&mut controlled).await;
         drop(controlled);
         assert_eq!(reader.await.unwrap().misc().close_reason(), reason);
     }
@@ -7460,7 +7490,7 @@ mod test {
         let sender = tokio::spawn(async move {
             let message = misc_msg(|m| m.set_close_reason(reason.into()));
             controlled.send(&message).await.unwrap();
-            wait_for_peer_close(&mut controlled, true).await;
+            wait_for_peer_close(&mut controlled).await;
             drop(controlled);
             drop(controlled_guard);
         });
