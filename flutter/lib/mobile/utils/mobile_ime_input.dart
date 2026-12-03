@@ -83,8 +83,7 @@ class MobileImeInput {
     final cursor = _cursor(target);
     final edit = _difference(target,
         cursor: cursor,
-        deletedBoundary:
-            deletedBoundary && sync && (value.text.isEmpty || target == _sent),
+        deletedBoundary: deletedBoundary && sync,
         sync: sync || syncCursor);
     _sent = target;
     _sentCursor = cursor;
@@ -188,6 +187,11 @@ class MobileImeInput {
     }
     final before = _sent.characters.toList();
     final after = target.characters.toList();
+    if (deletedBoundary && target.isNotEmpty) {
+      // A crossed boundary has no retained prefix; only a suffix can be shared.
+      return _differenceAtCursor(before, after,
+          common: 0, cursor: cursor, sync: sync, deletedBoundary: true);
+    }
     var common = 0;
     while (common < before.length &&
         common < after.length &&
@@ -218,7 +222,10 @@ class MobileImeInput {
   }
 
   MobileImeEdit _differenceAtCursor(List<String> before, List<String> after,
-      {required int common, required int cursor, required bool sync}) {
+      {required int common,
+      required int cursor,
+      required bool sync,
+      bool deletedBoundary = false}) {
     if (common == before.length && common == after.length) {
       return MobileImeEdit(
           moveBefore: cursor - _sentCursor, syncPlatform: sync);
@@ -233,7 +240,7 @@ class MobileImeInput {
     }
     return MobileImeEdit(
       moveBefore: oldEnd - _sentCursor,
-      backspaces: oldEnd - common,
+      backspaces: oldEnd - common + (deletedBoundary ? 1 : 0),
       text: after.sublist(common, newEnd).join(),
       moveAfter: cursor - newEnd,
       syncPlatform: sync,
