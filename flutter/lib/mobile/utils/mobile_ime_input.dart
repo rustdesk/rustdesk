@@ -79,7 +79,8 @@ class MobileImeInput {
           boundaryOffset, boundaryOffset + boundary.length, '');
     }
     if (hold && _sent.startsWith(target)) return const MobileImeEdit();
-    final sync = !composing && _boundaryOffset == null;
+    final sync = _boundaryOffset == null &&
+        (!composing || (forwardComposing && deletedBoundary));
     final cursor = _cursor(target);
     final edit = _difference(target,
         cursor: cursor,
@@ -256,7 +257,11 @@ class MobileImeInput {
               baseOffset: selection.baseOffset + boundary.length,
               extentOffset: selection.extentOffset + boundary.length)
           : TextSelection.collapsed(offset: boundary.length + next.text.length),
-      composing: TextRange.empty,
+      composing: next.isComposingRangeValid && !next.composing.isCollapsed
+          ? TextRange(
+              start: next.composing.start + boundary.length,
+              end: next.composing.end + boundary.length)
+          : TextRange.empty,
     );
   }
 
