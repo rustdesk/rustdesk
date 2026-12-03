@@ -1198,7 +1198,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
     Future.delayed(Duration(milliseconds: 500), () {
       _updateRect();
     });
-    return Container(
+    return _claimCanvasGestures(Container(
         key: _key,
         color: Color(0xAA000000),
         padding: EdgeInsets.only(
@@ -1211,8 +1211,18 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
               keys +
               (_fn ? fn : []) +
               (_more ? more : []),
-        ));
+        )));
   }
+
+  // The bar sits inside the remote canvas's gesture region. Claim the taps, double taps and
+  // long presses the keys do not take, so they do not reach the remote as mouse clicks.
+  Widget _claimCanvasGestures(Widget child) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {},
+        onDoubleTap: () {},
+        onLongPress: () {},
+        child: child,
+      );
 }
 
 class ImagePaint extends StatelessWidget {
