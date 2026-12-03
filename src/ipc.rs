@@ -2067,7 +2067,7 @@ pub fn set_unlock_pin(v: String, translate: bool) -> ResultType<()> {
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if crate::platform::is_installed() {
-        if unsafe { hbb_common::libc::geteuid() } == 0 {
+        if unsafe { hbb_common::libc::geteuid() } == 0 && Config2::root_owns_profile()? {
             Config::try_set_unlock_pin(&v)?;
         }
         return set_config("unlock-pin", v);

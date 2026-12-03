@@ -1,5 +1,5 @@
 use super::{
-    credentials::{digest, verified_snapshot, Approvals, Grant, PinProof, REQUIRED},
+    credentials::{digest, verify_snapshot_pin, Approvals, Grant, PinProof, REQUIRED},
     unix_credentials::{verified_main, verify_main_peer},
     Connection, Data,
 };
@@ -49,12 +49,10 @@ pub(super) fn authenticate(peer: u32, token: &Grant) -> bool {
 pub(super) async fn read_snapshot(peer: u32, candidate: &str) -> Data {
     let candidate = candidate.to_owned();
     let result = crate::trusted_devices::config::update(move || {
-        let snapshot = Config2::get_for_sync()?;
-        let mut snapshot = if peer == 0 {
-            snapshot
-        } else {
-            verified_snapshot(snapshot, &candidate, ISSUED.get_or_init(Default::default))?
-        };
+        let mut snapshot = Config2::get_for_sync()?;
+        if peer != 0 {
+            verify_snapshot_pin(&snapshot, &candidate, ISSUED.get_or_init(Default::default))?;
+        }
         super::remove_preserved_keys(&mut snapshot.options);
         Ok(Data::SyncConfig(Some((Config::get(), snapshot).into())))
     })
@@ -113,6 +111,14 @@ fn grant_result(reply: Option<Data>) -> ResultType<bool> {
     }
 }
 
+async fn verify_pin(
+    stream: &mut Connection,
+    candidate: String,
+    grant: Option<Grant>,
+) -> ResultType<bool> {
+    exchange(stream, Request::Verify(PinProof { candidate, grant })).await
+}
+
 pub(super) async fn use_cached(stream: &mut Connection) -> ResultType<()> {
     let token = (*CLIENT.lock().unwrap()).ok_or_else(|| anyhow!(REQUIRED))?;
     ensure!(
@@ -135,14 +141,7 @@ async fn confirm_existing(
     token: Grant,
 ) -> ResultType<bool> {
     let confirmed = if let Some(pin) = candidate {
-        exchange(
-            stream,
-            Request::Verify(PinProof {
-                candidate: pin,
-                grant: None,
-            }),
-        )
-        .await?
+        verify_pin(stream, pin, None).await?
     } else {
         tokio::task::spawn_blocking(crate::platform::unix_approval::confirm).await??
     };
@@ -168,14 +167,7 @@ pub(super) async fn unlock(stream: &mut Connection, candidate: Option<String>) -
         .map_err(|err| anyhow!("Could not generate a credential grant: {err}"))?;
     let key = digest(&token);
     let accepted = if let Some(pin) = candidate {
-        exchange(
-            stream,
-            Request::Verify(PinProof {
-                candidate: pin,
-                grant: Some(key),
-            }),
-        )
-        .await?
+        verify_pin(stream, pin, Some(key)).await?
     } else {
         #[cfg(target_os = "linux")]
         {
@@ -252,14 +244,7 @@ pub(crate) async fn gui_request(action: &str) -> ResultType<String> {
         _ => match action.split_once(':') {
             Some(("pin", pin)) => unlock(&mut main, Some(pin.to_owned())).await?,
             Some(("check-pin", pin)) => {
-                let verified = exchange(
-                    &mut main,
-                    Request::Verify(PinProof {
-                        candidate: pin.to_owned(),
-                        grant: None,
-                    }),
-                )
-                .await?;
+                let verified = verify_pin(&mut main, pin.to_owned(), None).await?;
                 if verified {
                     cache_confirmed_pin(&main, pin);
                 }

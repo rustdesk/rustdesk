@@ -39,22 +39,18 @@ pub(super) fn startup_pin() -> ResultType<String> {
     Ok(decrypt_str_or_original(&stored, CONFIG_ENCRYPTION_VERSION).0)
 }
 
-pub(super) fn verified_snapshot(
-    snapshot: Config2,
+pub(super) fn verify_snapshot_pin(
+    snapshot: &Config2,
     candidate: &str,
     approvals: &Mutex<Approvals>,
-) -> ResultType<Config2> {
-    // The policy-filtered getter can hide a PIN that is still present in this snapshot.
-    let pin: SettingsPin = serde_json::from_value(serde_json::to_value(&snapshot)?)?;
-    let pin = pin
-        .unlock_pin
-        .ok_or_else(|| anyhow!("Missing PIN field in settings snapshot"))?;
+) -> ResultType<()> {
+    let pin = snapshot.snapshot_unlock_pin();
     ensure!(
         pin.is_empty()
-            || (!candidate.is_empty() && approvals.lock().unwrap().check_pin(candidate, &pin)?),
+            || (!candidate.is_empty() && approvals.lock().unwrap().check_pin(candidate, pin)?),
         "{REQUIRED}"
     );
-    Ok(snapshot)
+    Ok(())
 }
 
 pub(super) fn requires_approval(data: &Data) -> bool {
@@ -207,14 +203,14 @@ mod tests {
             .unwrap()
             .success());
         Config::set_option("adaptive-bitrate".into(), "N".into());
-        assert_eq!(startup_pin().unwrap(), "rotated-test-pin");
         let host = hbb_common::toml::from_str(&fs::read_to_string(&response).unwrap()).unwrap();
         let proof = startup_pin().unwrap();
         assert_eq!(
             proof, "rotated-test-pin",
             "startup must use the administrator's saved PIN"
         );
-        Config2::set(verified_snapshot(host, &proof, &Mutex::default()).unwrap());
+        verify_snapshot_pin(&host, &proof, &Mutex::default()).unwrap();
+        Config2::set(host);
         Config::set_option("pin-test-setting".into(), "Y".into());
         assert_eq!(startup_pin().unwrap(), "rotated-test-pin");
     }
@@ -225,10 +221,10 @@ mod tests {
         let protected: Config2 =
             serde_json::from_value(serde_json::json!({"unlock_pin": "current-test-pin"})).unwrap();
         let approvals = Mutex::default();
-        assert!(verified_snapshot(pinless, "", &approvals).is_ok());
-        assert!(verified_snapshot(protected.clone(), "", &approvals).is_err());
-        assert!(verified_snapshot(protected.clone(), "current-test-pin", &approvals).is_ok());
-        assert!(verified_snapshot(protected, "old-test-pin", &approvals).is_err());
+        assert!(verify_snapshot_pin(&pinless, "", &approvals).is_ok());
+        assert!(verify_snapshot_pin(&protected, "", &approvals).is_err());
+        assert!(verify_snapshot_pin(&protected, "current-test-pin", &approvals).is_ok());
+        assert!(verify_snapshot_pin(&protected, "old-test-pin", &approvals).is_err());
     }
 
     #[test]
