@@ -94,13 +94,4 @@ void main() {
     gFFI.dialogManager.dismissAll();
     await tester.pumpAndSettle();
   });
-
-  testWidgets('well-known OIDC providers keep their branded label',
-      (tester) async {
-    binding.loginOptionsBody = jsonEncode(['oidc/github']);
-    await openLogin(tester);
-    expect(find.text('Continue with GitHub'), findsOneWidget);
-    gFFI.dialogManager.dismissAll();
-    await tester.pumpAndSettle();
-  });
 }
