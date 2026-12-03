@@ -44,6 +44,7 @@ Future<void> verifyViewModeShortcut(WidgetTester tester) async {
   final input = InputFixture();
   final canvasFocus = FocusNode();
   final enabled = ValueNotifier(true);
+  var closed = false;
   for (final state in [input.controller, input.focus, canvasFocus, enabled]) {
     addTearDown(state.dispose);
   }
@@ -69,11 +70,19 @@ Future<void> verifyViewModeShortcut(WidgetTester tester) async {
           onSubmit: (text, enter) async => input.sent.add((text, enter)),
           onRemoteBackspace: () async {},
           onRemoteKey: handleKey,
+          onClose: () {
+            closed = true;
+            canvasFocus.requestFocus();
+          },
           onError: (error, _) => input.errors.add(error),
         ),
       ]),
     ),
   ));
+  await tester.pump();
+  input.focus.requestFocus();
+  await tester.pump();
+  input.focus.unfocus();
   await tester.pump();
   input.focus.requestFocus();
   await tester.pump();
@@ -83,6 +92,7 @@ Future<void> verifyViewModeShortcut(WidgetTester tester) async {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
     await tester.pump();
     expect(find.text(mode), findsOneWidget);
+    expect(closed, isTrue);
     expect(tester.testTextInput.hasAnyClients, isFalse);
   }
   expect(input.errors, isEmpty);
