@@ -32,6 +32,7 @@ use winapi::{
 pub(super) const PRIVACY_MODE_IMPL: &str = super::PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY;
 
 const CONFIG_KEY_REG_RECOVERY: &str = base::config::keys::OPTION_REG_RECOVERY;
+const ADDED_DISPLAY: &str = "added_display";
 const STATE_CHECK_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 fn check_active_displays(displays: impl Iterator<Item = DISPLAY_DEVICEW>) -> ResultType<()> {
@@ -137,6 +138,11 @@ struct Display {
     primary: bool,
 }
 
+fn decode_display_name(name: &[WCHAR]) -> Result<String, std::string::FromUtf16Error> {
+    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    String::from_utf16(&name[..end])
+}
+
 pub struct PrivacyModeImpl {
     impl_key: String,
     conn_id: i32,
@@ -192,8 +198,7 @@ impl PrivacyModeImpl {
 
         let mut i: DWORD = 0;
         loop {
-            #[allow(invalid_value)]
-            let mut dd: DISPLAY_DEVICEW = unsafe { std::mem::MaybeUninit::uninit().assume_init() };
+            let mut dd: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
             dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as _;
             let ok = unsafe { EnumDisplayDevicesW(std::ptr::null(), i, &mut dd as _, 0) };
             if ok == FALSE {
@@ -274,7 +279,7 @@ impl PrivacyModeImpl {
     fn set_primary_display(&mut self) -> ResultType<String> {
         // Multiple virtual displays with different origins are tested.
         let display = &self.virtual_displays[0];
-        let display_name = std::string::String::from_utf16(&display.name)?;
+        let display_name = decode_display_name(&display.name)?;
 
         #[allow(invalid_value)]
         let mut new_primary_dm: DEVMODEW = unsafe { std::mem::MaybeUninit::uninit().assume_init() };
@@ -601,9 +606,15 @@ impl PrivacyMode for PrivacyModeImpl {
         ));
         let reg_connectivity_2 = reg_display_settings::read_reg_connectivity()?;
 
-        if let Some(reg_recovery) =
-            reg_display_settings::diff_recent_connectivity(reg_connectivity_1, reg_connectivity_2)
-        {
+        let registry =
+            reg_display_settings::diff_recent_connectivity(reg_connectivity_1, reg_connectivity_2);
+        // Amyuni reports index zero for every monitor. Only a sole display can be identified here.
+        let added_display = (virtual_display_manager::is_amyuni_idd()
+            && !guard.virtual_displays_added.is_empty()
+            && guard.virtual_displays.len() == 1)
+            .then_some(primary_display_name.as_str());
+        let reg_recovery = display_recovery_value(registry, added_display)?;
+        if !reg_recovery.is_null() {
             Config::set_option(
                 CONFIG_KEY_REG_RECOVERY.to_owned(),
                 serde_json::to_string(&reg_recovery)?,
@@ -670,6 +681,30 @@ impl Drop for PrivacyModeImpl {
     }
 }
 
+fn display_recovery_value(
+    registry: Option<reg_display_settings::RegRecovery>,
+    added_display: Option<&str>,
+) -> serde_json::Result<serde_json::Value> {
+    let mut record = serde_json::to_value(registry)?;
+    if let Some(name) = added_display {
+        record[ADDED_DISPLAY] = name.into();
+    }
+    Ok(record)
+}
+
+fn recover_added_display(value: &str) -> ResultType<()> {
+    if !virtual_display_manager::is_amyuni_idd() {
+        return Ok(());
+    }
+    let mut fields: serde_json::Map<_, _> = serde_json::from_str(value)?;
+    let display: Option<String> =
+        serde_json::from_value(fields.remove(ADDED_DISPLAY).unwrap_or_default())?;
+    if let Some(name) = display {
+        virtual_display_manager::amyuni_idd::recover_privacy_monitor(&name)?;
+    }
+    Ok(())
+}
+
 #[inline]
 fn reset_config_reg_connectivity() {
     Config::set_option(CONFIG_KEY_REG_RECOVERY.to_owned(), "".to_owned());
@@ -682,6 +717,9 @@ pub fn restore_reg_connectivity(plug_out_monitors: bool, force: bool) {
     }
     if plug_out_monitors {
         let _ = virtual_display_manager::plug_out_monitor(-1, true, false);
+        if let Err(err) = recover_added_display(&config_recovery_value) {
+            log::error!("Failed to recover the privacy mode display: {err}");
+        }
     }
     if let Ok(reg_recovery) =
         serde_json::from_str::<reg_display_settings::RegRecovery>(&config_recovery_value)
@@ -697,6 +735,33 @@ pub fn restore_reg_connectivity(plug_out_monitors: bool, force: bool) {
 mod tests {
     use super::*;
     use hbb_common::tokio::sync::mpsc::{error::TryRecvError, unbounded_channel};
+
+    #[test]
+    fn display_name_ends_at_the_first_nul() {
+        let name = r"\\.\DISPLAY2";
+        let mut buffer: Vec<_> = name.encode_utf16().collect();
+        buffer.extend([0, 0xd800]);
+        assert_eq!(decode_display_name(&buffer).unwrap(), name);
+    }
+
+    #[test]
+    fn display_recovery_preserves_legacy_registry_fields() {
+        let name = "DISPLAY2";
+        let combined = serde_json::json!({
+            "path": "monitor", "key": "Recent", "old": [[1], 3], "new": [[2], 3],
+            "added_display": name
+        });
+        let registry = serde_json::from_value(combined.clone()).unwrap();
+        assert_eq!(
+            display_recovery_value(Some(registry), Some(name)).unwrap(),
+            combined
+        );
+        assert_eq!(
+            display_recovery_value(None, Some(name)).unwrap(),
+            serde_json::json!({"added_display": name})
+        );
+        assert!(display_recovery_value(None, None).unwrap().is_null());
+    }
 
     #[test]
     fn privacy_mode_checks_active_displays() {
