@@ -518,14 +518,7 @@ void registerSessionShortcutActions(
             sessionId: sessionId, arg: kOptionToggleShowMyCursor) ??
         false;
     ffi.ffiModel.setShowMyCursor(showMyCursor);
-    if (showMyCursor && !ffi.ffiModel.viewOnly) {
-      await bind.sessionToggleOption(
-          sessionId: sessionId, value: kOptionToggleViewOnly);
-      final viewOnly = await bind.sessionGetToggleOption(
-              sessionId: sessionId, arg: kOptionToggleViewOnly) ??
-          false;
-      ffi.ffiModel.setViewOnly(ffi.id, viewOnly);
-    }
+    // PYTHAGORE multi-curseurs : on ne force plus le mode vue.
   });
 
   // Keyboard mode (Map / Translate / Legacy). Mirrors the radio buttons in

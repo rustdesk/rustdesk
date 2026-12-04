@@ -3310,10 +3310,8 @@ impl LoginConfigHandler {
                 option.show_remote_cursor = f(self.get_toggle_option("show-remote-cursor"));
                 option.enable_file_transfer = f(self.config.enable_file_copy_paste.v);
                 option.lock_after_session_end = f(self.config.lock_after_session_end.v);
-                if config.show_my_cursor.v {
-                    config.show_my_cursor.v = false;
-                    option.show_my_cursor = BoolOption::No.into();
-                }
+                // PYTHAGORE multi-curseurs : « Afficher mon curseur » reste actif
+                // quand on quitte le mode vue, pour piloter avec son curseur visible.
             }
         } else if name == "show-my-cursor" {
             config.show_my_cursor.v = !config.show_my_cursor.v;
@@ -3415,7 +3413,8 @@ impl LoginConfigHandler {
         if view_only || self.get_toggle_option("show-remote-cursor") {
             msg.show_remote_cursor = BoolOption::Yes.into();
         }
-        if view_only && self.get_toggle_option("show-my-cursor") {
+        // PYTHAGORE multi-curseurs : plus besoin du mode vue pour afficher son curseur.
+        if self.get_toggle_option("show-my-cursor") {
             msg.show_my_cursor = BoolOption::Yes.into();
         }
         if self.get_toggle_option("follow-remote-cursor") {
