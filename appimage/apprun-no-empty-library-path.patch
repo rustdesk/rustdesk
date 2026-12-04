@@ -1,0 +1,41 @@
+diff --git a/src/apprun/runtime_interpreter.c b/src/apprun/runtime_interpreter.c
+index fe06502..33ddd8e 100644
+--- a/src/apprun/runtime_interpreter.c
++++ b/src/apprun/runtime_interpreter.c
+@@ -143,6 +143,20 @@ long compare_version_strings(const char *a, const char *b) {
+     return 0;
+ }
+ 
++/* An empty element, as appending an unset LD_LIBRARY_PATH leaves, makes the dynamic loader search
++ * the current directory. */
++static void apprun_drop_empty_path_elements(char *path) {
++    char *out = path;
++    for (const char *in = path; *in != '\0'; in++) {
++        if (*in == ':' && (out == path || out[-1] == ':'))
++            continue;
++        *out++ = *in;
++    }
++    if (out > path && out[-1] == ':')
++        out--;
++    *out = '\0';
++}
++
+ void configure_embed_libc() {
+ #ifdef DEBUG
+     fprintf(stderr, "APPRUN_DEBUG: using appdir libc\n");
+@@ -150,6 +164,7 @@ void configure_embed_libc() {
+     char *ld_library_path = apprun_shell_expand_variables("$"APPDIR_LIBRARY_PATH_ENV":"
+                                                           "$"APPDIR_LIBC_LIBRARY_PATH_ENV":"
+                                                           "$"APPRUN_ENV_ORIG_PREFIX"LD_LIBRARY_PATH", NULL);
++    apprun_drop_empty_path_elements(ld_library_path);
+ 
+     apprun_env_set("LD_LIBRARY_PATH", ld_library_path, "", ld_library_path);
+     free(ld_library_path);
+@@ -161,6 +176,7 @@ void configure_system_libc() {
+ #endif
+     char *ld_library_path = apprun_shell_expand_variables("$"APPDIR_LIBRARY_PATH_ENV":"
+                                                           "$"APPRUN_ENV_ORIG_PREFIX"LD_LIBRARY_PATH", NULL);
++    apprun_drop_empty_path_elements(ld_library_path);
+ 
+     apprun_env_set("LD_LIBRARY_PATH", ld_library_path, "", ld_library_path);
+     free(ld_library_path);
