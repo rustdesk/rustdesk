@@ -299,6 +299,8 @@ async fn start_hbbs_sync_async() {
     }
 }
 
+/// A client kept after a whole non-5xx response, so it may hold a pooled connection that has died
+/// since.
 #[cfg(not(any(target_os = "ios")))]
 struct KeptHttpClient {
     // What the client was built from.
@@ -306,8 +308,6 @@ struct KeptHttpClient {
     tls_type: u8,
     danger_accept_invalid_cert: bool,
     client: reqwest::Client,
-    // A whole response came back on it, so it may hold a pooled connection that has died since.
-    served: bool,
 }
 
 /// `crate::post_request`, with its HTTP attempt made on a client that outlives the call, so that
@@ -342,16 +342,15 @@ async fn post_request_kept(
     let http = async {
         let fits = matches!(kept, Some(k) if k.proxy == proxy && k.tls_type == tls_type as u8
             && k.danger_accept_invalid_cert == danger_accept_invalid_cert);
-        if !fits {
-            *kept = None;
-        }
-        let kept = kept.get_or_insert_with(|| KeptHttpClient {
-            proxy,
-            tls_type: tls_type as u8,
-            danger_accept_invalid_cert,
-            client: create_http_client_async(tls_type, danger_accept_invalid_cert),
-            served: false,
-        });
+        // The client is taken for the request and kept again only after a good answer, so after a
+        // failure or a 5xx the next request starts from scratch, as every request used to.
+        let (client, reused) = match kept.take().filter(|_| fits) {
+            Some(kept) => (kept.client, true),
+            None => (
+                create_http_client_async(tls_type, danger_accept_invalid_cert),
+                false,
+            ),
+        };
         let post = |client: &reqwest::Client| {
             client
                 .post(&url)
@@ -360,29 +359,28 @@ async fn post_request_kept(
                 .timeout(Duration::from_secs(12))
                 .send()
         };
-        let mut response = post(&kept.client).await;
-        if let Err(e) = &response {
-            // The client of a failed attempt is replaced, so a later request starts from scratch,
-            // as every request used to. If it had served, the request is tried again right away:
-            // its pooled connection may be all that failed.
-            let retry = kept.served;
-            kept.client = create_http_client_async(tls_type, danger_accept_invalid_cert);
-            kept.served = false;
-            if retry {
+        let (client, response) = match post(&client).await {
+            Ok(response) => (client, response),
+            // A kept client's pooled connection may be all that failed: try once on a new client.
+            Err(e) if reused => {
                 log::trace!("kept connection failed, trying a new one: {e:?}");
-                response = post(&kept.client).await;
+                let client = create_http_client_async(tls_type, danger_accept_invalid_cert);
+                let response = post(&client).await.map_err(|e| anyhow!("{:?}", e))?;
+                (client, response)
             }
-        }
-        let response = response.map_err(|e| anyhow!("{:?}", e))?;
+            Err(e) => return Err(anyhow!("{:?}", e)),
+        };
         let status = response.status().as_u16();
         let text = response.text().await?;
-        if status >= 500 {
-            // A proxy the API name no longer points to can keep answering 5xx on the kept
-            // connection. The next request starts from a new client, so it resolves again.
-            kept.client = create_http_client_async(tls_type, danger_accept_invalid_cert);
-            kept.served = false;
-        } else {
-            kept.served = true;
+        // A proxy the API name no longer points to can keep answering 5xx on this connection, and
+        // a client built after the proxy setting changed during the request would not match it.
+        if status < 500 && Config::get_socks() == proxy {
+            *kept = Some(KeptHttpClient {
+                proxy,
+                tls_type: tls_type as u8,
+                danger_accept_invalid_cert,
+                client,
+            });
         }
         Ok::<_, Error>((status, text))
     };
