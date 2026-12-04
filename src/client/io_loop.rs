@@ -764,6 +764,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     // wait, or this round's cleanup removes the channel the next one is using.
                     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                     clipboard::remove_channel_by_conn_id(self.client_conn_id);
+                    // The next round also loads the saved transfer jobs as soon as it logs in.
+                    // The wait discards what arrives, so the jobs no longer change after this.
+                    let _ = self.sync_jobs_status_to_local().await;
                     // Dropping the stream can discard the queued reason, and then the controlled
                     // side keeps this session for a password-free reconnect. It closes once it
                     // has read the reason.
