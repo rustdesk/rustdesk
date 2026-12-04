@@ -46,7 +46,7 @@ import 'package:flutter_hbb/native/win32.dart'
 import 'package:flutter_hbb/native/common.dart'
     if (dart.library.html) 'package:flutter_hbb/web/common.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
-
+import 'mobile/kvm/kvm_remote_page.dart';
 final globalKey = GlobalKey<NavigatorState>();
 final navigationBarKey = GlobalKey();
 
@@ -2747,12 +2747,12 @@ connect(BuildContext context, String id,
         Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (BuildContext context) => RemotePage(
-                id: id,
-                loginMethod: loginMethod,
-                password: password,
-                isSharedPassword: isSharedPassword,
-                forceRelay: forceRelay),
+            builder: (BuildContext context) => KvmRemotePage(
+    id: id,
+    loginMethod: loginMethod,
+    password: password,
+    isSharedPassword: isSharedPassword,
+    forceRelay: forceRelay),
           ),
         );
       }
