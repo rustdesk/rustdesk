@@ -1275,8 +1275,45 @@ fn should_start_server(
     } else {
         start_new = true;
     }
+    if start_new && is_system_preparing_for_sleep() {
+        start_new = false;
+    }
     *cm0 = cm;
     start_new
+}
+
+// A --server started while the system enters sleep probes the GPU encoders, and NVENC init during
+// suspend entry can hang the NVIDIA driver (#17208). logind keeps PreparingForSleep set from the
+// sleep request until the system has resumed, so the start is retried by the loop after wake.
+fn is_system_preparing_for_sleep() -> bool {
+    use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, Connection};
+    let preparing = Connection::new_system().and_then(|conn| {
+        conn.with_proxy(
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            Duration::from_secs(1),
+        )
+        .get::<bool>("org.freedesktop.login1.Manager", "PreparingForSleep")
+    });
+    match preparing {
+        Ok(true) => {
+            hbb_common::throttled_log!(
+                Duration::from_secs(60),
+                info,
+                "system is preparing for sleep; --server starts after wake"
+            );
+            true
+        }
+        Ok(false) => false,
+        Err(err) => {
+            hbb_common::throttled_log!(
+                Duration::from_secs(600),
+                warn,
+                "failed to read logind PreparingForSleep: {err}"
+            );
+            false
+        }
+    }
 }
 
 // to-do: stop_server(&mut user_server); may not stop child correctly
@@ -1313,11 +1350,7 @@ pub fn start_os_service() {
     let mut last_restart = Instant::now();
     #[cfg(feature = "drm")]
     let mut drm_capture = DrmCaptureSwitch::new();
-    let mut sleep_monitor = SleepMonitor::new();
     while running.load(Ordering::SeqCst) {
-        if should_pause_for_system_sleep(&mut sleep_monitor) {
-            continue;
-        }
         #[cfg(feature = "drm")]
         if drm_capture.poll() {
             log::info!(
@@ -1331,9 +1364,6 @@ pub fn start_os_service() {
         }
         desktop.refresh();
         update_active_user_lookup_cache(&desktop);
-        if should_pause_for_system_sleep(&mut sleep_monitor) {
-            continue;
-        }
 
         // Duplicate logic here with should_start_server.
         if desktop.username == "root" || desktop.is_login_wayland() {
@@ -2439,31 +2469,9 @@ mod desktop {
         /// `Class=greeter` with `Type=tty`, see `is_wayland_tty_greeter`.
         #[cfg(feature = "drm")]
         tty_greeter: bool,
-        empty_seat_debounce: crate::platform::linux_service_watch::EmptySeatDebounce,
     }
 
     impl Desktop {
-        fn wayland_env_snapshot(&self) -> crate::platform::linux_service_watch::WaylandEnvSnapshot {
-            crate::platform::linux_service_watch::WaylandEnvSnapshot {
-                display: self.display.clone(),
-                xauth: self.xauth.clone(),
-                wl_display: self.wl_display.clone(),
-                dbus: self.dbus.clone(),
-            }
-        }
-
-        fn restore_missing_wayland_env(
-            &mut self,
-            prev: &crate::platform::linux_service_watch::WaylandEnvSnapshot,
-        ) {
-            let mut cur = self.wayland_env_snapshot();
-            crate::platform::linux_service_watch::restore_missing_wayland_env(prev, &mut cur);
-            self.display = cur.display;
-            self.xauth = cur.xauth;
-            self.wl_display = cur.wl_display;
-            self.dbus = cur.dbus;
-        }
-
         #[inline]
         pub fn is_wayland(&self) -> bool {
             self.protocol == DISPLAY_SERVER_WAYLAND
@@ -2841,7 +2849,6 @@ mod desktop {
         /// late Wayland display discovery instead of repeating the full seat lookup.
         pub fn refresh(&mut self) {
             if !self.sid.is_empty() && is_active_and_seat0(&self.sid) {
-                self.empty_seat_debounce.on_active_session();
                 #[cfg(feature = "drm")]
                 if self.tty_greeter {
                     self.adopt_wayland_tty_greeter();
@@ -2850,22 +2857,11 @@ mod desktop {
                 // Xwayland display and xauth may not be available in a short time after login.
                 // Avoid scanning processes on X11, where Xwayland discovery cannot provide any
                 // useful session information.
-                if self.is_wayland() && !self.is_login_wayland() {
-                    let prev = self.wayland_env_snapshot();
-                    let xwayland = (prev.wl_display.is_empty()
-                        || prev.dbus.is_empty()
-                        || prev.display.is_empty())
-                        && is_xwayland_running(&self.uid);
-                    if crate::platform::linux_service_watch::wayland_session_needs_probe(
-                        &prev, xwayland,
-                    ) {
-                        if xwayland {
-                            self.get_display_xauth_xwayland();
-                        } else {
-                            self.get_display_xauth_wayland();
-                        }
-                        self.restore_missing_wayland_env(&prev);
-                    }
+                if self.is_wayland()
+                    && !self.is_login_wayland()
+                    && is_xwayland_running(&self.uid)
+                {
+                    self.get_display_xauth_xwayland();
                 } else if self.is_wayland() {
                     self.get_display_xauth_wayland();
                 }
@@ -2874,17 +2870,10 @@ mod desktop {
 
             let seat0_values = get_values_of_seat0_with_gdm_wayland(&[0, 1, 2]);
             if seat0_values[0].is_empty() {
-                if self
-                    .empty_seat_debounce
-                    .keep_cached_session(!self.sid.is_empty(), Instant::now())
-                {
-                    return;
-                }
                 *self = Self::default();
                 return;
             }
 
-            *self = Self::default();
             self.sid = seat0_values[0].clone();
             self.uid = seat0_values[1].clone();
             self.username = seat0_values[2].clone();
@@ -3424,245 +3413,4 @@ pub fn has_gnome_shortcuts_inhibitor_permission() -> bool {
             false
         }
     }
-}
-
-const LOGIN1_DEST: &str = "org.freedesktop.login1";
-const LOGIN1_PATH: &str = "/org/freedesktop/login1";
-const LOGIN1_MANAGER_IFACE: &str = "org.freedesktop.login1.Manager";
-const HWCODEC_CHECK_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-
-struct SleepMonitor {
-    conn: dbus::blocking::Connection,
-    inhibit_fd: Option<dbus::arg::OwnedFd>,
-    signal_rx: std::sync::mpsc::Receiver<bool>,
-    state: super::linux_service_watch::SleepState,
-}
-
-impl SleepMonitor {
-    fn new() -> Option<Self> {
-        let conn = match dbus::blocking::Connection::new_system() {
-            Ok(conn) => conn,
-            Err(err) => {
-                log::info!("sleep monitor: no system D-Bus connection ({err})");
-                return None;
-            }
-        };
-        let (signal_tx, signal_rx) = std::sync::mpsc::channel();
-        let mut rule =
-            dbus::message::MatchRule::new_signal(LOGIN1_MANAGER_IFACE, "PrepareForSleep");
-        rule.sender = Some(LOGIN1_DEST.into());
-        rule.path = Some(LOGIN1_PATH.into());
-        if let Err(err) = conn.add_match(rule, move |(going_to_sleep,): (bool,), _, msg| {
-            if msg.destination().is_none() {
-                let _ = signal_tx.send(going_to_sleep);
-            }
-            true
-        }) {
-            log::info!("sleep monitor: failed to subscribe to PrepareForSleep ({err})");
-            return None;
-        }
-        let inhibit_fd = match Self::acquire_inhibit_fd(&conn) {
-            Ok(fd) => Some(fd),
-            Err(err) => {
-                log::info!("sleep monitor: logind sleep inhibitor unavailable ({err})");
-                return None;
-            }
-        };
-        Some(Self {
-            conn,
-            inhibit_fd,
-            signal_rx,
-            state: super::linux_service_watch::SleepState::default(),
-        })
-    }
-
-    fn acquire_inhibit_fd(
-        conn: &dbus::blocking::Connection,
-    ) -> Result<dbus::arg::OwnedFd, dbus::Error> {
-        let proxy = conn.with_proxy(LOGIN1_DEST, LOGIN1_PATH, Duration::from_secs(3));
-        let (fd,): (dbus::arg::OwnedFd,) = proxy.method_call(
-            LOGIN1_MANAGER_IFACE,
-            "Inhibit",
-            (
-                "sleep",
-                crate::get_app_name(),
-                "Pause session monitor across system sleep",
-                "delay",
-            ),
-        )?;
-        Ok(fd)
-    }
-
-    fn handle_signal(&mut self, going_to_sleep: bool) {
-        use super::linux_service_watch::SleepTransition;
-        match self
-            .state
-            .on_prepare_for_sleep(going_to_sleep, Instant::now())
-        {
-            SleepTransition::EnteredSleep => {
-                log::info!("System entering sleep; pausing --server monitor");
-                drain_hwcodec_checks_before_sleep();
-                self.inhibit_fd = None;
-            }
-            SleepTransition::WokeUp => {
-                log::info!("System resumed from sleep; holding --server monitor briefly");
-                if self.inhibit_fd.is_none() {
-                    match Self::acquire_inhibit_fd(&self.conn) {
-                        Ok(fd) => self.inhibit_fd = Some(fd),
-                        Err(err) => {
-                            log::warn!(
-                                "sleep monitor: failed to re-acquire delay inhibitor ({err})"
-                            );
-                        }
-                    }
-                }
-            }
-            SleepTransition::Unchanged => {}
-        }
-    }
-
-    fn drain_signals(&mut self) {
-        while let Ok(going_to_sleep) = self.signal_rx.try_recv() {
-            self.handle_signal(going_to_sleep);
-        }
-    }
-
-    fn poll(&mut self) -> Result<bool, dbus::Error> {
-        let wait = if self.state.is_sleeping() {
-            Duration::from_millis(500)
-        } else if self.state.should_pause_service_loop(Instant::now()) {
-            Duration::from_millis(super::SERVICE_INTERVAL)
-        } else {
-            Duration::ZERO
-        };
-
-        if self.conn.process(wait)? {
-            self.drain_signals();
-            while self.conn.process(Duration::ZERO)? {
-                self.drain_signals();
-            }
-        } else {
-            self.drain_signals();
-        }
-
-        let now = Instant::now();
-        if self.state.needs_property_recheck(now) {
-            use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
-            let proxy = self
-                .conn
-                .with_proxy(LOGIN1_DEST, LOGIN1_PATH, Duration::from_secs(2));
-            match proxy.get::<bool>(LOGIN1_MANAGER_IFACE, "PreparingForSleep") {
-                Ok(false) => {
-                    log::info!("PreparingForSleep is false on recheck; resuming --server monitor");
-                    self.handle_signal(false);
-                }
-                Ok(true) => {}
-                Err(err) if !self.conn.channel().is_connected() => return Err(err),
-                Err(err)
-                    if matches!(
-                        err.name(),
-                        Some(
-                            "org.freedesktop.DBus.Error.NoReply"
-                                | "org.freedesktop.DBus.Error.TimedOut"
-                        )
-                    ) =>
-                {
-                    log::debug!(
-                        "sleep monitor: PreparingForSleep recheck timed out ({err}); staying paused"
-                    );
-                }
-                Err(err) => {
-                    log::warn!(
-                        "sleep monitor: PreparingForSleep recheck failed ({err}); resuming --server monitor"
-                    );
-                    self.handle_signal(false);
-                }
-            }
-        }
-
-        Ok(self.state.should_pause_service_loop(Instant::now()))
-    }
-}
-
-fn should_pause_for_system_sleep(monitor: &mut Option<SleepMonitor>) -> bool {
-    let Some(mon) = monitor.as_mut() else {
-        return false;
-    };
-    match mon.poll() {
-        Ok(pause) => pause,
-        Err(err) => {
-            log::warn!("sleep monitor: D-Bus disconnected ({err}); resuming --server monitor");
-            mon.state.on_bus_error();
-            *monitor = None;
-            false
-        }
-    }
-}
-
-fn live_hwcodec_check_pids() -> Vec<i32> {
-    let Ok(current_exe) = std::env::current_exe() else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    let mut pids = Vec::new();
-    for entry in entries.flatten() {
-        let Some(pid_str) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let Ok(pid) = pid_str.parse::<i32>() else {
-            continue;
-        };
-        if pid <= 0 {
-            continue;
-        }
-        let proc_path = entry.path();
-        let Ok(cmdline) = std::fs::read(proc_path.join("cmdline")) else {
-            continue;
-        };
-        if !super::linux_service_watch::is_hwcodec_check_cmdline(&cmdline) {
-            continue;
-        }
-        let Ok(exe) = std::fs::read_link(proc_path.join("exe")) else {
-            continue;
-        };
-        if exe != current_exe {
-            continue;
-        }
-        if let Ok(stat) = std::fs::read_to_string(proc_path.join("stat")) {
-            if super::linux_service_watch::is_zombie_proc_stat(&stat) {
-                continue;
-            }
-        }
-        pids.push(pid);
-    }
-    pids
-}
-
-fn drain_hwcodec_checks_before_sleep() {
-    let mut pids = live_hwcodec_check_pids();
-    if pids.is_empty() {
-        return;
-    }
-    log::info!(
-        "Waiting up to {:?} for {} in-flight --check-hwcodec-config process(es) before sleep",
-        HWCODEC_CHECK_DRAIN_TIMEOUT,
-        pids.len()
-    );
-    let deadline = Instant::now() + HWCODEC_CHECK_DRAIN_TIMEOUT;
-    while Instant::now() < deadline {
-        sleep_millis(50);
-        pids = live_hwcodec_check_pids();
-        if pids.is_empty() {
-            return;
-        }
-    }
-    for pid in pids {
-        log::warn!("Killing unfinished --check-hwcodec-config (pid {pid}) before system sleep");
-        unsafe {
-            hbb_common::libc::kill(pid, hbb_common::libc::SIGKILL);
-        }
-    }
-    sleep_millis(30);
 }
