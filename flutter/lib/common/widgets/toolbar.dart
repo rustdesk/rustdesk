@@ -1485,6 +1485,11 @@ bool showVirtualDisplayMenu(FFI ffi) {
   if (!ffi.ffiModel.pi.isInstalled) {
     return false;
   }
+  // Without keyboard permission the peer ignores the toggle, as it does a
+  // resolution change.
+  if (!ffi.ffiModel.keyboard) {
+    return false;
+  }
   if (ffi.ffiModel.pi.isRustDeskIdd || ffi.ffiModel.pi.isAmyuniIdd) {
     return true;
   }
