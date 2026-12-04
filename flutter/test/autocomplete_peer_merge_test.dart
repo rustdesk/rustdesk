@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/autocomplete.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,6 +31,20 @@ Peer _peer({
 }
 
 void main() {
+  testWidgets('refreshing peer suggestions keeps the remote ID caret',
+      (tester) async {
+    final controller = PeerAutocompleteController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: TextField(controller: controller)),
+    ));
+    await tester.enterText(find.byType(TextField), 'lhb');
+    controller.syncText('lhb');
+    await tester.pump();
+
+    expect(controller.selection, const TextSelection.collapsed(offset: 3));
+  }, variant: TargetPlatformVariant.desktop());
+
   test('merged autocomplete peers keep address book metadata and online state',
       () {
     final peers = mergeAutocompletePeers(

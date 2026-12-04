@@ -94,6 +94,17 @@ List<String> autocompleteOnlineQueryIds(
   return ids;
 }
 
+class PeerAutocompleteController extends TextEditingController {
+  void syncText(String text) {
+    if (text == this.text && selection.isValid) {
+      // Refresh RawAutocomplete's peer matches without resetting the selection.
+      notifyListeners();
+    } else {
+      updateTextAndPreserveSelection(this, text);
+    }
+  }
+}
+
 class AllPeersLoader {
   List<Peer> peers = [];
 
