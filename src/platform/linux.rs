@@ -1095,11 +1095,12 @@ const LOGIND_SESSION_ARG: &str = "--logind-session=";
 
 #[inline]
 fn try_start_server_(desktop: Option<&Desktop>) -> ResultType<Option<Child>> {
-    if let Some(id) = desktop.and_then(Desktop::root_server_session) {
-        let session = format!("{LOGIND_SESSION_ARG}{id}");
-        return Ok(Some(crate::run_me(vec!["--server", &session])?));
-    }
-    match desktop {
+    let session = desktop
+        .map_or(Some(""), Desktop::root_server_session)
+        .map(|id| format!("{LOGIND_SESSION_ARG}{id}"));
+    let mut args = vec!["--server"];
+    args.extend(session.as_deref());
+    match desktop.filter(|desktop| !desktop.uses_service_environment()) {
         Some(desktop) => {
             let mut envs = vec![];
             if !desktop.display.is_empty() {
@@ -1139,12 +1140,12 @@ fn try_start_server_(desktop: Option<&Desktop>) -> ResultType<Option<Child>> {
                 get_cur_term(&desktop.uid).unwrap_or_else(|| suggest_best_term()),
             ));
             run_as_user(
-                vec!["--server"],
+                args,
                 Some((desktop.uid.clone(), desktop.username.clone())),
                 envs,
             )
         }
-        None => Ok(Some(crate::run_me(vec!["--server", LOGIND_SESSION_ARG])?)),
+        None => Ok(Some(crate::run_me(args)?)),
     }
 }
 
@@ -1337,7 +1338,8 @@ pub fn start_os_service() {
         update_active_user_lookup_cache(&desktop);
 
         // Duplicate logic here with should_start_server.
-        let root_desktop = desktop.root_server_session().map(|_| &desktop);
+        let root_desktop = desktop.uses_service_environment().then_some(&desktop);
+        let root_session_changed = desktop.uid == "0" && sid != desktop.sid;
         if root_desktop.is_some() || desktop.is_login_wayland() {
             // try kill subprocess "--server"
             stop_server(&mut user_server);
@@ -1345,7 +1347,7 @@ pub fn start_os_service() {
             // A switch between root logins needs a new server bound to the selected session.
             if should_start_server(
                 true,
-                root_desktop.is_some() && sid != desktop.sid,
+                root_session_changed,
                 &mut uid,
                 &desktop,
                 &mut cm0,
@@ -1390,7 +1392,8 @@ pub fn start_os_service() {
             // try kill subprocess "--server"
             stop_server(&mut server);
 
-            let is_display_changed = desktop.display != display || desktop.xauth != xauth;
+            let is_display_changed =
+                root_session_changed || desktop.display != display || desktop.xauth != xauth;
             display = desktop.display.clone();
             xauth = desktop.xauth.clone();
 
@@ -2459,14 +2462,18 @@ mod desktop {
 
         /// An empty session ID marks a privileged greeter and denies its terminal.
         pub(super) fn root_server_session(&self) -> Option<&str> {
-            if self.uid != "0" || self.username.is_empty() {
+            if self.uid != "0" {
                 return None;
             }
-            if self.is_login_wayland() {
+            if self.username.is_empty() || self.is_login_wayland() {
                 Some("")
             } else {
                 Some(&self.sid)
             }
+        }
+
+        pub(super) fn uses_service_environment(&self) -> bool {
+            self.uid == "0" && (self.username == "root" || self.is_login_wayland())
         }
 
         /// The greeter's compositor creates its socket after logind has registered the session,
@@ -2922,12 +2929,15 @@ mod desktop {
                 protocol: protocol.into(),
                 ..Desktop::default()
             };
-            let admin = session("0", "desktop-admin", DISPLAY_SERVER_X11);
+            let admin = session("0", "desktop-admin", DISPLAY_SERVER_WAYLAND);
             assert_eq!(admin.root_server_session(), Some("8"));
+            assert!(!admin.uses_service_environment());
+            assert!(session("0", "root", DISPLAY_SERVER_WAYLAND).uses_service_environment());
             let user = session("1000", "root", DISPLAY_SERVER_X11);
             assert_eq!(user.root_server_session(), None);
             let greeter = session("0", "gdm", DISPLAY_SERVER_WAYLAND);
             assert_eq!(greeter.root_server_session(), Some(""));
+            assert!(greeter.uses_service_environment());
         }
     }
 }

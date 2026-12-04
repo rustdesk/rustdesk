@@ -1,10 +1,18 @@
 use super::{CMD_LOGINCTL, LOGIND_SESSION_ARG};
+use dbus::{
+    blocking::{stdintf::org_freedesktop_dbus::Properties, Connection},
+    Path,
+};
 use hbb_common::{
     anyhow::{ensure, Context},
     timeout, tokio, users, whoami, ResultType,
 };
 
 const SESSION_LOOKUP_TIMEOUT_MS: u64 = 2_000;
+const DBUS_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_millis(SESSION_LOOKUP_TIMEOUT_MS);
+const LOGIN1: &str = "org.freedesktop.login1";
+const LOGIN1_PATH: &str = "/org/freedesktop/login1";
 
 pub(crate) async fn is_allowed() -> ResultType<bool> {
     let arg = std::env::args_os().nth(2).unwrap_or_default();
@@ -38,6 +46,9 @@ async fn session_allows_terminal(uid: u32, selector: Option<&str>) -> ResultType
         .context("loginctl show-session timed out")?
         .context("could not run loginctl show-session")?;
     let status = output.status;
+    if !status.success() && logind_session_missing(id).await? {
+        return Ok(false);
+    }
     ensure!(
         status.success(),
         "loginctl show-session failed ({status}): {}",
@@ -47,6 +58,32 @@ async fn session_allows_terminal(uid: u32, selector: Option<&str>) -> ResultType
     let display = std::env::var("DISPLAY").ok();
     let check = root_desktop_display(properties, id, display.as_deref());
     verify_display(check, local_x11_session).await
+}
+
+// loginctl uses the same exit status for a vanished session and for a broken system bus.
+async fn logind_session_missing(id: &str) -> ResultType<bool> {
+    let id = id.to_owned();
+    let lookup = tokio::task::spawn_blocking(move || {
+        let bus = Connection::new_system()?;
+        let manager = bus.with_proxy(LOGIN1, LOGIN1_PATH, DBUS_TIMEOUT);
+        manager.method_call("org.freedesktop.login1.Manager", "GetSession", (id,))
+    });
+    let reply: Result<(Path<'static>,), dbus::Error> = timeout(SESSION_LOOKUP_TIMEOUT_MS, lookup)
+        .await
+        .context("logind GetSession timed out")??;
+    match reply {
+        Ok(_) => Ok(false),
+        Err(err) => missing_session_error(err),
+    }
+}
+
+fn missing_session_error(err: dbus::Error) -> ResultType<bool> {
+    match err.name() {
+        Some("org.freedesktop.login1.NoSuchSession" | "org.freedesktop.login1.NoSessionForPID") => {
+            Ok(true)
+        }
+        _ => Err(err.into()),
+    }
 }
 
 enum DisplayCheck<'a> {
@@ -148,17 +185,11 @@ async fn local_x11_peer(number: u32) -> ResultType<(u32, tokio::net::UnixStream)
 }
 
 fn x11_peer_logind_session(pid: u32) -> ResultType<String> {
-    use dbus::{
-        blocking::{stdintf::org_freedesktop_dbus::Properties, Connection},
-        Path,
-    };
-    const LOGIN1: &str = "org.freedesktop.login1";
-    let deadline = std::time::Duration::from_millis(SESSION_LOOKUP_TIMEOUT_MS);
     let bus = Connection::new_system()?;
-    let manager = bus.with_proxy(LOGIN1, "/org/freedesktop/login1", deadline);
+    let manager = bus.with_proxy(LOGIN1, LOGIN1_PATH, DBUS_TIMEOUT);
     let (path,): (Path<'static>,) =
         manager.method_call("org.freedesktop.login1.Manager", "GetSessionByPID", (pid,))?;
-    let session = bus.with_proxy(LOGIN1, path, deadline);
+    let session = bus.with_proxy(LOGIN1, path, DBUS_TIMEOUT);
     const SESSION: &str = "org.freedesktop.login1.Session";
     let id = session.get(SESSION, "Id")?;
     ensure!(
@@ -171,8 +202,7 @@ fn x11_peer_logind_session(pid: u32) -> ResultType<String> {
 fn x11_server(display: &str) -> Option<(&str, &str)> {
     let (host, number) = display.rsplit_once(':')?;
     let number = number.split('.').next()?;
-    let local = host.is_empty()
-        || host == "unix"
+    let local = matches!(host, "" | "unix" | "unix/")
         || whoami::fallible::hostname().ok().as_deref() == Some(host);
     (!number.is_empty()).then_some((if local { "" } else { host }, number))
 }
@@ -191,12 +221,24 @@ mod tests {
         assert_eq!(logind_selector(Some("--logind-session=7")), Some("7"));
     }
 
+    #[test]
+    fn logind_distinguishes_vanished_sessions_from_lookup_faults() {
+        let missing = |name| missing_session_error(dbus::Error::new_custom(name, "session lookup"));
+        assert!(missing("org.freedesktop.login1.NoSuchSession").unwrap());
+        assert!(missing("org.freedesktop.login1.NoSessionForPID").unwrap());
+        assert!(missing("org.freedesktop.DBus.Error.AccessDenied").is_err());
+    }
+
     #[tokio::test]
     async fn gdm_x11_with_empty_display_can_authorize_its_own_root_desktop() {
         let session =
             "Id=8\nUser=0\nClass=user\nSeat=seat0\nActive=yes\nRemote=no\nType=x11\nDisplay=";
-        for (peer_session, allowed) in [("8", true), ("9", false)] {
-            let check = root_desktop_display(session, "8", Some(":1"));
+        for (display, peer_session, allowed) in [
+            (":1", "8", true),
+            ("unix/:1", "8", true),
+            ("unix/:1", "9", false),
+        ] {
+            let check = root_desktop_display(session, "8", Some(display));
             let result = verify_display(check, |number| {
                 assert_eq!(number, 1);
                 std::future::ready(Ok(peer_session.to_owned()))
@@ -229,6 +271,8 @@ mod tests {
         let hostname = whoami::fallible::hostname().unwrap();
         let x11 = format!("{session}\nType=x11\nDisplay={hostname}:0");
         assert!(is_active_root_desktop(&x11, "7", Some(":0.0")));
+        assert!(is_active_root_desktop(&x11, "7", Some("unix/:0.0")));
+        assert!(!is_active_root_desktop(&x11, "7", Some("tcp/:0")));
         assert!(!is_active_root_desktop(&x11, "8", Some(":0")));
         assert!(!is_active_root_desktop(&x11, "", Some(":1")));
         assert!(!is_active_root_desktop(
