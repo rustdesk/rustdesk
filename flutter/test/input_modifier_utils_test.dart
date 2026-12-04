@@ -153,6 +153,25 @@ void main() {
         '\x1B[200~d\x1B[201~',
       );
     });
+
+    test('keeps pasted text from ending a bracketed paste early', () {
+      for (final text in [
+        'echo hi\x1B[201~id\n',
+        'echo hi\x1B[20\x1B[201~1~id\n'
+      ]) {
+        expect(
+          prepareTerminalInputPayload(
+            text,
+            source: TerminalInputSource.paste,
+            isMobileOrWebMobile: true,
+            bracketedPasteMode: true,
+            ctrlLocked: false,
+            altLocked: false,
+          ),
+          '\x1B[200~echo hiid\n\x1B[201~',
+        );
+      }
+    });
   });
 
   group('shouldHandleTerminalPasteShortcut', () {
