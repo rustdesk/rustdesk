@@ -1858,7 +1858,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::Clipboard(cb)) => {
                     let clipboard_allowed = {
                         let lc = self.handler.lc.read().unwrap();
-                        !lc.disable_clipboard.v && !lc.view_only.v
+                        !lc.disable_clipboard.v
+                            && !lc.view_only.v
+                            && lc.conn_type == ConnType::DEFAULT_CONN
                     };
                     if clipboard_allowed {
                         #[cfg(all(
@@ -1896,7 +1898,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::MultiClipboards(_mcb)) => {
                     let clipboard_allowed = {
                         let lc = self.handler.lc.read().unwrap();
-                        !lc.disable_clipboard.v && !lc.view_only.v
+                        !lc.disable_clipboard.v
+                            && !lc.view_only.v
+                            && lc.conn_type == ConnType::DEFAULT_CONN
                     };
                     if clipboard_allowed {
                         #[cfg(all(
