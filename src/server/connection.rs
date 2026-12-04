@@ -4186,6 +4186,11 @@ impl Connection {
                     // TODO: Maybe we can do a voice call from cm directly.
                 }
                 Some(message::Union::ScreenshotRequest(request)) => {
+                    // Requests are kept until their display is captured, so one that names no
+                    // display would stay in the global map for the life of the process.
+                    if request.display as usize >= Self::video_source_count(self.video_source()) {
+                        return true;
+                    }
                     if let Some(tx) = self.inner.tx.clone() {
                         crate::video_service::set_take_screenshot(
                             self.video_source(),
