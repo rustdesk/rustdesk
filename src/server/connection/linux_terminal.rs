@@ -15,7 +15,7 @@ fn token_from_session_check(result: ResultType<bool>) -> Option<TerminalUserToke
         hbb_common::throttled_log!(
             LOG_INTERVAL,
             warn,
-            "Could not verify the root terminal session with loginctl: {err}"
+            "Could not verify the root terminal session: {err:#}"
         );
         false
     });

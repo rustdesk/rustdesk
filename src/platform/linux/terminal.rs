@@ -1,7 +1,10 @@
 use super::{CMD_LOGINCTL, LOGIND_SESSION_ARG};
-use hbb_common::{anyhow::ensure, timeout, tokio, users, whoami, ResultType};
+use hbb_common::{
+    anyhow::{ensure, Context},
+    timeout, tokio, users, whoami, ResultType,
+};
 
-const LOGINCTL_TIMEOUT_MS: u64 = 2_000;
+const SESSION_LOOKUP_TIMEOUT_MS: u64 = 2_000;
 
 pub(crate) async fn is_allowed() -> ResultType<bool> {
     let arg = std::env::args_os().nth(2).unwrap_or_default();
@@ -30,7 +33,10 @@ async fn session_allows_terminal(uid: u32, selector: Option<&str>) -> ResultType
         cmd.args(["-p", field]);
     }
     cmd.args(["--", id]);
-    let output = timeout(LOGINCTL_TIMEOUT_MS, cmd.output()).await??;
+    let output = timeout(SESSION_LOOKUP_TIMEOUT_MS, cmd.output())
+        .await
+        .context("loginctl show-session timed out")?
+        .context("could not run loginctl show-session")?;
     let status = output.status;
     ensure!(
         status.success(),
@@ -39,32 +45,127 @@ async fn session_allows_terminal(uid: u32, selector: Option<&str>) -> ResultType
     );
     let properties = std::str::from_utf8(&output.stdout)?;
     let display = std::env::var("DISPLAY").ok();
-    Ok(is_active_root_desktop(properties, id, display.as_deref()))
+    let check = root_desktop_display(properties, id, display.as_deref());
+    verify_display(check, local_x11_session).await
 }
 
-fn is_active_root_desktop(properties: &str, id: &str, display: Option<&str>) -> bool {
+enum DisplayCheck<'a> {
+    Matched,
+    SocketSession { number: u32, session: &'a str },
+}
+
+fn root_desktop_display<'a>(
+    properties: &'a str,
+    id: &str,
+    display: Option<&str>,
+) -> Option<DisplayCheck<'a>> {
     let value = |key: &str| {
         let mut fields = properties.lines().filter_map(|line| line.strip_prefix(key));
         let first = fields.next()?;
         fields.next().is_none().then_some(first)
     };
-    let graphical = match value("Type=") {
-        Some("wayland") => true,
-        Some("x11") => display
-            .and_then(x11_server)
-            .is_some_and(|server| value("Display=").and_then(x11_server) == Some(server)),
-        _ => false,
-    };
-    graphical
-        && (id.is_empty() || value("Id=") == Some(id))
-        && value("User=") == Some("0")
-        && value("Active=") == Some("yes")
-        && value("Remote=") == Some("no")
-        && value("Seat=").is_some_and(|seat| !seat.is_empty())
-        && matches!(
-            value("Class="),
-            Some("user" | "user-early" | "user-light" | "user-early-light")
+    if (!id.is_empty() && value("Id=")? != id)
+        || value("User=")? != "0"
+        || value("Active=")? != "yes"
+        || value("Remote=")? != "no"
+        || value("Seat=")?.is_empty()
+        || !matches!(
+            value("Class=")?,
+            "user" | "user-early" | "user-light" | "user-early-light"
         )
+    {
+        return None;
+    }
+    match value("Type=")? {
+        "wayland" => Some(DisplayCheck::Matched),
+        "x11" => {
+            let server = x11_server(display?)?;
+            match value("Display=")? {
+                // GDM on Xorg can leave Display empty on an active graphical session.
+                "" if server.0.is_empty() && server.1.bytes().all(|b| b.is_ascii_digit()) => {
+                    Some(DisplayCheck::SocketSession {
+                        number: server.1.parse().ok()?,
+                        session: value("Id=").filter(|id| !id.is_empty())?,
+                    })
+                }
+                expected if x11_server(expected) == Some(server) => Some(DisplayCheck::Matched),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+async fn verify_display<F>(
+    check: Option<DisplayCheck<'_>>,
+    socket_session: impl FnOnce(u32) -> F,
+) -> ResultType<bool>
+where
+    F: std::future::Future<Output = ResultType<String>>,
+{
+    match check {
+        Some(DisplayCheck::Matched) => Ok(true),
+        Some(DisplayCheck::SocketSession { number, session }) => {
+            Ok(socket_session(number).await? == session)
+        }
+        None => Ok(false),
+    }
+}
+
+async fn local_x11_session(number: u32) -> ResultType<String> {
+    timeout(SESSION_LOOKUP_TIMEOUT_MS, async {
+        let (pid, _socket) = local_x11_peer(number).await?;
+        tokio::task::spawn_blocking(move || x11_peer_logind_session(pid)).await?
+    })
+    .await
+    .context("X11 session lookup timed out")?
+}
+
+async fn local_x11_peer(number: u32) -> ResultType<(u32, tokio::net::UnixStream)> {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    let path = format!("/tmp/.X11-unix/X{number}");
+    let mut peer = None;
+    // X11 transports can use either name. If both exist, they must identify the same server.
+    for name in [format!("\0{path}"), path] {
+        let socket = match tokio::net::UnixStream::connect(name).await {
+            Ok(socket) => socket,
+            Err(err) if matches!(err.kind(), NotFound | ConnectionRefused) => continue,
+            Err(err) => return Err(err.into()),
+        };
+        let cred = socket.peer_cred()?;
+        ensure!(cred.uid() == 0, "local X11 peer does not run as root");
+        let pid = cred
+            .pid()
+            .filter(|&p| p > 0)
+            .context("local X11 socket has no peer PID")? as u32;
+        if let Some((previous, _)) = &peer {
+            ensure!(*previous == pid, "local X11 sockets have different peers");
+        } else {
+            peer = Some((pid, socket));
+        }
+    }
+    peer.context("no local X11 socket for the root desktop")
+}
+
+fn x11_peer_logind_session(pid: u32) -> ResultType<String> {
+    use dbus::{
+        blocking::{stdintf::org_freedesktop_dbus::Properties, Connection},
+        Path,
+    };
+    const LOGIN1: &str = "org.freedesktop.login1";
+    let deadline = std::time::Duration::from_millis(SESSION_LOOKUP_TIMEOUT_MS);
+    let bus = Connection::new_system()?;
+    let manager = bus.with_proxy(LOGIN1, "/org/freedesktop/login1", deadline);
+    let (path,): (Path<'static>,) =
+        manager.method_call("org.freedesktop.login1.Manager", "GetSessionByPID", (pid,))?;
+    let session = bus.with_proxy(LOGIN1, path, deadline);
+    const SESSION: &str = "org.freedesktop.login1.Session";
+    let id = session.get(SESSION, "Id")?;
+    ensure!(
+        session.get::<bool>(SESSION, "Active")?,
+        "local X11 peer session is inactive"
+    );
+    Ok(id)
 }
 
 fn x11_server(display: &str) -> Option<(&str, &str)> {
@@ -90,8 +191,40 @@ mod tests {
         assert_eq!(logind_selector(Some("--logind-session=7")), Some("7"));
     }
 
+    #[tokio::test]
+    async fn gdm_x11_with_empty_display_can_authorize_its_own_root_desktop() {
+        let session =
+            "Id=8\nUser=0\nClass=user\nSeat=seat0\nActive=yes\nRemote=no\nType=x11\nDisplay=";
+        for (peer_session, allowed) in [("8", true), ("9", false)] {
+            let check = root_desktop_display(session, "8", Some(":1"));
+            let result = verify_display(check, |number| {
+                assert_eq!(number, 1);
+                std::future::ready(Ok(peer_session.to_owned()))
+            })
+            .await
+            .unwrap();
+            assert_eq!(result, allowed);
+        }
+        assert!(root_desktop_display(session, "8", Some("remote:1")).is_none());
+        for invalid in [
+            session.replace("Class=user", "Class=greeter"),
+            session.replace("\nDisplay=", ""),
+            format!("{session}\nDisplay="),
+        ] {
+            assert!(root_desktop_display(&invalid, "8", Some(":1")).is_none());
+        }
+    }
+
     #[test]
     fn root_terminal_requires_its_own_local_desktop() {
+        let is_active_root_desktop =
+            |props: &str, id: &str, display: Option<&str>| match root_desktop_display(
+                props, id, display,
+            ) {
+                Some(DisplayCheck::Matched) => true,
+                None => false,
+                Some(DisplayCheck::SocketSession { .. }) => panic!("unexpected X11 socket check"),
+            };
         let session = "Id=7\nUser=0\nClass=user\nSeat=seat1\nActive=yes\nRemote=no";
         let hostname = whoami::fallible::hostname().unwrap();
         let x11 = format!("{session}\nType=x11\nDisplay={hostname}:0");
