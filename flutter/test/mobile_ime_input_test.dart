@@ -224,6 +224,11 @@ void main() {
     final input = MobileImeInput();
     for (var press = 0; press < 2; press++) {
       final edit = input.update([
+        const TextEditingDeltaNonTextUpdate(
+          oldText: ' ',
+          selection: TextSelection(baseOffset: 0, extentOffset: 1),
+          composing: TextRange.empty,
+        ),
         replacement(oldText: ' ', start: 0, end: 1, text: ''),
       ]);
       expect(edit.backspaces, 1);
