@@ -247,8 +247,11 @@ class _MobileTextInputState extends State<MobileTextInput>
     }
     final keyboard = HardwareKeyboard.instance;
     final shortcut = _ime.forwardComposing &&
-        !keyboard.isAltPressed &&
-        (keyboard.isControlPressed || keyboard.isMetaPressed);
+        !keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altRight) &&
+        !keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altGraph) &&
+        (keyboard.isControlPressed ||
+            keyboard.isMetaPressed ||
+            keyboard.isAltPressed);
     if ((!_ime.composing || shortcut) && remote != null && event is! KeyUpEvent) {
       final result = remote(event);
       if (result == KeyEventResult.handled) {
