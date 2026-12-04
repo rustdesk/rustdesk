@@ -367,7 +367,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           sessionId == id,
       sendText: (text) {
         if (!inputModel.keyboardInputAllowed) {
-          throw StateError(translate('Connection not allowed'));
+          throw StateError('Connection not allowed');
         }
         return bind.sessionSubmitText(sessionId: id, value: text);
       },
@@ -473,16 +473,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     _mobileFocusNode.unfocus();
     setState(() => _showEdit = true);
     _timer?.cancel();
-    _timer = Timer(kMobileDelaySoftKeyboard, () {
-      // show now, and sleep a while to requestFocus to
-      // make sure edit ready, so that keyboard won't show/hide/show/hide happen
-      setState(() => _showEdit = true);
-      _timer?.cancel();
-      _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
-        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-            overlays: SystemUiOverlay.values);
-        _mobileFocusNode.requestFocus();
-      });
+    _timer = Timer(kMobileDelaySoftKeyboard, () async {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+          overlays: SystemUiOverlay.values);
+      // ExcludeFocus must rebuild before the input can accept a focus request.
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted && _showEdit) _mobileFocusNode.requestFocus();
     });
   }
 
