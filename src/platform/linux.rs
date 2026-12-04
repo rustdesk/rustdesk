@@ -1142,6 +1142,11 @@ fn try_start_server_(desktop: Option<&Desktop>) -> ResultType<Option<Child>> {
 
 #[inline]
 fn start_server(desktop: Option<&Desktop>, server: &mut Option<Child>) {
+    // should_start_server checked before force_stop_server() and the DRM greeter grace, so a
+    // sleep requested in between would otherwise still get a --server.
+    if is_system_preparing_for_sleep() {
+        return;
+    }
     match try_start_server_(desktop) {
         Ok(ps) => *server = ps,
         Err(err) => {
