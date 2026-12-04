@@ -308,9 +308,19 @@ class _WidgetOPState extends State<WidgetOP> {
   }
 
   Future<void> _launchAuthUrl(String url) async {
+    // The URL comes from the API server and is opened by the OS URL handler,
+    // so only open web URLs (not file:, smb:, search-ms:, ...).
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        !(uri.isScheme('https') || uri.isScheme('http')) ||
+        uri.host.isEmpty) {
+      debugPrint(
+          'Refused to open OIDC authentication URL (scheme: ${uri?.scheme})');
+      return;
+    }
     try {
       final launched = await launchUrl(
-        Uri.parse(url),
+        uri,
         mode: LaunchMode.externalApplication,
       );
       if (!launched) {

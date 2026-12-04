@@ -27,6 +27,14 @@ pub struct OidcAuthUrl {
     url: Url,
 }
 
+/// The auth URL comes from the API server and is opened with the OS URL handler, so only
+/// accept web URLs. Other schemes (`file:`, `smb:`, `search-ms:`, ...) could open local files
+/// or network shares. The `url` crate already normalises the scheme and rejects http(s) URLs
+/// without a host; the host check is only a second guard.
+fn is_allowed_auth_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty())
+}
+
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct DeviceInfo {
     /// Linux , Windows , Android ...
@@ -278,6 +286,18 @@ impl OidcSession {
                 return;
             }
         };
+        if !is_allowed_auth_url(&code_url.url) {
+            log::warn!(
+                "Rejected oidc auth url with scheme {:?}",
+                code_url.url.scheme()
+            );
+            Self::set_state_if_current(
+                auth_attempt,
+                REQUESTING_ACCOUNT_AUTH,
+                "Invalid auth response".to_owned(),
+            );
+            return;
+        }
 
         {
             let mut session = OIDC_SESSION.write().unwrap();
@@ -396,5 +416,30 @@ impl OidcSession {
 
     pub fn get_result() -> AuthResult {
         OIDC_SESSION.read().unwrap().get_result_()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allowed(url: &str) -> bool {
+        is_allowed_auth_url(&Url::parse(url).unwrap())
+    }
+
+    #[test]
+    fn auth_url_must_be_web_url_with_host() {
+        assert!(allowed("https://login.example.com/oidc/auth?code=1"));
+        assert!(allowed("http://10.0.0.5:21114/oidc/auth"));
+        // The parser normalises these to plain http(s)://host/ URLs.
+        assert!(allowed("HTTPS://login.example.com/"));
+        assert!(allowed("https:\\\\login.example.com\\x"));
+        assert!(allowed("http:login.example.com"));
+        assert!(!allowed("file://attacker/share/x"));
+        assert!(!allowed("file:///etc/passwd"));
+        assert!(!allowed("smb://attacker/share"));
+        assert!(!allowed("search-ms:query=x"));
+        assert!(!allowed("javascript:alert(1)"));
+        assert!(!allowed("data:text/html,x"));
     }
 }
