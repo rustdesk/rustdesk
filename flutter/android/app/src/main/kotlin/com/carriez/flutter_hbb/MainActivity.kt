@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import android.view.KeyEvent
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -32,6 +33,8 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import android.util.DisplayMetrics
 import androidx.annotation.RequiresApi
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import com.hjq.permissions.XXPermissions
@@ -376,6 +379,19 @@ class MainActivity : FlutterActivity() {
                         mainService?.cancelNotification(id)
                     } else {
                         result.success(true)
+                    }
+                }
+                "is_soft_keyboard_visible" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                        val insets = ViewCompat.getRootWindowInsets(window.decorView)
+                        result.success(insets?.isVisible(WindowInsetsCompat.Type.ime()))
+                    } else {
+                        val insets = window.decorView.rootWindowInsets
+                        if (insets == null) {
+                            result.success(null)
+                        } else {
+                            result.success(insets.isVisible(WindowInsets.Type.ime()))
+                        }
                     }
                 }
                 "enable_soft_keyboard" -> {
