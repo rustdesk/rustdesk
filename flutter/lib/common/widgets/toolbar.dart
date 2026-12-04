@@ -1374,9 +1374,9 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
   // Note: This feature is only available in Flutter client. Sciter client does not support this.
   // Web client is not supported yet due to Pointer Lock API integration complexity with Flutter's input system.
   // Wayland is not supported due to cursor warping limitations.
-  // Mobile: This option is now in GestureHelp widget, shown only when joystick is visible.
+  // Android shows it here for a physical mouse. GestureHelp also offers it for the joystick.
   final isWayland = isDesktop && isLinux && bind.mainCurrentIsWayland();
-  if (isDesktop &&
+  if ((isDesktop || (isAndroid && ffi.inputModel.isPhysicalMouse.value)) &&
       isDefaultConn &&
       !isWeb &&
       !isWayland &&

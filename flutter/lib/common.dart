@@ -785,6 +785,8 @@ class OverlayKeyState {
 
 class OverlayDialogManager {
   final Map<String, Dialog> _dialogs = {};
+  final _hasDialogs = ValueNotifier(false);
+  ValueListenable<bool> get hasDialogs => _hasDialogs;
   var _overlayKeyState = OverlayKeyState();
   int _tagCount = 0;
 
@@ -815,12 +817,14 @@ class OverlayDialogManager {
       BackButtonInterceptor.removeByName(key);
     });
     _dialogs.clear();
+    _hasDialogs.value = false;
   }
 
   void dismissByTag(String tag) {
     _dialogs[tag]?.complete(null);
     _dialogs.remove(tag);
     BackButtonInterceptor.removeByName(tag);
+    _hasDialogs.value = _dialogs.isNotEmpty;
   }
 
   Future<T?> show<T>(DialogBuilder builder,
@@ -856,6 +860,7 @@ class OverlayDialogManager {
         debugPrint("Dialog complete catch error: $e");
       }
       BackButtonInterceptor.removeByName(dialogTag);
+      _hasDialogs.value = _dialogs.isNotEmpty;
     }
 
     dialog.entry = OverlayEntry(builder: (context) {
@@ -885,6 +890,7 @@ class OverlayDialogManager {
       }
       return true;
     }, name: dialogTag);
+    _hasDialogs.value = true;
     return dialog.completer.future;
   }
 
