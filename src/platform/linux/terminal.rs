@@ -46,9 +46,6 @@ async fn session_allows_terminal(uid: u32, selector: Option<&str>) -> ResultType
         .context("loginctl show-session timed out")?
         .context("could not run loginctl show-session")?;
     let status = output.status;
-    if !status.success() && logind_session_missing(id).await? {
-        return Ok(false);
-    }
     ensure!(
         status.success(),
         "loginctl show-session failed ({status}): {}",
@@ -58,32 +55,6 @@ async fn session_allows_terminal(uid: u32, selector: Option<&str>) -> ResultType
     let display = std::env::var("DISPLAY").ok();
     let check = root_desktop_display(properties, id, display.as_deref());
     verify_display(check, local_x11_session).await
-}
-
-// loginctl uses the same exit status for a vanished session and for a broken system bus.
-async fn logind_session_missing(id: &str) -> ResultType<bool> {
-    let id = id.to_owned();
-    let lookup = tokio::task::spawn_blocking(move || {
-        let bus = Connection::new_system()?;
-        let manager = bus.with_proxy(LOGIN1, LOGIN1_PATH, DBUS_TIMEOUT);
-        manager.method_call("org.freedesktop.login1.Manager", "GetSession", (id,))
-    });
-    let reply: Result<(Path<'static>,), dbus::Error> = timeout(SESSION_LOOKUP_TIMEOUT_MS, lookup)
-        .await
-        .context("logind GetSession timed out")??;
-    match reply {
-        Ok(_) => Ok(false),
-        Err(err) => missing_session_error(err),
-    }
-}
-
-fn missing_session_error(err: dbus::Error) -> ResultType<bool> {
-    match err.name() {
-        Some("org.freedesktop.login1.NoSuchSession" | "org.freedesktop.login1.NoSessionForPID") => {
-            Ok(true)
-        }
-        _ => Err(err.into()),
-    }
 }
 
 enum DisplayCheck<'a> {
@@ -219,14 +190,6 @@ mod tests {
         assert!(session_allows_terminal(117, fallback).await.unwrap());
         assert_eq!(logind_selector(None), Some(""));
         assert_eq!(logind_selector(Some("--logind-session=7")), Some("7"));
-    }
-
-    #[test]
-    fn logind_distinguishes_vanished_sessions_from_lookup_faults() {
-        let missing = |name| missing_session_error(dbus::Error::new_custom(name, "session lookup"));
-        assert!(missing("org.freedesktop.login1.NoSuchSession").unwrap());
-        assert!(missing("org.freedesktop.login1.NoSessionForPID").unwrap());
-        assert!(missing("org.freedesktop.DBus.Error.AccessDenied").is_err());
     }
 
     #[tokio::test]
