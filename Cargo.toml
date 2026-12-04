@@ -278,7 +278,8 @@ webrtc-sctp = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d
 [patch.'https://github.com/rustdesk-org/webrtc']
 webrtc-util = { path = "libs/webrtc-util" }
 
-# Vendored copy with the linux (X11) backend disabled for the ohos target.
+# Vendored copy of rustdesk-org/rdev at bfb2854, with the linux (X11) backend
+# disabled for the ohos target.
 [patch.'https://github.com/rustdesk-org/rdev']
 rdev = { path = "libs/rdev" }
 

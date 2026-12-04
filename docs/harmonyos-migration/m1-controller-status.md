@@ -74,9 +74,9 @@
 | `harmonyos/`（工程） | ArkTS 应用 + NAPI + 构建脚本（详见 `harmonyos/README.md`） |
 | `libs/scrap/src/ohos/aom_stub.c` | libaom 缺席时的符号存根（AV1 调用运行时返回错误码，协商自动回退 VP8/VP9） |
 | `libs/webrtc-util/`（vendored patch） | rustdesk fork 的 util crate 副本；nix 收窄为 `default-features=false, features=["net","socket"]`（ohos libc 无 mqueue/aio/personality 绑定，而 webrtc-util 只用 ifaddrs/socket） |
-| `libs/rdev/`（vendored patch） | rdev 副本；ohos 不编译 linux(X11) 后端，与 android 一样只用核心类型 + 键码表 |
+| `libs/rdev/`（vendored patch） | rdev 副本（同步 fork `bfb2854`）；ohos 不编译 linux(X11) 后端，与 android 一样只用核心类型 + 键码表 |
 | `libs/machine-uid/`（vendored patch） | machine-uid 副本；① build.rs 按 TARGET 而非 HOST 门控 win.cpp；② IsWow64Process 改纯 Rust extern（新 cargo 不把 build-dep 的静态库传播进 build 脚本链接，win.cpp 方案在 Windows 宿主交叉编译时必挂） |
-| `libs/libsodium-sys/`（vendored patch） | 增加 target 作用域的 `SODIUM_LIB_DIR_<target>` 查找（Windows 宿主交叉编译时 aarch64 libsodium 不得泄漏进宿主 build 脚本链接）。副本**不带** libsodium/ 源码与 msvc/mingw 预编译库：非 ohos 宿主经 vcpkg（windows）/pkg-config（unix）取 sodium，见 CI 增加的安装步骤 |
+| `libs/libsodium-sys/`（vendored patch） | 带 crates.io 0.2.7 的完整 `libsodium/` 源码（含 `configure`、`Makefile.in`、`m4/`、`build-aux/`）与 msvc/mingw 预编译库；额外增加 target 作用域的 `SODIUM_LIB_DIR_<target>` 查找，Windows 宿主交叉编译时 aarch64 libsodium 不会泄漏进宿主 build 脚本链接 |
 
 修改（全部为 `target_env = "ohos"` 门控，不改变既有平台行为）：
 
