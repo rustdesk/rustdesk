@@ -1467,7 +1467,12 @@ impl Client {
         // always direct; WebRTC is direct only when ICE nominated a non-TURN pair.
         let mut direct_futures = Vec::new();
         if allow_tcp_punch {
-            let fut = connect_tcp_local(peer, Some(local_addr), connect_timeout);
+            // An intranet peer sent an address to dial over the LAN. Binding the punch to the
+            // rendezvous socket's local address would take the route to the server - under a
+            // TUN that is the tunnel address, not the LAN one - so let the route to the peer
+            // pick the source instead.
+            let bind = if is_local { None } else { Some(local_addr) };
+            let fut = connect_tcp_local(peer, bind, connect_timeout);
             direct_futures.push(
                 async move {
                     let conn = fut.await?;

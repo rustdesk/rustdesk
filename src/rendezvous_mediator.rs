@@ -885,11 +885,14 @@ impl RendezvousMediator {
         // we saw invalid local_addr while using proxy, local_addr.ip() == "::1"
         let local_addr: SocketAddr =
             format!("{}:{}", local_addr.ip(), local_addr.port()).parse()?;
+        // The rendezvous route can be a TUN's fake gateway; advertise a LAN address the peer
+        // can actually dial instead.
+        let listen_addr = crate::lan::lan_listen_addr(local_addr);
         let mut msg_out = Message::new();
         msg_out.set_local_addr(LocalAddr {
             id: Config::get_id(),
             socket_addr: AddrMangle::encode(peer_addr).into(),
-            local_addr: AddrMangle::encode(local_addr).into(),
+            local_addr: AddrMangle::encode(listen_addr).into(),
             relay_server,
             version: crate::VERSION.to_owned(),
             socket_addr_v6,
@@ -897,7 +900,16 @@ impl RendezvousMediator {
         });
         let bytes = msg_out.write_to_bytes()?;
         socket.send_raw(bytes).await?;
-        crate::accept_connection(server.clone(), socket, peer_addr, true, meta, slot).await;
+        crate::accept_connection(
+            server.clone(),
+            socket,
+            peer_addr,
+            true,
+            meta,
+            slot,
+            listen_addr,
+        )
+        .await;
         Ok(())
     }
 

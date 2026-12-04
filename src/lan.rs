@@ -161,6 +161,55 @@ fn get_ipaddr_by_peer<A: ToSocketAddrs>(peer: A) -> Option<IpAddr> {
     };
 }
 
+/// The address to advertise and listen on for an intranet connection.
+///
+/// A transparent-proxy TUN answers the rendezvous route with its own fake gateway address
+/// (198.18.0.1 and the like): an address local to this machine that no peer can dial. Use a
+/// private address of a physical interface instead. Every other TUN address is left alone,
+/// including overlay VPNs, whose own peers can reach theirs.
+pub(crate) fn lan_listen_addr(local: SocketAddr) -> SocketAddr {
+    #[cfg(not(target_os = "ios"))]
+    if is_fake_tun_ip(local.ip()) {
+        if let Some(ip) = physical_lan_ip() {
+            return SocketAddr::new(ip, local.port());
+        }
+    }
+    local
+}
+
+/// 198.18/15 is reserved for benchmarking (RFC 2544), and transparent proxies such as Clash use
+/// it as their fake TUN gateway. Overlay VPN TUNs use addresses their peers can reach and are
+/// deliberately not matched here.
+#[cfg(not(target_os = "ios"))]
+fn is_fake_tun_ip(ip: IpAddr) -> bool {
+    let IpAddr::V4(ip) = ip else {
+        return false;
+    };
+    let octets = ip.octets();
+    octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn physical_lan_ip() -> Option<IpAddr> {
+    let mut fallback = None;
+    for iface in default_net::get_interfaces() {
+        if !iface.is_up() || iface.is_loopback() || iface.is_tun() {
+            continue;
+        }
+        for net in &iface.ipv4 {
+            let ip = IpAddr::V4(net.addr);
+            if !net.addr.is_private() || net.addr.is_link_local() || is_fake_tun_ip(ip) {
+                continue;
+            }
+            if iface.gateway.is_some() {
+                return Some(ip);
+            }
+            fallback.get_or_insert(ip);
+        }
+    }
+    fallback
+}
+
 fn create_broadcast_sockets() -> Vec<UdpSocket> {
     let mut ipv4s = Vec::new();
     // TODO: maybe we should use a better way to get ipv4 addresses.

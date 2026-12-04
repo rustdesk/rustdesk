@@ -185,13 +185,13 @@ async fn accept_connection_(
     secure: bool,
     meta: ConnectionMeta,
     slot: crate::rendezvous_mediator::PunchSlot,
+    listen_addr: SocketAddr,
 ) -> ResultType<()> {
-    let local_addr = socket.local_addr();
     drop(socket);
     // even we drop socket, below still may fail if not use reuse_addr,
     // there is TIME_WAIT before socket really released, so sometimes we
     // see "Only one usage of each socket address is normally permitted" on windows sometimes,
-    let listener = new_listener(local_addr, true).await?;
+    let listener = new_listener(listen_addr, true).await?;
     log::info!("Server listening on: {}", &listener.local_addr()?);
     if let Ok((stream, addr)) = timeout(CONNECT_TIMEOUT, listener.accept()).await? {
         // The peer is in: the place goes back before the session runs, as every punch's does.
@@ -360,8 +360,9 @@ pub(crate) async fn accept_connection(
     secure: bool,
     meta: ConnectionMeta,
     slot: crate::rendezvous_mediator::PunchSlot,
+    listen_addr: SocketAddr,
 ) {
-    if let Err(err) = accept_connection_(server, socket, secure, meta, slot).await {
+    if let Err(err) = accept_connection_(server, socket, secure, meta, slot, listen_addr).await {
         log::warn!("Failed to accept connection from {}: {}", peer_addr, err);
     }
 }
