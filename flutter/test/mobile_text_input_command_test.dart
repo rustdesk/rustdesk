@@ -36,18 +36,30 @@ void main() {
       expect(await tester.sendKeyUpEvent(key), isFalse);
     }
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    expect(await tester.sendKeyDownEvent(LogicalKeyboardKey.altRight), isFalse);
+    expect(await tester.sendKeyEvent(LogicalKeyboardKey.keyQ), isFalse);
+    expect(await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight), isFalse);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     expect(events, [
       (LogicalKeyboardKey.shiftLeft, KeyUpEvent),
       (LogicalKeyboardKey.shiftRight, KeyUpEvent),
+      (LogicalKeyboardKey.altRight, KeyUpEvent),
+      (LogicalKeyboardKey.altLeft, KeyDownEvent),
+      (LogicalKeyboardKey.keyF, KeyDownEvent),
+      (LogicalKeyboardKey.keyF, KeyUpEvent),
+      (LogicalKeyboardKey.altLeft, KeyUpEvent),
       (LogicalKeyboardKey.controlLeft, KeyDownEvent),
       (LogicalKeyboardKey.keyA, KeyDownEvent),
       (LogicalKeyboardKey.keyA, KeyUpEvent),
       (LogicalKeyboardKey.controlLeft, KeyUpEvent),
     ]);
-    expect(input.remoteText, 'hello');
+    await input.type(tester, 'hello!');
+    expect(input.remoteText, 'hello!');
     expect(input.errors, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
