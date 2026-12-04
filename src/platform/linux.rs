@@ -2,6 +2,8 @@ use super::{gtk_sudo, CursorData, ResultType};
 use desktop::Desktop;
 pub use base::platform::linux::*;
 
+pub(crate) mod terminal;
+
 #[cfg(feature = "drm")]
 pub fn dispatch_wayland_display_probe() {
     use std::ffi::OsStr;
@@ -1089,7 +1091,7 @@ mod audio_latency_env_tests {
     }
 }
 
-pub(crate) const LOGIND_SESSION_ARG: &str = "--logind-session=";
+const LOGIND_SESSION_ARG: &str = "--logind-session=";
 
 #[inline]
 fn try_start_server_(desktop: Option<&Desktop>) -> ResultType<Option<Child>> {
