@@ -53,7 +53,6 @@ class MobileImeInput {
       final delta = deltas[index];
       _alignPlatformText(delta.oldText);
       deletedBoundary |= _boundaryOffset == 0 &&
-          value.selection.isCollapsed &&
           value.selection.end == boundary.length &&
           delta is TextEditingDeltaDeletion &&
           delta.deletedRange.start == 0 &&
