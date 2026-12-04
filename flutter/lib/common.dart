@@ -2196,7 +2196,8 @@ Future<bool> initUniLinks() async {
   // check cold boot
   try {
     final initialLink = await getInitialLink();
-    print("initialLink: $initialLink");
+    // The link can hold a password (?password=), so do not print it.
+    print("initialLink received: ${initialLink?.isNotEmpty == true}");
     if (initialLink == null || initialLink.isEmpty) {
       return false;
     }
@@ -2223,7 +2224,9 @@ StreamSubscription? listenUniLinks({handleByFlutter = true}) {
   }
 
   final sub = uriLinkStream.listen((Uri? uri) {
-    debugPrint("A uri was received: $uri. handleByFlutter $handleByFlutter");
+    // The URI can hold a password (?password=), so do not print it.
+    debugPrint(
+        "A uri was received (scheme: ${uri?.scheme}). handleByFlutter $handleByFlutter");
     if (uri != null) {
       if (handleByFlutter) {
         handleUriLink(uri: uri);
