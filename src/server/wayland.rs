@@ -1,5 +1,5 @@
 use super::*;
-use hbb_common::{allow_err, anyhow};
+use hbb_common::anyhow;
 use base::platform::linux::DISTRO;
 use scrap::{
     is_cursor_embedded, set_map_err,
