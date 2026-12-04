@@ -2027,10 +2027,12 @@ async fn set_permanent_password_with_ack_async(v: String) -> ResultType<bool> {
             let v = v.trim();
             let ok = v == "Y";
             if ok {
-                #[cfg(target_os = "windows")]
-                sync_security_config_from_server(&mut c).await?;
                 // Ensure the hashed permanent password storage is written to the user config file.
                 // This sync must not affect the daemon ACK outcome.
+                #[cfg(target_os = "windows")]
+                if let Err(err) = sync_security_config_from_server(&mut c).await {
+                    log::warn!("{err:#}");
+                }
                 #[cfg(not(target_os = "windows"))]
                 if let Err(err) = sync_permanent_password_storage_from_daemon_async().await {
                     log::warn!("Failed to sync permanent password storage from daemon: {err}");

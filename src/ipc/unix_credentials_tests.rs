@@ -125,6 +125,11 @@ async fn reopening_security_can_unlock_twenty_times() {
             assert!(session.handle(&request, &mut server).await);
         }
     });
+    #[cfg(target_os = "macos")]
+    if uid() != 0 {
+        let err = unlock(&mut client, None).await.unwrap_err();
+        assert_eq!(err.to_string(), AUTH_REQUIRED);
+    }
     for _ in 0..REOPENS {
         assert!(unlock(&mut client, Some(TEST_PIN.into())).await.unwrap());
     }

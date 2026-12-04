@@ -82,11 +82,15 @@ pub(super) async fn perform(peer: u32, request: &Request) -> Data {
 
 #[cfg(target_os = "macos")]
 async fn macos_admin(peer: u32, key: Grant) -> ResultType<bool> {
+    ensure!(Config::get_unlock_pin().is_empty(), "{REQUIRED}");
     if !tokio::task::spawn_blocking(crate::platform::unix_approval::confirm).await?? {
         return Ok(false);
     }
+    let mut issued = approvals();
+    // A PIN may have been set while the system prompt was open.
+    ensure!(Config::get_unlock_pin().is_empty(), "{REQUIRED}");
     ensure!(
-        approvals().approve(peer, key, Instant::now()),
+        issued.approve(peer, key, Instant::now()),
         "Please try later"
     );
     Ok(true)

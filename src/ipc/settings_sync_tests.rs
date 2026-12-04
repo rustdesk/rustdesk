@@ -9,6 +9,51 @@ use hbb_common::{config::Config, tokio, ResultType};
 use serde_json::{json, Value};
 use std::fs;
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_password_ack_survives_a_failed_local_sync() {
+    use crate::ipc::{ipc_windows, set_permanent_password_with_ack_async, Connection, Data};
+    use parity_tokio_ipc::Endpoint;
+
+    const TEST: &str =
+        "ipc::credentials::sync_tests::windows_password_ack_survives_a_failed_local_sync";
+    if !tokio::task::spawn_blocking(|| enter_pin_test_profile(TEST))
+        .await
+        .unwrap()
+    {
+        return;
+    }
+    Config::try_set_unlock_pin("original-test-pin").unwrap();
+    let _reader = block_settings_replacement(&Config2::file());
+    let mut endpoint = Endpoint::new(Config::ipc_path(""));
+    endpoint.set_security_attributes(ipc_windows::listener_security_attributes().unwrap());
+    let mut incoming = endpoint.incoming().unwrap();
+    let host = tokio::spawn(async move {
+        let mut peer = Connection::new(incoming.next().await.unwrap().unwrap());
+        assert!(
+            matches!(peer.next().await.unwrap(), Some(Data::Config((key, Some(_)))) if key == "permanent-password")
+        );
+        peer.send_config("permanent-password", "Y".into())
+            .await
+            .unwrap();
+        assert!(matches!(
+            peer.next().await.unwrap(),
+            Some(Data::SyncConfig(None))
+        ));
+        // The empty PIN in this snapshot forces a write to the locked settings file.
+        peer.send(&Data::SyncConfig(Some(Box::default())))
+            .await
+            .unwrap();
+    });
+    assert!(
+        set_permanent_password_with_ack_async("test-password".into())
+            .await
+            .unwrap()
+    );
+    host.await.unwrap();
+    assert_eq!(startup_pin().unwrap(), "original-test-pin");
+}
+
 #[test]
 fn full_settings_sync_reports_pin_write_failure_and_can_retry() {
     const INCOMING_PASSWORD: &str = "incoming-test-password";
@@ -62,15 +107,7 @@ fn full_settings_sync_reports_pin_write_failure_and_can_retry() {
 fn sync_with_blocked_replacement(settings: Config, incoming: Config2) -> ResultType<()> {
     let path = Config2::file();
     #[cfg(windows)]
-    let reader = {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_SHARE_READ: u32 = 1;
-        fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .open(&path)
-            .unwrap()
-    };
+    let reader = block_settings_replacement(&path);
     #[cfg(not(windows))]
     {
         fs::rename(&path, path.with_extension("saved")).unwrap();
@@ -85,4 +122,16 @@ fn sync_with_blocked_replacement(settings: Config, incoming: Config2) -> ResultT
         fs::rename(path.with_extension("saved"), &path).unwrap();
     }
     result
+}
+
+#[cfg(windows)]
+fn block_settings_replacement(path: &std::path::Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(path)
+        .unwrap()
 }

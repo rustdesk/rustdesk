@@ -1267,7 +1267,8 @@ function withUnlockedPasswordSettings(action) {
             return;
         }
     }
-    msgbox("custom-error", translate("Unlock Security Settings"), translate("Authentication Required"));
+    var message = status == "offline" ? "Service is not running" : "Authentication Required";
+    msgbox("custom-error", translate("Unlock Security Settings"), translate(message));
 }
 
 function updatePasswordArea() {

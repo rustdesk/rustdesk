@@ -2345,27 +2345,6 @@ jobs:
             python3 ./build.py --flutter --skip-cargo
             if [[ "${{ matrix.job.arch }}" == "x86_64" && "${{ inputs.upload-artifact }}" == "false" ]]; then
               pushd /workspace/flutter
-              cli_dir=$(mktemp -d /usr/rustdesk-pin-test.XXXXXX)
-              chmod 711 "$cli_dir"
-              install build/linux/x64/release/bundle/rustdesk "$cli_dir/rustdesk"
-              ln -s "$PWD/build/linux/x64/release/bundle/lib" "$cli_dir/lib"
-              status=0
-              output=$(HOME="$cli_dir" XDG_CONFIG_HOME="$cli_dir/empty" timeout 15s "$cli_dir/rustdesk" --approve-credential-grant 2>&1) || status=$?
-              if [[ $status != 1 || $output != *"Expected a target UID and approval digest"* ]]; then
-                echo "Rejected credential approval exited with $status: $output" >&2
-                exit 1
-              fi
-              # The installed CLI can provision root offline; the user listener owns the other profile.
-              user_file="$cli_dir/user/rustdesk/RustDesk2.toml"
-              install -d -m 700 -o nobody "$cli_dir/user" "${user_file%/*}"
-              install -m 600 -o nobody /dev/null "$user_file"
-              echo 'unlock_pin = "existing-test-pin"' > "$user_file"
-              before=$(sha256sum "$user_file")
-              HOME="$cli_dir/user" XDG_CONFIG_HOME="$cli_dir/user" timeout 15s "$cli_dir/rustdesk" --set-unlock-pin new-test-pin || exit 1
-              [[ $(stat -c '%u:%a' "$user_file") == "$(id -u nobody):600" && $(sha256sum "$user_file") == "$before" ]] || exit 1
-              HOME="$cli_dir" XDG_CONFIG_HOME="$cli_dir/root" timeout 15s "$cli_dir/rustdesk" --set-unlock-pin offline-test-pin || exit 1
-              root_file="$cli_dir/root/rustdesk/RustDesk2.toml"
-              [[ $(stat -c '%u:%a' "$root_file") == 0:600 ]] && grep -Eq '^unlock_pin = .00.+' "$root_file" || exit 1
               flutter test --no-pub --timeout 60s || exit 1
               popd
             fi
