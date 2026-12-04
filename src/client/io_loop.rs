@@ -759,6 +759,11 @@ impl<T: InvokeUiSession> Remote<T> {
             Data::Close => {
                 self.send_close_reason(peer, "").await;
                 if peer.is_webrtc() {
+                    // Reconnect starts the next round without waiting for this one, and that
+                    // round reuses this peer's file clipboard channel. Give it up before the
+                    // wait, or this round's cleanup removes the channel the next one is using.
+                    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+                    clipboard::remove_channel_by_conn_id(self.client_conn_id);
                     // Dropping the stream can discard the queued reason, and then the controlled
                     // side keeps this session for a password-free reconnect. It closes once it
                     // has read the reason.
