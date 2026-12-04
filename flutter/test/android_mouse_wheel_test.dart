@@ -8,6 +8,13 @@ void main() {
   testWidgets('wheel signals survive the accessibility listener',
       (tester) async {
     const origin = Offset(100, 100);
+    final halfSteps = {
+      1.0: 32.0,
+      1.912500023841858: 31.89542443898239,
+      2.25: 32.0,
+      2.5875: 32.07729468599034,
+      3.5: 32.0,
+    };
     final signals = <Offset>[];
     final touches = <PointerDownEvent>[];
     tester.view.physicalSize = const Size(1600, 1200);
@@ -28,9 +35,10 @@ void main() {
         kind: PointerDeviceKind.mouse, position: origin));
     await tester.sendEventToBinding(const PointerHoverEvent(
         kind: PointerDeviceKind.mouse, position: origin));
-    for (final dpr in [1.0, 2.25, 3.5]) {
-      tester.view.devicePixelRatio = dpr;
+    for (final sample in halfSteps.entries) {
+      tester.view.devicePixelRatio = sample.key;
       await tester.pump();
+      final halfStep = sample.value;
       for (final direction in [1, -1]) {
         await tester.sendEventToBinding(PointerDownEvent(
             pointer: 1,
@@ -38,24 +46,24 @@ void main() {
             buttons: kPrimaryButton,
             size: 1,
             position: origin));
-        for (final distance in [72 / dpr, 144 / dpr]) {
+        for (final distance in [halfStep, halfStep * 2]) {
           await tester.sendEventToBinding(PointerMoveEvent(
               pointer: 1,
               kind: PointerDeviceKind.unknown,
               buttons: kPrimaryButton,
               size: 1,
               position: origin + Offset(0, distance * direction.toDouble()),
-              delta: Offset(0, 72 / dpr * direction.toDouble())));
+              delta: Offset(0, halfStep * direction.toDouble())));
         }
         await tester.sendEventToBinding(PointerUpEvent(
             pointer: 1,
             kind: PointerDeviceKind.unknown,
             size: 1,
-            position: origin + Offset(0, 144 / dpr * direction.toDouble())));
+            position: origin + Offset(0, halfStep * 2 * direction.toDouble())));
       }
     }
     expect(signals, [
-      for (var i = 0; i < 3; i++) ...[
+      for (var i = 0; i < halfSteps.length; i++) ...[
         const Offset(0, -64),
         const Offset(0, 64),
       ]
@@ -123,6 +131,19 @@ void main() {
       expect(wheel.handle(down(kind: kind)), isNull);
       expect(wheel.handle(move(64, kind: kind)), isNull);
     }
+  });
+
+  test('wheel input survives a finger tap without another mouse hover', () {
+    final wheel = AndroidMouseWheel();
+    wheel.handle(hover());
+    expect(wheel.handle(down(kind: PointerDeviceKind.touch)), isNull);
+    expect(
+        wheel.handle(const PointerUpEvent(
+            pointer: 1, kind: PointerDeviceKind.touch, position: start)),
+        isNull);
+    expect(wheel.handle(down()), 0);
+    expect(wheel.handle(move(32)), 0);
+    expect(wheel.handle(move(64)), 1);
   });
 
   test(

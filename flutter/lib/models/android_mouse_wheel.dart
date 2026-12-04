@@ -3,8 +3,6 @@ import 'package:flutter/gestures.dart';
 /// Converts Android wheel input delivered as unknown touch sequences.
 class AndroidMouseWheel {
   static const scrollDistance = 64.0;
-  // The measured notch is 144 physical pixels (64 logical pixels at DPR 2.25).
-  static const physicalPixelsPerNotch = 144.0;
 
   Offset? _mousePosition;
   int? _pointer;
@@ -27,7 +25,7 @@ class AndroidMouseWheel {
       _position = null;
       _remainder = 0;
       if (event.kind != PointerDeviceKind.unknown) {
-        _mousePosition = null;
+        if (event.kind == PointerDeviceKind.mouse) _mousePosition = null;
         return null;
       }
       // Flutter can omit unchanged hovers, so wheel input may follow a stale one.

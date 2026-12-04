@@ -1487,9 +1487,13 @@ class _AccessibilityListenerState extends State<AccessibilityListener> {
   final _mouseWheel = AndroidMouseWheel();
 
   bool _handleMouseWheel(PointerEvent event) {
+    final dpr = View.of(context).devicePixelRatio;
+    // Captured gestures match 32-logical-pixel half-steps rounded in physical pixels.
     final ticks = _mouseWheel.handle(event,
-        logicalPixelsPerNotch: AndroidMouseWheel.physicalPixelsPerNotch /
-            View.of(context).devicePixelRatio);
+        logicalPixelsPerNotch:
+            (AndroidMouseWheel.scrollDistance * dpr / 2).roundToDouble() *
+                2 /
+                dpr);
     if (ticks == null) return false;
     for (var i = 0; i < ticks.abs(); i++) {
       GestureBinding.instance.handlePointerEvent(PointerScrollEvent(
