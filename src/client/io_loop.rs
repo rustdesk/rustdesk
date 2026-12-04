@@ -2809,6 +2809,14 @@ impl<T: InvokeUiSession> Remote<T> {
             log::debug!("Discarding incoming file clipboard message before login");
             return;
         }
+        // Requests are not stopped below, so without this the peer of any session could read the
+        // files on this side's clipboard, even with file copy-paste off.
+        if self.handler.lc.read().unwrap().conn_type != ConnType::DEFAULT_CONN
+            || (crate::clipboard_file::is_file_data_request(&clip)
+                && !self.handler.is_file_clipboard_required())
+        {
+            return;
+        }
         log::debug!("handling cliprdr msg from server peer");
         #[cfg(feature = "flutter")]
         if let Some(base::message_proto::cliprdr::Union::FormatList(_)) = &clip.union {
