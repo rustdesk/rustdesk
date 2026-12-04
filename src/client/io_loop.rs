@@ -2810,10 +2810,18 @@ impl<T: InvokeUiSession> Remote<T> {
             return;
         }
         // Requests are not stopped below, so without this the peer of any session could read the
-        // files on this side's clipboard, even with file copy-paste off.
+        // files on this side's clipboard, even with file copy-paste off. They are served under the
+        // condition this side offers its files under (handle_local_clipboard_msg).
         if self.handler.lc.read().unwrap().conn_type != ConnType::DEFAULT_CONN
-            || (crate::clipboard_file::is_file_data_request(&clip)
-                && !self.handler.is_file_clipboard_required())
+            || (crate::clipboard_file::is_file_data_request(&clip) && {
+                let (view_only, file_copy_paste) = {
+                    let lc = self.handler.lc.read().unwrap();
+                    (lc.view_only.v, lc.enable_file_copy_paste.v)
+                };
+                view_only
+                    || !(file_copy_paste
+                        && *self.handler.server_file_transfer_enabled.read().unwrap())
+            })
         {
             return;
         }
