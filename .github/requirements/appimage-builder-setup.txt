@@ -1,0 +1,5 @@
+# Locked, hash-checked setuptools_scm that appimage-builder's setup.py needs, for the AppImage job.
+# Install with: sudo pip3 install --only-binary=:all: --require-hashes -r .github/requirements/appimage-builder-setup.txt
+# Its dependencies (packaging, setuptools, tomli) come with the ubuntu-22.04 runner image.
+setuptools_scm==9.2.2 \
+    --hash=sha256:30e8f84d2ab1ba7cb0e653429b179395d0c33775d54807fc5f1dd6671801aef7

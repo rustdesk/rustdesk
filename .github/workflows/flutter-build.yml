@@ -500,7 +500,7 @@ jobs:
         run: |
           sed -i '/dpiAware/d' res/manifest.xml
           pushd ./libs/portable
-          pip3 install -r requirements.txt
+          pip3 install --only-binary=:all: --require-hashes -r ../../.github/requirements/portable-pack.txt
           python3 ./generate.py -f ../../rustdesk/ -e rustdesk.exe -l 11 -t "${{ matrix.job.target }}" --exclude-exe
           popd
           mkdir -p ./packer-template
@@ -520,7 +520,7 @@ jobs:
         run: |
           sed -i '/dpiAware/d' res/manifest.xml
           pushd ./libs/portable
-          pip3 install -r requirements.txt
+          pip3 install --only-binary=:all: --require-hashes -r ../../.github/requirements/portable-pack.txt
           python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
           popd
           mkdir -p ./SignOutput
@@ -809,7 +809,7 @@ jobs:
         run: |
           sed -i '/dpiAware/d' res/manifest.xml
           pushd ./libs/portable
-          pip3 install -r requirements.txt
+          pip3 install --only-binary=:all: --require-hashes -r ../../.github/requirements/portable-pack.txt
           python3 ./generate.py -f ../../Release/ -e rustdesk.exe -l 11 -t "${{ matrix.job.target }}"
           popd
           mkdir -p ./packer-template
@@ -828,7 +828,7 @@ jobs:
         run: |
           sed -i '/dpiAware/d' res/manifest.xml
           pushd ./libs/portable
-          pip3 install -r requirements.txt
+          pip3 install --only-binary=:all: --require-hashes -r ../../.github/requirements/portable-pack.txt
           python3 ./generate.py -f ../../Release/ -o . -e ../../Release/rustdesk.exe
           popd
           mkdir -p ./SignOutput
@@ -3097,7 +3097,7 @@ jobs:
           sudo apt-get install -y libarchive-tools libfuse2
           # set-up appimage-builder
           # https://github.com/AppImage/AppImageKit/issues/1395
-          sudo pip3 install "setuptools_scm<10"
+          sudo pip3 install --only-binary=:all: --require-hashes -r .github/requirements/appimage-builder-setup.txt
           sudo pip3 install git+https://github.com/rustdesk-org/appimage-builder.git@4ea36c95c6f3e29ff3c35807c1651ba353302f21
           # run appimage-builder
           pushd appimage
