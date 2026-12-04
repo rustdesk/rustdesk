@@ -5525,11 +5525,12 @@ impl Connection<'_> {
     }
 
     fn should_wait_for_peer_close(&self, is_kcp: bool, manual_disconnect: bool) -> bool {
-        // The controller or relay may still be writing when an active TCP session is disconnected.
-        let wait_for_tcp =
-            manual_disconnect && self.authorized && matches!(self.stream, Stream::Tcp(_));
+        // The controller or relay may still be writing when an active session is disconnected.
+        let wait_for_manual_close = manual_disconnect
+            && self.authorized
+            && matches!(self.stream, Stream::Tcp(_) | Stream::WebSocket(_));
         // Dropping WebRTC or KCP can discard a queued final message.
-        self.sent_final_message && (is_kcp || self.stream.is_webrtc() || wait_for_tcp)
+        self.sent_final_message && (is_kcp || self.stream.is_webrtc() || wait_for_manual_close)
     }
 
     // The `reason` should be consistent with `check_if_retry` if not empty
