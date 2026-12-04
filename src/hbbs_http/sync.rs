@@ -376,7 +376,14 @@ async fn post_request_kept(
         let response = response.map_err(|e| anyhow!("{:?}", e))?;
         let status = response.status().as_u16();
         let text = response.text().await?;
-        kept.served = true;
+        if status >= 500 {
+            // A proxy the API name no longer points to can keep answering 5xx on the kept
+            // connection. The next request starts from a new client, so it resolves again.
+            kept.client = create_http_client_async(tls_type, danger_accept_invalid_cert);
+            kept.served = false;
+        } else {
+            kept.served = true;
+        }
         Ok::<_, Error>((status, text))
     };
     let tcp = post_request_via_tcp_proxy(&url, &body, "");
@@ -772,6 +779,14 @@ mod kept_client_tests {
     /// An HTTP server that answers `{}` to the first `answers` requests of a connection and
     /// hangs up on the next one. Returns its URL and the number of connections it has accepted.
     async fn http_stub(answers: usize) -> (String, Arc<AtomicUsize>) {
+        http_stub_answering(answers, b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").await
+    }
+
+    /// `http_stub`, answering with `response`.
+    async fn http_stub_answering(
+        answers: usize,
+        response: &'static [u8],
+    ) -> (String, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/api/heartbeat", listener.local_addr().unwrap());
         let accepted = Arc::new(AtomicUsize::new(0));
@@ -801,7 +816,6 @@ mod kept_client_tests {
                                 }
                                 answered += 1;
                                 received.drain(..request_len);
-                                let response = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
                                 if stream.write_all(response).await.is_err() {
                                     return;
                                 }
@@ -838,6 +852,19 @@ mod kept_client_tests {
             .await
             .is_err());
         assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_5xx_answer_moves_the_next_request_to_a_new_connection() {
+        let response = b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n";
+        let (url, accepted) = http_stub_answering(usize::MAX, response).await;
+        let mut kept = None;
+        for _ in 0..2 {
+            post_request_kept(&mut kept, url.clone(), "{}".to_owned())
+                .await
+                .unwrap();
+        }
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
