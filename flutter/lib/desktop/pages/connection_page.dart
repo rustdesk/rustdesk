@@ -203,7 +203,7 @@ class _ConnectionPageState extends State<ConnectionPage>
 
   final RxBool _idInputFocused = false.obs;
   final FocusNode _idFocusNode = FocusNode();
-  final _idEditingController = PeerAutocompleteController();
+  final TextEditingController _idEditingController = TextEditingController();
 
   String selectedConnectionType = 'Connect';
 
@@ -445,7 +445,8 @@ class _ConnectionPageState extends State<ConnectionPage>
                     FocusNode fieldFocusNode,
                     VoidCallback onFieldSubmitted,
                   ) {
-                    _idEditingController.syncText(_idController.text);
+                    updateTextAndPreserveSelection(
+                        fieldTextEditingController, _idController.text);
                     return Obx(() => TextField(
                           autocorrect: false,
                           enableSuggestions: false,
