@@ -1015,40 +1015,64 @@ class BottomSheetBody extends StatelessWidget {
     final _actions = actions ?? [];
     return BottomSheet(
       builder: (BuildContext context) {
+        final mediaQuery = MediaQuery.of(context);
+        final view = View.maybeOf(context);
+        final viewBottomPadding = view != null && view.devicePixelRatio > 0
+            ? view.padding.bottom / view.devicePixelRatio
+            : 0.0;
+        final bottomInset = mediaQuery.padding.bottom > viewBottomPadding
+            ? mediaQuery.padding.bottom
+            : viewBottomPadding;
         return Container(
-            height: 65,
-            alignment: Alignment.centerLeft,
             decoration: BoxDecoration(
                 color: MyTheme.accent50,
                 borderRadius: BorderRadius.vertical(top: Radius.circular(10))),
-            child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: 15),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      leading,
-                      SizedBox(width: 16),
-                      Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
+            child: SafeArea(
+              top: false,
+              minimum: EdgeInsets.only(bottom: bottomInset),
+              child: Container(
+                height: 65,
+                alignment: Alignment.centerLeft,
+                padding: EdgeInsets.symmetric(horizontal: 15),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Row(
                         children: [
-                          Text(title, style: TextStyle(fontSize: 18)),
-                          Text(text,
-                              style: TextStyle(fontSize: 14)) // TODO color
+                          leading,
+                          SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 18)),
+                                Text(text,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 14)) // TODO color
+                              ],
+                            ),
+                          )
                         ],
-                      )
-                    ],
-                  ),
-                  Row(children: () {
-                    _actions.add(IconButton(
-                      icon: Icon(Icons.cancel_outlined),
-                      onPressed: onCanceled,
-                    ));
-                    return _actions;
-                  }())
-                ],
+                      ),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ..._actions,
+                        IconButton(
+                          icon: Icon(Icons.cancel_outlined),
+                          onPressed: onCanceled,
+                        ),
+                      ],
+                    )
+                  ],
+                ),
               ),
             ));
       },
