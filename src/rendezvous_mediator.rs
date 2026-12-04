@@ -430,15 +430,7 @@ impl RendezvousMediator {
         let mut reg_timeout = MIN_REG_TIMEOUT;
         const MAX_FAILS1: i64 = 2;
         const MAX_FAILS2: i64 = 4;
-        #[cfg(not(target_env = "ohos"))]
         const DNS_INTERVAL: i64 = 60_000;
-        // hbbs answers PunchHoleRequest with OFFLINE once our last RegisterPeer
-        // is 30 s old (REG_TIMEOUT in hbbs); 30 s of outbound silence (network
-        // blip, socket stale after a reconnect) flips it, so the ohos controlled
-        // side registers tighter and rebinds sooner.
-        #[cfg(target_env = "ohos")]
-        let (reg_interval, dns_check_interval) = (5_000, 10_000);
-        #[cfg(not(target_env = "ohos"))]
         let (reg_interval, dns_check_interval) = (REG_INTERVAL, DNS_INTERVAL);
         let mut fails = 0;
         let mut last_register_resp: Option<Instant> = None;

@@ -188,8 +188,8 @@ impl OhosVoiceCallCapturer {
                 bail!("OH_AudioStreamBuilder_Create(capturer) failed: {}", rc);
             }
             let result = Self::build(builder, channels, tx);
+            let _ = OH_AudioStreamBuilder_Destroy(builder);
             if result.is_err() {
-                let _ = OH_AudioStreamBuilder_Destroy(builder);
                 deactivate_mix_session();
             }
             result
@@ -247,9 +247,6 @@ impl OhosVoiceCallCapturer {
             drop(Box::from_raw(ctx));
             bail!("GenerateCapturer failed");
         }
-        // The builder is done once the capturer exists; the header says to
-        // destroy it, otherwise every capturer leaks one builder.
-        let _ = OH_AudioStreamBuilder_Destroy(builder);
         if OH_AudioCapturer_Start(capturer) != AUDIOSTREAM_SUCCESS {
             let _ = OH_AudioCapturer_Release(capturer);
             drop(Box::from_raw(ctx));
@@ -382,8 +379,8 @@ impl OhosMicSource {
                 bail!("OH_AudioStreamBuilder_Create(mic capturer) failed: {}", rc);
             }
             let result = Self::build(builder);
+            let _ = OH_AudioStreamBuilder_Destroy(builder);
             if result.is_err() {
-                let _ = OH_AudioStreamBuilder_Destroy(builder);
                 deactivate_mix_session();
             }
             result
@@ -432,9 +429,6 @@ impl OhosMicSource {
             drop(Box::from_raw(ctx));
             bail!("GenerateCapturer failed");
         }
-        // The builder is done once the capturer exists; the header says to
-        // destroy it, otherwise every capturer leaks one builder.
-        let _ = OH_AudioStreamBuilder_Destroy(builder);
         if OH_AudioCapturer_Start(capturer) != AUDIOSTREAM_SUCCESS {
             let _ = OH_AudioCapturer_Release(capturer);
             drop(Box::from_raw(ctx));

@@ -102,10 +102,19 @@ export function joinPath(dir: string, name: string): string {
 
 export function parentPath(p: string): string {
   const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
-  if (i <= 0) {
+  if (i < 0) {
     return p;
   }
-  return p.substring(0, i);
+  if (i === 0) {
+    // Absolute root: "/home" -> "/", not "/home".
+    return p.substring(0, 1);
+  }
+  const parent = p.substring(0, i);
+  const drive = parent.length === 2 && parent.charAt(1) === ':'
+    && ((parent.charCodeAt(0) >= 65 && parent.charCodeAt(0) <= 90)
+      || (parent.charCodeAt(0) >= 97 && parent.charCodeAt(0) <= 122));
+  // Keep the separator so a Windows drive root stays rooted.
+  return drive ? parent + p.charAt(i) : parent;
 }
 
 export function fileNameOf(p: string): string {

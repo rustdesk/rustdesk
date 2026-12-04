@@ -9,9 +9,9 @@
 pub mod decoder;
 #[cfg(any(target_env = "ohos", test))]
 pub mod direct_render;
-#[cfg(any(target_env = "ohos", test))]
+#[cfg(target_env = "ohos")]
 pub mod ohcodec;
-#[cfg(any(target_env = "ohos", test))]
+#[cfg(target_env = "ohos")]
 pub mod ffi;
 
 // Talks to the live capture service; ohos builds only.

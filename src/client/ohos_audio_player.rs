@@ -81,9 +81,7 @@ impl OhosAudioPlayer {
                 anyhow::bail!("OH_AudioStreamBuilder_Create(renderer) failed: {}", rc);
             }
             let result = Self::build(builder, channels);
-            if result.is_err() {
-                let _ = OH_AudioStreamBuilder_Destroy(builder);
-            }
+            let _ = OH_AudioStreamBuilder_Destroy(builder);
             result
         }
     }
@@ -131,9 +129,6 @@ impl OhosAudioPlayer {
             drop(Box::from_raw(ctx));
             anyhow::bail!("GenerateRenderer failed");
         }
-        // The builder is done once the renderer exists; the header says to
-        // destroy it, otherwise every renderer leaks one builder.
-        let _ = OH_AudioStreamBuilder_Destroy(builder);
         if OH_AudioRenderer_Start(renderer) != AUDIOSTREAM_SUCCESS {
             let _ = OH_AudioRenderer_Release(renderer);
             drop(Box::from_raw(ctx));

@@ -821,7 +821,7 @@ struct SharePage {
                         ffiCmCloseVoiceCall(c.id);
                       } else {
                         // Green phone while ringing: answer, matching the glyph.
-                        ffiCmHandleIncomingVoiceCall(c.id, true);
+                        this.acceptVoiceCall(c.id);
                       }
                     })
                   }
