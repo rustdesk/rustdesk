@@ -28,11 +28,20 @@ void main() {
       return KeyEventResult.handled;
     });
     await input.type(tester, 'hello', composing: true);
+    for (final key in [
+      LogicalKeyboardKey.shiftLeft,
+      LogicalKeyboardKey.shiftRight,
+    ]) {
+      expect(await tester.sendKeyDownEvent(key), isFalse);
+      expect(await tester.sendKeyUpEvent(key), isFalse);
+    }
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     expect(events, [
+      (LogicalKeyboardKey.shiftLeft, KeyUpEvent),
+      (LogicalKeyboardKey.shiftRight, KeyUpEvent),
       (LogicalKeyboardKey.controlLeft, KeyDownEvent),
       (LogicalKeyboardKey.keyA, KeyDownEvent),
       (LogicalKeyboardKey.keyA, KeyUpEvent),
@@ -53,10 +62,11 @@ Future<void> verifyAltGr(WidgetTester tester) async {
   });
   final handled = await tester.sendKeyDownEvent(LogicalKeyboardKey.altRight);
   await input.type(tester, '@');
-  await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight);
+  final released = await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight);
   await input.type(tester, '@a');
   final android = defaultTargetPlatform == TargetPlatform.android;
   expect(handled, !android);
+  expect(released, !android);
   expect(events, [if (!android) KeyDownEvent, KeyUpEvent]);
   expect(input.remoteText, '@a');
   expect(input.errors, isEmpty);
