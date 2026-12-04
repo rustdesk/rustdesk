@@ -7435,25 +7435,52 @@ mod test {
 
     #[tokio::test]
     async fn tcp_upload_receives_manual_disconnect_reason() {
-        let (mut controlled, mut controller, _) = stalled_incoming().await;
+        use hbb_common::{bytes::Bytes, futures::stream};
+
         let reason = "Closed manually by the peer";
-        let message = misc_msg(|m| m.set_close_reason(reason.into()));
-        controlled.send(&message).await.unwrap();
-        let closing = async move { wait_for_peer_close(&mut controlled, false).await };
-        let uploading = async move {
-            time::sleep(Duration::from_millis(1200)).await;
-            let block = fs::new_block(FileTransferBlock {
-                data: vec![0; 128 * 1024].into(),
-                ..Default::default()
-            });
-            for _ in 0..8 {
-                controller.send(&block).await.unwrap();
-            }
-            let frame = controller.next_timeout(3000).await.unwrap().unwrap();
-            let message = Message::parse_from_bytes(&frame).unwrap();
-            assert_eq!(message.misc().close_reason(), reason);
-        };
-        tokio::join!(closing, uploading);
+        let block = fs::new_block(FileTransferBlock {
+            data: vec![0; 128 * 1024].into(),
+            ..Default::default()
+        });
+        let upload_block = Bytes::from(block.write_to_bytes().unwrap());
+
+        // A queued close reason can beat the reset even without the wait. Exercise several connections.
+        for _ in 0..4 {
+            let (mut controlled, mut controller, _) = stalled_incoming().await;
+            let block = &block;
+            let host = async move {
+                controlled.next().await.unwrap().unwrap();
+                controlled.send(block).await.unwrap();
+                let close = misc_msg(|m| m.set_close_reason(reason.into()));
+                controlled.send(&close).await.unwrap();
+                wait_for_peer_close(&mut controlled, false).await;
+            };
+            let upload_block = upload_block.clone();
+            let client = async move {
+                let Stream::Tcp(tcp) = &mut controller else {
+                    unreachable!("expected loopback TCP");
+                };
+                let (writer, mut reader) = (&mut tcp.0).split();
+                let upload = stream::repeat(upload_block).map(Ok).forward(writer);
+                let receive = async {
+                    reader.next().await.unwrap().unwrap(); // File data queued ahead of CloseReason.
+                    let frame = reader
+                        .next()
+                        .await
+                        .expect("EOF before CloseReason")
+                        .unwrap();
+                    let message = Message::parse_from_bytes(&frame).unwrap();
+                    assert_eq!(message.misc().close_reason(), reason);
+                };
+                tokio::select! {
+                    result = upload => panic!("upload ended before CloseReason: {result:?}"),
+                    () = receive => {}
+                }
+            };
+            timeout(5_000, async { tokio::join!(host, client) })
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]
