@@ -1344,7 +1344,7 @@ pub fn start_os_service() {
             // A switch between root logins needs a new server bound to the selected session.
             if should_start_server(
                 true,
-                desktop.username == "root" && !sid.is_empty() && sid != desktop.sid,
+                desktop.username == "root" && sid != desktop.sid,
                 &mut uid,
                 &desktop,
                 &mut cm0,
