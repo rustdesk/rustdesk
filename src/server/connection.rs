@@ -226,9 +226,10 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     x == 0
 }
 
-async fn wait_for_peer_close(stream: &mut Stream) {
-    // The controller stops its KCP endpoint before dropping the stream, so KCP waits the full second.
-    let _ = time::timeout(Duration::from_secs(1), async {
+async fn wait_for_peer_close(stream: &mut Stream, is_kcp: bool) {
+    // KCP uses a loopback TCP stream and can wait until the timeout when its endpoint stops.
+    let timeout_secs = if is_kcp || stream.is_webrtc() { 1 } else { 10 };
+    let _ = time::timeout(Duration::from_secs(timeout_secs), async {
         while let Some(Ok(_)) = stream.next().await {}
     })
     .await;
@@ -549,12 +550,13 @@ impl Connection<'_> {
     ) {
         // The admission place stays held while the transport drains, unless a newer
         // connection needs it.
+        let is_kcp = meta.is_kcp;
         let (wait_for_close, unauthorized) =
             Self::_start(addr, &mut stream, id, server, meta, unauthorized).await;
         if wait_for_close {
             // Only the transport is needed here. Session cleanup must not wait for the peer.
             tokio::select! {
-                _ = wait_for_peer_close(&mut stream) => {}
+                _ = wait_for_peer_close(&mut stream, is_kcp) => {}
                 _ = unauthorized_evicted(&unauthorized) => {}
             }
         }
@@ -7437,8 +7439,9 @@ mod test {
         let reason = "Closed manually by the peer";
         let message = misc_msg(|m| m.set_close_reason(reason.into()));
         controlled.send(&message).await.unwrap();
-        let closing = async move { wait_for_peer_close(&mut controlled).await };
+        let closing = async move { wait_for_peer_close(&mut controlled, false).await };
         let uploading = async move {
+            time::sleep(Duration::from_millis(1200)).await;
             let block = fs::new_block(FileTransferBlock {
                 data: vec![0; 128 * 1024].into(),
                 ..Default::default()
@@ -7478,7 +7481,7 @@ mod test {
             let frame = controller.next_timeout(3000).await.expect("close reason");
             Message::parse_from_bytes(&frame.unwrap()).unwrap()
         });
-        wait_for_peer_close(&mut controlled).await;
+        wait_for_peer_close(&mut controlled, false).await;
         drop(controlled);
         assert_eq!(reader.await.unwrap().misc().close_reason(), reason);
     }
@@ -7491,7 +7494,7 @@ mod test {
         let sender = tokio::spawn(async move {
             let message = misc_msg(|m| m.set_close_reason(reason.into()));
             controlled.send(&message).await.unwrap();
-            wait_for_peer_close(&mut controlled).await;
+            wait_for_peer_close(&mut controlled, true).await;
             drop(controlled);
             drop(controlled_guard);
         });
@@ -7550,7 +7553,7 @@ mod test {
             .await
             .unwrap();
         let host = listener.local_addr().unwrap().to_string();
-        let controller = hbb_common::socket_client::connect_tcp(host, 3000)
+        let controller = hbb_common::socket_client::connect_tcp_local(host, None, 3000)
             .await
             .unwrap();
         let (accepted, addr) = listener.accept().await.unwrap();
