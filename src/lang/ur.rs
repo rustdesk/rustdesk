@@ -833,5 +833,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Keyboard mode", "کی بورڈ موڈ"),
         ("Enable Unicode input", "Unicode ان پٹ کو فعال کریں"),
         ("unicode-input-tip", "KeePassXC Auto-Type جیسے ٹولز کے بھیجے گئے Unicode متن کو کیپچر کریں۔ ان پٹ کا ماخذ 1 درکار ہے۔"),
+        ("Remote terminal access requires an active desktop session", "ٹرمینل تک ریموٹ رسائی کے لیے ایک فعال ڈیسک ٹاپ سیشن درکار ہے"),
     ].iter().cloned().collect();
 }
