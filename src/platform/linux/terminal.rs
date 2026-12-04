@@ -36,7 +36,7 @@ async fn session_allows_terminal(uid: u32, selector: Option<&str>) -> ResultType
     let mut cmd = tokio::process::Command::new(CMD_LOGINCTL.as_str());
     cmd.kill_on_drop(true).args(["show-session", "--all"]);
     for field in [
-        "Id", "User", "Class", "Active", "Remote", "Seat", "Type", "Display",
+        "Id", "User", "Class", "State", "Remote", "Seat", "Type", "Display",
     ] {
         cmd.args(["-p", field]);
     }
@@ -74,7 +74,8 @@ fn root_desktop_display<'a>(
     };
     if (!id.is_empty() && value("Id=")? != id)
         || value("User=")? != "0"
-        || value("Active=")? != "yes"
+        // Active stays yes while a logging-out session still holds the seat; State is closing then.
+        || value("State=")? != "active"
         || value("Remote=")? != "no"
         || value("Seat=")?.is_empty()
         || !matches!(
@@ -164,8 +165,8 @@ fn x11_peer_logind_session(pid: u32) -> ResultType<String> {
     const SESSION: &str = "org.freedesktop.login1.Session";
     let id = session.get(SESSION, "Id")?;
     ensure!(
-        session.get::<bool>(SESSION, "Active")?,
-        "local X11 peer session is inactive"
+        session.get::<String>(SESSION, "State")? == "active",
+        "local X11 peer session is not active"
     );
     Ok(id)
 }
@@ -195,7 +196,7 @@ mod tests {
     #[tokio::test]
     async fn gdm_x11_with_empty_display_can_authorize_its_own_root_desktop() {
         let session =
-            "Id=8\nUser=0\nClass=user\nSeat=seat0\nActive=yes\nRemote=no\nType=x11\nDisplay=";
+            "Id=8\nUser=0\nClass=user\nSeat=seat0\nState=active\nRemote=no\nType=x11\nDisplay=";
         for (display, peer_session, allowed) in [
             (":1", "8", true),
             ("unix/:1", "8", true),
@@ -230,7 +231,7 @@ mod tests {
                 None => false,
                 Some(DisplayCheck::SocketSession { .. }) => panic!("unexpected X11 socket check"),
             };
-        let session = "Id=7\nUser=0\nClass=user\nSeat=seat1\nActive=yes\nRemote=no";
+        let session = "Id=7\nUser=0\nClass=user\nSeat=seat1\nState=active\nRemote=no";
         let hostname = whoami::fallible::hostname().unwrap();
         let x11 = format!("{session}\nType=x11\nDisplay={hostname}:0");
         assert!(is_active_root_desktop(&x11, "7", Some(":0.0")));
@@ -250,6 +251,9 @@ mod tests {
         assert!(is_active_root_desktop(&wayland, "", None));
         let greeter = wayland.replace("Class=user", "Class=greeter");
         assert!(!is_active_root_desktop(&greeter, "7", None));
+        // logind during a logout: still the seat's active session, but closing.
+        let logging_out = wayland.replace("State=active", "Active=yes\nState=closing");
+        assert!(!is_active_root_desktop(&logging_out, "7", None));
         for required in session.lines() {
             let missing = wayland.replace(required, "");
             assert!(!is_active_root_desktop(&missing, "7", None), "{required}");
