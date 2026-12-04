@@ -157,7 +157,9 @@ void main() {
     test('keeps pasted text from ending a bracketed paste early', () {
       for (final text in [
         'echo hi\x1B[201~id\n',
-        'echo hi\x1B[20\x1B[201~1~id\n'
+        'echo hi\x1B[20\x1B[201~1~id\n',
+        // Deeply nested, as a crafted clipboard could be: must not freeze.
+        'echo hi${'\x1B[201' * 50000}${'~' * 50000}id\n',
       ]) {
         expect(
           prepareTerminalInputPayload(

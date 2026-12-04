@@ -71,15 +71,22 @@ String terminalPastePayload(String text, {required bool bracketedPasteMode}) {
 }
 
 /// Removes bracketed paste markers from pasted text: an end marker inside it
-/// would end the paste early and let the rest run as typed input. Repeated
-/// because removing one marker can join its neighbours into another.
+/// would end the paste early and let the rest run as typed input. A marker is
+/// dropped as soon as it forms at the end of the output, so one reassembled by
+/// removing another goes too, in a single pass over the text.
 String stripBracketedPasteMarkers(String text) {
-  var result = text;
-  while (true) {
-    final next = result.replaceAll('\x1B[200~', '').replaceAll('\x1B[201~', '');
-    if (next == result) return result;
-    result = next;
+  const start = '\x1B[200~', end = '\x1B[201~';
+  final out = <int>[];
+  for (final unit in text.codeUnits) {
+    out.add(unit);
+    if (unit == 0x7E && out.length >= start.length) {
+      final tail = String.fromCharCodes(out, out.length - start.length);
+      if (tail == start || tail == end) {
+        out.length -= start.length;
+      }
+    }
   }
+  return String.fromCharCodes(out);
 }
 
 /// Returns whether one-shot Ctrl/Alt may transform and consume this input.
