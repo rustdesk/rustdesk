@@ -278,6 +278,15 @@ impl OidcSession {
                 return;
             }
         };
+        // The UI hands this URL to the OS, which would also open file:, UNC or other handlers.
+        if !matches!(code_url.url.scheme(), "http" | "https") {
+            Self::set_state_if_current(
+                auth_attempt,
+                REQUESTING_ACCOUNT_AUTH,
+                "Invalid auth response".to_owned(),
+            );
+            return;
+        }
 
         {
             let mut session = OIDC_SESSION.write().unwrap();
