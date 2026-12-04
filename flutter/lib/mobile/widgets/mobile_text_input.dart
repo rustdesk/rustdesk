@@ -232,10 +232,13 @@ class _MobileTextInputState extends State<MobileTextInput>
     final modifier =
         event.logicalKey.keyId >= LogicalKeyboardKey.controlLeft.keyId &&
             event.logicalKey.keyId <= LogicalKeyboardKey.metaRight.keyId;
+    final owned = event is KeyUpEvent && _commandKeys.remove(event.physicalKey);
     // A modifier can go down on the canvas before this input gains focus.
-    if (event is KeyUpEvent &&
-        (_commandKeys.remove(event.physicalKey) || modifier)) {
-      return remote?.call(event) ?? KeyEventResult.handled;
+    if (event is KeyUpEvent && (owned || modifier)) {
+      final result = remote?.call(event);
+      return owned
+          ? result ?? KeyEventResult.handled
+          : KeyEventResult.skipRemainingHandlers;
     }
     // AltGr belongs to Android's IME while this text client has focus.
     if (defaultTargetPlatform == TargetPlatform.android &&
