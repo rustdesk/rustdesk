@@ -3985,7 +3985,7 @@ impl Connection {
                     }
                     #[cfg(windows)]
                     Some(misc::Union::ToggleVirtualDisplay(t)) => {
-                        if !self.view_camera && self.keyboard {
+                        if !self.view_camera && self.peer_keyboard_enabled() {
                             self.toggle_virtual_display(t).await;
                         }
                     }

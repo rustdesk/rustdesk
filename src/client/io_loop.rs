@@ -1483,8 +1483,13 @@ impl<T: InvokeUiSession> Remote<T> {
         if !self.peer_info.is_support_virtual_display() {
             return;
         }
-        let lc = self.handler.lc.read().unwrap();
-        let displays = lc.get_option("virtual-display");
+        let displays = {
+            let lc = self.handler.lc.read().unwrap();
+            if lc.view_only.v {
+                return;
+            }
+            lc.get_option("virtual-display")
+        };
         for d in displays.split(',') {
             if let Ok(index) = d.parse::<i32>() {
                 let mut misc = Misc::new();
