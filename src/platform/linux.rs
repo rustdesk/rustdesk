@@ -1613,6 +1613,62 @@ fn get_cm() -> bool {
     any_process(None, "cmdline", |cmdline| cmdline.contains(&cm))
 }
 
+/// The flutter engine's font manager (Skia, `GetFamilyNames`) never returns when fontconfig lists
+/// a font without a family: the window never shows and the ui thread burns a core. Chromium's
+/// bundled fontconfig caches WOFF fonts that way, in the cache directory every fontconfig shares.
+/// Point fontconfig at the system configuration plus a rule that drops WOFF fonts. Not in
+/// `--server` and `--service`: a remote terminal's shell would inherit it from them.
+pub fn hide_woff_fonts(args: &[String]) {
+    const ENV: &str = "FONTCONFIG_FILE";
+    const SYSTEM_CONF: &str = "/etc/fonts/fonts.conf";
+    const NAME: &str = "fonts-no-woff.conf";
+    // A value left by another rustdesk process may name root's file (`sudo -E`), so it is
+    // replaced; any other value is the user's own configuration and stays.
+    let inherited = std::env::var_os(ENV);
+    if let Some(file) = &inherited {
+        if Path::new(file).file_name() != Some(OsStr::new(NAME)) {
+            return;
+        }
+    }
+    // A rule can not match "no family", so this matches the one property those entries keep.
+    // A fontconfig older than 2.14 does not know it and ignores the rule.
+    let conf = format!(
+        r#"<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <include>{SYSTEM_CONF}</include>
+  <selectfont>
+    <rejectfont>
+      <pattern><patelt name="fontwrapper"><string>WOFF</string></patelt></pattern>
+      <pattern><patelt name="fontwrapper"><string>WOFF2</string></patelt></pattern>
+    </rejectfont>
+  </selectfont>
+</fontconfig>
+"#
+    );
+    let path = Config::path(NAME);
+    // Renamed into place: another rustdesk process may be starting on the same file.
+    let tmp = path.with_extension(std::process::id().to_string());
+    let wanted = !matches!(
+        args.first().map(String::as_str),
+        Some("--server" | "--service")
+    );
+    let written = wanted
+        && Path::new(SYSTEM_CONF).exists()
+        && (std::fs::read_to_string(&path).is_ok_and(|old| old == conf)
+            || path
+                .parent()
+                .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+                && std::fs::write(&tmp, conf).is_ok()
+                && std::fs::rename(&tmp, &path).is_ok());
+    if written {
+        std::env::set_var(ENV, path);
+    } else if inherited.is_some() {
+        // Better the default configuration than a file this user may not be able to read.
+        std::env::remove_var(ENV);
+    }
+}
+
 pub fn is_login_wayland() -> bool {
     // Debian's gdm3 reads /etc/gdm3/daemon.conf instead of custom.conf.
     let files = [

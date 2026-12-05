@@ -136,6 +136,7 @@ pub fn core_main() -> Option<CoreMainAction> {
         } else {
             std::env::remove_var(k);
         }
+        crate::platform::hide_woff_fonts(&args);
     }
     #[cfg(windows)]
     if args.contains(&"--connect".to_string()) || args.contains(&"--view-camera".to_string()) {
