@@ -17,7 +17,9 @@ d8 --lib "$sdk_jar" --min-api 23 --output "$out/touchpad-regression.zip" \
   "$out/normalizers.jar" "$out/TouchpadRegression.class"
 adb push "$out/touchpad-regression.zip" /data/local/tmp/rustdesk-touchpad-regression.zip
 adb shell chmod 444 /data/local/tmp/rustdesk-touchpad-regression.zip
+status=0
 adb shell CLASSPATH=/data/local/tmp/rustdesk-touchpad-regression.zip \
-  app_process /system/bin TouchpadRegression
-adb shell rm /data/local/tmp/rustdesk-touchpad-regression.zip
+  app_process /system/bin TouchpadRegression || status=$?
+adb shell rm /data/local/tmp/rustdesk-touchpad-regression.zip || true
+exit "$status"
 ```
