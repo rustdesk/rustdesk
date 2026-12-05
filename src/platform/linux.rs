@@ -1653,14 +1653,20 @@ pub fn hide_woff_fonts(args: &[String]) {
         args.first().map(String::as_str),
         Some("--server" | "--service")
     );
+    let write = || -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&tmp, &conf)?;
+        std::fs::rename(&tmp, &path)
+    };
     let written = wanted
         && Path::new(SYSTEM_CONF).exists()
         && (std::fs::read_to_string(&path).is_ok_and(|old| old == conf)
-            || path
-                .parent()
-                .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
-                && std::fs::write(&tmp, conf).is_ok()
-                && std::fs::rename(&tmp, &path).is_ok());
+            // stderr: this runs before the log is set up.
+            || write()
+                .map_err(|e| eprintln!("Failed to write {}: {e}", path.display()))
+                .is_ok());
     if written {
         std::env::set_var(ENV, path);
     } else if inherited.is_some() {
