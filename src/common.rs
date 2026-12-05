@@ -1424,19 +1424,17 @@ fn is_tcp_proxy_api_target(url: &str) -> bool {
     should_use_tcp_proxy_for_api_url(url, &ui_get_api_server())
 }
 
-#[inline]
-fn should_throttle_log(url: &str) -> bool {
-    url::Url::parse(url)
-        .map(|parsed| parsed.path().ends_with("/api/heartbeat"))
-        .unwrap_or(false)
-}
-
 macro_rules! api_log {
     ($level:ident, $url:expr, $interval:expr, $($arg:tt)+) => {{
-        if should_throttle_log($url) {
-            hbb_common::throttled_log!($interval, $level, $($arg)+);
-        } else {
-            log::$level!($($arg)+);
+        // Each macro expansion has its own throttle, so heartbeats and OIDC polls log independently.
+        match url::Url::parse($url) {
+            Ok(url) if url.path().ends_with("/api/heartbeat") => {
+                hbb_common::throttled_log!($interval, $level, $($arg)+);
+            }
+            Ok(url) if url.path().ends_with("/api/oidc/auth-query") => {
+                hbb_common::throttled_log!($interval, $level, $($arg)+);
+            }
+            _ => log::$level!($($arg)+),
         }
     }};
 }
@@ -1936,7 +1934,10 @@ async fn get_http_response_async(
             Err(e) => {
                 if (tls_type.is_none() || danger_accept_invalid_cert.is_none()) && e.is_request() {
                     if danger_accept_invalid_cert.is_none() {
-                        log::warn!(
+                        api_log!(
+                            warn,
+                            url,
+                            API_LOG_INTERVAL,
                             "HTTP request failed: {}, try again, danger accept invalid cert",
                             api_error_for_log(url, format_args!("{e:?}"))
                         );
@@ -1952,7 +1953,10 @@ async fn get_http_response_async(
                         )
                         .await
                     } else {
-                        log::warn!(
+                        api_log!(
+                            warn,
+                            url,
+                            API_LOG_INTERVAL,
                             "HTTP request failed: {}, try again with native-tls",
                             api_error_for_log(url, format_args!("{e:?}"))
                         );
