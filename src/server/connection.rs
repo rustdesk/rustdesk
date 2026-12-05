@@ -226,6 +226,15 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     x == 0
 }
 
+async fn wait_for_peer_close(stream: &mut Stream, is_kcp: bool) {
+    // KCP uses a loopback TCP stream and can wait until the timeout when its endpoint stops.
+    let timeout_secs = if is_kcp || stream.is_webrtc() { 1 } else { 10 };
+    let _ = time::timeout(Duration::from_secs(timeout_secs), async {
+        while let Some(Ok(_)) = stream.next().await {}
+    })
+    .await;
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn should_use_terminal_os_login_scope(is_terminal: bool, os_login_username: &str) -> bool {
     cfg!(target_os = "windows") && is_terminal && !os_login_username.trim().is_empty()
@@ -355,10 +364,10 @@ impl TerminalUserToken {
         }
     }
 }
-pub struct Connection {
+pub struct Connection<'a> {
     inner: ConnInner,
     display_idx: usize,
-    stream: super::Stream,
+    stream: &'a mut Stream,
     server: super::ServerPtrWeak,
     hash: Hash,
     read_jobs: Vec<fs::TransferJob>,
@@ -436,6 +445,7 @@ pub struct Connection {
     #[cfg(not(any(target_os = "ios")))]
     pressed_modifiers: HashSet<rdev::Key>,
     closed: bool,
+    sent_final_message: bool,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     start_cm_ipc_para: Option<StartCmIpcPara>,
     auto_disconnect_timer: Option<(Instant, u64)>,
@@ -529,18 +539,41 @@ fn drm_can_serve_login_screen() -> bool {
     false
 }
 
-impl Connection {
+impl Connection<'_> {
     pub async fn start(
         addr: SocketAddr,
-        stream: super::Stream,
+        mut stream: super::Stream,
         id: i32,
         server: super::ServerPtrWeak,
         meta: super::ConnectionMeta,
         unauthorized: UnauthorizedID,
     ) {
+        // The admission place stays held while the transport drains, unless a newer
+        // connection needs it.
+        let is_kcp = meta.is_kcp;
+        let (wait_for_close, unauthorized) =
+            Self::_start(addr, &mut stream, id, server, meta, unauthorized).await;
+        if wait_for_close {
+            // Only the transport is needed here. Session cleanup must not wait for the peer.
+            tokio::select! {
+                _ = wait_for_peer_close(&mut stream, is_kcp) => {}
+                _ = unauthorized_evicted(&unauthorized) => {}
+            }
+        }
+    }
+
+    async fn _start(
+        addr: SocketAddr,
+        stream: &mut Stream,
+        id: i32,
+        server: super::ServerPtrWeak,
+        meta: super::ConnectionMeta,
+        unauthorized: UnauthorizedID,
+    ) -> (bool, Option<UnauthorizedID>) {
         let super::ConnectionMeta {
             control_permissions,
             controlled_context,
+            is_kcp,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
@@ -570,7 +603,7 @@ impl Connection {
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let tx_cloned = tx.clone();
-        let mut conn = Self {
+        let mut conn = Connection {
             inner: ConnInner {
                 id,
                 tx: Some(tx),
@@ -645,6 +678,7 @@ impl Connection {
             #[cfg(not(any(target_os = "ios")))]
             pressed_modifiers: Default::default(),
             closed: false,
+            sent_final_message: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             start_cm_ipc_para: Some(StartCmIpcPara {
                 rx_to_cm,
@@ -676,7 +710,7 @@ impl Connection {
             conn.closed = true;
             // sleep to ensure msg got received.
             sleep(1.).await;
-            return;
+            return (false, None);
         }
         #[cfg(target_os = "android")]
         start_channel(rx_to_cm, tx_from_cm);
@@ -743,6 +777,7 @@ impl Connection {
             (_tx_clip, rx_clip) = mpsc::unbounded_channel::<i32>();
         }
 
+        let mut manual_disconnect = false;
         loop {
             tokio::select! {
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
@@ -774,6 +809,7 @@ impl Connection {
                         ipc::Data::Close => {
                             conn.chat_unanswered = false; // seen
                             conn.file_transferred = false; //seen
+                            manual_disconnect = true;
                             conn.send_close_reason_no_retry("").await;
                             conn.on_close("connection manager", true).await;
                             break;
@@ -1073,7 +1109,7 @@ impl Connection {
                 _ = conn.file_timer.tick() => {
                     if !conn.read_jobs.is_empty() {
                         conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), fs::serialize_transfer_jobs(&conn.read_jobs))));
-                        match fs::handle_read_jobs(&mut conn.read_jobs, &mut conn.stream).await {
+                        match fs::handle_read_jobs(&mut conn.read_jobs, conn.stream).await {
                             Ok(log) => {
                                 if !log.is_empty() {
                                     conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), log)));
@@ -1090,6 +1126,7 @@ impl Connection {
                 }
                 Ok(conns) = hbbs_rx.recv() => {
                     if conns.contains(&id) {
+                        manual_disconnect = true;
                         conn.send_close_reason_no_retry("Closed manually by web console").await;
                         conn.on_close("web console", true).await;
                         break;
@@ -1170,7 +1207,7 @@ impl Connection {
                 Some(data) = rx_from_authed.recv() => {
                     match data {
                         ipc::Data::Close => {
-                            conn.send(crate::common::make_privacy_mode_msg(
+                            conn.send_before_close(crate::common::make_privacy_mode_msg(
                                 back_notification::PrivacyModeState::PrvOnByOther,
                                 String::new(),
                             )).await;
@@ -1282,6 +1319,10 @@ impl Connection {
         }
         conn.on_close("End", true).await;
         log::info!("#{} connection loop exited", id);
+        (
+            conn.should_wait_for_peer_close(is_kcp, manual_disconnect),
+            conn.unauthorized_id.take(),
+        )
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1447,7 +1488,7 @@ impl Connection {
 
     async fn check_privacy_mode_on(&mut self) -> bool {
         if privacy_mode::is_in_privacy_mode() {
-            self.send_login_error("Someone turns on privacy mode, exit")
+            self.send_login_error_before_close("Someone turns on privacy mode, exit")
                 .await;
             false
         } else {
@@ -1495,13 +1536,15 @@ impl Connection {
         self.decay_id_whitelist_failures();
         let (failure, res) = self.check_failure(FAILURE_IDX_ID_WHITELIST).await;
         if !res {
+            // check_failure sent the error; its other callers keep the connection open.
+            self.sent_final_message = true;
             return false;
         }
         if id_whitelist_allows(&id_whitelist, &self.lr.my_id) {
             return true;
         }
         self.update_failure(failure, false, FAILURE_IDX_ID_WHITELIST);
-        self.send_login_error("Your ID is blocked by the peer")
+        self.send_login_error_before_close("Your ID is blocked by the peer")
             .await;
         self.post_alarm_audit(
             AlarmAuditType::IdWhitelist,
@@ -1839,7 +1882,7 @@ impl Connection {
             return true;
         };
         if pf.multiplex {
-            crate::port_forward_mux::cap_packet_size(&mut self.stream);
+            crate::port_forward_mux::cap_packet_size(self.stream);
             // `inner.tx` is set for the connection's whole life; `None` here is
             // unreachable, and refusing the login is the only honest answer.
             self.port_forward_mux = self.inner.tx.clone().map(|tx| {
@@ -1860,7 +1903,7 @@ impl Connection {
                 if is_rdp {
                     addr = "RDP".to_owned();
                 }
-                self.send_login_error(format!(
+                self.send_login_error_before_close(format!(
                     "Failed to access remote {}. Please make sure it is reachable/open.",
                     addr
                 ))
@@ -1872,7 +1915,7 @@ impl Connection {
                 if is_rdp {
                     addr = "RDP".to_owned();
                 }
-                self.send_login_error(format!(
+                self.send_login_error_before_close(format!(
                     "Failed to access remote {}. Please make sure it is reachable/open.",
                     addr
                 ))
@@ -2492,6 +2535,24 @@ impl Connection {
         self.send(msg_out).await;
     }
 
+    async fn send_login_error_before_close<T: std::string::ToString>(&mut self, err: T) {
+        let mut msg_out = Message::new();
+        let mut res = LoginResponse::new();
+        res.set_error(err.to_string());
+        res.trusted_device_v2_supported =
+            self.lr.trusted_device_v2_supported && self.trusted_device.is_some();
+        msg_out.set_login_response(res);
+        self.send_before_close(msg_out).await;
+    }
+
+    /// For the last message before the connection closes, so WebRTC and KCP get to deliver it.
+    async fn send_before_close(&mut self, msg: Message) {
+        match self.stream.send(&msg).await {
+            Ok(()) => self.sent_final_message = true,
+            Err(err) => log::debug!("Failed to send the last message before closing: {err}"),
+        }
+    }
+
     #[inline]
     pub fn send_block_input_error(
         s: &Sender,
@@ -2904,7 +2965,8 @@ impl Connection {
                     Self::login_scope_kind(&self.lr),
                     Self::login_scope_kind(lr),
                 );
-                self.send_login_error("Connection not allowed").await;
+                self.send_login_error_before_close("Connection not allowed")
+                    .await;
                 false
             }
             Some(_) => true,
@@ -3059,7 +3121,7 @@ impl Connection {
 
             if !crate::common::is_direct_ip_access(&lr.username) && lr.username != Config::get_id()
             {
-                self.send_login_error(crate::client::LOGIN_MSG_OFFLINE)
+                self.send_login_error_before_close(crate::client::LOGIN_MSG_OFFLINE)
                     .await;
                 return false;
             }
@@ -3227,7 +3289,8 @@ impl Connection {
                                 log::warn!(
                                     "Rejected switch sides response for non-remote-desktop session; closing connection"
                                 );
-                                self.send_login_error("Connection not allowed").await;
+                                self.send_login_error_before_close("Connection not allowed")
+                                    .await;
                                 return false;
                             }
                             self.reset_session_scope_for_login();
@@ -4339,6 +4402,7 @@ impl Connection {
                 );
                 // Terminal OS login is sensitive. Close this connection instead of keeping it
                 // alive for retries on the same socket after a rate-limit block.
+                self.sent_final_message = true;
                 return Some(false);
             }
             TerminalAuthorizationMode::OsLogin {
@@ -5491,6 +5555,15 @@ impl Connection {
         }
     }
 
+    fn should_wait_for_peer_close(&self, is_kcp: bool, manual_disconnect: bool) -> bool {
+        // The controller or relay may still be writing when an active session is disconnected.
+        let wait_for_manual_close = manual_disconnect
+            && self.authorized
+            && matches!(self.stream, Stream::Tcp(_) | Stream::WebSocket(_));
+        // Dropping WebRTC or KCP can discard a queued final message.
+        self.sent_final_message && (is_kcp || self.stream.is_webrtc() || wait_for_manual_close)
+    }
+
     // The `reason` should be consistent with `check_if_retry` if not empty
     async fn send_close_reason_no_retry(&mut self, reason: &str) {
         let mut misc = Misc::new();
@@ -5501,7 +5574,10 @@ impl Connection {
         }
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
-        self.send(msg_out).await;
+        match self.stream.send(&msg_out).await {
+            Ok(()) => self.sent_final_message = true,
+            Err(err) => log::debug!("Failed to send CloseReason: {err}"),
+        }
         raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
     }
 
@@ -6910,7 +6986,7 @@ impl Default for PortableState {
     }
 }
 
-impl Drop for Connection {
+impl Drop for Connection<'_> {
     fn drop(&mut self) {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.release_pressed_modifiers();
@@ -7386,6 +7462,109 @@ mod test {
         UNAUTHORIZED_CONNS.lock().unwrap().len()
     }
 
+    #[tokio::test]
+    async fn tcp_upload_receives_manual_disconnect_reason() {
+        use hbb_common::{bytes::Bytes, futures::stream};
+
+        let reason = "Closed manually by the peer";
+        let block = fs::new_block(FileTransferBlock {
+            data: vec![0; 128 * 1024].into(),
+            ..Default::default()
+        });
+        let upload_block = Bytes::from(block.write_to_bytes().unwrap());
+
+        // A queued close reason can beat the reset even without the wait. Exercise several connections.
+        for _ in 0..4 {
+            let (mut controlled, mut controller, _) = stalled_incoming().await;
+            let block = &block;
+            let host = async move {
+                controlled.next().await.unwrap().unwrap();
+                controlled.send(block).await.unwrap();
+                let close = misc_msg(|m| m.set_close_reason(reason.into()));
+                controlled.send(&close).await.unwrap();
+                wait_for_peer_close(&mut controlled, false).await;
+            };
+            let upload_block = upload_block.clone();
+            let client = async move {
+                let Stream::Tcp(tcp) = &mut controller else {
+                    unreachable!("expected loopback TCP");
+                };
+                let (writer, mut reader) = (&mut tcp.0).split();
+                let upload = stream::repeat(upload_block).map(Ok).forward(writer);
+                let receive = async {
+                    reader.next().await.unwrap().unwrap(); // File data queued ahead of CloseReason.
+                    let frame = reader
+                        .next()
+                        .await
+                        .expect("EOF before CloseReason")
+                        .unwrap();
+                    let message = Message::parse_from_bytes(&frame).unwrap();
+                    assert_eq!(message.misc().close_reason(), reason);
+                };
+                tokio::select! {
+                    result = upload => panic!("upload ended before CloseReason: {result:?}"),
+                    () = receive => {}
+                }
+            };
+            timeout(5_000, async { tokio::join!(host, client) })
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn webrtc_controller_receives_manual_disconnect_reason() {
+        use hbb_common::webrtc::WebRTCStream;
+
+        let (mut controller, mut controlled) = timeout(30_000, async {
+            let offerer = WebRTCStream::new("", false, 20000).await.unwrap();
+            let offer = offerer.get_local_endpoint().await.unwrap();
+            let answerer = WebRTCStream::new(&offer, false, 20000).await.unwrap();
+            let answer = answerer.get_local_endpoint().await.unwrap();
+            offerer.set_remote_endpoint(&answer).await.unwrap();
+            (Stream::WebRTC(offerer), Stream::WebRTC(answerer))
+        })
+        .await
+        .expect("WebRTC setup timed out");
+
+        let reason = "Closed manually by the peer";
+        let message = misc_msg(|m| m.set_close_reason(reason.into()));
+        let ping = msg(|m| m.set_test_delay(TestDelay::new()));
+        controller.send(&ping).await.unwrap();
+        controlled.send(&message).await.unwrap();
+        let reader = tokio::spawn(async move {
+            time::sleep(Duration::from_millis(100)).await;
+            let frame = controller.next_timeout(3000).await.expect("close reason");
+            Message::parse_from_bytes(&frame.unwrap()).unwrap()
+        });
+        wait_for_peer_close(&mut controlled, false).await;
+        drop(controlled);
+        assert_eq!(reader.await.unwrap().misc().close_reason(), reason);
+    }
+
+    #[tokio::test]
+    async fn kcp_controller_receives_manual_disconnect_reason() {
+        let ((_controller_guard, mut controller), (controlled_guard, mut controlled)) =
+            crate::kcp_stream::tests::establish().await;
+        let reason = "Closed manually by the peer";
+        let sender = tokio::spawn(async move {
+            let message = misc_msg(|m| m.set_close_reason(reason.into()));
+            controlled.send(&message).await.unwrap();
+            wait_for_peer_close(&mut controlled, true).await;
+            drop(controlled);
+            drop(controlled_guard);
+        });
+        let frame = controller
+            .next_timeout(3000)
+            .await
+            .expect("close reason")
+            .unwrap();
+        let message = Message::parse_from_bytes(&frame).unwrap();
+        assert_eq!(message.misc().close_reason(), reason);
+        drop(controller);
+        sender.await.unwrap();
+    }
+
     #[test]
     fn test_ip_whitelist_entries_ignore_spaces_around_them() {
         let entries = ip_whitelist_entries("192.168.1.0/24, 10.0.0.1 ");
@@ -7430,7 +7609,7 @@ mod test {
             .await
             .unwrap();
         let host = listener.local_addr().unwrap().to_string();
-        let controller = hbb_common::socket_client::connect_tcp(host, 3000)
+        let controller = hbb_common::socket_client::connect_tcp_local(host, None, 3000)
             .await
             .unwrap();
         let (accepted, addr) = listener.accept().await.unwrap();
