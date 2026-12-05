@@ -12,7 +12,7 @@
 #
 # Idempotent. To undo the source changes locally:
 #   git checkout -- flutter/lib/common.dart flutter/lib/common/widgets/dialog.dart \
-#     flutter/pubspec.yaml flutter/pubspec.lock
+#     flutter/lib/desktop/pages/connection_page.dart flutter/pubspec.yaml flutter/pubspec.lock
 set -euo pipefail
 
 flutter --version | grep -q "Flutter 3\.44\." || {
