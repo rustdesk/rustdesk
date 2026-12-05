@@ -2,6 +2,8 @@ use super::{gtk_sudo, CursorData, ResultType};
 use desktop::Desktop;
 pub use base::platform::linux::*;
 
+pub(crate) mod terminal;
+
 #[cfg(feature = "drm")]
 pub fn dispatch_wayland_display_probe() {
     use std::ffi::OsStr;
@@ -1089,9 +1091,16 @@ mod audio_latency_env_tests {
     }
 }
 
+const LOGIND_SESSION_ARG: &str = "--logind-session=";
+
 #[inline]
 fn try_start_server_(desktop: Option<&Desktop>) -> ResultType<Option<Child>> {
-    match desktop {
+    let session = desktop
+        .map_or(Some(""), Desktop::root_server_session)
+        .map(|id| format!("{LOGIND_SESSION_ARG}{id}"));
+    let mut args = vec!["--server"];
+    args.extend(session.as_deref());
+    match desktop.filter(|desktop| !desktop.uses_service_environment()) {
         Some(desktop) => {
             let mut envs = vec![];
             if !desktop.display.is_empty() {
@@ -1131,12 +1140,12 @@ fn try_start_server_(desktop: Option<&Desktop>) -> ResultType<Option<Child>> {
                 get_cur_term(&desktop.uid).unwrap_or_else(|| suggest_best_term()),
             ));
             run_as_user(
-                vec!["--server"],
+                args,
                 Some((desktop.uid.clone(), desktop.username.clone())),
                 envs,
             )
         }
-        None => Ok(Some(crate::run_me(vec!["--server"])?)),
+        None => Ok(Some(crate::run_me(args)?)),
     }
 }
 
@@ -1329,14 +1338,16 @@ pub fn start_os_service() {
         update_active_user_lookup_cache(&desktop);
 
         // Duplicate logic here with should_start_server.
-        if desktop.username == "root" || desktop.is_login_wayland() {
+        let root_desktop = desktop.uses_service_environment().then_some(&desktop);
+        let root_session_changed = desktop.uid == "0" && sid != desktop.sid;
+        if root_desktop.is_some() || desktop.is_login_wayland() {
             // try kill subprocess "--server"
             stop_server(&mut user_server);
             // try start subprocess "--server"
-            // No need to check is_display_changed here.
+            // A switch between root logins needs a new server bound to the selected session.
             if should_start_server(
                 true,
-                false,
+                root_session_changed,
                 &mut uid,
                 &desktop,
                 &mut cm0,
@@ -1350,14 +1361,13 @@ pub fn start_os_service() {
                 // SDDM Wayland greeter (is_gdm_user covers both) or a greetd one (tty_greeter), and
                 // desktop.uid is that greeter's uid, so this drops to whichever greeter owns seat0.
                 // A greeter neither recognizes (e.g. LightDM) never reaches this branch -- it takes
-                // the unprivileged else-branch below already. A genuine root graphical session (username=="root")
+                // the unprivileged else-branch below already. A genuine root graphical session (UID 0)
                 // has no lower uid to drop to, so it stays root. The whole branch is gated on the drm
-                // feature and on allow-drm-capture; otherwise it is upstream's single
-                // `start_server(None, ..)` line.
+                // feature and on allow-drm-capture. Only a root desktop supplies a session ID for terminals.
                 #[cfg(not(feature = "drm"))]
-                start_server(None, &mut server);
+                start_server(root_desktop, &mut server);
                 #[cfg(feature = "drm")]
-                if drm_capture_enabled() && desktop.username != "root" && !desktop.uid.is_empty() {
+                if drm_capture_enabled() && root_desktop.is_none() && !desktop.uid.is_empty() {
                     start_server(Some(&desktop), &mut server);
                     // If dropping to the greeter uid did not produce a RUNNING server, fall back to a
                     // root --server so the login screen stays remotable instead of looping on a
@@ -1375,14 +1385,15 @@ pub fn start_os_service() {
                         start_server(None, &mut server);
                     }
                 } else {
-                    start_server(None, &mut server);
+                    start_server(root_desktop, &mut server);
                 }
             }
         } else if desktop.username != "" {
             // try kill subprocess "--server"
             stop_server(&mut server);
 
-            let is_display_changed = desktop.display != display || desktop.xauth != xauth;
+            let is_display_changed =
+                root_session_changed || desktop.display != display || desktop.xauth != xauth;
             display = desktop.display.clone();
             xauth = desktop.xauth.clone();
 
@@ -2449,6 +2460,22 @@ mod desktop {
             super::is_gdm_user(&self.username) && self.protocol == DISPLAY_SERVER_WAYLAND
         }
 
+        /// An empty session ID marks a privileged greeter and denies its terminal.
+        pub(super) fn root_server_session(&self) -> Option<&str> {
+            if self.uid != "0" {
+                return None;
+            }
+            if self.username.is_empty() || self.is_login_wayland() {
+                Some("")
+            } else {
+                Some(&self.sid)
+            }
+        }
+
+        pub(super) fn uses_service_environment(&self) -> bool {
+            self.uid == "0" && (self.username == "root" || self.is_login_wayland())
+        }
+
         /// The greeter's compositor creates its socket after logind has registered the session,
         /// so a greeter first seen without one is asked again on every refresh until it has one.
         /// Every compositor variable is dropped, not only the x11 values guessed meanwhile: going
@@ -2886,6 +2913,31 @@ mod desktop {
                 self.get_display_x11();
                 self.get_xauth_x11();
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn uid_zero_alias_binds_terminal_to_its_desktop() {
+            let session = |uid: &str, username: &str, protocol: &str| Desktop {
+                sid: "8".into(),
+                uid: uid.into(),
+                username: username.into(),
+                protocol: protocol.into(),
+                ..Desktop::default()
+            };
+            let admin = session("0", "desktop-admin", DISPLAY_SERVER_WAYLAND);
+            assert_eq!(admin.root_server_session(), Some("8"));
+            assert!(!admin.uses_service_environment());
+            assert!(session("0", "root", DISPLAY_SERVER_WAYLAND).uses_service_environment());
+            let user = session("1000", "root", DISPLAY_SERVER_X11);
+            assert_eq!(user.root_server_session(), None);
+            let greeter = session("0", "gdm", DISPLAY_SERVER_WAYLAND);
+            assert_eq!(greeter.root_server_session(), Some(""));
+            assert!(greeter.uses_service_environment());
         }
     }
 }

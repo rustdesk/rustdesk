@@ -833,5 +833,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Keyboard mode", "Mode de teclat"),
         ("Enable Unicode input", "Habilita l'entrada Unicode"),
         ("unicode-input-tip", "Captura el text Unicode enviat per eines com ara KeePassXC Auto-Type. Requereix la font d'entrada 1."),
+        ("Remote terminal access requires an active desktop session", "Per accedir al terminal de manera remota cal una sessió d’escriptori activa"),
     ].iter().cloned().collect();
 }

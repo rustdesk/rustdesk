@@ -75,6 +75,8 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use crate::virtual_display_manager;
 pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 
+#[cfg(target_os = "linux")]
+mod linux_terminal;
 mod trusted_devices;
 
 const FAILURE_IDX_ID_WHITELIST: usize = 2;
@@ -4272,7 +4274,7 @@ impl Connection<'_> {
         true
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     fn fill_terminal_user_token(
         &mut self,
         _username: &str,
@@ -4419,9 +4421,12 @@ impl Connection<'_> {
             TerminalAuthorizationMode::SessionUser => FailureScope::Default,
         };
 
-        let username = normalized_username;
-        let password = self.lr.os_login.password.clone();
+        #[cfg(target_os = "linux")]
+        let terminal_login_error = linux_terminal::fill_token(&mut self.terminal_user_token).await;
+        #[cfg(not(target_os = "linux"))]
         let terminal_login_error = {
+            let username = normalized_username;
+            let password = self.lr.os_login.password.clone();
             #[cfg(target_os = "windows")]
             {
                 // Concurrency gate for terminal OS login with credentials, to prevent brute-force attacks.
@@ -4466,6 +4471,15 @@ impl Connection<'_> {
             } else {
                 "Terminal session-user authorization"
             };
+            #[cfg(target_os = "linux")]
+            hbb_common::throttled_log!(
+                linux_terminal::LOG_INTERVAL,
+                warn,
+                "{auth_context} failed: ip={} conn_id={} scope={failure_scope:?} msg='{msg}'",
+                self.ip,
+                self.inner.id()
+            );
+            #[cfg(not(target_os = "linux"))]
             log::warn!(
                 "{} failed: ip={} conn_id={} scope={:?} msg='{}'",
                 auth_context,
