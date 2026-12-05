@@ -52,7 +52,7 @@ pub struct ProgressPercent {
 /// Ability to handle Clipboard File from remote rustdesk client
 ///
 /// # Note
-/// There actually should be 2 parts to implement a useable clipboard file service,
+/// There actually should be 2 parts to implement a usable clipboard file service,
 /// but this only contains the RPC server part.
 /// The local listener and transport part is too platform specific to wrap up in typeclasses.
 pub trait CliprdrServiceContext: Send + Sync {

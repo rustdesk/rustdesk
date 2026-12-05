@@ -293,7 +293,7 @@ class _PeerCardState extends State<_PeerCard>
       elevation: 0,
       margin: EdgeInsets.zero,
       // to-do: memory leak here, more investigation needed.
-      // Continious rebuilds of `Obx()` will cause memory leak here.
+      // Continuous rebuilds of `Obx()` will cause memory leak here.
       // The simple demo does not have this issue.
       child: Obx(
         () => Container(

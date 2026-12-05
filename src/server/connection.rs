@@ -6560,7 +6560,7 @@ impl Connection<'_> {
     async fn handle_terminal_action(&mut self, action: TerminalAction) -> ResultType<()> {
         debug_assert!(self.terminal_user_token.is_some());
         let Some(user_token) = self.terminal_user_token.clone() else {
-            // unreacheable, but keep it for safety
+            // unreachable, but keep it for safety
             bail!("Terminal user token is not set.");
         };
         let mut proxy = terminal_service::TerminalServiceProxy::new(
