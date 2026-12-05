@@ -28,7 +28,7 @@ void main() {
       verifyViewModeShortcut,
       variant:
           TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
-  testWidgets('AltGr stays with Android IME while iOS Option remains remote',
+  testWidgets('physical right Alt combinations remain remote with input open',
       verifyAltGr,
       variant:
           TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
@@ -41,17 +41,15 @@ void main() {
       return KeyEventResult.handled;
     });
     await input.type(tester, 'hello', composing: true);
-    for (final key in [
-      LogicalKeyboardKey.shiftLeft,
-      LogicalKeyboardKey.shiftRight,
-    ]) {
-      expect(await tester.sendKeyDownEvent(key), isFalse);
-      expect(await tester.sendKeyUpEvent(key), isFalse);
-    }
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
-    expect(await tester.sendKeyDownEvent(LogicalKeyboardKey.altRight), isFalse);
-    expect(await tester.sendKeyEvent(LogicalKeyboardKey.keyQ), isFalse);
-    expect(await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight), isFalse);
+    final shiftDown =
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    expect(await tester.sendKeyDownEvent(LogicalKeyboardKey.altRight), isTrue);
+    expect(await tester.sendKeyEvent(LogicalKeyboardKey.digit1), isTrue);
+    expect(await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight), isTrue);
+    final shiftUp = await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    expect(shiftDown, isTrue);
+    expect(shiftUp, isTrue);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
@@ -59,9 +57,12 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     expect(events, [
-      (LogicalKeyboardKey.shiftLeft, KeyUpEvent),
-      (LogicalKeyboardKey.shiftRight, KeyUpEvent),
+      (LogicalKeyboardKey.shiftLeft, KeyDownEvent),
+      (LogicalKeyboardKey.altRight, KeyDownEvent),
+      (LogicalKeyboardKey.digit1, KeyDownEvent),
+      (LogicalKeyboardKey.digit1, KeyUpEvent),
       (LogicalKeyboardKey.altRight, KeyUpEvent),
+      (LogicalKeyboardKey.shiftLeft, KeyUpEvent),
       (LogicalKeyboardKey.altLeft, KeyDownEvent),
       (LogicalKeyboardKey.keyF, KeyDownEvent),
       (LogicalKeyboardKey.keyF, KeyUpEvent),
@@ -85,26 +86,24 @@ Future<void> verifyAltGr(WidgetTester tester) async {
       onRemoteKey: (event) =>
           handleMobileCommandKey(event, inputModel: commands));
   final android = defaultTargetPlatform == TargetPlatform.android;
-  final letter = android ? LogicalKeyboardKey.keyQ : LogicalKeyboardKey.keyL;
+  final letter = android ? LogicalKeyboardKey.digit1 : LogicalKeyboardKey.keyL;
   final handled = await tester.sendKeyDownEvent(LogicalKeyboardKey.altRight);
   final letterDown = await tester.sendKeyDownEvent(letter);
   final letterUp = await tester.sendKeyUpEvent(letter);
-  if (android) await input.type(tester, '@');
   final released = await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight);
-  await input.type(tester, '@a');
-  expect(handled, !android);
-  expect(letterDown, !android);
-  expect(letterUp, !android);
-  expect(released, !android);
+  expect(handled, isTrue);
+  expect(letterDown, isTrue);
+  expect(letterUp, isTrue);
+  expect(released, isTrue);
   expect(commands.events, [
-    if (!android) ...[
-      (LogicalKeyboardKey.altRight, KeyDownEvent),
-      (letter, KeyDownEvent),
-      (letter, KeyUpEvent),
-    ],
+    (LogicalKeyboardKey.altRight, KeyDownEvent),
+    (letter, KeyDownEvent),
+    (letter, KeyUpEvent),
     (LogicalKeyboardKey.altRight, KeyUpEvent),
   ]);
-  expect(input.remoteText, '@a');
+  expect(input.sent, isEmpty);
+  await input.type(tester, 'a');
+  expect(input.remoteText, 'a');
   expect(input.errors, isEmpty);
   await tester.pumpWidget(const SizedBox.shrink());
 }

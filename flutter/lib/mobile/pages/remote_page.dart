@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
@@ -73,13 +72,9 @@ KeyEventResult handleMobileCommandKey(KeyEvent event,
   if (event is KeyUpEvent) return inputModel.handleKeyEvent(event);
   final keyboard = HardwareKeyboard.instance;
   final key = event.logicalKey;
-  final altGr = defaultTargetPlatform == TargetPlatform.android &&
-      (keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altRight) ||
-          keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altGraph));
-  final shortcut = !altGr &&
-      (keyboard.isControlPressed ||
-          keyboard.isMetaPressed ||
-          keyboard.isAltPressed);
+  final shortcut = keyboard.isControlPressed ||
+      keyboard.isMetaPressed ||
+      keyboard.isAltPressed;
   final command = const [
         LogicalKeyboardKey.tab,
         LogicalKeyboardKey.escape,
