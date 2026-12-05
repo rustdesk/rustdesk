@@ -121,6 +121,15 @@ class MainActivity : FlutterActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val hover = normalizeTouchpadHover(event) ?: return super.dispatchGenericMotionEvent(event)
+        return try {
+            super.dispatchGenericMotionEvent(hover)
+        } finally {
+            hover.recycle()
+        }
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         val mouseEvent = normalizeTouchpadPress(event) ?: return super.dispatchTouchEvent(event)
         return try {
