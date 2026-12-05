@@ -767,6 +767,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     // The next round also loads the saved transfer jobs as soon as it logs in.
                     // The wait discards what arrives, so the jobs no longer change after this.
                     let _ = self.sync_jobs_status_to_local().await;
+                    // Makes the save on exit a no-op, so it cannot write these jobs over what a
+                    // newer round saved in the meantime.
+                    self.is_connected = false;
                     // Dropping the stream can discard the queued reason, and then the controlled
                     // side keeps this session for a password-free reconnect. It closes once it
                     // has read the reason.
