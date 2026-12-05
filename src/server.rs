@@ -995,7 +995,7 @@ pub async fn stop_main_window_process() {
     // this may also kill another --server process,
     // but --server usually can be auto restarted by --service, so it is ok
     if let Ok(mut conn) = crate::ipc::connect(IPC_TIMEOUT_MS, "").await {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "macos"))]
         if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {
             allow_err!(
                 conn.send_takeover_close(IPC_TIMEOUT_MS).await,

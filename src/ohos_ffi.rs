@@ -842,6 +842,30 @@ pub extern "C" fn ohos_input_key(
 }
 
 #[no_mangle]
+pub extern "C" fn ohos_input_hid_key(
+    session_id: *const c_char,
+    usb_hid: c_int,
+    down: c_int,
+) -> c_int {
+    let Some(session_id) = parse_session_id(session_id) else {
+        return -1;
+    };
+    if let Some(session) = get_session_by_session_id(&session_id) {
+        // USB HID usages carry the physical key position; the peer maps it to
+        // its own layout and injects a real key stroke, which is what lets a
+        // peer-side IME compose. Legacy mode builds events from key names
+        // instead, so tell the caller to use that path.
+        let keyboard_mode = session.get_keyboard_mode();
+        if crate::keyboard::get_keyboard_mode_enum(&keyboard_mode) == KeyboardMode::Legacy {
+            return -2;
+        }
+        session.handle_flutter_key_event(session_id, &keyboard_mode, "", usb_hid, 0, down != 0);
+        return 0;
+    }
+    -1
+}
+
+#[no_mangle]
 pub extern "C" fn ohos_input_string(session_id: *const c_char, value: *const c_char) -> c_int {
     let Some(session_id) = parse_session_id(session_id) else {
         return -1;

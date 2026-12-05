@@ -66,6 +66,7 @@ typedef int32_t (*fn_ohos_send_mouse_t)(const char* uuid, int32_t mask, int32_t 
 typedef int32_t (*fn_ohos_input_key_t)(const char* uuid, const char* name, int32_t down,
                                        int32_t press, int32_t alt, int32_t ctrl,
                                        int32_t shift, int32_t command);
+typedef int32_t (*fn_ohos_input_hid_key_t)(const char* uuid, int32_t usb_hid, int32_t down);
 typedef int32_t (*fn_ohos_input_string_t)(const char* uuid, const char* value);
 typedef int32_t (*fn_ohos_session_refresh_t)(const char* uuid);
 typedef int32_t (*fn_ohos_switch_display_t)(const char* uuid, int32_t display);
@@ -142,6 +143,7 @@ struct RustFns {
     fn_ohos_session_close_t session_close = nullptr;
     fn_ohos_send_mouse_t send_mouse = nullptr;
     fn_ohos_input_key_t input_key = nullptr;
+    fn_ohos_input_hid_key_t input_hid_key = nullptr;
     fn_ohos_input_string_t input_string = nullptr;
     fn_ohos_session_refresh_t session_refresh = nullptr;
     fn_ohos_switch_display_t switch_display = nullptr;
@@ -211,6 +213,7 @@ static bool EnsureLib() {
         {"ohos_session_close", reinterpret_cast<void**>(&g_fns.session_close)},
         {"ohos_send_mouse", reinterpret_cast<void**>(&g_fns.send_mouse)},
         {"ohos_input_key", reinterpret_cast<void**>(&g_fns.input_key)},
+        {"ohos_input_hid_key", reinterpret_cast<void**>(&g_fns.input_hid_key)},
         {"ohos_input_string", reinterpret_cast<void**>(&g_fns.input_string)},
         {"ohos_session_refresh", reinterpret_cast<void**>(&g_fns.session_refresh)},
         {"ohos_switch_display", reinterpret_cast<void**>(&g_fns.switch_display)},
@@ -902,6 +905,25 @@ static napi_value NapiInputKey(napi_env env, napi_callback_info info) {
                                return reinterpret_cast<fn_ohos_input_key_t>(fn)(
                                    uuid.c_str(), name.c_str(), down ? 1 : 0, press ? 1 : 0,
                                    alt ? 1 : 0, ctrl ? 1 : 0, shift ? 1 : 0, command ? 1 : 0);
+                           });
+}
+
+static napi_value NapiInputHidKey(napi_env env, napi_callback_info info) {
+    CallArgs args;
+    if (!GetCallArgs(env, info, 3, &args)) {
+        return nullptr;
+    }
+    std::string uuid;
+    int32_t usb_hid = 0;
+    bool down = false;
+    if (!GetArgStr(env, args.argv[0], &uuid) || !GetArgInt32(env, args.argv[1], &usb_hid) ||
+        !GetArgBool(env, args.argv[2], &down) || usb_hid <= 0) {
+        return ThrowErr(env, "inputHidKey: invalid arguments");
+    }
+    return CallIntWithUuid(env, info, "ohos_input_hid_key",
+                           [&](void* fn) -> int32_t {
+                               return reinterpret_cast<fn_ohos_input_hid_key_t>(fn)(
+                                   uuid.c_str(), usb_hid, down ? 1 : 0);
                            });
 }
 
@@ -1673,6 +1695,7 @@ static napi_value EntryInit(napi_env env, napi_value exports) {
         {"sessionClose", NapiSessionClose},
         {"sendMouse", NapiSendMouse},
         {"inputKey", NapiInputKey},
+        {"inputHidKey", NapiInputHidKey},
         {"inputString", NapiInputString},
         {"refreshVideo", NapiRefreshVideo},
         {"switchDisplay", NapiSwitchDisplay},

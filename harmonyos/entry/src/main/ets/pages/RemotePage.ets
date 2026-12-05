@@ -5,7 +5,8 @@ import { abilityAccessCtrl, PermissionRequestResult, Permissions } from '@kit.Ab
 import { image } from '@kit.ImageKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
-import { ffiSendMouse, ffiInputKey, ffiInputString, ffiInitVideo, ffiDeinitVideo, ffiRefreshVideo,
+import { ffiSendMouse, ffiInputKey, ffiInputHidKey, ffiInputString, ffiInitVideo, ffiDeinitVideo,
+         ffiRefreshVideo,
          ffiSwitchDisplay, ffiSessionLogin, ffiSessionSend2fa, ffiSessionReconnect,
          ffiSessionClose, ffiSendClipboard, ffiRecordScreen, ffiRequestVoiceCall,
          ffiCloseVoiceCall, ffiAnswerVoiceCall, ffiSessionGetOption, ffiSessionSetOption,
@@ -26,6 +27,8 @@ const MOUSE_TYPE_WHEEL = 3;
 const MOUSE_BUTTON_LEFT = 0x01;
 const MOUSE_BUTTON_RIGHT = 0x02;
 const MOUSE_BUTTON_WHEEL = 0x04;
+const MOUSE_BUTTON_BACK = 0x08;
+const MOUSE_BUTTON_FORWARD = 0x10;
 // Two-finger scroll sensitivity multiplier (tunable).
 const WHEEL_FACTOR = 5;
 const LONG_PRESS_MS = 500;
@@ -269,6 +272,23 @@ struct RemotePage {
   @State shiftOn: boolean = false;
   @State keyboardInput: string = '';
   private sentKeyboardText: string = '';
+  // Physical keyboard (PC / 2in1): modifier state tracked from the key
+  // events themselves. The soft-keyboard chips (ctrlOn/...) stay a separate
+  // touch-only concept.
+  private hwCtrl: boolean = false;
+  private hwAlt: boolean = false;
+  private hwShift: boolean = false;
+  private hwMeta: boolean = false;
+  // HID usages sent down and not yet released. The window can lose focus
+  // before a key-up is delivered (Super/Cmd opens the system launcher on
+  // release), which would leave that key held on the peer.
+  private hwDownHids: Set<number> = new Set<number>();
+  private sessionWindow: window.Window | undefined = undefined;
+  private windowEventCb: ((data: window.WindowEventType) => void) | undefined = undefined;
+  // True while the soft-keyboard TextInput owns the text: printable keys go
+  // through its onChange (which also covers the IME) and must not be sent
+  // again by the page-level key handler.
+  private textInputFocused: boolean = false;
   // gesture bookkeeping
   private lastWheelOffsetY: number = 0;
   private lastWheelOffsetX: number = 0;
@@ -392,6 +412,7 @@ struct RemotePage {
     };
     globalEvents.subscribe(this.eventHandler);
     this.setKeepScreenOn(true);
+    this.watchWindowActive();
     this.startPasteboardWatch();
   }
 
@@ -401,6 +422,12 @@ struct RemotePage {
       this.eventHandler = null;
     }
     this.setKeepScreenOn(false);
+    this.releaseHwKeys();
+    if (this.sessionWindow !== undefined && this.windowEventCb !== undefined) {
+      this.sessionWindow.off('windowEvent', this.windowEventCb);
+      this.sessionWindow = undefined;
+      this.windowEventCb = undefined;
+    }
     this.stopPasteboardWatch();
     this.hideGestureHint();
     this.clearVoiceCallTimer();
@@ -903,6 +930,15 @@ struct RemotePage {
   // from raw TouchEvents: a gesture is an N-finger tap when N fingers were
   // down together and every one of them lifted within the slop radius.
   private onTouchEvent(e: TouchEvent): void {
+    // The mouse path (onMouseEvent) owns hardware mouse events; the left
+    // button also arrives here as a synthesized touch and must not be sent
+    // twice.
+    if (e.source === SourceType.Mouse) {
+      return;
+    }
+    if (e.type === TouchType.Down) {
+      this.takeKeyFocus();
+    }
     const changed: TouchObject[] = [];
     for (const t of e.changedTouches) {
       if (t !== undefined && t !== null) {
@@ -1089,6 +1125,526 @@ struct RemotePage {
   private mouseAt(mask: number, fingerX: number, fingerY: number): void {
     this.mouse(mask, this.mapX(fingerX) + this.displayOriginX(),
       this.mapY(fingerY) + this.displayOriginY());
+  }
+
+  // ------------------------------------------------------------------
+  // Physical mouse / keyboard (PC / 2in1)
+  // ------------------------------------------------------------------
+
+  // Keyboard events only reach the page while the remote surface owns the
+  // focus; clicking the video takes it back from the toolbar or the soft
+  // keyboard input.
+  private takeKeyFocus(): void {
+    try {
+      focusControl.requestFocus('remote_root');
+    } catch (e) {
+      // The node can be missing during teardown; the next tap retries.
+    }
+  }
+
+  private mouseButtonMask(button: MouseButton): number {
+    if (button === MouseButton.Left) {
+      return MOUSE_BUTTON_LEFT;
+    }
+    if (button === MouseButton.Right) {
+      return MOUSE_BUTTON_RIGHT;
+    }
+    if (button === MouseButton.Middle) {
+      return MOUSE_BUTTON_WHEEL;
+    }
+    if (button === MouseButton.Back) {
+      return MOUSE_BUTTON_BACK;
+    }
+    if (button === MouseButton.Forward) {
+      return MOUSE_BUTTON_FORWARD;
+    }
+    return 0;
+  }
+
+  // A physical mouse generates touch events for the left button only, so the
+  // wheel, right/middle buttons and hover moves have no path through
+  // onTouchEvent. Handle the hardware events directly; the touch and gesture
+  // callbacks ignore anything whose source is the mouse to avoid doubling
+  // the left click.
+  private onMouseEvent(e: MouseEvent): void {
+    // Pointer (trackpad) mode only changes how touches are interpreted; a
+    // physical mouse stays absolute.
+    if (this.connState !== 'ready' || this.viewOnly) {
+      return;
+    }
+    const x = this.mapX(e.x) + this.displayOriginX();
+    const y = this.mapY(e.y) + this.displayOriginY();
+    if (e.action === MouseAction.Move) {
+      let buttons = 0;
+      const pressed = e.pressedButtons;
+      if (pressed !== undefined) {
+        for (const b of pressed) {
+          buttons |= this.mouseButtonMask(b);
+        }
+      }
+      this.mouse((buttons << 3) | MOUSE_TYPE_MOVE, x, y);
+      return;
+    }
+    if (e.action !== MouseAction.Press && e.action !== MouseAction.Release) {
+      return;
+    }
+    if (e.action === MouseAction.Press) {
+      this.takeKeyFocus();
+    }
+    const button = this.mouseButtonMask(e.button);
+    if (button === 0) {
+      return;
+    }
+    const type = e.action === MouseAction.Press ? MOUSE_TYPE_DOWN : MOUSE_TYPE_UP;
+    this.mouse((button << 3) | type, x, y);
+  }
+
+  // The peer counts wheel notches, not vp. ArkUI reports the wheel delta in
+  // vp; one notch is about 15 vp on the desktop, so convert to whole lines
+  // and never drop a small event entirely.
+  private handleAxisEvent(e: AxisEvent): void {
+    if (this.connState !== 'ready' || this.viewOnly) {
+      return;
+    }
+    if (e.action !== AxisAction.UPDATE) {
+      return;
+    }
+    const v = e.getVerticalAxisValue();
+    if (v === 0) {
+      return;
+    }
+    let lines = Math.round(v / 15);
+    if (lines === 0) {
+      lines = v > 0 ? 1 : -1;
+    }
+    this.mouse((MOUSE_BUTTON_WHEEL << 3) | MOUSE_TYPE_WHEEL, 0, -lines);
+  }
+
+  private charFromKeyCode(code: number): string {
+    if (code >= 2000 && code <= 2009) {
+      return String.fromCharCode(0x30 + code - 2000);
+    }
+    if (code >= 2017 && code <= 2042) {
+      return String.fromCharCode(0x61 + code - 2017);
+    }
+    if (code === 2043) {
+      return ',';
+    }
+    if (code === 2044) {
+      return '.';
+    }
+    if (code === 2050) {
+      return ' ';
+    }
+    if (code === 2056) {
+      return '`';
+    }
+    if (code === 2057) {
+      return '-';
+    }
+    if (code === 2058) {
+      return '=';
+    }
+    if (code === 2059) {
+      return '[';
+    }
+    if (code === 2060) {
+      return ']';
+    }
+    if (code === 2061) {
+      return '\\';
+    }
+    if (code === 2062) {
+      return ';';
+    }
+    if (code === 2063) {
+      return '\'';
+    }
+    if (code === 2064) {
+      return '/';
+    }
+    return '';
+  }
+
+  // Non-character keys use the RustDesk CtrlKey names (src/client.rs
+  // KEY_MAP), the same names the Flutter client sends.
+  private specialKeyName(code: number): string {
+    if (code >= 2090 && code <= 2101) {
+      return 'VK_F' + (code - 2089).toString();
+    }
+    if (code >= 2103 && code <= 2112) {
+      return 'VK_NUMPAD' + (code - 2103).toString();
+    }
+    if (code === 2012) {
+      return 'VK_UP';
+    }
+    if (code === 2013) {
+      return 'VK_DOWN';
+    }
+    if (code === 2014) {
+      return 'VK_LEFT';
+    }
+    if (code === 2015) {
+      return 'VK_RIGHT';
+    }
+    if (code === 2016 || code === 2054 || code === 2119) {
+      return 'VK_RETURN';
+    }
+    if (code === 2049) {
+      return 'VK_TAB';
+    }
+    if (code === 2055) {
+      return 'VK_BACK';
+    }
+    if (code === 2067) {
+      return 'Apps';
+    }
+    if (code === 2068) {
+      return 'VK_PRIOR';
+    }
+    if (code === 2069) {
+      return 'VK_NEXT';
+    }
+    if (code === 2070) {
+      return 'VK_ESCAPE';
+    }
+    if (code === 2071) {
+      return 'VK_DELETE';
+    }
+    if (code === 2074) {
+      return 'VK_CAPITAL';
+    }
+    if (code === 2075) {
+      return 'VK_SCROLL';
+    }
+    if (code === 2079) {
+      return 'VK_SNAPSHOT';
+    }
+    if (code === 2080) {
+      return 'VK_PAUSE';
+    }
+    if (code === 2081) {
+      return 'VK_HOME';
+    }
+    if (code === 2082) {
+      return 'VK_END';
+    }
+    if (code === 2083) {
+      return 'VK_INSERT';
+    }
+    if (code === 2113) {
+      return 'VK_DIVIDE';
+    }
+    if (code === 2114) {
+      return 'VK_MULTIPLY';
+    }
+    if (code === 2115) {
+      return 'VK_SUBTRACT';
+    }
+    if (code === 2116) {
+      return 'VK_ADD';
+    }
+    if (code === 2117) {
+      return 'VK_DECIMAL';
+    }
+    return '';
+  }
+
+  // USB HID usage (page 0x07) for the ArkUI key codes. The peer injects
+  // these as physical key strokes, so its own keyboard layout and IME decide
+  // the character; that is what makes a peer-side Chinese IME compose.
+  private hidFromKeyCode(code: number): number {
+    if (code >= 2017 && code <= 2042) {
+      return 0x04 + code - 2017;
+    }
+    if (code >= 2001 && code <= 2009) {
+      return 0x1e + code - 2001;
+    }
+    if (code >= 2090 && code <= 2101) {
+      return 0x3a + code - 2090;
+    }
+    if (code >= 2104 && code <= 2112) {
+      return 0x59 + code - 2104;
+    }
+    if (code === 2000) {
+      return 0x27;
+    }
+    if (code === 2012) {
+      return 0x52;
+    }
+    if (code === 2013) {
+      return 0x51;
+    }
+    if (code === 2014) {
+      return 0x50;
+    }
+    if (code === 2015) {
+      return 0x4f;
+    }
+    if (code === 2016) {
+      return 0x28;
+    }
+    if (code === 2043) {
+      return 0x36;
+    }
+    if (code === 2044) {
+      return 0x37;
+    }
+    if (code === 2045) {
+      return 0xe2;
+    }
+    if (code === 2046) {
+      return 0xe6;
+    }
+    if (code === 2047) {
+      return 0xe1;
+    }
+    if (code === 2048) {
+      return 0xe5;
+    }
+    if (code === 2049) {
+      return 0x2b;
+    }
+    if (code === 2050) {
+      return 0x2c;
+    }
+    if (code === 2054) {
+      return 0x28;
+    }
+    if (code === 2055) {
+      return 0x2a;
+    }
+    if (code === 2056) {
+      return 0x35;
+    }
+    if (code === 2057) {
+      return 0x2d;
+    }
+    if (code === 2058) {
+      return 0x2e;
+    }
+    if (code === 2059) {
+      return 0x2f;
+    }
+    if (code === 2060) {
+      return 0x30;
+    }
+    if (code === 2061) {
+      return 0x31;
+    }
+    if (code === 2062) {
+      return 0x33;
+    }
+    if (code === 2063) {
+      return 0x34;
+    }
+    if (code === 2064) {
+      return 0x38;
+    }
+    if (code === 2067) {
+      return 0x65;
+    }
+    if (code === 2068) {
+      return 0x4b;
+    }
+    if (code === 2069) {
+      return 0x4e;
+    }
+    if (code === 2070) {
+      return 0x29;
+    }
+    if (code === 2071) {
+      return 0x4c;
+    }
+    if (code === 2072) {
+      return 0xe0;
+    }
+    if (code === 2073) {
+      return 0xe4;
+    }
+    if (code === 2074) {
+      return 0x39;
+    }
+    if (code === 2075) {
+      return 0x47;
+    }
+    if (code === 2076) {
+      return 0xe3;
+    }
+    if (code === 2077) {
+      return 0xe7;
+    }
+    if (code === 2079) {
+      return 0x46;
+    }
+    if (code === 2080) {
+      return 0x48;
+    }
+    if (code === 2081) {
+      return 0x4a;
+    }
+    if (code === 2082) {
+      return 0x4d;
+    }
+    if (code === 2083) {
+      return 0x49;
+    }
+    if (code === 2102) {
+      return 0x53;
+    }
+    if (code === 2103) {
+      return 0x62;
+    }
+    if (code === 2113) {
+      return 0x54;
+    }
+    if (code === 2114) {
+      return 0x55;
+    }
+    if (code === 2115) {
+      return 0x56;
+    }
+    if (code === 2116) {
+      return 0x57;
+    }
+    if (code === 2117) {
+      return 0x63;
+    }
+    if (code === 2119) {
+      return 0x58;
+    }
+    return 0;
+  }
+
+  // Keys whose text is produced by the soft keyboard TextInput while it owns
+  // the input; everything else (modifiers, Enter, Tab, arrows) still goes to
+  // the peer.
+  private isHidTextKey(hid: number): boolean {
+    return (hid >= 0x04 && hid <= 0x27) || (hid >= 0x2c && hid <= 0x38) || hid === 0x64;
+  }
+
+  private sendHidKey(hid: number, down: boolean): boolean {
+    if (ffiInputHidKey(this.uuid, hid, down) !== 0) {
+      return false;
+    }
+    if (down) {
+      this.hwDownHids.add(hid);
+    } else {
+      this.hwDownHids.delete(hid);
+    }
+    return true;
+  }
+
+  private releaseHwKeys(): void {
+    for (const hid of this.hwDownHids) {
+      ffiInputHidKey(this.uuid, hid, false);
+    }
+    this.hwDownHids.clear();
+  }
+
+  // Releasing a key is only possible while the page receives its key-up;
+  // system shortcuts that pull focus out of the window (Super opening the
+  // launcher) skip it, so drop everything held when the window goes inactive.
+  private watchWindowActive(): void {
+    window.getLastWindow(getContext(this)).then((win: window.Window) => {
+      this.sessionWindow = win;
+      this.windowEventCb = (data: window.WindowEventType): void => {
+        if (data === window.WindowEventType.WINDOW_INACTIVE) {
+          this.releaseHwKeys();
+        }
+      };
+      win.on('windowEvent', this.windowEventCb);
+    }).catch((e: BusinessError) => {
+      hilog.warn(LOG_DOMAIN, TAG, 'watchWindowActive failed: %{public}s', `${e}`);
+    });
+  }
+
+  private sendHwKey(name: string, down: boolean, shift: boolean): void {
+    this.ffiInputKey(name, down, false, this.hwAlt, this.hwCtrl, shift, this.hwMeta);
+  }
+
+  private onHwKey(e: KeyEvent): void {
+    if (this.connState !== 'ready' || this.viewOnly) {
+      return;
+    }
+    const down = e.type === KeyType.Down;
+    if (!down && e.type !== KeyType.Up) {
+      return;
+    }
+    const code = e.keyCode;
+    // Physical keys are sent by position so the peer's layout and IME apply.
+    // Legacy-mode peers cannot take them, so fall through to the key-name
+    // path below in that case.
+    const hid = this.hidFromKeyCode(code);
+    if (hid !== 0 && !(this.textInputFocused && this.isHidTextKey(hid))) {
+      if (this.sendHidKey(hid, down)) {
+        return;
+      }
+    }
+    if (code === 2047) {
+      this.hwShift = down;
+      this.sendHwKey('VK_SHIFT', down, this.hwShift);
+      return;
+    }
+    if (code === 2048) {
+      this.hwShift = down;
+      this.sendHwKey('RShift', down, this.hwShift);
+      return;
+    }
+    if (code === 2072) {
+      this.hwCtrl = down;
+      this.sendHwKey('VK_CONTROL', down, this.hwShift);
+      return;
+    }
+    if (code === 2073) {
+      this.hwCtrl = down;
+      this.sendHwKey('RControl', down, this.hwShift);
+      return;
+    }
+    if (code === 2045) {
+      this.hwAlt = down;
+      this.sendHwKey('VK_MENU', down, this.hwShift);
+      return;
+    }
+    if (code === 2046) {
+      this.hwAlt = down;
+      this.sendHwKey('RAlt', down, this.hwShift);
+      return;
+    }
+    if (code === 2076) {
+      this.hwMeta = down;
+      this.sendHwKey('Meta', down, this.hwShift);
+      return;
+    }
+    if (code === 2077) {
+      this.hwMeta = down;
+      this.sendHwKey('RWin', down, this.hwShift);
+      return;
+    }
+    // Printable input: unicode already carries the local layout and the
+    // Shift effect, so it is sent as-is without the Shift flag. When the
+    // soft keyboard's TextInput owns the text, its onChange sends the
+    // characters (including IME output) and we leave them alone.
+    const uni = e.unicode;
+    if (uni !== undefined && uni >= 0x20 && uni <= 0x7e) {
+      if (this.textInputFocused) {
+        return;
+      }
+      this.sendHwKey(String.fromCharCode(uni), down, false);
+      return;
+    }
+    let name = this.charFromKeyCode(code);
+    if (name.length === 1) {
+      if (this.textInputFocused) {
+        return;
+      }
+      this.sendHwKey(name, down, this.hwShift);
+      return;
+    }
+    name = this.specialKeyName(code);
+    if (name.length > 0) {
+      this.sendHwKey(name, down, this.hwShift);
+    }
   }
 
   // Dismiss the gesture guide early (tap or page leave); safe to call twice.
@@ -1736,6 +2292,12 @@ struct RemotePage {
             .onTouch((e: TouchEvent) => {
               this.onTouchEvent(e);
             })
+            .onMouse((e: MouseEvent) => {
+              this.onMouseEvent(e);
+            })
+            .onAxisEvent((e: AxisEvent) => {
+              this.handleAxisEvent(e);
+            })
             // Gestures bound to the video surface only. Exclusive group keeps
             // long-press / pan / tap mutually exclusive; the two-finger
             // pinch-zoom and pan run in parallel with them and with each other.
@@ -1743,6 +2305,9 @@ struct RemotePage {
               GestureGroup(GestureMode.Exclusive,
                 LongPressGesture({ repeat: false, duration: LONG_PRESS_MS })
                   .onAction((e: GestureEvent) => {
+                    if (e.source === SourceType.Mouse) {
+                      return;
+                    }
                     if (this.pointerMode) {
                       // Trackpad tap-and-hold: hold the right button, lift on
                       // finger release (pan end), like a physical touchpad.
@@ -1762,6 +2327,9 @@ struct RemotePage {
                 // timeout.
                 PanGesture({ fingers: 1, direction: PanDirection.All, distance: 5 })
                   .onActionStart((e: GestureEvent) => {
+                    if (e.source === SourceType.Mouse) {
+                      return;
+                    }
                     this.lastPtrX = this.fingerX(e);
                     this.lastPtrY = this.fingerY(e);
                     // A multi-finger touch also drives the one-finger
@@ -1789,6 +2357,9 @@ struct RemotePage {
                     }
                   })
                   .onActionUpdate((e: GestureEvent) => {
+                    if (e.source === SourceType.Mouse) {
+                      return;
+                    }
                     // Parked while a multi-finger gesture is in flight; see
                     // onActionStart. Keep lastPtr fresh so a pinch that ends
                     // with one finger still down resumes without a jump.
@@ -1811,6 +2382,9 @@ struct RemotePage {
                     this.mouseAt(MOUSE_TYPE_MOVE, this.fingerX(e), this.fingerY(e));
                   })
                   .onActionEnd((e: GestureEvent) => {
+                    if (e.source === SourceType.Mouse) {
+                      return;
+                    }
                     if (this.pointerMode) {
                       if (this.vptrRightHeld) {
                         this.vptrMouse((MOUSE_BUTTON_RIGHT << 3) | MOUSE_TYPE_UP);
@@ -1853,6 +2427,11 @@ struct RemotePage {
             // pan / long-press all did. ClickEvent x/y are component-local vp,
             // same space as the gesture fingerList coordinates.
             .onClick((e: ClickEvent) => {
+              // Hardware left clicks are sent by onMouseEvent; the same click
+              // also arrives here as a synthesized touch + click.
+              if (e.source === SourceType.Mouse) {
+                return;
+              }
               // In pointer mode the finger is a trackpad button: clicks land
               // on the virtual cursor, not on the finger position. Two quick
               // taps = double click; tap-then-drag = hold-drag (arm it).
@@ -2462,6 +3041,12 @@ struct RemotePage {
               .onChange((v: string) => {
                 this.onKeyboardChange(v);
               })
+              .onFocus(() => {
+                this.textInputFocused = true;
+              })
+              .onBlur(() => {
+                this.textInputFocused = false;
+              })
               .onSubmit(() => {
                 this.pressKey('VK_RETURN');
                 this.keyboardInput = '';
@@ -2476,6 +3061,7 @@ struct RemotePage {
               .backgroundColor('rgba(255,255,255,0.12)')
               .onClick(() => {
                 this.showKeyboard = false;
+                this.textInputFocused = false;
               })
           }
           .width('100%')
@@ -2986,6 +3572,12 @@ struct RemotePage {
     .width('100%')
     .height('100%')
     .backgroundColor('#000000')
+    .id('remote_root')
+    .focusable(true)
+    .defaultFocus(true)
+    .onKeyEvent((e: KeyEvent) => {
+      this.onHwKey(e);
+    })
     .onAreaChange((_oldArea: Area, newArea: Area) => {
       const w = newArea.width as number;
       const h = newArea.height as number;

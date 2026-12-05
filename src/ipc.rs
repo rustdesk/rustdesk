@@ -3,7 +3,7 @@ mod ipc_auth;
 #[cfg(all(windows, test))]
 #[path = "ipc/config_tests.rs"]
 pub(crate) mod config_tests;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "macos"))]
 #[path = "ipc/unix_credentials.rs"]
 pub(crate) mod unix_credentials;
 #[cfg(windows)]
@@ -656,7 +656,7 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                             continue;
                         }
                     }
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    #[cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "macos"))]
                     if postfix.is_empty() && !authorize_unix_main_ipc_connection(&stream) {
                         continue;
                     }

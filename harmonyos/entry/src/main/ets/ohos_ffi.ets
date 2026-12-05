@@ -132,6 +132,18 @@ export function ffiInputKey(uuid: string, name: string, down: boolean, press: bo
   }
 }
 
+// Sends a physical key by USB HID usage so the peer applies its own layout
+// and IME. Returns 0 once sent, -2 when the session is in legacy keyboard
+// mode (the caller then falls back to name-based input), -1 on failure.
+export function ffiInputHidKey(uuid: string, usbHid: number, down: boolean): number {
+  try {
+    return native.inputHidKey(uuid, usbHid, down);
+  } catch (e) {
+    logFail('inputHidKey', e as Object);
+    return -1;
+  }
+}
+
 export function ffiInputString(uuid: string, value: string): number {
   try {
     return native.inputString(uuid, value);

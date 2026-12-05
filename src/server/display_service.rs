@@ -901,9 +901,9 @@ pub fn is_inited_msg() -> Option<Message> {
 pub async fn update_get_sync_displays_on_login_with_msg(
     send_msg: impl std::future::Future<Output = ()>,
 ) -> ResultType<(Vec<DisplayInfo>, usize)> {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     let delay_ms = super::wayland::is_inited_msg_delay_ms();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
     let delay_ms = 0;
     late_unless_done(update_get_sync_displays_on_login(), delay_ms, send_msg).await
 }
