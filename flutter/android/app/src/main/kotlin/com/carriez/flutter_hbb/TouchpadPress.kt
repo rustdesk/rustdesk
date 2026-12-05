@@ -11,17 +11,22 @@ internal fun normalizeTouchpadPress(event: MotionEvent): MotionEvent? {
         event.device?.supportsSource(InputDevice.SOURCE_TOUCHPAD) != true
     ) return null
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+    val twoFingerPan = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        event.classification == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE
+    if (twoFingerPan && event.buttonState != 0) return null
+    if (!twoFingerPan && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
         event.classification != MotionEvent.CLASSIFICATION_NONE
     ) return null
 
     val action = when (event.actionMasked) {
         MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
-            if (event.buttonState != 0) event.actionMasked else return null
+            // Flutter treats a buttonless mouse sequence as a trackpad pan.
+            if (event.buttonState != 0 || twoFingerPan) event.actionMasked else return null
         MotionEvent.ACTION_UP ->
             if (event.buttonState == 0) event.actionMasked else return null
-        // Release the remote button if Android interrupts the drag.
-        MotionEvent.ACTION_CANCEL -> MotionEvent.ACTION_UP
+        // Release the remote button only if Android interrupts a press.
+        MotionEvent.ACTION_CANCEL ->
+            if (twoFingerPan) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
         else -> return null
     }
 

@@ -4,6 +4,7 @@ Run from the repository root with a JDK, Kotlin compiler, Android SDK
 (platform 35 and build-tools on PATH), and an Android device connected to ADB.
 Attach a touchpad that Android reports as supporting `SOURCE_TOUCHPAD`.
 The test builds Android motion events directly and needs no remote session.
+The two-finger scroll case requires Android 15 or newer to construct a classified event.
 
 ```sh
 (

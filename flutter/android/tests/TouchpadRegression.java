@@ -1,3 +1,4 @@
+import android.os.Build;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import com.carriez.flutter_hbb.TouchpadHoverKt;
@@ -18,6 +19,15 @@ public final class TouchpadRegression {
         verifyMouseEvent(touchpad, MotionEvent.ACTION_MOVE, MotionEvent.BUTTON_PRIMARY);
         verifyMouseEvent(touchpad, MotionEvent.ACTION_UP, 0);
         System.out.println("PASS tap-to-drag and release");
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            int swipe = MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE;
+            verifyMouseEvent(touchpad, MotionEvent.ACTION_DOWN, 0, swipe, 31, 73);
+            verifyMouseEvent(touchpad, MotionEvent.ACTION_MOVE, 0, swipe, 45, 73);
+            verifyMouseEvent(touchpad, MotionEvent.ACTION_MOVE, 0, swipe, 45, 58);
+            verifyMouseEvent(touchpad, MotionEvent.ACTION_UP, 0, swipe, 45, 58);
+            System.out.println("PASS two-finger pan preserves horizontal and vertical movement");
+        }
     }
 
     private static int findTouchpad() {
@@ -31,16 +41,26 @@ public final class TouchpadRegression {
     }
 
     private static void verifyMouseEvent(int deviceId, int action, int buttons) {
+        verifyMouseEvent(deviceId, action, buttons, MotionEvent.CLASSIFICATION_NONE,
+                action == MotionEvent.ACTION_MOVE ? 45 : 31, 73);
+    }
+
+    private static void verifyMouseEvent(int deviceId, int action, int buttons,
+            int classification, float x, float y) {
         MotionEvent.PointerProperties pointer = new MotionEvent.PointerProperties();
         pointer.id = 0;
         pointer.toolType = MotionEvent.TOOL_TYPE_FINGER;
         MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
-        coords.x = action == MotionEvent.ACTION_MOVE ? 45 : 31;
-        coords.y = 73;
-        MotionEvent original = MotionEvent.obtain(
-                100, 120, action, 1, new MotionEvent.PointerProperties[]{pointer},
-                new MotionEvent.PointerCoords[]{coords}, 0, buttons, 1, 1, deviceId, 0,
-                InputDevice.SOURCE_MOUSE, 0);
+        coords.x = x;
+        coords.y = y;
+        MotionEvent.PointerProperties[] pointers = {pointer};
+        MotionEvent.PointerCoords[] coordinates = {coords};
+        MotionEvent original = classification == MotionEvent.CLASSIFICATION_NONE
+                ? MotionEvent.obtain(100, 120, action, 1, pointers, coordinates,
+                        0, buttons, 1, 1, deviceId, 0, InputDevice.SOURCE_MOUSE, 0)
+                : MotionEvent.obtain(100, 120, action, 1, pointers, coordinates,
+                        0, buttons, 1, 1, deviceId, 0, InputDevice.SOURCE_MOUSE, 0, 0,
+                        classification);
         MotionEvent normalized = action == MotionEvent.ACTION_HOVER_MOVE
                 ? TouchpadHoverKt.normalizeTouchpadHover(original)
                 : TouchpadPressKt.normalizeTouchpadPress(original);
@@ -51,7 +71,8 @@ public final class TouchpadRegression {
                     || dispatched.getButtonState() != buttons
                     || dispatched.getX() != coords.x
                     || dispatched.getY() != coords.y) {
-                throw new AssertionError("Unexpected dispatched mouse event for action " + action);
+                throw new AssertionError("Unexpected dispatched mouse event for action " + action
+                        + ", classification " + classification);
             }
         } finally {
             if (normalized != null) {
