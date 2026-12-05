@@ -4164,7 +4164,10 @@ impl Connection {
                         if let Some(sender) = &self.audio_sender {
                             allow_err!(sender.send(MediaData::AudioFrame(Box::new(frame))));
                         } else {
-                            log::warn!(
+                            const MISSING_SENDER_LOG_INTERVAL: Duration = Duration::from_secs(60);
+                            hbb_common::throttled_log!(
+                                MISSING_SENDER_LOG_INTERVAL,
+                                warn,
                                 "Processing audio frame without the voice call audio sender."
                             );
                         }
