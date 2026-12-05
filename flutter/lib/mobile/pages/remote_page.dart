@@ -591,9 +591,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (event is KeyUpEvent) return inputModel.handleKeyEvent(event);
     final keyboard = HardwareKeyboard.instance;
     final key = event.logicalKey;
-    final altGr =
-        keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altRight) ||
-            keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altGraph);
+    final altGr = isAndroid &&
+        (keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altRight) ||
+            keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altGraph));
     final shortcut = !altGr &&
         (keyboard.isControlPressed ||
             keyboard.isMetaPressed ||
