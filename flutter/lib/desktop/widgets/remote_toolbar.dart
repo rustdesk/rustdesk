@@ -2773,15 +2773,7 @@ class _KeyboardMenu extends StatelessWidget {
                       arg: kOptionToggleShowMyCursor) ??
                   value;
               ffiModel.setShowMyCursor(showMyCursor);
-
-              // Also set view only if showMyCursor is enabled and viewOnly is not enabled.
-              if (showMyCursor && !ffiModel.viewOnly) {
-                await bind.sessionToggleOption(
-                    sessionId: ffi.sessionId, value: kOptionToggleViewOnly);
-                final viewOnly = await bind.sessionGetToggleOption(
-                    sessionId: ffi.sessionId, arg: kOptionToggleViewOnly);
-                ffiModel.setViewOnly(id, viewOnly ?? value);
-              }
+              // PYTHAGORE multi-curseurs : on ne force plus le mode vue.
             },
             ffi: ffi,
             child: Text(translate('Show my cursor')))

@@ -2515,7 +2515,36 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
+fn apply_pythagore_defaults() {
+    let mut display = config::DEFAULT_DISPLAY_SETTINGS.write().unwrap();
+    for (k, v) in [
+        (keys::OPTION_VIEW_STYLE, "adaptive"),
+        ("show_remote_cursor", "Y"),
+        ("show_my_cursor", "Y"),
+        ("disable_audio", "Y"),
+        (keys::OPTION_FOLLOW_REMOTE_CURSOR, "Y"),
+    ] {
+        display.entry(k.to_owned()).or_insert_with(|| v.to_owned());
+    }
+    drop(display);
+    config::DEFAULT_LOCAL_SETTINGS
+        .write()
+        .unwrap()
+        .entry("lang".to_owned())
+        .or_insert_with(|| "fr".to_owned());
+    // Logiciel maison : mises a jour imposees a « non », seule PYTHAGORE met a jour.
+    config::OVERWRITE_LOCAL_SETTINGS
+        .write()
+        .unwrap()
+        .insert(keys::OPTION_ENABLE_CHECK_UPDATE.to_owned(), "N".to_owned());
+    config::OVERWRITE_SETTINGS
+        .write()
+        .unwrap()
+        .insert(keys::OPTION_ALLOW_AUTO_UPDATE.to_owned(), "N".to_owned());
+}
+
 pub fn load_custom_client() {
+    apply_pythagore_defaults();
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());
