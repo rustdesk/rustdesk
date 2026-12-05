@@ -15,6 +15,20 @@ Should you wish to work on an issue, please claim it first by commenting on
 the GitHub issue that you want to work on it. This is to prevent duplicated
 efforts from contributors on the same issue.
 
+## Before starting a change
+
+- For a new feature or enhancement, obtain maintainer approval in a discussion
+  before starting implementation. See the [feature approval policy](https://github.com/rustdesk/rustdesk/discussions/17223).
+- Plan to test runtime changes end to end on real devices on every affected
+  platform. For bug fixes, reproduce the issue on master and confirm the fix on
+  those devices. Builds, unit tests, and CI do not replace this testing. See the
+  [real-device testing policy](https://github.com/rustdesk/rustdesk/discussions/17225).
+- Read the [pull request template](../.github/pull_request_template.md) before
+  preparing your PR. It lists the required testing evidence, screenshots or
+  videos for UI changes, AI cross-review, and regression-surface details.
+  Translation-only, documentation-only, and CI-only PRs may skip the test,
+  AI cross-review, and regression sections.
+
 ## Pull Request Checklist
 
 - Branch from the master branch and, if needed, rebase to the current master
