@@ -135,6 +135,8 @@ lazy_static::lazy_static! {
     pub static ref IS_UAC_RUNNING: Arc<Mutex<bool>> = Default::default();
     pub static ref IS_FOREGROUND_WINDOW_ELEVATED: Arc<Mutex<bool>> = Default::default();
     static ref SCREENSHOTS: Mutex<HashMap<(VideoSource, usize), Screenshot>> = Default::default();
+    // (generation, NVENC encoders alive or being created: service name -> their generation)
+    static ref NVENC_LIVE: Mutex<(u64, HashMap<String, u64>)> = Default::default();
 }
 
 struct Screenshot {
@@ -658,6 +660,8 @@ fn run(vs: VideoService) -> ResultType<()> {
     );
     let client_record = video_qos.record();
     drop(video_qos);
+    // Declared before `encoder` so that it is dropped after the encoder is freed.
+    let mut nvenc = NvencGuard::new(sp.name());
     let (mut encoder, encoder_cfg, codec_format, use_i444, recorder) = match setup_encoder(
         &c,
         sp.name(),
@@ -690,6 +694,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             )?
         }
     };
+    nvenc.release_if_not_nvenc(&encoder_cfg);
     #[cfg(feature = "vram")]
     c.set_output_texture(encoder.input_texture());
     #[cfg(target_os = "android")]
@@ -785,6 +790,11 @@ fn run(vs: VideoService) -> ResultType<()> {
         if Encoder::use_i444(&encoder_cfg) != use_i444 {
             log::info!("switch due to i444 changed");
             bail!("SWITCH");
+        }
+        if nvenc.stale() {
+            log::info!("switch due to another nvenc encoder freed");
+            // Not an error: an error return backs off before the service starts again.
+            return Ok(());
         }
         #[cfg(all(windows, feature = "vram"))]
         if c.is_gdi() && encoder.input_texture() {
@@ -1062,6 +1072,71 @@ impl Drop for Raii {
         VIDEO_QOS.lock().unwrap().remove_display(&self.name);
         DISPLAY_CONN_IDS.lock().unwrap().remove(&self.display_idx);
     }
+}
+
+// Freeing an NVENC encoder while another one in this process keeps encoding makes the driver
+// crash a few seconds later (seen on Linux with driver 595, e.g. on a display switch). So such a
+// free starts a new generation: the older encoders are freed and created again, and no encoder
+// is created while an older one is still alive.
+struct NvencGuard {
+    name: String,
+    generation: Option<u64>,
+}
+
+impl NvencGuard {
+    // Registers before the encoder exists, so a free during its creation still marks it stale.
+    fn new(name: String) -> Self {
+        let mut lock = NVENC_LIVE.lock().unwrap();
+        for _ in 0..50 {
+            if lock.1.values().all(|g| *g == lock.0) {
+                break;
+            }
+            drop(lock);
+            std::thread::sleep(Duration::from_millis(20));
+            lock = NVENC_LIVE.lock().unwrap();
+        }
+        let generation = lock.0;
+        lock.1.insert(name.clone(), generation);
+        Self {
+            name,
+            generation: Some(generation),
+        }
+    }
+
+    fn release_if_not_nvenc(&mut self, cfg: &EncoderCfg) {
+        if !is_nvenc(cfg) {
+            NVENC_LIVE.lock().unwrap().1.remove(&self.name);
+            self.generation = None;
+        }
+    }
+
+    fn stale(&self) -> bool {
+        self.generation
+            .map_or(false, |g| g != NVENC_LIVE.lock().unwrap().0)
+    }
+}
+
+impl Drop for NvencGuard {
+    fn drop(&mut self) {
+        if self.generation.is_none() {
+            return;
+        }
+        let mut lock = NVENC_LIVE.lock().unwrap();
+        lock.1.remove(&self.name);
+        // Also when this one is old: one created after the wait timed out is still alive.
+        let current = lock.0;
+        if lock.1.values().any(|g| *g == current) {
+            lock.0 += 1;
+        }
+    }
+}
+
+fn is_nvenc(_cfg: &EncoderCfg) -> bool {
+    #[cfg(all(target_os = "linux", feature = "hwcodec"))]
+    if let EncoderCfg::HWRAM(cfg) = _cfg {
+        return cfg.name.contains("nvenc");
+    }
+    false
 }
 
 fn setup_encoder(
@@ -1575,7 +1650,44 @@ fn handle_screenshot(screenshot: Screenshot, msg: String, w: usize, h: usize, da
 
 #[cfg(test)]
 mod tests {
-    use super::refresh_allowed;
+    use super::*;
+
+    #[test]
+    fn nvenc_free_recreates_the_others_once() {
+        let generation = || NVENC_LIVE.lock().unwrap().0;
+        let nvenc = |name: &str| NvencGuard::new(name.to_owned());
+        let a = nvenc("nvenc-test-a");
+        let b = nvenc("nvenc-test-b");
+        let c = nvenc("nvenc-test-c");
+        let mut other = nvenc("nvenc-test-other");
+        other.release_if_not_nvenc(&EncoderCfg::VPX(VpxEncoderConfig {
+            width: 1,
+            height: 1,
+            quality: 1.0,
+            codec: VpxVideoCodecId::VP9,
+            keyframe_interval: None,
+        }));
+        assert!(!a.stale() && !b.stale() && !c.stale() && !other.stale());
+        let g = generation();
+        drop(a);
+        assert_eq!(generation(), g + 1);
+        assert!(b.stale() && c.stale() && !other.stale());
+        // b's own free is part of the same round.
+        drop(b);
+        assert_eq!(generation(), g + 1);
+        // c is still alive: b2 waits for it, gives up and is created anyway.
+        let b2 = nvenc("nvenc-test-b");
+        assert!(!b2.stale());
+        // c's late free must still mark b2.
+        drop(c);
+        assert_eq!(generation(), g + 2);
+        assert!(b2.stale());
+        drop(b2);
+        // The last one freed alone starts no round.
+        let d = nvenc("nvenc-test-d");
+        drop(d);
+        assert_eq!(generation(), g + 2);
+    }
 
     #[test]
     fn refresh_waits_for_hw_encoder_warmup() {
