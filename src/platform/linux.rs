@@ -1151,6 +1151,11 @@ fn try_start_server_(desktop: Option<&Desktop>) -> ResultType<Option<Child>> {
 
 #[inline]
 fn start_server(desktop: Option<&Desktop>, server: &mut Option<Child>) {
+    // should_start_server checked before force_stop_server() and the DRM greeter grace, so a
+    // sleep requested in between would otherwise still get a --server.
+    if is_system_preparing_for_sleep() {
+        return;
+    }
     match try_start_server_(desktop) {
         Ok(ps) => *server = ps,
         Err(err) => {
@@ -1284,8 +1289,45 @@ fn should_start_server(
     } else {
         start_new = true;
     }
+    if start_new && is_system_preparing_for_sleep() {
+        start_new = false;
+    }
     *cm0 = cm;
     start_new
+}
+
+// A --server started while the system enters sleep probes the GPU encoders, and NVENC init during
+// suspend entry can hang the NVIDIA driver (#17208). logind keeps PreparingForSleep set from the
+// sleep request until the system has resumed, so the start is retried by the loop after wake.
+fn is_system_preparing_for_sleep() -> bool {
+    use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, Connection};
+    let preparing = Connection::new_system().and_then(|conn| {
+        conn.with_proxy(
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            Duration::from_secs(1),
+        )
+        .get::<bool>("org.freedesktop.login1.Manager", "PreparingForSleep")
+    });
+    match preparing {
+        Ok(true) => {
+            hbb_common::throttled_log!(
+                Duration::from_secs(60),
+                info,
+                "system is preparing for sleep; --server starts after wake"
+            );
+            true
+        }
+        Ok(false) => false,
+        Err(err) => {
+            hbb_common::throttled_log!(
+                Duration::from_secs(600),
+                warn,
+                "failed to read logind PreparingForSleep: {err}"
+            );
+            false
+        }
+    }
 }
 
 // to-do: stop_server(&mut user_server); may not stop child correctly
