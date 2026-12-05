@@ -2515,7 +2515,20 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
+fn apply_pythagore_defaults() {
+    let mut display = config::DEFAULT_DISPLAY_SETTINGS.write().unwrap();
+    for (k, v) in [(keys::OPTION_FOLLOW_REMOTE_CURSOR, "Y"), ("show_my_cursor", "Y")] {
+        display.entry(k.to_owned()).or_insert_with(|| v.to_owned());
+    }
+    drop(display);
+    let mut local = config::DEFAULT_LOCAL_SETTINGS.write().unwrap();
+    for (k, v) in [(keys::OPTION_ENABLE_CHECK_UPDATE, "N"), ("lang", "fr")] {
+        local.entry(k.to_owned()).or_insert_with(|| v.to_owned());
+    }
+}
+
 pub fn load_custom_client() {
+    apply_pythagore_defaults();
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());
