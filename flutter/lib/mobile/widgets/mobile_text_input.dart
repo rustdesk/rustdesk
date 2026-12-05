@@ -140,7 +140,10 @@ class _MobileTextInputState extends State<MobileTextInput>
     if (_connection?.attached != true) return;
     // A new native client lets Flutter reject callbacks queued before reset.
     // Clearing the client first gives Gboard a null editor and hides the IME.
-    _attach(showKeyboard: defaultTargetPlatform != TargetPlatform.android);
+    // Web setClient disables DOM editing until show reactivates it.
+    _attach(
+        showKeyboard:
+            kIsWeb || defaultTargetPlatform != TargetPlatform.android);
   }
 
   @override
