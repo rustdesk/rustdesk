@@ -4191,7 +4191,9 @@ impl Connection {
                 Some(message::Union::ScreenshotRequest(request)) => {
                     // Requests are kept until their display is captured, so one that names no
                     // display would stay in the global map for the life of the process.
-                    if request.display as usize >= Self::video_source_count(self.video_source()) {
+                    if request.display as usize
+                        >= Self::screenshot_source_count(self.video_source())
+                    {
                         return true;
                     }
                     if let Some(tx) = self.inner.tx.clone() {
@@ -4724,11 +4726,19 @@ impl Connection {
         match video_source {
             #[cfg(all(target_os = "linux", feature = "drm"))]
             VideoSource::Monitor if !crate::platform::linux::is_x11() => {
-                super::wayland::capture_display_count()
+                super::wayland::selectable_display_count()
             }
             VideoSource::Monitor => display_service::get_sync_displays().len(),
             VideoSource::Camera => camera::Cameras::get_sync_cameras().len(),
         }
+    }
+
+    fn screenshot_source_count(video_source: VideoSource) -> usize {
+        #[cfg(all(target_os = "linux", feature = "drm"))]
+        if video_source == VideoSource::Monitor && !crate::platform::linux::is_x11() {
+            return super::wayland::capture_display_count();
+        }
+        Self::video_source_count(video_source)
     }
 
     fn video_source(&self) -> VideoSource {

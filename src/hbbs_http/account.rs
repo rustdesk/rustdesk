@@ -340,10 +340,19 @@ impl OidcSession {
                         return;
                     }
                 }
-                Ok(_) => {
-                    // ignore
+                // Each failure has its own throttle. Raw errors can contain the login code.
+                Err(err) if !err.is::<serde_json::Error>() => hbb_common::throttled_log!(
+                    crate::common::API_LOG_INTERVAL,
+                    warn,
+                    "OIDC polling failed (request failed), retrying"
+                ),
+                Err(_) | Ok(HbbHttpResponse::ErrorFormat | HbbHttpResponse::DataTypeFormat) => {
+                    hbb_common::throttled_log!(
+                        crate::common::API_LOG_INTERVAL,
+                        warn,
+                        "OIDC polling failed (invalid response), retrying"
+                    );
                 }
-                Err(_) => log::trace!("OIDC polling request failed, retrying"),
             }
             Self::sleep(QUERY_INTERVAL_SECS);
         }

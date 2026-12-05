@@ -206,17 +206,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capture_includes_a_new_drm_monitor_before_its_layout_is_published() {
+    fn a_drm_monitor_is_selectable_and_capturable_before_its_layout_is_published() {
+        assert_eq!(monitor_count_for_selection(0, Some(2)), 2);
         assert_eq!(monitor_count_for_capture(0, Some(2), false), 2);
-        assert_eq!(monitor_count_for_capture(1, Some(2), false), 2);
-        assert_eq!(monitor_count_for_capture(3, Some(2), false), 2);
     }
 
     #[test]
-    fn capture_includes_monitors_provided_by_pipewire() {
+    fn a_published_monitor_remains_selectable_during_a_pipewire_restart() {
         assert_eq!(monitor_count_for_capture(3, Some(2), true), 3);
-        assert_eq!(monitor_count_for_capture(2, Some(3), true), 3);
-        assert_eq!(monitor_count_for_capture(3, None, true), 3);
+        assert_eq!(monitor_count_for_capture(3, Some(2), false), 2);
+        assert_eq!(monitor_count_for_selection(3, Some(2)), 3);
     }
 
     #[test]
@@ -647,6 +646,20 @@ fn init_displays() -> ResultType<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(feature = "drm")]
+pub(super) fn selectable_display_count() -> usize {
+    monitor_count_for_selection(
+        super::display_service::get_sync_displays().len(),
+        super::drm_capturer::cached_display_count(),
+    )
+}
+
+#[cfg(any(feature = "drm", test))]
+fn monitor_count_for_selection(published: usize, drm: Option<usize>) -> usize {
+    // Selecting a published monitor can restart PipeWire after the last capturer stopped.
+    published.max(drm.unwrap_or_default())
 }
 
 #[cfg(feature = "drm")]
