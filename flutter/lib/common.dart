@@ -2206,8 +2206,10 @@ Future<bool> initUniLinks() async {
     } else {
       return handleUriLink(uriString: initialLink);
     }
-  } catch (err) {
-    debugPrintStack(label: "$err");
+  } catch (err, stackTrace) {
+    debugPrintStack(
+        label: "Failed to get initial link (${err.runtimeType})",
+        stackTrace: stackTrace);
     return false;
   }
 }
@@ -2234,7 +2236,8 @@ StreamSubscription? listenUniLinks({handleByFlutter = true}) {
       print("uni listen error: uri is empty.");
     }
   }, onError: (err) {
-    print("uni links error: $err");
+    // A URI parse error can include the whole link, including its credentials.
+    print("Failed to receive a URI link (${err.runtimeType})");
   });
   return sub;
 }

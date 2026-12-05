@@ -1,7 +1,25 @@
-import 'package:flutter_hbb/common.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart' show listenUniLinks, urlLinkToCmdArgs;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('a malformed incoming link stays out of the error log', () async {
+    const link = 'rustdesk://demo:invalid/connect?label=review-sample';
+    final messenger =
+        TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    messenger.setMockStreamHandler(
+      const EventChannel('uni_links/events'),
+      MockStreamHandler.inline(onListen: (_, events) => events.success(link)),
+    );
+    await expectLater(() async {
+      final sub = listenUniLinks()!;
+      await Future<void>.delayed(Duration.zero);
+      await sub.cancel();
+    },
+        prints(allOf(
+            contains('FormatException'), isNot(contains('review-sample')))));
+  }, skip: isLinux);
+
   test('request-approval links preserve their connection type', () {
     for (final type in [
       'connect',
