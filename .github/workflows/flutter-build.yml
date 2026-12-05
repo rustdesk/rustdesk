@@ -2553,6 +2553,10 @@ jobs:
         run: |
           set -euo pipefail
           sudo sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources
+          # Multi-Arch: same packages such as linux-libc-dev need one version for amd64 and riscv64.
+          # The runner's Azure mirror can lag ports.ubuntu.com by hours, so take amd64 from the
+          # archive that ports is published with.
+          sudo sed -i 's|^URIs: .*|URIs: https://archive.ubuntu.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources
           sudo tee /etc/apt/sources.list.d/ports-riscv64.sources > /dev/null <<'EOF'
           Types: deb
           URIs: http://ports.ubuntu.com/ubuntu-ports
@@ -2567,7 +2571,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends gcc-riscv64-linux-gnu \
             g++-riscv64-linux-gnu clang libclang-dev lld cmake ninja-build meson pkg-config \
             make libssl-dev libsodium-dev qemu-user-static
-          sudo apt-get install -y --no-install-recommends \
+          # linux-libc-dev (amd64) is named so apt upgrades the runner's copy to the riscv64
+          # version when new kernel headers came out after the runner image was built.
+          sudo apt-get install -y --no-install-recommends linux-libc-dev \
             libc6-dev:riscv64 libgtk-3-dev:riscv64 libxcb-randr0-dev:riscv64 \
             libxcb-shape0-dev:riscv64 libxcb-xfixes0-dev:riscv64 libxdo-dev:riscv64 \
             libxfixes-dev:riscv64 libasound2-dev:riscv64 libpulse-dev:riscv64 libva-dev:riscv64 \
