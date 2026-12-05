@@ -10,18 +10,24 @@ import 'mobile_text_input_test.dart' show InputFixture;
 void main() {
   final platforms =
       TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS});
-  testWidgets('context reset preserves keyboard visibility after dismissal',
+  testWidgets(
+      'context reset keeps web input active without reopening native IME',
       (tester) async {
     final input = InputFixture();
     await input.mount(tester);
+    tester.testTextInput.log.clear();
     input.controller.resetContext();
+    await tester.pump();
+    expect(
+        tester.testTextInput.log.any((call) => call.method == 'TextInput.show'),
+        kIsWeb);
     expect(tester.testTextInput.isVisible, isTrue);
     tester.testTextInput.hide();
     input.controller.resetContext();
     await tester.pump();
     final visible = tester.testTextInput.isVisible;
     await tester.pumpWidget(const SizedBox.shrink());
-    expect(visible, isFalse);
+    expect(visible, kIsWeb);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('Android Return stays a key without clearing the native editor',
