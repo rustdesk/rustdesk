@@ -6,6 +6,7 @@ Attach a touchpad that Android reports as supporting `SOURCE_TOUCHPAD`.
 The test builds Android motion events directly and needs no remote session.
 
 ```sh
+(
 sdk_jar="$ANDROID_HOME/platforms/android-35/android.jar"
 src=flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb
 out="$(mktemp -d)"
@@ -22,4 +23,5 @@ adb shell CLASSPATH=/data/local/tmp/rustdesk-touchpad-regression.zip \
   app_process /system/bin TouchpadRegression || status=$?
 adb shell rm /data/local/tmp/rustdesk-touchpad-regression.zip || true
 exit "$status"
+)
 ```
