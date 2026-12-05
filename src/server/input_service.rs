@@ -1413,18 +1413,17 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
             _ => {}
         },
         MOUSE_TYPE_WHEEL | MOUSE_TYPE_TRACKPAD => {
+            // X11, uinput and macOS post one event per unit while holding the input lock.
+            // Clamp before reversing direction so i32::MIN cannot overflow.
+            const MAX_WHEEL_DELTA: i32 = 10_000;
             #[allow(unused_mut)]
-            let mut x = -evt.x;
+            let mut x = -evt.x.clamp(-MAX_WHEEL_DELTA, MAX_WHEEL_DELTA);
             #[allow(unused_mut)]
-            let mut y = evt.y;
+            let mut y = evt.y.clamp(-MAX_WHEEL_DELTA, MAX_WHEEL_DELTA);
             #[cfg(not(windows))]
             {
                 y = -y;
             }
-            // X11, uinput and macOS post one event per unit while holding the input lock.
-            const MAX_WHEEL_DELTA: i32 = 10000;
-            x = x.clamp(-MAX_WHEEL_DELTA, MAX_WHEEL_DELTA);
-            y = y.clamp(-MAX_WHEEL_DELTA, MAX_WHEEL_DELTA);
 
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             let is_track_pad = evt_type == MOUSE_TYPE_TRACKPAD;
