@@ -615,6 +615,21 @@ class _GeneralState extends State<_General> {
           kOptionAllowAutoUpdate,
           isServer: true,
         ),
+      if (!isWeb)
+        Padding(
+          padding: const EdgeInsets.only(left: 10, top: 4, bottom: 8),
+          child: Row(children: [
+            const Icon(Icons.lock_outline, size: 16, color: Colors.grey),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                'Logiciel maison PYTHAGORE : mise à jour automatique impossible, '
+                'seule la mise à jour par PYTHAGORE est autorisée.',
+                style: TextStyle(color: Colors.grey, fontSize: 13),
+              ),
+            ),
+          ]),
+        ),
       if (isWindows && !outgoingOnly)
         _OptionCheckBox(
           context,

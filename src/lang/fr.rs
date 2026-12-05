@@ -578,7 +578,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("allow-only-conn-window-open-tip", "N’autoriser la connexion que si la fenêtre RustDesk est ouverte"),
         ("no_need_privacy_mode_no_physical_displays_tip", "Aucun affichage physique ; l’utilisation du mode de confidentialité n’est pas nécessaire."),
         ("Follow remote cursor", "Suivre le curseur distant"),
-        ("Follow remote window focus", "Suivre la focalisation de fenêtre distante"),
+        ("Follow remote window focus", "Suivre la fenêtre active distante"),
         ("default_proxy_tip", "Le protocole et le port par défaut sont Socks5 et 1080"),
         ("no_audio_input_device_tip", "Aucun périphérique d’entrée audio trouvé."),
         ("Incoming", "Entrantes"),
