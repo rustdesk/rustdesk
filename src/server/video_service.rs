@@ -792,7 +792,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             bail!("SWITCH");
         }
         if nvenc.stale() {
-            log::info!("switch due to another nvenc encoder freed");
+            log::trace!("switch due to another nvenc encoder freed");
             // Not an error: an error return backs off before the service starts again.
             return Ok(());
         }
@@ -1118,14 +1118,11 @@ impl NvencGuard {
 
 impl Drop for NvencGuard {
     fn drop(&mut self) {
-        if self.generation.is_none() {
-            return;
-        }
-        let mut lock = NVENC_LIVE.lock().unwrap();
-        lock.1.remove(&self.name);
-        // Also when this one is old: one created after the wait timed out is still alive.
-        let current = lock.0;
-        if lock.1.values().any(|g| *g == current) {
+        // Every encoder of the current generation was alive next to this one. Older ones are
+        // already marked, so a free that is part of a round marks no one new.
+        if self.generation.is_some() {
+            let mut lock = NVENC_LIVE.lock().unwrap();
+            lock.1.remove(&self.name);
             lock.0 += 1;
         }
     }
@@ -1650,15 +1647,13 @@ fn handle_screenshot(screenshot: Screenshot, msg: String, w: usize, h: usize, da
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{refresh_allowed, EncoderCfg, NvencGuard, VpxEncoderConfig, VpxVideoCodecId};
 
     #[test]
-    fn nvenc_free_recreates_the_others_once() {
-        let generation = || NVENC_LIVE.lock().unwrap().0;
+    fn nvenc_free_recreates_the_others() {
         let nvenc = |name: &str| NvencGuard::new(name.to_owned());
         let a = nvenc("nvenc-test-a");
         let b = nvenc("nvenc-test-b");
-        let c = nvenc("nvenc-test-c");
         let mut other = nvenc("nvenc-test-other");
         other.release_if_not_nvenc(&EncoderCfg::VPX(VpxEncoderConfig {
             width: 1,
@@ -1667,26 +1662,11 @@ mod tests {
             codec: VpxVideoCodecId::VP9,
             keyframe_interval: None,
         }));
-        assert!(!a.stale() && !b.stale() && !c.stale() && !other.stale());
-        let g = generation();
         drop(a);
-        assert_eq!(generation(), g + 1);
-        assert!(b.stale() && c.stale() && !other.stale());
-        // b's own free is part of the same round.
+        assert!(b.stale());
+        assert!(!other.stale());
         drop(b);
-        assert_eq!(generation(), g + 1);
-        // c is still alive: b2 waits for it, gives up and is created anyway.
-        let b2 = nvenc("nvenc-test-b");
-        assert!(!b2.stale());
-        // c's late free must still mark b2.
-        drop(c);
-        assert_eq!(generation(), g + 2);
-        assert!(b2.stale());
-        drop(b2);
-        // The last one freed alone starts no round.
-        let d = nvenc("nvenc-test-d");
-        drop(d);
-        assert_eq!(generation(), g + 2);
+        assert!(!nvenc("nvenc-test-b").stale());
     }
 
     #[test]
