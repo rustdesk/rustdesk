@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
@@ -65,6 +66,46 @@ bool handleMobileLocalKeyEvent(KeyEvent event,
     inputModel.handleKeyEvent(event);
   }
   return false;
+}
+
+KeyEventResult handleMobileCommandKey(KeyEvent event,
+    {required InputModel inputModel}) {
+  if (event is KeyUpEvent) return inputModel.handleKeyEvent(event);
+  final keyboard = HardwareKeyboard.instance;
+  final key = event.logicalKey;
+  final altGr = defaultTargetPlatform == TargetPlatform.android &&
+      (keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altRight) ||
+          keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altGraph));
+  final shortcut = !altGr &&
+      (keyboard.isControlPressed ||
+          keyboard.isMetaPressed ||
+          keyboard.isAltPressed);
+  final command = const [
+        LogicalKeyboardKey.tab,
+        LogicalKeyboardKey.escape,
+        LogicalKeyboardKey.arrowLeft,
+        LogicalKeyboardKey.arrowRight,
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.arrowDown,
+        LogicalKeyboardKey.home,
+        LogicalKeyboardKey.end,
+        LogicalKeyboardKey.pageUp,
+        LogicalKeyboardKey.pageDown,
+        LogicalKeyboardKey.delete,
+        LogicalKeyboardKey.insert,
+        LogicalKeyboardKey.controlLeft,
+        LogicalKeyboardKey.controlRight,
+        LogicalKeyboardKey.shiftLeft,
+        LogicalKeyboardKey.shiftRight,
+        LogicalKeyboardKey.altLeft,
+        LogicalKeyboardKey.altRight,
+        LogicalKeyboardKey.metaLeft,
+        LogicalKeyboardKey.metaRight,
+      ].contains(key) ||
+      (key.keyId >= LogicalKeyboardKey.f1.keyId &&
+          key.keyId <= LogicalKeyboardKey.f12.keyId);
+  if (!shortcut && !command) return KeyEventResult.ignored;
+  return inputModel.handleKeyEvent(event);
 }
 
 class RemotePage extends StatefulWidget {
@@ -421,7 +462,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           onRemoteArrow: (key) => _mobileKey(key, withModifiers: false),
           onClose: _closeMobileTextInput,
           onError: _reportMobileInputError,
-          onRemoteKey: _handleMobileCommandKey,
+          onRemoteKey: (event) =>
+              handleMobileCommandKey(event, inputModel: inputModel),
         ),
       );
 
@@ -586,45 +628,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       remoteFocused: _physicalFocusNode.hasPrimaryFocus ||
           _mobileFocusNode.hasPrimaryFocus,
       inputModel: inputModel);
-
-  KeyEventResult _handleMobileCommandKey(KeyEvent event) {
-    if (event is KeyUpEvent) return inputModel.handleKeyEvent(event);
-    final keyboard = HardwareKeyboard.instance;
-    final key = event.logicalKey;
-    final altGr = isAndroid &&
-        (keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altRight) ||
-            keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altGraph));
-    final shortcut = !altGr &&
-        (keyboard.isControlPressed ||
-            keyboard.isMetaPressed ||
-            keyboard.isAltPressed);
-    final command = const [
-          LogicalKeyboardKey.tab,
-          LogicalKeyboardKey.escape,
-          LogicalKeyboardKey.arrowLeft,
-          LogicalKeyboardKey.arrowRight,
-          LogicalKeyboardKey.arrowUp,
-          LogicalKeyboardKey.arrowDown,
-          LogicalKeyboardKey.home,
-          LogicalKeyboardKey.end,
-          LogicalKeyboardKey.pageUp,
-          LogicalKeyboardKey.pageDown,
-          LogicalKeyboardKey.delete,
-          LogicalKeyboardKey.insert,
-          LogicalKeyboardKey.controlLeft,
-          LogicalKeyboardKey.controlRight,
-          LogicalKeyboardKey.shiftLeft,
-          LogicalKeyboardKey.shiftRight,
-          LogicalKeyboardKey.altLeft,
-          LogicalKeyboardKey.altRight,
-          LogicalKeyboardKey.metaLeft,
-          LogicalKeyboardKey.metaRight,
-        ].contains(key) ||
-        (key.keyId >= LogicalKeyboardKey.f1.keyId &&
-            key.keyId <= LogicalKeyboardKey.f12.keyId);
-    if (!shortcut && !command) return KeyEventResult.ignored;
-    return inputModel.handleKeyEvent(event);
-  }
 
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);

@@ -2,9 +2,22 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_hbb/mobile/pages/remote_page.dart'
+    show handleMobileCommandKey;
 import 'package:flutter_hbb/mobile/widgets/mobile_text_input.dart';
+import 'package:flutter_hbb/models/input_model.dart';
 
 import 'mobile_text_input_test.dart' show InputFixture;
+
+class _CommandInput extends Fake implements InputModel {
+  final events = <(LogicalKeyboardKey, Type)>[];
+
+  @override
+  KeyEventResult handleKeyEvent(KeyEvent event) {
+    events.add((event.logicalKey, event.runtimeType));
+    return KeyEventResult.handled;
+  }
+}
 
 void main() {
   testWidgets('touch shortcuts leave composition and restore normal input',
@@ -67,19 +80,30 @@ void main() {
 
 Future<void> verifyAltGr(WidgetTester tester) async {
   final input = InputFixture();
-  final events = <Type>[];
-  await input.mount(tester, onRemoteKey: (event) {
-    events.add(event.runtimeType);
-    return KeyEventResult.handled;
-  });
+  final commands = _CommandInput();
+  await input.mount(tester,
+      onRemoteKey: (event) =>
+          handleMobileCommandKey(event, inputModel: commands));
+  final android = defaultTargetPlatform == TargetPlatform.android;
+  final letter = android ? LogicalKeyboardKey.keyQ : LogicalKeyboardKey.keyL;
   final handled = await tester.sendKeyDownEvent(LogicalKeyboardKey.altRight);
-  await input.type(tester, '@');
+  final letterDown = await tester.sendKeyDownEvent(letter);
+  final letterUp = await tester.sendKeyUpEvent(letter);
+  if (android) await input.type(tester, '@');
   final released = await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight);
   await input.type(tester, '@a');
-  final android = defaultTargetPlatform == TargetPlatform.android;
   expect(handled, !android);
+  expect(letterDown, !android);
+  expect(letterUp, !android);
   expect(released, !android);
-  expect(events, [if (!android) KeyDownEvent, KeyUpEvent]);
+  expect(commands.events, [
+    if (!android) ...[
+      (LogicalKeyboardKey.altRight, KeyDownEvent),
+      (letter, KeyDownEvent),
+      (letter, KeyUpEvent),
+    ],
+    (LogicalKeyboardKey.altRight, KeyUpEvent),
+  ]);
   expect(input.remoteText, '@a');
   expect(input.errors, isEmpty);
   await tester.pumpWidget(const SizedBox.shrink());
