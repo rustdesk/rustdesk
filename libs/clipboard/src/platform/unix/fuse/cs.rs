@@ -693,7 +693,7 @@ impl FuseNode {
     /// calculate the file tree from a pre-ordered file list
     /// ## implement detail:
     /// - a new root entry will be prepended to the list
-    /// - all file names will be trimed to the last component
+    /// - all file names will be trimmed to the last component
     pub fn build_tree(files: Vec<FileDescription>) -> Result<Vec<Self>, CliprdrError> {
         // capacity set to file count + 1 (root)
         let mut tree_list = Vec::with_capacity(files.len() + 1);
