@@ -76,6 +76,9 @@ String terminalPastePayload(String text, {required bool bracketedPasteMode}) {
 /// removing another goes too, in a single pass over the text.
 String stripBracketedPasteMarkers(String text) {
   const start = '\x1B[200~', end = '\x1B[201~';
+  if (!text.contains('\x1B')) {
+    return text;
+  }
   final out = <int>[];
   for (final unit in text.codeUnits) {
     out.add(unit);

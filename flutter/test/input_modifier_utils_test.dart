@@ -176,6 +176,11 @@ void main() {
     });
   });
 
+  test('reuses ordinary paste text when stripping bracketed paste markers', () {
+    final text = ['first log entry', 'second log entry'].join('\n');
+    expect(stripBracketedPasteMarkers(text), same(text));
+  });
+
   group('shouldHandleTerminalPasteShortcut', () {
     test('handles only Ctrl+Shift+V on Linux with a virtual lock', () {
       expect(
