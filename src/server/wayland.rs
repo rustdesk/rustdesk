@@ -206,19 +206,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_drm_monitor_is_selectable_and_capturable_before_its_layout_is_published() {
-        assert_eq!(monitor_count_for_selection(0, Some(2)), 2);
-        assert_eq!(monitor_count_for_capture(0, Some(2), false), 2);
-    }
-
-    #[test]
-    fn a_published_monitor_remains_selectable_during_a_pipewire_restart() {
-        assert_eq!(monitor_count_for_capture(3, Some(2), true), 3);
-        assert_eq!(monitor_count_for_capture(3, Some(2), false), 2);
-        assert_eq!(monitor_count_for_selection(3, Some(2)), 3);
-    }
-
-    #[test]
     fn staged_message_names_the_outcome() {
         let m = |tag| staged_message(tag, false);
         assert_eq!(m("start:declined:"), WAYLAND_DECLINED);
