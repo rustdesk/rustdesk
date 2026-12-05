@@ -6662,6 +6662,7 @@ async fn start_ipc(
     if stream.is_none() {
         let args = vec!["--cm"];
         let run_done;
+        let mut _cm_pid = None;
         if crate::platform::is_root() {
             let mut res = Ok(None);
             for _ in 0..10 {
@@ -6690,16 +6691,25 @@ async fn start_ipc(
         }
         if !run_done {
             log::debug!("Start cm");
-            super::CHILD_PROCESS
-                .lock()
-                .unwrap()
-                .push(crate::run_me(args)?);
+            let task = crate::run_me(args)?;
+            _cm_pid = Some(task.id());
+            super::CHILD_PROCESS.lock().unwrap().push(task);
         }
         for _ in 0..20 {
             sleep(0.3).await;
             if let Ok(s) = crate::ipc::connect(1000, "_cm").await {
                 stream = Some(s);
                 break;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let (None, Some(pid)) = (&stream, _cm_pid) {
+            // Not before the session is over: the root service takes a cm that went away for the
+            // end of all sessions and restarts `--server`.
+            while rx_to_cm.recv().await.is_some() {}
+            // One that answers by now only started late, and a later session may be using it.
+            if crate::ipc::connect(1000, "_cm").await.is_err() {
+                stop_unreachable_cm(pid);
             }
         }
     }
@@ -6766,6 +6776,19 @@ async fn start_ipc(
                 }
             }
         }
+    }
+}
+
+// A cm whose ipc never came up can never be told to close, so it would outlive every session,
+// and while it lives the root service does not restart `--server`.
+#[cfg(target_os = "linux")]
+fn stop_unreachable_cm(pid: u32) {
+    // Still listed means not reaped yet, so the pid can not have been reused; the lock keeps
+    // `check_zombie` from reaping it meanwhile.
+    let mut tasks = super::CHILD_PROCESS.lock().unwrap();
+    if let Some(task) = tasks.iter_mut().find(|task| task.id() == pid) {
+        log::warn!("connection manager did not open its ipc, stopping it");
+        allow_err!(task.kill());
     }
 }
 
@@ -8241,5 +8264,32 @@ mod test {
         // is all three fields, and either of those is someone else's screen to lock.
         assert!(!replaced_by(&conn(3, remote, key(8, "peer")), 2, &mine));
         assert!(!replaced_by(&conn(3, remote, key(7, "other")), 2, &mine));
+    }
+
+    // The reported leak: a cm that never opened its ipc was left running after every session.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unreachable_cm_is_stopped() {
+        use std::os::unix::process::ExitStatusExt;
+        let spawn = || std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let (cm, mut unrelated) = (spawn(), spawn());
+        let pid = cm.id();
+        crate::CHILD_PROCESS.lock().unwrap().push(cm);
+
+        stop_unreachable_cm(unrelated.id());
+        stop_unreachable_cm(pid);
+
+        let mut cm = {
+            let mut tasks = crate::CHILD_PROCESS.lock().unwrap();
+            let listed = tasks.iter().position(|task| task.id() == pid).unwrap();
+            tasks.remove(listed)
+        };
+        assert_eq!(
+            cm.wait().unwrap().signal(),
+            Some(hbb_common::libc::SIGKILL)
+        );
+        assert!(unrelated.try_wait().unwrap().is_none());
+        unrelated.kill().unwrap();
+        unrelated.wait().unwrap();
     }
 }
