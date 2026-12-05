@@ -1503,8 +1503,13 @@ impl<T: InvokeUiSession> Remote<T> {
         if !self.peer_info.is_support_virtual_display() {
             return;
         }
-        let lc = self.handler.lc.read().unwrap();
-        let displays = lc.get_option("virtual-display");
+        let displays = {
+            let lc = self.handler.lc.read().unwrap();
+            if lc.view_only.v {
+                return;
+            }
+            lc.get_option("virtual-display")
+        };
         for d in displays.split(',') {
             if let Ok(index) = d.parse::<i32>() {
                 let mut misc = Misc::new();
@@ -1879,7 +1884,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::Clipboard(cb)) => {
                     let clipboard_allowed = {
                         let lc = self.handler.lc.read().unwrap();
-                        !lc.disable_clipboard.v && !lc.view_only.v
+                        !lc.disable_clipboard.v
+                            && !lc.view_only.v
+                            && lc.conn_type == ConnType::DEFAULT_CONN
                     };
                     if clipboard_allowed {
                         #[cfg(all(
@@ -1917,7 +1924,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::MultiClipboards(_mcb)) => {
                     let clipboard_allowed = {
                         let lc = self.handler.lc.read().unwrap();
-                        !lc.disable_clipboard.v && !lc.view_only.v
+                        !lc.disable_clipboard.v
+                            && !lc.view_only.v
+                            && lc.conn_type == ConnType::DEFAULT_CONN
                     };
                     if clipboard_allowed {
                         #[cfg(all(
@@ -2825,6 +2834,22 @@ impl<T: InvokeUiSession> Remote<T> {
     async fn handle_cliprdr_msg(&mut self, clip: base::message_proto::Cliprdr, _peer: &mut Stream) {
         if !self.is_connected {
             log::debug!("Discarding incoming file clipboard message before login");
+            return;
+        }
+        // File reads require a remote desktop session, file copy-paste enabled locally, file
+        // transfer allowed by the peer, and View Only off. Flutter on Linux and macOS also
+        // requires keyboard permission to announce the file list.
+        if self.handler.lc.read().unwrap().conn_type != ConnType::DEFAULT_CONN
+            || (crate::clipboard_file::is_file_data_request(&clip) && {
+                let (view_only, file_copy_paste) = {
+                    let lc = self.handler.lc.read().unwrap();
+                    (lc.view_only.v, lc.enable_file_copy_paste.v)
+                };
+                view_only
+                    || !(file_copy_paste
+                        && *self.handler.server_file_transfer_enabled.read().unwrap())
+            })
+        {
             return;
         }
         log::debug!("handling cliprdr msg from server peer");

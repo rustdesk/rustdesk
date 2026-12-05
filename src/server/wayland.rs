@@ -635,6 +635,44 @@ fn init_displays() -> ResultType<()> {
     Ok(())
 }
 
+#[cfg(feature = "drm")]
+pub(super) fn selectable_display_count() -> usize {
+    monitor_count_for_selection(
+        super::display_service::get_sync_displays().len(),
+        super::drm_capturer::cached_display_count(),
+    )
+}
+
+#[cfg(any(feature = "drm", test))]
+fn monitor_count_for_selection(published: usize, drm: Option<usize>) -> usize {
+    // Selecting a published monitor can restart PipeWire after the last capturer stopped.
+    published.max(drm.unwrap_or_default())
+}
+
+#[cfg(feature = "drm")]
+pub(super) fn capture_display_count() -> usize {
+    monitor_count_for_capture(
+        super::display_service::get_sync_displays().len(),
+        super::drm_capturer::cached_display_count(),
+        *PIPEWIRE_INITIALIZED.read().unwrap(),
+    )
+}
+
+#[cfg(any(feature = "drm", test))]
+fn monitor_count_for_capture(
+    published: usize,
+    drm: Option<usize>,
+    pipewire_initialized: bool,
+) -> usize {
+    // A connector advertised at DRM login can be selected and captured before its layout is published.
+    // An active PipeWire session can also serve monitors on a card DRM could not open.
+    match drm {
+        Some(count) if pipewire_initialized => count.max(published),
+        Some(count) => count,
+        None => published,
+    }
+}
+
 pub(super) async fn get_displays_and_primary() -> ResultType<(Vec<DisplayInfo>, usize)> {
     #[cfg(feature = "drm")]
     if super::drm_capturer::is_available_cached() {
