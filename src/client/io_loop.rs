@@ -2814,9 +2814,9 @@ impl<T: InvokeUiSession> Remote<T> {
             log::debug!("Discarding incoming file clipboard message before login");
             return;
         }
-        // Requests are not stopped below, so without this the peer of any session could read the
-        // files on this side's clipboard, even with file copy-paste off. They are served under the
-        // condition this side offers its files under (handle_local_clipboard_msg).
+        // File reads require a remote desktop session, file copy-paste enabled locally, file
+        // transfer allowed by the peer, and View Only off. Flutter on Linux and macOS also
+        // requires keyboard permission to announce the file list.
         if self.handler.lc.read().unwrap().conn_type != ConnType::DEFAULT_CONN
             || (crate::clipboard_file::is_file_data_request(&clip) && {
                 let (view_only, file_copy_paste) = {
