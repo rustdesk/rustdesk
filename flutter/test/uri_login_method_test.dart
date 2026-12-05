@@ -5,12 +5,14 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   test('a malformed incoming link stays out of the error log', () async {
     const link = 'rustdesk://demo:invalid/connect?label=review-sample';
+    const channel = EventChannel('uni_links/events');
     final messenger =
         TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
     messenger.setMockStreamHandler(
-      const EventChannel('uni_links/events'),
+      channel,
       MockStreamHandler.inline(onListen: (_, events) => events.success(link)),
     );
+    addTearDown(() => messenger.setMockStreamHandler(channel, null));
     await expectLater(() async {
       final sub = listenUniLinks()!;
       await Future<void>.delayed(Duration.zero);
