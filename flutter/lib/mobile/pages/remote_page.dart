@@ -67,6 +67,13 @@ bool handleMobileLocalKeyEvent(KeyEvent event,
   return false;
 }
 
+bool hasMobileTouchCommandModifier(InputModel inputModel) {
+  final keyboard = HardwareKeyboard.instance;
+  return (inputModel.ctrl && !keyboard.isControlPressed) ||
+      (inputModel.alt && !keyboard.isAltPressed) ||
+      (inputModel.command && !keyboard.isMetaPressed);
+}
+
 KeyEventResult handleMobileCommandKey(KeyEvent event,
     {required InputModel inputModel}) {
   if (event is KeyUpEvent) return inputModel.handleKeyEvent(event);
@@ -168,12 +175,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
     _mobileInput = _createMobileInputSession();
     if (!isWebDesktop) {
-      inputModel.mobileKeyboardDispatcher = (send, {isKeyRelease = false}) {
+      inputModel.mobileKeyboardDispatcher =
+          (send, {isKeyRelease = false, preserveContext = false}) {
         if (!isKeyRelease &&
             (!_mobileInputAllowed || gFFI.ffiModel.waitForFirstImage.value)) {
           return Future<void>.value();
         }
-        if (!isKeyRelease) _textController.resetContext();
+        if (!isKeyRelease && !preserveContext) _textController.resetContext();
         final pending = _mobileInput.dispatch(send, isKeyRelease: isKeyRelease);
         unawaited(pending.catchError(_reportMobileInputError));
         return pending;
@@ -413,7 +421,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Future<void> _submitMobileText(String text, bool sendReturn) {
     if (sendReturn) return _mobileKey('VK_RETURN');
     if (text.runes.length == 1 &&
-        (inputModel.ctrl || inputModel.alt || inputModel.command)) {
+        hasMobileTouchCommandModifier(inputModel)) {
       _textController.resetContext();
       return _mobileKey(text == ' ' ? 'VK_SPACE' : text);
     }
@@ -451,7 +459,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           controller: _textController,
           focusNode: _mobileFocusNode,
           enabled: _mobileInputAllowed && inputModel.keyboardInputAllowed,
-          commandMode: inputModel.ctrl || inputModel.alt || inputModel.command,
+          commandMode: hasMobileTouchCommandModifier(inputModel),
           onSubmit: _submitMobileText,
           onRemoteBackspace: () => _mobileKey('VK_BACK'),
           onRemoteArrow: (key) => _mobileKey(key, withModifiers: false),

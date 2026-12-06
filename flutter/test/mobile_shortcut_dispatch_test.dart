@@ -1,17 +1,23 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/common.dart' show SessionID;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/mobile/utils/mobile_input_session.dart';
+import 'package:flutter_hbb/mobile/pages/remote_page.dart'
+    show handleMobileCommandKey;
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/local_flutter_shortcuts.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:uuid/uuid.dart';
+
+import 'mobile_text_input_test.dart' show InputFixture;
 
 class _Session extends Fake implements FFI {
   @override
@@ -66,6 +72,17 @@ class _Binding extends Fake implements RustdeskImpl {
       {required SessionID sessionId,
       required String msg,
       dynamic hint}) async {}
+
+  @override
+  Future<void> sessionHandleFlutterKeyEvent(
+      {required SessionID sessionId,
+      required String character,
+      required int usbHid,
+      required int lockModes,
+      required bool downOrUp,
+      dynamic hint}) async {
+    keys.add(('$usbHid', downOrUp, false));
+  }
 }
 
 // Raw events exercise the Legacy path shared by mobile Android peers.
@@ -85,6 +102,10 @@ void _key(InputModel input,
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('physical Shift preserves whole-word candidate correction',
+      verifyShiftContext,
+      variant:
+          TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
   for (final scenario in [
     (kPeerPlatformAndroid, false),
     (kPeerPlatformWindows, false),
@@ -94,6 +115,50 @@ void main() {
         'mobile ${scenario.$1} cleanup follows text, held letter=${scenario.$2}',
         () => verifyShortcutOrder(peer: scenario.$1, holdLetter: scenario.$2));
   }
+}
+
+Future<void> verifyShiftContext(WidgetTester tester) async {
+  final session = _Session();
+  final binding = _Binding(kShortcutActionToggleMute);
+  platformFFI.setBindingForTesting(binding);
+  session.ffiModel.pi.platform = kPeerPlatformLinux;
+  final input = InputModel(WeakReference(session));
+  final editor = InputFixture();
+  final mobile = MobileInputSession(
+      canSend: () => !session.closed, sendText: (_) async {});
+  input.mobileKeyboardDispatcher =
+      (send, {isKeyRelease = false, preserveContext = false}) {
+    if (!isKeyRelease && !preserveContext) editor.controller.resetContext();
+    return mobile.dispatch(send, isKeyRelease: isKeyRelease);
+  };
+  addTearDown(() => _disposeInput(session, input));
+  await editor.mount(tester,
+      onRemoteKey: (event) => handleMobileCommandKey(event, inputModel: input));
+  final composing = defaultTargetPlatform == TargetPlatform.android;
+  await editor.type(tester, 'hel', composing: composing);
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.pump();
+  expect(binding.keys.map((key) => key.$2), [true, false]);
+  await editor.type(tester, 'helLo', composing: composing);
+  for (final shift in ['VK_SHIFT', 'RShift']) {
+    input.inputKey(shift, down: true, press: false);
+    input.inputKey(shift, down: false, press: false);
+  }
+  await tester.pump();
+  await editor.type(tester, 'hello');
+  expect(editor.remoteText, 'hello');
+  expect(editor.errors, isEmpty);
+  await editor.type(tester, 'hello', composing: composing);
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.pump();
+  final tab = '${PhysicalKeyboardKey.tab.usbHidUsage & 0xFFFF}';
+  expect(binding.keys,
+      containsAllInOrder([(tab, true, false), (tab, false, false)]));
+  await tester.pumpWidget(const SizedBox.shrink());
 }
 
 Future<void> verifyShortcutOrder(
@@ -109,7 +174,8 @@ Future<void> verifyShortcutOrder(
   final accepted = Completer<void>();
   final mobile = MobileInputSession(
       canSend: () => !session.closed, sendText: (_) => accepted.future);
-  input.mobileKeyboardDispatcher = (send, {isKeyRelease = false}) =>
+  input.mobileKeyboardDispatcher = (send,
+          {isKeyRelease = false, preserveContext = false}) =>
       mobile.dispatch(send, isKeyRelease: isKeyRelease);
   addTearDown(() => _disposeInput(session, input));
   final firedAt = <int>[];

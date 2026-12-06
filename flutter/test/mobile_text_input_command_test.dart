@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart'
-    show handleMobileCommandKey;
+    show handleMobileCommandKey, hasMobileTouchCommandModifier;
 import 'package:flutter_hbb/mobile/widgets/mobile_text_input.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 
@@ -11,6 +11,12 @@ import 'mobile_text_input_test.dart' show InputFixture;
 
 class _CommandInput extends Fake implements InputModel {
   final events = <(LogicalKeyboardKey, Type)>[];
+  @override
+  bool alt = false;
+  @override
+  bool get ctrl => false;
+  @override
+  bool get command => false;
 
   @override
   KeyEventResult handleKeyEvent(KeyEvent event) {
@@ -20,6 +26,16 @@ class _CommandInput extends Fake implements InputModel {
 }
 
 void main() {
+  testWidgets('physical AltGr does not turn IME text into a touch shortcut',
+      (tester) async {
+    final input = _CommandInput()..alt = true;
+    expect(hasMobileTouchCommandModifier(input), isTrue);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altRight);
+    expect(hasMobileTouchCommandModifier(input), isFalse);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight);
+    input.alt = false;
+    expect(hasMobileTouchCommandModifier(input), isFalse);
+  });
   testWidgets('touch shortcuts leave composition and restore normal input',
       verifyCommandMode,
       variant:
