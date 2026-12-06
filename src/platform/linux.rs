@@ -20,6 +20,7 @@ use hbb_common::{
     libc::{c_char, c_int, c_long, c_uint, c_ulong, c_void},
     log,
     regex::{Captures, Regex},
+    tokio::sync::watch,
     users::{get_user_by_name, os::unix::UserExt},
 };
 use base::message_proto::{DisplayInfo, Resolution};
@@ -859,17 +860,19 @@ pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
     }
 }
 
-fn start_uinput_service() {
+fn start_uinput_service() -> watch::Sender<Option<u32>> {
     use crate::server::uinput::service;
-    std::thread::spawn(|| {
-        service::start_service_control();
-    });
-    std::thread::spawn(|| {
-        service::start_service_keyboard();
-    });
-    std::thread::spawn(|| {
-        service::start_service_mouse();
-    });
+
+    let (user, _) = watch::channel(None);
+    for start in [
+        service::start_service_control,
+        service::start_service_keyboard,
+        service::start_service_mouse,
+    ] {
+        let changes = user.subscribe();
+        std::thread::spawn(move || start(changes));
+    }
+    user
 }
 
 /// Suggests the best terminal type based on the environment.
@@ -1340,7 +1343,7 @@ fn force_stop_server() {
 pub fn start_os_service() {
     check_if_stop_service();
     stop_rustdesk_servers();
-    start_uinput_service();
+    let uinput_user = start_uinput_service();
 
     std::thread::spawn(|| {
         allow_err!(crate::ipc::start(crate::POSTFIX_SERVICE));
@@ -1376,7 +1379,7 @@ pub fn start_os_service() {
             stop_server(&mut user_server);
             force_stop_server();
         }
-        desktop.refresh();
+        desktop.refresh(&uinput_user);
         update_active_user_lookup_cache(&desktop);
 
         // Duplicate logic here with should_start_server.
@@ -2441,6 +2444,19 @@ pub fn is_xwayland_running(uid: &str) -> bool {
     })
 }
 
+pub(crate) fn publish_uinput_seat(
+    user: &watch::Sender<Option<u32>>,
+    seat: Vec<String>,
+) -> Option<Vec<String>> {
+    let seat = (!seat[0].is_empty()).then_some(seat);
+    let uid = seat.as_ref().and_then(|seat| seat[1].parse().ok());
+    // Invalidate old connections before display discovery can block on the new session.
+    if *user.borrow() != uid {
+        user.send_replace(uid);
+    }
+    seat
+}
+
 mod desktop {
     use super::*;
 
@@ -2879,7 +2895,7 @@ mod desktop {
 
         /// Preserves an active seat0 session's cached identity so the service loop only retries
         /// late Wayland display discovery instead of repeating the full seat lookup.
-        pub fn refresh(&mut self) {
+        pub fn refresh(&mut self, uinput_user: &watch::Sender<Option<u32>>) {
             if !self.sid.is_empty() && is_active_and_seat0(&self.sid) {
                 #[cfg(feature = "drm")]
                 if self.tty_greeter {
@@ -2901,10 +2917,10 @@ mod desktop {
             }
 
             let seat0_values = get_values_of_seat0_with_gdm_wayland(&[0, 1, 2]);
-            if seat0_values[0].is_empty() {
+            let Some(seat0_values) = publish_uinput_seat(uinput_user, seat0_values) else {
                 *self = Self::default();
                 return;
-            }
+            };
 
             self.sid = seat0_values[0].clone();
             self.uid = seat0_values[1].clone();

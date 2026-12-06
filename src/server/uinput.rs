@@ -11,6 +11,7 @@ use hbb_common::{
 };
 
 mod layout;
+mod session;
 
 pub(super) fn prepare_layout(event: &base::message_proto::KeyEvent) {
     layout::prepare_layout(event);
@@ -373,7 +374,10 @@ pub mod client {
 }
 
 pub mod service {
-    use super::*;
+    use super::{
+        session::{Connection, UserChanges},
+        *,
+    };
     use hbb_common::lazy_static;
     #[cfg(target_os = "linux")]
     use parity_tokio_ipc::Connection as RawIpcConnection;
@@ -578,7 +582,7 @@ pub mod service {
     /// Non-ASCII chars: skipped — this runs in the --service (root) process where clipboard
     /// operations are unreliable (typically no user session environment).
     /// Non-ASCII input is normally handled by the --server process via input_text_via_clipboard_server.
-    fn input_text_wayland(text: &str, keyboard: &mut VirtualDevice) {
+    fn input_text_wayland(text: &str, keyboard: &mut VirtualDevice, session: &Connection) {
         let portal_info = {
             let session_info = RDP_SESSION_INFO.lock().unwrap();
             session_info
@@ -586,7 +590,7 @@ pub mod service {
                 .map(|info| (info.conn.clone(), info.session.clone()))
         };
 
-        for c in text.chars() {
+        for c in text.chars().take_while(|_| session.is_current()) {
             let keysym = char_to_keysym(c);
             if can_input_via_keysym(c, keysym) {
                 // Try Portal first — down+up on the same channel
@@ -793,7 +797,7 @@ pub mod service {
                 // Fallback: input_text_wayland handles ASCII via keysym/uinput;
                 // non-ASCII will be skipped (no clipboard access in --service process).
                 if !seq.is_empty() {
-                    input_text_wayland(seq, keyboard);
+                    input_text_wayland(seq, keyboard, stream);
                 }
             }
             DataKeyboard::KeyDown(enigo::Key::Raw(code)) => {
@@ -840,7 +844,7 @@ pub mod service {
             }
             DataKeyboard::KeyClick(key) => {
                 if let Key::Layout(chr) = key {
-                    input_text_wayland(&chr.to_string(), keyboard);
+                    input_text_wayland(&chr.to_string(), keyboard, stream);
                 } else {
                     if let Ok((k, _is_shift)) = map_key(key) {
                         let down_event = InputEvent::new(EventType::KEY, k.code(), 1);
@@ -922,7 +926,7 @@ pub mod service {
         }
     }
 
-    fn handle_mouse(mouse: &mut mouce::UInputMouseManager, data: &DataMouse) {
+    fn handle_mouse(mouse: &mut mouce::UInputMouseManager, data: &DataMouse, session: &Connection) {
         log::trace!("handle_mouse {:?}", &data);
         match data {
             DataMouse::MoveTo(x, y) => {
@@ -971,7 +975,7 @@ pub mod service {
                     mouce::ScrollDirection::Right
                 };
 
-                for _ in 0..length.unsigned_abs() {
+                for _ in (0..length.unsigned_abs()).take_while(|_| session.is_current()) {
                     allow_err!(mouse.scroll_wheel(&scroll))
                 }
             }
@@ -988,7 +992,7 @@ pub mod service {
                     length = -length;
                 }
 
-                for _ in 0..length {
+                for _ in (0..length).take_while(|_| session.is_current()) {
                     allow_err!(mouse.scroll_wheel(&scroll))
                 }
             }
@@ -998,9 +1002,9 @@ pub mod service {
         }
     }
 
-    fn spawn_keyboard_handler(mut stream: Connection) {
+    fn spawn_keyboard_handler(stream: Connection) {
         log::debug!("spawn_keyboard_handler: new keyboard handler connection");
-        tokio::spawn(async move {
+        stream.spawn(|mut stream| async move {
             let mut keyboard = match create_uinput_keyboard() {
                 Ok(keyboard) => {
                     log::debug!("UInput keyboard device created successfully");
@@ -1037,14 +1041,14 @@ pub mod service {
         });
     }
 
-    fn spawn_mouse_handler(mut stream: ipc::Connection) {
+    fn spawn_mouse_handler(stream: Connection) {
         let resolution = RESOLUTION.lock().unwrap();
         if resolution.0 .0 == resolution.0 .1 || resolution.1 .0 == resolution.1 .1 {
             return;
         }
         let rng_x = resolution.0.clone();
         let rng_y = resolution.1.clone();
-        tokio::spawn(async move {
+        stream.spawn(|mut stream| async move {
             log::info!(
                 "Create uinput mouce with rng_x: ({}, {}), rng_y: ({}, {})",
                 rng_x.0,
@@ -1098,7 +1102,7 @@ pub mod service {
                                                 }
                                             }
                                         } else {
-                                            handle_mouse(&mut mouse, &data);
+                                            handle_mouse(&mut mouse, &data, &stream);
                                         }
                                     }
                                     _ => {
@@ -1113,8 +1117,8 @@ pub mod service {
         });
     }
 
-    fn spawn_controller_handler(mut stream: ipc::Connection) {
-        tokio::spawn(async move {
+    fn spawn_controller_handler(stream: Connection) {
+        stream.spawn(|mut stream| async move {
             loop {
                 tokio::select! {
                     res = stream.next() => {
@@ -1149,7 +1153,11 @@ pub mod service {
     }
 
     #[cfg(target_os = "linux")]
-    fn authorize_uinput_peer(postfix: &str, stream: &RawIpcConnection) -> bool {
+    fn authorize_uinput_peer(
+        postfix: &str,
+        stream: &RawIpcConnection,
+        desktop_uid: Option<u32>,
+    ) -> bool {
         if !hbb_common::config::is_service_ipc_postfix(postfix) {
             return true;
         }
@@ -1157,7 +1165,9 @@ pub mod service {
         let active_uid = crate::platform::linux::get_active_userid_fresh()
             .trim()
             .parse::<u32>()
-            .ok();
+            .ok()
+            // Bind admission to the desktop for which this connection will be revoked.
+            .filter(|uid| Some(*uid) == desktop_uid);
         let authorized =
             peer_uid.is_some_and(|uid| ipc::is_allowed_service_peer_uid(uid, active_uid));
         if !authorized {
@@ -1178,18 +1188,21 @@ pub mod service {
     }
 
     /// Start uinput service.
-    async fn start_service<F: FnOnce(ipc::Connection) + Copy>(postfix: &str, handler: F) {
+    async fn start_service(postfix: &str, mut changes: UserChanges, handler: fn(Connection)) {
         match new_listener(postfix).await {
             Ok(mut incoming) => {
                 while let Some(result) = incoming.next().await {
                     match result {
                         Ok(stream) => {
+                            // Capture the current version before checking the peer. A switch during
+                            // admission must invalidate this connection along with the older ones.
+                            let desktop_uid = *changes.borrow_and_update();
                             #[cfg(target_os = "linux")]
-                            if !authorize_uinput_peer(postfix, &stream) {
+                            if !authorize_uinput_peer(postfix, &stream, desktop_uid) {
                                 continue;
                             }
                             log::debug!("Got new connection of uinput ipc {}", postfix);
-                            handler(Connection::new(stream));
+                            handler(Connection::new(stream, changes.clone()));
                         }
                         Err(err) => {
                             log::error!("Couldn't get uinput mouse client: {:?}", err);
@@ -1205,23 +1218,23 @@ pub mod service {
 
     /// Start uinput keyboard service.
     #[tokio::main(flavor = "current_thread")]
-    pub async fn start_service_keyboard() {
+    pub async fn start_service_keyboard(changes: UserChanges) {
         log::info!("start uinput keyboard service");
-        start_service(IPC_POSTFIX_KEYBOARD, spawn_keyboard_handler).await;
+        start_service(IPC_POSTFIX_KEYBOARD, changes, spawn_keyboard_handler).await;
     }
 
     /// Start uinput mouse service.
     #[tokio::main(flavor = "current_thread")]
-    pub async fn start_service_mouse() {
+    pub async fn start_service_mouse(changes: UserChanges) {
         log::info!("start uinput mouse service");
-        start_service(IPC_POSTFIX_MOUSE, spawn_mouse_handler).await;
+        start_service(IPC_POSTFIX_MOUSE, changes, spawn_mouse_handler).await;
     }
 
     /// Start uinput mouse service.
     #[tokio::main(flavor = "current_thread")]
-    pub async fn start_service_control() {
+    pub async fn start_service_control(changes: UserChanges) {
         log::info!("start uinput control service");
-        start_service(IPC_POSTFIX_CONTROL, spawn_controller_handler).await;
+        start_service(IPC_POSTFIX_CONTROL, changes, spawn_controller_handler).await;
     }
 
     pub fn stop_service_keyboard() {
