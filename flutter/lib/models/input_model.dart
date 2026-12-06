@@ -394,8 +394,8 @@ class InputModel {
   String keyboardMode = '';
 
   // keyboard
-  Future<void> Function(Future<void> Function(), {bool isKeyRelease})?
-      mobileKeyboardDispatcher;
+  Future<void> Function(Future<void> Function(),
+      {bool isKeyRelease, bool preserveContext})? mobileKeyboardDispatcher;
   var shift = false;
   var ctrl = false;
   var alt = false;
@@ -1354,7 +1354,11 @@ class InputModel {
               usbHid: usbHid,
               lockModes: lockModes,
               downOrUp: down),
-          isKeyRelease: !down);
+          isKeyRelease: !down,
+          preserveContext:
+              usbHid == (PhysicalKeyboardKey.shiftLeft.usbHidUsage & 0xFFFF) ||
+                  usbHid ==
+                      (PhysicalKeyboardKey.shiftRight.usbHidUsage & 0xFFFF));
       return;
     }
     bind.sessionHandleFlutterKeyEvent(
@@ -1472,7 +1476,8 @@ class InputModel {
               ctrl: modifiers.ctrl,
               shift: modifiers.shift,
               command: modifiers.command),
-          isKeyRelease: !(down ?? false) && !(press ?? true));
+          isKeyRelease: !(down ?? false) && !(press ?? true),
+          preserveContext: name == 'VK_SHIFT' || name == 'RShift');
       return;
     }
     bind.sessionInputKey(

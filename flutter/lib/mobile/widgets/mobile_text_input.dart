@@ -246,6 +246,7 @@ class _MobileTextInputState extends State<MobileTextInput>
     final keyboard = HardwareKeyboard.instance;
     final shortcut = _ime.forwardComposing &&
         (modifier ||
+            keyboard.isShiftPressed ||
             keyboard.isControlPressed ||
             keyboard.isMetaPressed ||
             keyboard.isAltPressed);
