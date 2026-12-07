@@ -438,12 +438,27 @@ pub mod server {
     use base::message_proto::PointerDeviceEvent;
 
     use crate::display_service;
+    use parity_tokio_ipc::ConnectionClient;
 
     use super::*;
 
     lazy_static::lazy_static! {
         static ref EXIT: Arc<Mutex<bool>> = Default::default();
         static ref FORCE_EXIT_ARMED: AtomicBool = AtomicBool::new(false);
+    }
+
+    pub(super) async fn connect_to_main(
+        path: &str,
+        shmem_name: &str,
+    ) -> ResultType<(ipc::ConnectionTmpl<ConnectionClient>, SharedMemory)> {
+        const CONNECT_TIMEOUT_MS: u64 = 1_000;
+        let mut stream = ipc::portable::connect(CONNECT_TIMEOUT_MS, path, shmem_name).await?;
+        let shmem = SharedMemory::open_existing(shmem_name)?;
+        validate_runtime_shmem_layout(&shmem)?;
+        let token = read_ipc_token_from_shmem(&shmem)
+            .ok_or_else(|| anyhow!("Missing portable service IPC token in shared memory"))?;
+        ipc::portable_service_ipc_handshake_as_client(&mut stream, &token).await?;
+        Ok((stream, shmem))
     }
 
     pub fn run_portable_service() {
@@ -462,26 +477,23 @@ pub mod server {
                 return;
             }
         };
-        let shmem = match SharedMemory::open_existing(&shmem_name) {
-            Ok(shmem) => Arc::new(shmem),
-            Err(e) => {
-                log::error!("Failed to open existing shared memory: {:?}", e);
-                return;
+        let (authenticated, ready) = std::sync::mpsc::channel();
+        let name = shmem_name.clone();
+        let ipc_thread =
+            match std::thread::Builder::new().spawn(move || run_ipc_client(&name, authenticated)) {
+                Ok(thread) => thread,
+                Err(err) => {
+                    log::error!("Failed to start portable service IPC: {err}");
+                    return;
+                }
+            };
+        let Ok(shmem) = ready.recv() else {
+            if ipc_thread.join().is_err() {
+                log::error!("Portable service IPC thread panicked during startup");
             }
-        };
-        if let Err(e) = validate_runtime_shmem_layout(shmem.as_ref()) {
-            log::error!("{}", e);
             return;
-        }
-        let ipc_token = match read_ipc_token_from_shmem(shmem.as_ref()) {
-            Some(token) => token,
-            None => {
-                log::error!(
-                    "Missing portable service ipc token in shared memory, aborting startup"
-                );
-                return;
-            }
         };
+        let shmem = Arc::new(shmem);
         let shmem1 = shmem.clone();
         let shmem2 = shmem.clone();
         let mut threads = vec![];
@@ -491,9 +503,7 @@ pub mod server {
         threads.push(std::thread::spawn(|| {
             run_capture(shmem2);
         }));
-        threads.push(std::thread::spawn(move || {
-            run_ipc_client(ipc_token);
-        }));
+        threads.push(ipc_thread);
         // Detached shutdown watchdog:
         // - gives graceful shutdown/cleanup a short window
         // - force-exits the process if workers are still stuck
@@ -725,18 +735,18 @@ pub mod server {
     }
 
     #[tokio::main(flavor = "current_thread")]
-    async fn run_ipc_client(ipc_token: String) {
+    async fn run_ipc_client(
+        shmem_name: &str,
+        authenticated: std::sync::mpsc::Sender<SharedMemory>,
+    ) {
         use DataPortableService::*;
 
         let postfix = IPC_SUFFIX;
 
-        match ipc::connect(1000, postfix).await {
-            Ok(mut stream) => {
-                if let Err(err) =
-                    ipc::portable_service_ipc_handshake_as_client(&mut stream, &ipc_token).await
-                {
-                    log::error!("portable service ipc handshake failed: {}", err);
-                    *EXIT.lock().unwrap() = true;
+        match connect_to_main(&hbb_common::config::Config::ipc_path(postfix), shmem_name).await {
+            Ok((mut stream, shmem)) => {
+                if authenticated.send(shmem).is_err() {
+                    log::error!("Portable service stopped during IPC startup");
                     return;
                 }
                 let mut timer =
@@ -814,7 +824,7 @@ pub mod server {
                 }
             }
             Err(e) => {
-                log::error!("Failed to connect portable service ipc: {:?}", e);
+                log::error!("Failed to start portable service IPC: {e:#}");
             }
         }
 
@@ -1611,6 +1621,46 @@ pub struct FrameInfo {
 #[cfg(test)]
 mod tests {
     use super::{is_valid_capture_frame_length, ADDR_CAPTURE_FRAME};
+
+    #[hbb_common::tokio::test]
+    async fn portable_helper_rejects_a_stale_launch_before_opening_shared_memory() {
+        let name = format!(
+            "{}_{}_0000000000000000_00000000",
+            super::SHMEM_NAME,
+            std::process::id()
+        );
+        let path = parity_tokio_ipc::dummy_endpoint();
+        let error = super::server::connect_to_main(&path, &name)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("creation time"), "{error:#}");
+    }
+
+    #[hbb_common::tokio::test]
+    async fn portable_helper_releases_shared_memory_to_workers_only_after_token_acceptance() {
+        use super::{ipc, server::connect_to_main, Connection, SharedMemory};
+        let name = ipc::portable::new_shmem_name().unwrap();
+        let mapping = SharedMemory::create(&name, super::MIN_RUNTIME_SHMEM_LEN).unwrap();
+        let token = ipc::generate_one_time_ipc_token().unwrap();
+        super::write_ipc_token_to_shmem(&mapping, &token).unwrap();
+        let path = parity_tokio_ipc::dummy_endpoint();
+        let mut incoming = parity_tokio_ipc::Endpoint::new(path.clone())
+            .incoming()
+            .unwrap();
+        for accept in [false, true] {
+            let main = async {
+                let mut stream = Connection::new(incoming.next().await.unwrap().unwrap());
+                ipc::portable_service_ipc_handshake_as_server(&mut stream, |candidate| {
+                    accept && ipc::constant_time_ipc_token_eq(&token, candidate)
+                })
+                .await
+            };
+            let (helper, main) = hbb_common::tokio::join!(connect_to_main(&path, &name), main);
+            assert_eq!(main.is_ok(), accept, "{main:?}");
+            assert_eq!(helper.is_ok(), accept, "{:?}", helper.err());
+        }
+    }
 
     #[hbb_common::tokio::test]
     async fn portable_ipc_listener_reports_bind_failure() {

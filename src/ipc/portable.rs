@@ -58,7 +58,7 @@ fn launcher_identity(shmem_name: &str) -> ResultType<(u32, u64)> {
     ))
 }
 
-pub(super) async fn connect(
+pub(crate) async fn connect(
     ms_timeout: u64,
     path: &str,
     shmem_name: &str,
