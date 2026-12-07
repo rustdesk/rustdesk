@@ -4166,7 +4166,6 @@ class FFI {
     // If tabWindowId != null, this session is a "tab -> window" one.
     // Else this session is a new one.
     if (isNewPeer) {
-      // ignore: unused_local_variable
       final addRes = bind.sessionAddSync(
         sessionId: sessionId,
         id: id,
@@ -4182,6 +4181,10 @@ class FFI {
         connToken: connToken,
         loginMethod: loginMethod,
       );
+      if (addRes.isNotEmpty) {
+        debugPrint('Failed to add $connType session');
+        return;
+      }
     } else if (display != null) {
       if (displays == null) {
         debugPrint(

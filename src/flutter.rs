@@ -13,7 +13,7 @@ use hbb_common::{
     anyhow::anyhow, bail, config::LocalConfig, get_version_number, log,
     rendezvous_proto::ConnType, ResultType,
 };
-use base::message_proto::*;
+use base::{config::keys, message_proto::*};
 use serde::Serialize;
 use serde_json::json;
 #[cfg(target_os = "windows")]
@@ -1334,6 +1334,16 @@ pub fn session_add(
         ConnType::DEFAULT_CONN
     };
 
+    let disable_option = match conn_type {
+        ConnType::VIEW_CAMERA => Some(keys::OPTION_DISABLE_VIEW_CAMERA),
+        ConnType::TERMINAL => Some(keys::OPTION_DISABLE_TERMINAL),
+        ConnType::PORT_FORWARD | ConnType::RDP => Some(keys::OPTION_DISABLE_TCP_TUNNELING),
+        _ => None,
+    };
+    if disable_option.is_some_and(|key| crate::get_builtin_option(key) == "Y") {
+        bail!("Connection not allowed: {conn_type:?}");
+    }
+
     // to-do: check the same id session.
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         if session.lc.read().unwrap().conn_type != conn_type {
@@ -1384,6 +1394,41 @@ pub fn session_add(
     sessions::insert_session(session_id.to_owned(), conn_type, session.clone());
 
     Ok(session)
+}
+
+#[cfg(test)]
+mod session_add_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_terminal_session_is_rejected_before_registration() {
+        let key = keys::OPTION_DISABLE_TERMINAL;
+        let settings = &hbb_common::config::BUILTIN_SETTINGS;
+        let previous = settings.write().unwrap().insert(key.into(), "Y".into());
+        let id = SessionID::new_v4();
+        let result = session_add(
+            &id,
+            "123",
+            false,
+            false,
+            false,
+            false,
+            true,
+            "",
+            false,
+            String::new(),
+            false,
+            None,
+            "",
+        );
+        if let Some(previous) = previous {
+            settings.write().unwrap().insert(key.into(), previous);
+        } else {
+            settings.write().unwrap().remove(key);
+        }
+        assert!(result.is_err());
+        assert!(sessions::get_session_by_session_id(&id).is_none());
+    }
 }
 
 /// start a session with the given id.
