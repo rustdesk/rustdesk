@@ -125,6 +125,38 @@ class _LegacyBinding extends _ChatBinding {
   }
 }
 
+class _SuperBinding extends _LegacyBinding {
+  final keyLog = <String>[];
+
+  @override
+  Future<void> sessionHandleFlutterRawKeyEvent(
+      {required SessionID sessionId,
+      required String name,
+      required int platformCode,
+      required int positionCode,
+      required int lockModes,
+      required bool downOrUp,
+      dynamic hint}) async {
+    keyLog.add('$positionCode ${downOrUp ? 'down' : 'up'}');
+  }
+
+  @override
+  Future<void> sessionInputKey(
+      {required SessionID sessionId,
+      required String name,
+      required bool down,
+      required bool press,
+      required bool alt,
+      required bool ctrl,
+      required bool shift,
+      required bool command,
+      dynamic hint}) async {
+    // Meta keeps the peer from releasing Win before Ctrl.
+    if (press) expect(command, isTrue);
+    keyLog.add('$name ${press ? 'tap' : (down ? 'down' : 'up')}');
+  }
+}
+
 Future<void> _rawKey(InputModel input,
     {required int scan,
     required int key,
@@ -223,6 +255,34 @@ void main() {
         expect(binding.keys.where((key) => key.$1 == 'VK_S'), isEmpty);
       });
     }
+  }
+
+  // Super's release is lost when a compositor shortcut such as Super+1 moves
+  // focus; the release replayed on leave must not be a lone Win tap.
+  for (final (peer, mode, lost, sent) in [
+    (kPeerPlatformWindows, kKeyMapMode, true, ['VK_CONTROL tap', '133 up']),
+    (kPeerPlatformWindows, kKeyLegacyMode, true, ['VK_CONTROL tap', 'Meta up']),
+    (kPeerPlatformWindows, kKeyMapMode, false, ['133 up']),
+    (kPeerPlatformLinux, kKeyMapMode, true, ['133 up']),
+  ]) {
+    test('$peer $mode leave after Super, release lost $lost: $sent', () async {
+      final binding = _SuperBinding();
+      platformFFI.setBindingForTesting(binding);
+      session.ffiModel.pi.platform = peer;
+      final input = InputModel(WeakReference(session))..keyboardMode = mode;
+      addTearDown(() {
+        session.closed = true;
+        input.resetModifiers();
+        input.disposeRelativeMouseMode();
+        RawKeyboard.instance.clearKeysPressed();
+        session.ffiModel.dispose();
+      });
+      await _rawKey(input, scan: 133, key: 0xffeb, alt: false);
+      if (!lost) await _rawKey(input, scan: 133, key: 0xffeb, down: false);
+      binding.keyLog.clear();
+      input.enterOrLeave(false);
+      expect(binding.keyLog, sent);
+    });
   }
 
   for (final (option, label) in [
