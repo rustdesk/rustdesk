@@ -1,7 +1,7 @@
 use super::{ConnClient, ConnectionTmpl};
 use crate::{
     platform::windows::{get_current_process_session_id, get_session_id_of_process},
-    portable_service::SHMEM_NAME,
+    portable_service::{PORTABLE_SERVICE_STARTUP_TIMEOUT, SHMEM_NAME},
 };
 use hbb_common::{anyhow::Context, bail, tokio::sync::oneshot, ResultType};
 use std::{
@@ -74,13 +74,20 @@ pub(super) async fn connect(
             );
         }
     })?;
-    let launcher = receiver
-        .await
-        .context("Portable service launcher verification stopped")??;
+    let launcher = wait_for_verified_launcher(receiver).await?;
     let client = connect_to_launcher(ms_timeout, path, launcher_pid).await;
     // Pin the process object through the pipe check so its PID cannot be reused.
     drop(launcher);
     client
+}
+
+async fn wait_for_verified_launcher(
+    receiver: oneshot::Receiver<ResultType<OwnedHandle>>,
+) -> ResultType<OwnedHandle> {
+    hbb_common::tokio::time::timeout(PORTABLE_SERVICE_STARTUP_TIMEOUT, receiver)
+        .await
+        .context("Timed out verifying the portable service launcher")?
+        .context("Portable service launcher verification stopped")?
 }
 
 fn verify_launcher(pid: u32, created: u64) -> ResultType<OwnedHandle> {
@@ -224,5 +231,18 @@ mod tests {
         let path = parity_tokio_ipc::dummy_endpoint();
         let error = connect(1_000, &path, &name).await.err().unwrap();
         assert!(error.to_string().contains("creation time"), "{error:#}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn portable_ipc_times_out_when_launcher_verification_stalls() {
+        let (_worker, receiver) = oneshot::channel();
+        let error = timeout(
+            PORTABLE_SERVICE_STARTUP_TIMEOUT + Duration::from_secs(1),
+            wait_for_verified_launcher(receiver),
+        )
+        .await
+        .expect("launcher verification exceeded the startup deadline")
+        .unwrap_err();
+        assert!(error.is::<tokio::time::error::Elapsed>(), "{error:#}");
     }
 }
