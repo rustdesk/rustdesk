@@ -141,7 +141,7 @@ fn verify_copied_image(launcher: HANDLE) -> ResultType<()> {
     verify_launcher_copy(launcher, *token, helper)
 }
 
-#[cfg(not(feature = "flutter"))]
+#[cfg(any(not(feature = "flutter"), test))]
 pub(super) fn verify_launcher_copy(
     launcher: HANDLE,
     token: HANDLE,

@@ -1,5 +1,5 @@
 use crate::ipc::{Connection, ConnectionTmpl};
-#[cfg(all(windows, not(feature = "flutter")))]
+#[cfg(all(windows, any(not(feature = "flutter"), test)))]
 use hbb_common::sha2::{Digest, Sha256};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use hbb_common::{anyhow, bail, log, ResultType};
@@ -12,7 +12,7 @@ use hbb_common::{
 use parity_tokio_ipc::SecurityAttributes;
 #[cfg(windows)]
 use std::io;
-#[cfg(all(windows, not(feature = "flutter")))]
+#[cfg(all(windows, any(not(feature = "flutter"), test)))]
 use std::io::Read;
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::MetadataExt;
@@ -434,7 +434,7 @@ fn file_sha256(path: &Path) -> ResultType<[u8; 32]> {
     hash_open_file(fs::File::open(path)?)
 }
 
-#[cfg(all(windows, not(feature = "flutter")))]
+#[cfg(all(windows, any(not(feature = "flutter"), test)))]
 pub(super) fn hash_open_file(mut file: fs::File) -> ResultType<[u8; 32]> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 8 * 1024];

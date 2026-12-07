@@ -65,7 +65,6 @@ fn as_untrusted_client<T>(operation: impl FnOnce() -> T) -> T {
     }
 }
 
-#[cfg(not(feature = "flutter"))]
 #[test]
 fn portable_ipc_verifies_a_private_launcher_and_rejects_a_different_copy() {
     use crate::platform::windows::set_path_permission_for_portable_service_shmem_file;
