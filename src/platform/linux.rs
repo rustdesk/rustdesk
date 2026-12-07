@@ -2475,6 +2475,12 @@ mod desktop {
     const ENV_KEY_WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
     const ENV_KEY_DBUS_SESSION_BUS_ADDRESS: &str = "DBUS_SESSION_BUS_ADDRESS";
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum DisplayProbe {
+        Initial,
+        Refresh,
+    }
+
     /// A compositor that runs Xwayland without exporting `XAUTHORITY` (wlroots, e.g. Hyprland)
     /// still hands out a usable session through the Wayland side. Requiring xauth there never
     /// succeeded, so every refresh ran the retry loop to the end.
@@ -2557,7 +2563,39 @@ mod desktop {
             }
         }
 
-        fn get_display_xauth_wayland(&mut self) {
+        fn refresh_active_wayland_display(&mut self, xwayland_running: bool) {
+            if xwayland_running {
+                self.get_display_xauth_xwayland(DisplayProbe::Refresh);
+            } else {
+                self.get_display_xauth_wayland(DisplayProbe::Refresh);
+            }
+        }
+
+        fn finish_display_probe(
+            &mut self,
+            mode: DisplayProbe,
+            ready: bool,
+            env: [String; 4],
+        ) -> bool {
+            // The portal can publish the bus before Xwayland exposes its first DISPLAY.
+            let [display, ..] = &env;
+            let first_display =
+                self.display.is_empty() && self.wl_display.is_empty() && !display.is_empty();
+            let cached = [&self.display, &self.xauth, &self.wl_display, &self.dbus];
+            if ready
+                || mode == DisplayProbe::Initial
+                || first_display
+                || cached
+                    .into_iter()
+                    .zip(&env)
+                    .all(|(old, new)| old.is_empty() || !new.is_empty())
+            {
+                [self.display, self.xauth, self.wl_display, self.dbus] = env;
+            }
+            ready || mode == DisplayProbe::Refresh
+        }
+
+        fn get_display_xauth_wayland(&mut self, mode: DisplayProbe) {
             for _ in 1..=10 {
                 // Prefer Wayland-related variables first when multiple portal processes match.
                 let mut envs = get_envs(
@@ -2570,25 +2608,22 @@ mod desktop {
                         ENV_KEY_XAUTHORITY,
                     ],
                 );
-                self.display = envs.remove(ENV_KEY_DISPLAY).unwrap_or_default();
-                self.xauth = envs.remove(ENV_KEY_XAUTHORITY).unwrap_or_default();
-                self.wl_display = envs.remove(ENV_KEY_WAYLAND_DISPLAY).unwrap_or_default();
-                self.dbus = envs
+                let wl_display = envs.remove(ENV_KEY_WAYLAND_DISPLAY).unwrap_or_default();
+                let dbus = envs
                     .remove(ENV_KEY_DBUS_SESSION_BUS_ADDRESS)
                     .unwrap_or_default();
-                // For pure Wayland sessions, prefer `WAYLAND_DISPLAY`.
-                // NOTE: On some systems (e.g. Ubuntu 25.10), `DISPLAY`/`XAUTHORITY` may exist even when XWayland
-                // is not running, so do NOT treat them as a success condition here.
-                let has_wayland = !self.wl_display.is_empty();
-                let has_dbus = !self.dbus.is_empty();
-                if has_wayland && has_dbus {
+                // DISPLAY/XAUTHORITY can exist even without Xwayland on Ubuntu 25.10.
+                let ready = !wl_display.is_empty() && !dbus.is_empty();
+                let display = envs.remove(ENV_KEY_DISPLAY).unwrap_or_default();
+                let xauth = envs.remove(ENV_KEY_XAUTHORITY).unwrap_or_default();
+                if self.finish_display_probe(mode, ready, [display, xauth, wl_display, dbus]) {
                     return;
                 }
                 sleep_millis(300);
             }
         }
 
-        fn get_display_xauth_xwayland(&mut self) {
+        fn get_display_xauth_xwayland(&mut self, mode: DisplayProbe) {
             let tray = format!("{} +--tray", crate::get_app_name().to_lowercase());
             for _ in 1..=10 {
                 let display_proc = vec![
@@ -2599,10 +2634,7 @@ mod desktop {
                     PLASMA_KDED,
                     tray.as_str(),
                 ];
-                self.display.clear();
-                self.xauth.clear();
-                self.wl_display.clear();
-                self.dbus.clear();
+                let mut best = Default::default();
                 let mut kept = 0u8;
                 for proc in display_proc {
                     let mut envs = get_envs_of_newest(
@@ -2643,13 +2675,10 @@ mod desktop {
                     };
                     if rank > kept {
                         kept = rank;
-                        self.display = display;
-                        self.xauth = xauth;
-                        self.wl_display = wl_display;
-                        self.dbus = dbus;
+                        best = [display, xauth, wl_display, dbus];
                     }
                     if complete {
-                        return;
+                        break;
                     }
                 }
                 // The Wayland pair on its own is a session the child server can be started
@@ -2657,8 +2686,8 @@ mod desktop {
                 // session that has not finished coming up, and a compositor whose Xwayland starts
                 // on demand may never export a `DISPLAY` for this walk to find, so waiting ten
                 // more rounds for one costs the whole probe again on every refresh.
-                if kept >= 2 {
-                    break;
+                if self.finish_display_probe(mode, kept >= 2, best) {
+                    return;
                 }
                 sleep_millis(300);
             }
@@ -2902,16 +2931,9 @@ mod desktop {
                     self.adopt_wayland_tty_greeter();
                     return;
                 }
-                // Xwayland display and xauth may not be available in a short time after login.
-                // Avoid scanning processes on X11, where Xwayland discovery cannot provide any
-                // useful session information.
-                if self.is_wayland()
-                    && !self.is_login_wayland()
-                    && is_xwayland_running(&self.uid)
-                {
-                    self.get_display_xauth_xwayland();
-                } else if self.is_wayland() {
-                    self.get_display_xauth_wayland();
+                // The next service tick retries missing display data and checks for a seat change.
+                if self.is_wayland() && !self.is_login_wayland() {
+                    self.refresh_active_wayland_display(is_xwayland_running(&self.uid));
                 }
                 return;
             }
@@ -2937,8 +2959,10 @@ mod desktop {
                 self.adopt_wayland_tty_greeter();
             }
             if self.is_login_wayland() {
-                self.display = "".to_owned();
-                self.xauth = "".to_owned();
+                self.display.clear();
+                self.xauth.clear();
+                self.wl_display.clear();
+                self.dbus.clear();
                 // Resolve HOME even on this path. Upstream returned without it because nothing then
                 // consumed a login-Wayland Desktop, but the drm build starts a `--server` as the
                 // greeter uid here, and a child with no HOME has nowhere to put its config. The
@@ -2963,9 +2987,9 @@ mod desktop {
             self.get_home();
             if self.is_wayland() {
                 if is_xwayland_running(&self.uid) {
-                    self.get_display_xauth_xwayland();
+                    self.get_display_xauth_xwayland(DisplayProbe::Initial);
                 } else {
-                    self.get_display_xauth_wayland();
+                    self.get_display_xauth_wayland(DisplayProbe::Initial);
                 }
             } else {
                 self.get_display_x11();
@@ -2977,6 +3001,44 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn active_wayland_display_probe_returns_promptly_on_a_miss() {
+            let cached = Desktop {
+                uid: u32::MAX.to_string(),
+                display: ":7".into(),
+                xauth: "/session/Xauthority".into(),
+                wl_display: "wayland-7".into(),
+                dbus: "unix:path=/session/bus".into(),
+                ..Desktop::default()
+            };
+            for xwayland_running in [false, true] {
+                let mut desktop = cached.clone();
+                let start = Instant::now();
+                desktop.refresh_active_wayland_display(xwayland_running);
+                assert!(
+                    start.elapsed() < Duration::from_secs(2),
+                    "probe waited for retries"
+                );
+                assert_eq!(desktop.display, cached.display);
+                assert_eq!(desktop.xauth, cached.xauth);
+                assert_eq!(desktop.wl_display, cached.wl_display);
+                assert_eq!(desktop.dbus, cached.dbus);
+            }
+        }
+
+        #[test]
+        fn active_refresh_adopts_first_display_after_bus_only_probe() {
+            let mut desktop = Desktop {
+                dbus: "unix:path=/session/bus".into(),
+                ..Desktop::default()
+            };
+            let env = [":7", "", "", ""].map(String::from);
+            desktop.finish_display_probe(DisplayProbe::Refresh, false, env);
+
+            assert_eq!(desktop.display, ":7");
+            assert!(desktop.dbus.is_empty());
+        }
 
         #[test]
         fn uid_zero_alias_binds_terminal_to_its_desktop() {
