@@ -1116,8 +1116,12 @@ fn get_encoder_config(
     let negotiated_codec = Encoder::negotiated_codec();
     match negotiated_codec {
         CodecFormat::H264 | CodecFormat::H265 => {
+            // hwcodec's VRAM encoder rejects odd sizes; leave them to HWRAM, which pads, instead of
+            // failing and clearing the hw config for every display.
             #[cfg(feature = "vram")]
-            if let Some(feature) = VRamEncoder::try_get(&c.device(), negotiated_codec) {
+            if let Some(feature) = VRamEncoder::try_get(&c.device(), negotiated_codec)
+                .filter(|_| c.width % 2 == 0 && c.height % 2 == 0)
+            {
                 return EncoderCfg::VRAM(VRamEncoderConfig {
                     device: c.device(),
                     width: c.width,
