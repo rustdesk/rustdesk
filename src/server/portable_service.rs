@@ -61,7 +61,7 @@ pub const SHMEM_ARG_PREFIX: &str = "--portable-service-shmem-name=";
 const SHMEM_PARENT_DIR: &str = "portable_service_shmem";
 const SHMEM_NAME_MAX_LEN: usize = 64;
 const MAX_NACK: usize = 3;
-pub(crate) const PORTABLE_SERVICE_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+const PORTABLE_SERVICE_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_DXGI_FAIL_TIME: usize = 5;
 
 #[inline]
