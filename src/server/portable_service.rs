@@ -54,7 +54,7 @@ const ADDR_CAPTURE_FRAME: usize =
     (ADDR_CAPTURE_FRAME_COUNTER + SIZE_COUNTER + FRAME_ALIGN - 1) / FRAME_ALIGN * FRAME_ALIGN;
 const MIN_RUNTIME_SHMEM_LEN: usize = ADDR_CAPTURE_FRAME + FRAME_ALIGN;
 
-const IPC_SUFFIX: &str = "_portable_service";
+pub(crate) const IPC_SUFFIX: &str = "_portable_service";
 pub const SHMEM_NAME: &str = "_portable_service";
 pub const SHMEM_ARG_PREFIX: &str = "--portable-service-shmem-name=";
 const SHMEM_PARENT_DIR: &str = "portable_service_shmem";
@@ -853,16 +853,6 @@ pub mod client {
     }
 
     #[inline]
-    fn next_portable_service_shmem_name() -> String {
-        format!(
-            "{}_{}_{:08x}",
-            crate::portable_service::SHMEM_NAME,
-            std::process::id(),
-            hbb_common::rand::random::<u32>()
-        )
-    }
-
-    #[inline]
     fn set_runtime_ipc_token(token: String) {
         *IPC_RUNTIME_TOKEN.lock().unwrap() = Some(token);
     }
@@ -1035,7 +1025,7 @@ pub mod client {
             }
             let shmem_size =
                 utils::align(ADDR_CAPTURE_FRAME + max_pixel * 4, align).max(MIN_RUNTIME_SHMEM_LEN);
-            let shmem_name = next_portable_service_shmem_name();
+            let shmem_name = ipc::portable::new_shmem_name()?;
             if !is_valid_portable_service_shmem_name(&shmem_name) {
                 bail!("Generated invalid portable service shared memory name");
             }

@@ -479,6 +479,26 @@ fn portable_service_helper_is_trusted(
     peer_hash == current_hash
 }
 
+#[cfg(windows)]
+pub(super) fn ensure_portable_service_server_executable(pid: u32) -> ResultType<()> {
+    let server = peer_exe_canonical_path_by_pid(pid)?;
+    let helper = current_exe_canonical_path()?;
+    ensure_portable_service_server_image(&server, &helper)
+}
+
+#[cfg(windows)]
+fn ensure_portable_service_server_image(server: &Path, helper: &Path) -> ResultType<()> {
+    if executable_paths_match(server, helper) {
+        return Ok(());
+    }
+    // The non-Flutter Logon flow may run a copy of the launcher's executable.
+    #[cfg(not(feature = "flutter"))]
+    if file_sha256(server)? == file_sha256(helper)? {
+        return Ok(());
+    }
+    bail!("Portable service IPC server executable does not match the helper");
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline]
 fn ensure_peer_executable_matches_current_by_pid(peer_pid: u32, postfix: &str) -> ResultType<()> {
@@ -1023,5 +1043,8 @@ mod tests {
             !super::portable_service_helper_is_trusted(&helper_exe, &helper_exe, &current_exe),
             "helper trust check must reject path-match-only binaries with mismatched content"
         );
+        assert!(super::ensure_portable_service_server_image(&current_exe, &helper_exe).is_err());
+        std::fs::copy(&current_exe, &helper_exe).unwrap();
+        super::ensure_portable_service_server_image(&current_exe, &helper_exe).unwrap();
     }
 }
