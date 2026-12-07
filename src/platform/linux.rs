@@ -1253,7 +1253,9 @@ fn should_start_server(
                 warn,
                 "failed to get the --server connection count: {err}"
             );
-            false
+            // Unknown is not zero: keeping the last answer means a slow reply never reads as
+            // the last connection closing, which would restart a `--server` still in use.
+            *cm0
         }
     };
     let mut start_new = false;
