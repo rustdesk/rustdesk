@@ -2554,8 +2554,10 @@ mod desktop {
             }
         }
 
-        /// One probe per service tick, taken only when it finds a usable session. A miss keeps the
-        /// environment the user server was started with, and the next tick checks the seat first.
+        /// One probe per service tick, taken when it finds a usable session. While the cached
+        /// environment has neither a display with its xauth nor a Wayland pair, a probe that finds
+        /// a display is taken too, as the retries on `master` ended. A miss keeps the environment
+        /// the user server was started with, and the next tick checks the seat first.
         fn refresh_active_wayland_display(&mut self, xwayland_running: bool) {
             let mut probe = self.clone();
             let ready = if xwayland_running {
@@ -2563,7 +2565,9 @@ mod desktop {
             } else {
                 probe.get_display_xauth_wayland(1)
             };
-            if ready {
+            let usable = (!self.display.is_empty() && !self.xauth.is_empty())
+                || (!self.wl_display.is_empty() && !self.dbus.is_empty());
+            if ready || (!usable && !probe.display.is_empty()) {
                 *self = probe;
             }
         }
