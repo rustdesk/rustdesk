@@ -842,7 +842,7 @@ pub fn is_locked() -> bool {
         Ok(output) => {
             let output_str = String::from_utf8_lossy(&output.stdout);
             // Although `"CGSSessionScreenIsLocked"=Yes` was printed on my macOS,
-            // I also check `"CGSSessionScreenIsLocked"=true` for better compability.
+            // I also check `"CGSSessionScreenIsLocked"=true` for better compatibility.
             output_str.contains("\"CGSSessionScreenIsLocked\"=Yes")
                 || output_str.contains("\"CGSSessionScreenIsLocked\"=true")
         }
