@@ -1239,11 +1239,23 @@ fn should_start_server(
     cm0: &mut bool,
     last_restart: &mut Instant,
     server: &mut Option<Child>,
+    rt: &hbb_common::tokio::runtime::Runtime,
 ) -> bool {
     // Whether `--server` has a connection open; the `--cm` process this used to look for only runs
     // while one is.
     // Asked over IPC because finding that process meant walking /proc twice a second.
-    let cm = crate::ipc::get_controlled_session_count().map_or(false, |count| count > 0);
+    let cm = match rt.block_on(crate::ipc::get_controlled_session_count()) {
+        Ok(count) => count > 0,
+        Err(err) => {
+            // Also expected while `--server` is not running or still starting.
+            hbb_common::throttled_log!(
+                Duration::from_secs(600),
+                warn,
+                "failed to get the --server connection count: {err}"
+            );
+            false
+        }
+    };
     let mut start_new = false;
     let mut should_kill = false;
 
@@ -1365,6 +1377,17 @@ pub fn start_os_service() {
 
     let mut cm0 = false;
     let mut last_restart = Instant::now();
+    // Reused by every `should_start_server()` call instead of building one per poll.
+    let rt = match hbb_common::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            log::error!("Failed to create the service runtime: {err}");
+            return;
+        }
+    };
     #[cfg(feature = "drm")]
     let mut drm_capture = DrmCaptureSwitch::new();
     while running.load(Ordering::SeqCst) {
@@ -1398,6 +1421,7 @@ pub fn start_os_service() {
                 &mut cm0,
                 &mut last_restart,
                 &mut server,
+                &rt,
             ) {
                 force_stop_server();
                 // Run the login-screen --server as the active seat0 session user (the greeter
@@ -1451,6 +1475,7 @@ pub fn start_os_service() {
                 &mut cm0,
                 &mut last_restart,
                 &mut user_server,
+                &rt,
             ) {
                 force_stop_server();
                 start_server(Some(&desktop), &mut user_server);

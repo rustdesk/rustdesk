@@ -2417,7 +2417,6 @@ pub async fn update_controlling_session_count(count: usize) -> ResultType<()> {
 
 // Same sockets and timeouts as `get_terminal_session_count()`.
 #[cfg(target_os = "linux")]
-#[tokio::main(flavor = "current_thread")]
 pub async fn get_controlled_session_count() -> ResultType<usize> {
     let timeout_ms = 1_000;
     let effective_uid = unsafe { hbb_common::libc::geteuid() as u32 };
