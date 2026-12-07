@@ -72,11 +72,14 @@ impl EncoderApi for HwRamEncoder {
                     Self::bitrate(&config.name, config.width, config.height, config.quality);
                 bitrate = Self::check_bitrate_range(&config, bitrate);
                 let gop = config.keyframe_interval.unwrap_or(DEFAULT_GOP as _) as i32;
+                // ffmpeg hw encoders need even dimensions; a display such as the
+                // MacBook's native 1728x1117 would otherwise fail and clear the hw
+                // config for every display. Pad up: convert_to_yuv accepts dst >= src.
                 let ctx = EncodeContext {
                     name: config.name.clone(),
                     mc_name: config.mc_name.clone(),
-                    width: config.width as _,
-                    height: config.height as _,
+                    width: ((config.width + 1) & !1) as _,
+                    height: ((config.height + 1) & !1) as _,
                     pixfmt: DEFAULT_PIXFMT,
                     align: HW_STRIDE_ALIGN as _,
                     kbs: bitrate as i32,
