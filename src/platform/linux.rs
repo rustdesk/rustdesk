@@ -2703,7 +2703,7 @@ mod desktop {
                         break;
                     }
                 }
-                if !self.display.is_empty() {
+                if !self.display.is_empty() || !is_active(&self.sid) {
                     break;
                 }
                 sleep_millis(300);
@@ -2836,7 +2836,7 @@ mod desktop {
                         break;
                     }
                 }
-                if !self.xauth.is_empty() {
+                if !self.xauth.is_empty() || !is_active(&self.sid) {
                     break;
                 }
                 sleep_millis(300);
@@ -2989,6 +2989,15 @@ mod desktop {
                 self.get_display_x11();
                 self.get_xauth_x11();
             }
+            // Discovery stops early once the session is no longer active. Publish the seat that
+            // replaced it now, and start no `--server` for the session that left.
+            if !is_active(&self.sid) {
+                publish_uinput_seat(
+                    uinput_user,
+                    get_values_of_seat0_with_gdm_wayland(&[0, 1, 2]),
+                );
+                *self = Self::default();
+            }
         }
     }
 
@@ -3030,6 +3039,15 @@ mod desktop {
                 }
                 assert!(start.elapsed() < Duration::from_secs(2), "discovery waited");
             }
+
+            let mut desktop = cached.clone();
+            let start = Instant::now();
+            desktop.get_display_x11();
+            desktop.get_xauth_x11();
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "X11 discovery waited"
+            );
         }
 
         #[test]
