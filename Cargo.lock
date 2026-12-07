@@ -1279,7 +1279,6 @@ dependencies = [
  "cacao",
  "cc",
  "dashmap 5.5.3",
- "dirs 5.0.1",
  "fsevent",
  "fuser",
  "hbb_common",
