@@ -89,9 +89,10 @@ impl PasteObserver {
     // placeholder got earlier. FSEvents reports real paths, so `/tmp` shows up as `/private/tmp`.
     fn in_source_dir(path: &str, source_path: &str) -> bool {
         let real_dir = |p: &str| {
-            std::path::Path::new(p)
-                .parent()
-                .and_then(|dir| std::fs::canonicalize(dir).ok())
+            let dir = std::path::Path::new(p).parent()?;
+            std::fs::canonicalize(dir)
+                .map_err(|e| log::warn!("failed to resolve {}: {e}", dir.display()))
+                .ok()
         };
         let dir = real_dir(path);
         dir.is_some() && dir == real_dir(source_path)
@@ -192,7 +193,6 @@ impl PasteObserver {
 
 #[cfg(test)]
 mod tests {
-    use super::super::pasteboard_context::TEMP_FILE_PREFIX;
     use super::*;
 
     static PASTED: Mutex<Option<Sender<String>>> = Mutex::new(None);
@@ -207,7 +207,9 @@ mod tests {
     fn paste_outside_home_dir_is_observed() {
         let (tx, rx) = channel();
         *PASTED.lock().unwrap() = Some(tx);
-        let name = format!("{}{}", TEMP_FILE_PREFIX, uuid::Uuid::new_v4());
+        // Not `TEMP_FILE_PREFIX`: a file left behind with it counts toward the limit that makes
+        // `server_clip_file_` refuse file pastes.
+        let name = format!("rustdesk-paste-observer-test-{}", uuid::Uuid::new_v4());
         let source = format!("/tmp/{name}");
         std::fs::File::create(&source).unwrap();
         // $TMPDIR is under /private/var/folders, outside the home directory.
