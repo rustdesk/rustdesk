@@ -65,6 +65,51 @@ fn as_untrusted_client<T>(operation: impl FnOnce() -> T) -> T {
     }
 }
 
+#[cfg(not(feature = "flutter"))]
+#[test]
+fn portable_ipc_verifies_a_private_launcher_and_rejects_a_different_copy() {
+    use crate::platform::windows::set_path_permission_for_portable_service_shmem_file;
+    use std::{
+        fs::{self, File},
+        io::ErrorKind,
+        os::windows::{io::AsRawHandle, process::CommandExt},
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
+    use windows::{core::Owned, Win32::System::Threading::CREATE_NO_WINDOW};
+
+    let system_dir = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let source = system_dir.join("sort.exe");
+    let private = std::env::temp_dir().join(format!("rustdesk-ipc-{}.exe", uuid::Uuid::new_v4()));
+    fs::copy(&source, &private).unwrap();
+    set_path_permission_for_portable_service_shmem_file(&private).unwrap();
+    let mut child = Command::new(&private)
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let launcher = HANDLE(child.as_raw_handle());
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(launcher, TOKEN_DUPLICATE | TOKEN_QUERY, &mut token) }.unwrap();
+    let token = unsafe { Owned::new(token) };
+    let direct = as_untrusted_client(|| File::open(&private));
+    let check = |file| {
+        as_untrusted_client(|| super::super::portable::verify_launcher_copy(launcher, *token, file))
+    };
+    let matching = check(File::open(&source).unwrap());
+    let different = check(File::open(system_dir.join("find.exe")).unwrap());
+    child.wait().unwrap();
+    fs::remove_file(private).unwrap();
+
+    assert_eq!(direct.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    matching.unwrap();
+    assert!(different
+        .unwrap_err()
+        .to_string()
+        .contains("does not match"));
+}
+
 #[tokio::test]
 async fn windows_ipc_rejects_additional_untrusted_instances() {
     let (path, _incoming) = listener(super::listener_security_attributes().unwrap());
