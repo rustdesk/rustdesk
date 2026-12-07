@@ -837,7 +837,7 @@ pub mod client {
         static ref SHMEM: Arc<Mutex<Option<SharedMemory>>> = Default::default();
         static ref SHMEM_RUNTIME_NAME: Arc<Mutex<Option<String>>> = Default::default();
         static ref IPC_RUNTIME_TOKEN: Arc<Mutex<Option<String>>> = Default::default();
-        static ref SENDER : Mutex<mpsc::UnboundedSender<ipc::Data>> = Mutex::new(client::start_ipc_server());
+        static ref SENDER: Mutex<Option<mpsc::UnboundedSender<Data>>> = Default::default();
         static ref QUICK_SUPPORT: Arc<Mutex<bool>> = Default::default();
     }
 
@@ -1015,6 +1015,7 @@ pub mod client {
         };
         let start_result = (|| -> ResultType<()> {
             clear_runtime_shmem_state();
+            ensure_ipc_server()?;
             let mut shmem_lock = SHMEM.lock().unwrap();
             let displays = scrap::Display::all()?;
             if displays.is_empty() {
@@ -1073,9 +1074,6 @@ pub mod client {
                 "--portable-service {}",
                 crate::portable_service::portable_service_shmem_arg(&shmem_name)
             );
-            {
-                let _sender = SENDER.lock().unwrap();
-            }
             match para {
                 StartPara::Direct => {
                     match crate::platform::run_background(
@@ -1318,22 +1316,44 @@ pub mod client {
         fn set_output_texture(&mut self, _texture: bool) {}
     }
 
-    pub(super) fn start_ipc_server() -> mpsc::UnboundedSender<Data> {
+    fn ensure_ipc_server() -> ResultType<()> {
+        let mut sender = SENDER.lock().unwrap();
+        if sender.as_ref().is_some_and(|tx| !tx.is_closed()) {
+            return Ok(());
+        }
+        *sender = Some(start_ipc_server(IPC_SUFFIX)?);
+        Ok(())
+    }
+
+    pub(super) fn start_ipc_server(postfix: &str) -> ResultType<mpsc::UnboundedSender<Data>> {
         let (tx, rx) = mpsc::unbounded_channel::<Data>();
-        std::thread::spawn(move || start_ipc_server_async(rx));
-        tx
+        let (ready, result) = std::sync::mpsc::channel();
+        let postfix = postfix.to_owned();
+        std::thread::Builder::new().spawn(move || {
+            if let Err(err) = start_ipc_server_async(rx, &postfix, ready) {
+                log::error!("Portable service IPC listener stopped: {err}");
+            }
+        })?;
+        result
+            .recv()
+            .context("Portable service IPC listener stopped during startup")??;
+        Ok(tx)
     }
 
     #[tokio::main(flavor = "current_thread")]
-    async fn start_ipc_server_async(rx: mpsc::UnboundedReceiver<Data>) {
+    async fn start_ipc_server_async(
+        rx: mpsc::UnboundedReceiver<Data>,
+        postfix: &str,
+        ready: std::sync::mpsc::Sender<ResultType<()>>,
+    ) -> ResultType<()> {
         use DataPortableService::*;
         let rx = Arc::new(tokio::sync::Mutex::new(rx));
-        let postfix = IPC_SUFFIX;
         let quick_support = QUICK_SUPPORT.lock().unwrap().clone();
 
         match new_listener(postfix).await {
-            Ok(mut incoming) => loop {
-                {
+            Ok(mut incoming) => {
+                ready.send(Ok(()))?;
+                loop {
                     tokio::select! {
                         Some(result) = incoming.next() => {
                             match result {
@@ -1379,9 +1399,9 @@ pub mod client {
                                     }
                                     log::info!("Got portable service ipc connection");
                                     let rx_clone = rx.clone();
+                                    let postfix = postfix.to_owned();
                                     tokio::spawn(async move {
                                         let mut stream = stream;
-                                        let postfix = postfix.to_owned();
                                         let mut timer = crate::rustdesk_interval(tokio::time::interval(Duration::from_secs(1)));
                                         let mut nack = 0;
                                         let mut rx = rx_clone.lock().await;
@@ -1451,9 +1471,10 @@ pub mod client {
                         }
                     }
                 }
-            },
+            }
             Err(err) => {
-                log::error!("Failed to start portable service ipc server: {}", err);
+                ready.send(Err(err))?;
+                Ok(())
             }
         }
     }
@@ -1461,6 +1482,8 @@ pub mod client {
     fn ipc_send(data: Data) -> ResultType<()> {
         let sender = SENDER.lock().unwrap();
         sender
+            .as_ref()
+            .context("Portable service IPC listener is unavailable")?
             .send(data)
             .map_err(|e| anyhow!("ipc send error:{:?}", e))
     }
@@ -1595,6 +1618,17 @@ pub struct FrameInfo {
 #[cfg(test)]
 mod tests {
     use super::{is_valid_capture_frame_length, ADDR_CAPTURE_FRAME};
+
+    #[hbb_common::tokio::test]
+    async fn portable_ipc_listener_reports_bind_failure() {
+        let postfix = format!("_test_portable_ready_{}", uuid::Uuid::new_v4());
+        let _listener = super::new_listener(&postfix).await.unwrap();
+        let err = super::client::start_ipc_server(&postfix).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
 
     #[test]
     fn test_is_valid_capture_frame_length_rejects_out_of_bounds_length() {
