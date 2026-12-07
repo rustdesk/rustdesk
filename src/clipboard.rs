@@ -408,6 +408,7 @@ impl ClipboardContext {
         side: ClipboardSide,
         force: bool,
     ) -> ResultType<Vec<ClipboardData>> {
+        let _lock = ARBOARD_MTX.lock().unwrap();
         #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
         {
             if formats.iter().any(|f| matches!(f, ClipboardFormat::FileUrl))
@@ -416,7 +417,6 @@ impl ClipboardContext {
                 return Ok(vec![]);
             }
         }
-        let _lock = ARBOARD_MTX.lock().unwrap();
         let data = self.get_formats(formats)?;
         if data.is_empty() {
             return Ok(data);
