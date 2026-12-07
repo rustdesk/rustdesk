@@ -1604,13 +1604,13 @@ pub fn get_active_userid_cached() -> Option<u32> {
 fn get_cm() -> bool {
     // Runs twice a second in the service loop, so walk /proc rather than forking `ps aux`; that
     // fork is also what the `CMD_PS` audit-message workaround this replaces was for.
-    let cm = format!(
-        "{} --cm",
-        std::env::current_exe()
-            .unwrap_or_default()
-            .to_string_lossy()
-    );
-    any_process(None, "cmdline", |cmdline| cmdline.contains(&cm))
+    // Reading the cmdline of every process costs ~10 ms per pass with ~500 processes, so only
+    // processes of this binary (matched by their `exe` link) get their cmdline read.
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let cm = format!("{} --cm", exe.to_string_lossy());
+    any_process(None, Some(&exe), "cmdline", |cmdline| cmdline.contains(&cm))
 }
 
 pub fn is_login_wayland() -> bool {
@@ -2137,7 +2137,12 @@ where
 /// True when `pred` accepts the `/proc/<pid>/<file>` of any process, NULs turned into spaces,
 /// optionally only of processes owned by `uid`.
 /// Reads `/proc` directly instead of forking `ps` / `pgrep`, for the service-loop callers below.
-fn any_process<F: Fn(&str) -> bool>(uid: Option<u32>, file: &str, pred: F) -> bool {
+fn any_process<F: Fn(&str) -> bool>(
+    uid: Option<u32>,
+    exe: Option<&std::path::Path>,
+    file: &str,
+    pred: F,
+) -> bool {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return false;
     };
@@ -2155,6 +2160,11 @@ fn any_process<F: Fn(&str) -> bool>(uid: Option<u32>, file: &str, pred: F) -> bo
             match std::fs::metadata(&proc_path) {
                 Ok(meta) if meta.uid() == uid => {}
                 _ => continue,
+            }
+        }
+        if let Some(exe) = exe {
+            if std::fs::read_link(proc_path.join("exe")).map_or(true, |p| p != exe) {
+                continue;
             }
         }
         let Ok(content) = std::fs::read(proc_path.join(file)) else {
@@ -2436,7 +2446,7 @@ pub fn change_resolution_directly(name: &str, width: usize, height: usize) -> Re
 #[inline]
 pub fn is_xwayland_running(uid: &str) -> bool {
     // Same test as the `pgrep -a Xwayland` this replaces: the process name, not its command line.
-    any_process(uid.parse::<u32>().ok(), "comm", |comm| {
+    any_process(uid.parse::<u32>().ok(), None, "comm", |comm| {
         comm.contains("Xwayland")
     })
 }
