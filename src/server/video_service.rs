@@ -1274,6 +1274,17 @@ fn refresh_allowed(unfed: bool, warmed_up: bool, latency_free: bool) -> bool {
 }
 
 #[inline]
+fn warmup_max_fail_times(max_fail_times: usize, hardware: bool, warmed_up: bool) -> usize {
+    // VideoToolbox returns no packet for the first frames of a large (e.g. 4112x2570) session;
+    // the repeat-encode loop hits 3 of those within milliseconds and would disable hw for good.
+    if cfg!(target_os = "macos") && hardware && !warmed_up {
+        max_fail_times.max(30)
+    } else {
+        max_fail_times
+    }
+}
+
+#[inline]
 fn handle_one_frame(
     display: usize,
     sp: &GenericService,
@@ -1326,6 +1337,8 @@ fn handle_one_frame(
             } else {
                 3
             };
+            let max_fail_times =
+                warmup_max_fail_times(max_fail_times, encoder.is_hardware(), *encoder_warmed_up);
             let repeat = !encoder.latency_free();
             // repeat encoders can reach max_fail_times on the first frame
             if (first && !repeat) || *encode_fail_counter >= max_fail_times {
@@ -1575,7 +1588,15 @@ fn handle_screenshot(screenshot: Screenshot, msg: String, w: usize, h: usize, da
 
 #[cfg(test)]
 mod tests {
-    use super::refresh_allowed;
+    use super::{refresh_allowed, warmup_max_fail_times};
+
+    #[test]
+    fn hw_encoder_survives_empty_output_before_warmup() {
+        let cold = warmup_max_fail_times(3, true, false);
+        assert_eq!(cold > 3, cfg!(target_os = "macos"));
+        assert_eq!(warmup_max_fail_times(3, true, true), 3);
+        assert_eq!(warmup_max_fail_times(3, false, false), 3);
+    }
 
     #[test]
     fn refresh_waits_for_hw_encoder_warmup() {
