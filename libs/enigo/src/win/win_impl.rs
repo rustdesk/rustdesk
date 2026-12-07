@@ -6,7 +6,10 @@ use winapi;
 
 use crate::win::keycodes::*;
 use crate::{Key, KeyboardControllable, MouseButton, MouseControllable};
-use std::mem::*;
+use std::{
+    mem::*,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 extern "system" {
     pub fn GetLastError() -> DWORD;
@@ -19,6 +22,18 @@ static mut LAYOUT: HKL = std::ptr::null_mut();
 
 /// The dwExtraInfo value in keyboard and mouse structure that used in SendInput()
 pub const ENIGO_INPUT_EXTRA_VALUE: ULONG_PTR = 100;
+
+static KEYBOARD_EXTRA_INFO: AtomicUsize = AtomicUsize::new(0);
+
+/// Sets the `dwExtraInfo` value attached to keyboard `SendInput` events on Windows.
+pub fn set_keyboard_extra_info(extra: ULONG_PTR) {
+    KEYBOARD_EXTRA_INFO.store(extra, Ordering::Relaxed);
+}
+
+/// Returns the current `dwExtraInfo` value attached to keyboard `SendInput` events on Windows.
+pub fn keyboard_extra_info() -> ULONG_PTR {
+    KEYBOARD_EXTRA_INFO.load(Ordering::Relaxed)
+}
 
 fn mouse_event(flags: u32, data: u32, dx: i32, dy: i32) -> DWORD {
     let mut u = INPUT_u::default();
@@ -82,7 +97,7 @@ fn keybd_event(mut flags: u32, vk: u16, scan: u16) -> DWORD {
             wScan: scan,
             dwFlags: flags,
             time: 0,
-            dwExtraInfo: ENIGO_INPUT_EXTRA_VALUE,
+            dwExtraInfo: keyboard_extra_info(),
         };
     }
     let mut inputs = [INPUT {
@@ -506,5 +521,19 @@ impl Enigo {
             unsafe { GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut()) };
         unsafe { LAYOUT = GetKeyboardLayout(current_window_thread_id) };
         unsafe { VkKeyScanExW(chr as _, LAYOUT) as _ }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_extra_info_defaults_to_zero_and_updates() {
+        assert_eq!(keyboard_extra_info(), 0);
+        set_keyboard_extra_info(ENIGO_INPUT_EXTRA_VALUE);
+        assert_eq!(keyboard_extra_info(), ENIGO_INPUT_EXTRA_VALUE);
+        set_keyboard_extra_info(0);
+        assert_eq!(keyboard_extra_info(), 0);
     }
 }

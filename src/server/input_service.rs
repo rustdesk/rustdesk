@@ -999,10 +999,19 @@ pub fn release_device_modifiers() {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn release_rdev_key(key: RdevKey) {
+    #[cfg(target_os = "windows")]
+    let _en = ENIGO.lock().unwrap();
+    rdev::simulate(&EventType::KeyRelease(key)).ok();
+}
+
 #[inline]
 fn release_record_key(record_key: KeysDown) {
     let func = move || match record_key {
         KeysDown::RdevKey(raw_key) => {
+            #[cfg(target_os = "windows")]
+            let _en = ENIGO.lock().unwrap();
             simulate_(&EventType::KeyRelease(RdevKey::RawKey(raw_key)));
         }
         KeysDown::EnigoKey(key) => {
@@ -1580,6 +1589,24 @@ pub fn handle_key(evt: &KeyEvent) {
     crate::portable_service::client::handle_key(evt);
 }
 
+#[cfg(windows)]
+pub fn handle_key_with_extra_info(evt: &KeyEvent, use_extra_info: bool) {
+    if EXITING.load(Ordering::SeqCst) {
+        return;
+    }
+    let extra = if use_extra_info {
+        enigo::ENIGO_INPUT_EXTRA_VALUE
+    } else {
+        0
+    };
+    {
+        let _en = ENIGO.lock().unwrap();
+        enigo::set_keyboard_extra_info(extra);
+        rdev::set_keyboard_extra_info(extra);
+    }
+    handle_key_(evt);
+}
+
 #[inline]
 #[cfg(target_os = "macos")]
 pub fn handle_key(evt: &KeyEvent) {
@@ -1723,6 +1750,8 @@ fn map_keyboard_mode(evt: &KeyEvent) {
         return;
     }
 
+    #[cfg(windows)]
+    let _en = ENIGO.lock().unwrap();
     sim_rdev_rawkey_position(evt.chr() as _, evt.down);
 }
 
@@ -2245,6 +2274,7 @@ fn legacy_keyboard_mode(evt: &KeyEvent) {
 #[cfg(target_os = "windows")]
 fn translate_process_code(code: u32, down: bool) {
     crate::platform::windows::try_change_desktop();
+    let _en = ENIGO.lock().unwrap();
     match code >> 16 {
         0 => sim_rdev_rawkey_position(code as _, down),
         vk_code => sim_rdev_rawkey_virtual(vk_code, down),
@@ -2391,6 +2421,7 @@ fn is_hot_key_modifiers_down(en: &mut Enigo) -> bool {
 
 #[cfg(target_os = "windows")]
 fn simulate_win2win_hotkey(code: u32, down: bool) {
+    let _en = ENIGO.lock().unwrap();
     let unicode: u16 = (code & 0x0000FFFF) as u16;
     if down {
         if rdev::simulate_key_unicode(unicode, false).is_ok() {

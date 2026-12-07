@@ -793,7 +793,17 @@ pub mod server {
                                     }
                                     Key(v) => {
                                         if let Ok(evt) = KeyEvent::parse_from_bytes(&v) {
-                                            crate::input_service::handle_key_(&evt);
+                                            crate::input_service::handle_key_with_extra_info(
+                                                &evt, false,
+                                            );
+                                        }
+                                    }
+                                    KeyWithExtraInfo((v, use_extra_info)) => {
+                                        if let Ok(evt) = KeyEvent::parse_from_bytes(&v) {
+                                            crate::input_service::handle_key_with_extra_info(
+                                                &evt,
+                                                use_extra_info,
+                                            );
                                         }
                                     }
                                     _ => {}
@@ -1504,10 +1514,12 @@ pub mod client {
         ))))
     }
 
-    fn handle_key_(evt: &KeyEvent) -> ResultType<()> {
+    fn handle_key_(evt: &KeyEvent, use_extra_info: bool) -> ResultType<()> {
         let mut v = vec![];
         evt.write_to_vec(&mut v)?;
-        ipc_send(Data::DataPortableService(DataPortableService::Key(v)))
+        ipc_send(Data::DataPortableService(
+            DataPortableService::KeyWithExtraInfo((v, use_extra_info)),
+        ))
     }
 
     pub fn create_capturer(
@@ -1566,10 +1578,11 @@ pub mod client {
     }
 
     pub fn handle_key(evt: &KeyEvent) {
+        let use_extra_info = crate::privacy_mode::win_input::is_hooked();
         if RUNNING.lock().unwrap().clone() {
-            handle_key_(evt).ok();
+            handle_key_(evt, use_extra_info).ok();
         } else {
-            crate::input_service::handle_key_(evt);
+            crate::input_service::handle_key_with_extra_info(evt, use_extra_info);
         }
     }
 

@@ -2,6 +2,7 @@ use hbb_common::{allow_err, bail, lazy_static, log, ResultType};
 use std::{
     io::Error,
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{channel, Sender},
         Mutex,
     },
@@ -23,6 +24,13 @@ const WM_USER_EXIT_HOOK: u32 = WM_USER + 1;
 
 lazy_static::lazy_static! {
     static ref CUR_HOOK_THREAD_ID: Mutex<DWORD> = Mutex::new(0);
+}
+
+static INPUT_HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub fn is_hooked() -> bool {
+    INPUT_HOOK_ACTIVE.load(Ordering::Acquire)
 }
 
 fn do_hook(tx: Sender<String>) -> ResultType<(HHOOK, HHOOK)> {
@@ -61,6 +69,7 @@ fn do_hook(tx: Sender<String>) -> ResultType<(HHOOK, HHOOK)> {
             return Ok(invalid_ret);
         }
 
+        INPUT_HOOK_ACTIVE.store(true, Ordering::Release);
         let hook_keyboard = SetWindowsHookExA(
             WH_KEYBOARD_LL,
             Some(privacy_mode_hook_keyboard),
@@ -68,6 +77,7 @@ fn do_hook(tx: Sender<String>) -> ResultType<(HHOOK, HHOOK)> {
             0,
         );
         if hook_keyboard.is_null() {
+            INPUT_HOOK_ACTIVE.store(false, Ordering::Release);
             tx.send(format!(
                 " SetWindowsHookExA keyboard, error {}",
                 Error::last_os_error()
@@ -84,6 +94,7 @@ fn do_hook(tx: Sender<String>) -> ResultType<(HHOOK, HHOOK)> {
                     Error::last_os_error()
                 );
             }
+            INPUT_HOOK_ACTIVE.store(false, Ordering::Release);
             tx.send(format!(
                 " SetWindowsHookExA mouse, error {}",
                 Error::last_os_error()
@@ -154,6 +165,7 @@ pub fn hook() -> ResultType<()> {
                 );
             }
 
+            INPUT_HOOK_ACTIVE.store(false, Ordering::Release);
             *CUR_HOOK_THREAD_ID.lock().unwrap() = 0;
         }
     });

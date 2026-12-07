@@ -1346,10 +1346,9 @@ impl Connection<'_> {
     fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender) {
         let mut block_input_mode = false;
         #[cfg(any(target_os = "windows", target_os = "macos"))]
-        {
-            rdev::set_mouse_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
-            rdev::set_keyboard_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
-        }
+        rdev::set_mouse_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
+        #[cfg(target_os = "macos")]
+        rdev::set_keyboard_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
         #[cfg(target_os = "macos")]
         reset_input_ondisconn();
         loop {
@@ -5967,7 +5966,7 @@ impl Connection<'_> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn release_pressed_modifiers(&mut self) {
         for modifier in self.pressed_modifiers.iter() {
-            rdev::simulate(&rdev::EventType::KeyRelease(*modifier)).ok();
+            input_service::release_rdev_key(*modifier);
         }
         self.pressed_modifiers.clear();
     }

@@ -62,9 +62,7 @@ extern crate objc;
 #[cfg(target_os = "windows")]
 mod win;
 #[cfg(target_os = "windows")]
-pub use win::Enigo;
-#[cfg(target_os = "windows")]
-pub use win::ENIGO_INPUT_EXTRA_VALUE;
+pub use win::{keyboard_extra_info, set_keyboard_extra_info, Enigo, ENIGO_INPUT_EXTRA_VALUE};
 
 #[cfg(target_os = "macos")]
 mod macos;
