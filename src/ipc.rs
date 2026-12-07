@@ -430,7 +430,7 @@ pub enum Data {
     #[cfg(windows)]
     SyncWinCpuUsage(Option<f64>),
     FileTransferLog((String, String)),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     ControlledSessionCount(usize),
     CmErr(String),
     // CM-side file reading responses (Windows only)
@@ -1237,7 +1237,7 @@ async fn handle(data: Data, stream: &mut Connection) {
                     .await
             );
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         Data::ControlledSessionCount(_) => {
             allow_err!(
                 stream
@@ -2413,6 +2413,55 @@ pub async fn clear_wayland_screencast_restore_token(key: String) -> ResultType<b
 #[tokio::main(flavor = "current_thread")]
 pub async fn update_controlling_session_count(count: usize) -> ResultType<()> {
     set_data_async(&Data::ControllingSessionCount(count)).await
+}
+
+// Same sockets and timeouts as `get_terminal_session_count()`.
+#[cfg(target_os = "linux")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn get_controlled_session_count() -> ResultType<usize> {
+    let timeout_ms = 1_000;
+    let effective_uid = unsafe { hbb_common::libc::geteuid() as u32 };
+    let mut last_err = None;
+    for candidate_uid in terminal_count_candidate_uids(effective_uid) {
+        let socket_path = Config::ipc_path_for_uid(candidate_uid, "");
+        let connection = match timeout(timeout_ms, Endpoint::connect(&socket_path)).await {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(err)) => {
+                last_err = Some(anyhow::anyhow!(
+                    "Failed to connect to ipc at {socket_path}: {err}"
+                ));
+                continue;
+            }
+            Err(err) => {
+                last_err = Some(anyhow::anyhow!(
+                    "Timeout connecting to ipc at {socket_path}: {err}"
+                ));
+                continue;
+            }
+        };
+        let mut ipc_conn = ConnectionTmpl::new(connection);
+        if let Err(err) = ipc_conn.send(&Data::ControlledSessionCount(0)).await {
+            last_err = Some(anyhow::anyhow!(
+                "Failed to request controlled session count via ipc at {socket_path}: {err}"
+            ));
+            continue;
+        }
+        match ipc_conn.next_timeout(timeout_ms).await {
+            Ok(Some(Data::ControlledSessionCount(count))) => return Ok(count),
+            Ok(_) => {
+                last_err = Some(anyhow::anyhow!("Unexpected response when requesting controlled session count via ipc at {socket_path}"));
+            }
+            Err(err) => {
+                last_err = Some(anyhow::anyhow!(
+                    "Failed to read controlled session count via ipc at {socket_path}: {err}"
+                ));
+            }
+        }
+    }
+    match last_err {
+        Some(err) => Err(err.into()),
+        None => Ok(0),
+    }
 }
 
 #[cfg(target_os = "linux")]
