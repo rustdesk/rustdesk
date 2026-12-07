@@ -582,7 +582,7 @@ pub mod service {
     /// Non-ASCII chars: skipped — this runs in the --service (root) process where clipboard
     /// operations are unreliable (typically no user session environment).
     /// Non-ASCII input is normally handled by the --server process via input_text_via_clipboard_server.
-    fn input_text_wayland(text: &str, keyboard: &mut VirtualDevice, session: &Connection) {
+    fn input_text_wayland(text: &str, keyboard: &mut VirtualDevice, stream: &Connection) {
         let portal_info = {
             let session_info = RDP_SESSION_INFO.lock().unwrap();
             session_info
@@ -590,7 +590,7 @@ pub mod service {
                 .map(|info| (info.conn.clone(), info.session.clone()))
         };
 
-        for c in text.chars().take_while(|_| session.is_current()) {
+        for c in text.chars().take_while(|_| stream.is_current()) {
             let keysym = char_to_keysym(c);
             if can_input_via_keysym(c, keysym) {
                 // Try Portal first — down+up on the same channel
@@ -1165,13 +1165,13 @@ pub mod service {
         let active_uid = crate::platform::linux::get_active_userid_fresh()
             .trim()
             .parse::<u32>()
-            .ok()
-            // Bind admission to the desktop for which this connection will be revoked.
-            .filter(|uid| Some(*uid) == desktop_uid);
+            .ok();
+        // Bind admission to the desktop for which this connection will be revoked.
+        let admission_uid = active_uid.filter(|uid| Some(*uid) == desktop_uid);
         let authorized =
-            peer_uid.is_some_and(|uid| ipc::is_allowed_service_peer_uid(uid, active_uid));
+            peer_uid.is_some_and(|uid| ipc::is_allowed_service_peer_uid(uid, admission_uid));
         if !authorized {
-            crate::ipc::log_rejected_uinput_connection(postfix, peer_uid, active_uid);
+            ipc::log_rejected_uinput_connection(postfix, peer_uid, (active_uid, desktop_uid));
             return false;
         }
         if let Err(err) =

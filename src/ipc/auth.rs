@@ -558,15 +558,16 @@ fn log_rejected_service_connection(postfix: &str, peer_uid: Option<u32>, active_
 pub(crate) fn log_rejected_uinput_connection(
     postfix: &str,
     peer_uid: Option<u32>,
-    active_uid: Option<u32>,
+    (active_uid, desktop_uid): (Option<u32>, Option<u32>),
 ) {
     hbb_common::throttled_log!(
         UNAUTHORIZED_IPC_LOG_INTERVAL,
         warn,
-        "Rejected unauthorized connection on uinput ipc channel: postfix={}, peer_uid={:?}, active_uid={:?}",
+        "Rejected unauthorized connection on uinput ipc channel: postfix={}, peer_uid={:?}, active_uid={:?}, desktop_uid={:?}",
         postfix,
         peer_uid,
-        active_uid
+        active_uid,
+        desktop_uid
     );
 }
 
