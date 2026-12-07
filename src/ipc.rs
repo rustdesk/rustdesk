@@ -1471,6 +1471,7 @@ where
 #[cfg(target_os = "windows")]
 pub(crate) async fn portable_service_ipc_handshake_as_server<T, F>(
     stream: &mut ConnectionTmpl<T>,
+    pending_launch: bool,
     mut validate_token: F,
 ) -> ResultType<()>
 where
@@ -1479,10 +1480,13 @@ where
     // fixed-length comparison; this handshake is part of the privilege boundary.
     F: FnMut(&str) -> bool,
 {
-    let authorized = match stream
-        .next_timeout(PORTABLE_SERVICE_IPC_HANDSHAKE_TIMEOUT_MS)
-        .await?
-    {
+    // A launching helper opens its shared memory after verifying this pipe.
+    let token_timeout_ms = if pending_launch {
+        crate::portable_service::PORTABLE_SERVICE_STARTUP_TIMEOUT.as_millis() as u64
+    } else {
+        PORTABLE_SERVICE_IPC_HANDSHAKE_TIMEOUT_MS
+    };
+    let authorized = match stream.next_timeout(token_timeout_ms).await? {
         Some(Data::DataPortableService(DataPortableService::AuthToken(token))) => {
             validate_token(&token)
         }

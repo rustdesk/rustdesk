@@ -61,7 +61,7 @@ pub const SHMEM_ARG_PREFIX: &str = "--portable-service-shmem-name=";
 const SHMEM_PARENT_DIR: &str = "portable_service_shmem";
 const SHMEM_NAME_MAX_LEN: usize = 64;
 const MAX_NACK: usize = 3;
-const PORTABLE_SERVICE_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const PORTABLE_SERVICE_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_DXGI_FAIL_TIME: usize = 5;
 
 #[inline]
@@ -455,11 +455,19 @@ pub mod server {
         const CONNECT_TIMEOUT_MS: u64 = 1_000;
         let mut stream = ipc::portable::connect(CONNECT_TIMEOUT_MS, path, shmem_name).await?;
         let shmem = SharedMemory::open_existing(shmem_name)?;
+        let shmem = authenticate_shmem(&mut stream, shmem).await?;
+        Ok((stream, shmem))
+    }
+
+    pub(super) async fn authenticate_shmem(
+        stream: &mut ipc::ConnectionTmpl<ConnectionClient>,
+        shmem: SharedMemory,
+    ) -> ResultType<SharedMemory> {
         validate_runtime_shmem_layout(&shmem)?;
         let token = read_ipc_token_from_shmem(&shmem)
             .ok_or_else(|| anyhow!("Missing portable service IPC token in shared memory"))?;
-        ipc::portable_service_ipc_handshake_as_client(&mut stream, &token).await?;
-        Ok((stream, shmem))
+        ipc::portable_service_ipc_handshake_as_client(stream, &token).await?;
+        Ok(shmem)
     }
 
     pub fn run_portable_service() {
@@ -1322,9 +1330,11 @@ pub mod client {
                                     }
                                     let mut consumed_token: Option<String> = None;
                                     let mut consumed_token_shmem_name: Option<String> = None;
+                                    let pending_launch = IPC_RUNTIME_TOKEN.lock().unwrap().is_some();
                                     let handshake_result =
                                         ipc::portable_service_ipc_handshake_as_server(
                                             &mut stream,
+                                            pending_launch,
                                             |token| {
                                                 let (matched, matched_shmem_name) =
                                                     consume_runtime_ipc_token_if_match(token);
@@ -1575,6 +1585,34 @@ pub struct FrameInfo {
 mod tests {
     use super::{is_valid_capture_frame_length, ADDR_CAPTURE_FRAME};
 
+    #[hbb_common::tokio::test(start_paused = true)]
+    async fn portable_token_wait_allows_mapping_setup_only_for_a_pending_launch() {
+        use super::{ipc, Duration};
+        use hbb_common::tokio;
+
+        const MAPPING_OPEN_DELAY: Duration = Duration::from_secs(4);
+        let token = ipc::generate_one_time_ipc_token().unwrap();
+        for pending_launch in [false, true] {
+            let (main, helper) = tokio::io::duplex(1024);
+            let mut main = ipc::ConnectionTmpl::new(main);
+            let mut helper = ipc::ConnectionTmpl::new(helper);
+            let delayed_helper = async {
+                tokio::time::sleep(MAPPING_OPEN_DELAY).await;
+                ipc::portable_service_ipc_handshake_as_client(&mut helper, &token).await
+            };
+            let (main, helper) = tokio::join!(
+                ipc::portable_service_ipc_handshake_as_server(
+                    &mut main,
+                    pending_launch,
+                    |candidate| { ipc::constant_time_ipc_token_eq(&token, candidate) }
+                ),
+                delayed_helper,
+            );
+            assert_eq!(main.is_ok(), pending_launch, "{main:?}");
+            assert_eq!(helper.is_ok(), pending_launch, "{helper:?}");
+        }
+    }
+
     #[hbb_common::tokio::test]
     async fn portable_helper_rejects_a_stale_launch_before_opening_shared_memory() {
         let name = format!(
@@ -1592,24 +1630,36 @@ mod tests {
 
     #[hbb_common::tokio::test]
     async fn portable_helper_releases_shared_memory_to_workers_only_after_token_acceptance() {
-        use super::{ipc, server::connect_to_main, Connection, SharedMemory};
+        use super::{ipc, server::authenticate_shmem, Connection, SharedMemory};
+        use hbb_common::tokio;
         let name = ipc::portable::new_shmem_name().unwrap();
-        let mapping = SharedMemory::create(&name, super::MIN_RUNTIME_SHMEM_LEN).unwrap();
         let token = ipc::generate_one_time_ipc_token().unwrap();
-        super::write_ipc_token_to_shmem(&mapping, &token).unwrap();
         let path = parity_tokio_ipc::dummy_endpoint();
         let mut incoming = parity_tokio_ipc::Endpoint::new(path.clone())
             .incoming()
             .unwrap();
         for accept in [false, true] {
+            let mapping = SharedMemory {
+                inner: shared_memory::ShmemConf::new()
+                    .size(super::MIN_RUNTIME_SHMEM_LEN)
+                    .create()
+                    .unwrap(),
+            };
+            super::write_ipc_token_to_shmem(&mapping, &token).unwrap();
+            let mut helper = ipc::portable::connect(1_000, &path, &name).await.unwrap();
             let main = async {
                 let mut stream = Connection::new(incoming.next().await.unwrap().unwrap());
-                ipc::portable_service_ipc_handshake_as_server(&mut stream, |candidate| {
+                ipc::portable_service_ipc_handshake_as_server(&mut stream, true, |candidate| {
                     accept && ipc::constant_time_ipc_token_eq(&token, candidate)
                 })
                 .await
             };
-            let (helper, main) = hbb_common::tokio::join!(connect_to_main(&path, &name), main);
+            let (helper, main) =
+                tokio::time::timeout(super::PORTABLE_SERVICE_STARTUP_TIMEOUT, async {
+                    tokio::join!(authenticate_shmem(&mut helper, mapping), main)
+                })
+                .await
+                .expect("portable helper handshake timed out");
             assert_eq!(main.is_ok(), accept, "{main:?}");
             assert_eq!(helper.is_ok(), accept, "{:?}", helper.err());
         }
