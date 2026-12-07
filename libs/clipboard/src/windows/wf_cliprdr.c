@@ -68,12 +68,6 @@ BOOL wf_cliprdr_format_data_size_valid(SIZE_T size)
 	return size <= UINT32_MAX;
 }
 
-BOOL wf_cliprdr_format_data_request_allowed(UINT32 requestedFormatId, UINT32 fileDescriptorFormatId,
-											BOOL enableOthers)
-{
-	return requestedFormatId != 0 && (requestedFormatId == fileDescriptorFormatId || enableOthers);
-}
-
 /* Validates the remote descriptor array size after cItems has been read safely. */
 static BOOL wf_cliprdr_file_group_descriptor_size_valid(SIZE_T size, UINT count)
 {
@@ -3388,7 +3382,7 @@ wf_cliprdr_server_format_data_request(CliprdrClientContext *context,
 
 	requestedFormatId = formatDataRequest->requestedFormatId;
 	fileDescriptorFormatId = RegisterClipboardFormat(CFSTR_FILEDESCRIPTORW);
-	if (!wf_cliprdr_format_data_request_allowed(requestedFormatId, fileDescriptorFormatId, context->EnableOthers))
+	if (!requestedFormatId || (!context->EnableOthers && requestedFormatId != fileDescriptorFormatId))
 	{
 		rc = ERROR_ACCESS_DENIED;
 		goto exit;
