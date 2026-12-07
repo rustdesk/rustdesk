@@ -1610,7 +1610,18 @@ fn get_cm() -> bool {
         return false;
     };
     let cm = format!("{} --cm", exe.to_string_lossy());
-    any_process(None, Some(&exe), "cmdline", |cmdline| cmdline.contains(&cm))
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        std::fs::read_link(path.join("exe")).map_or(false, |p| p == exe)
+            && std::fs::read(path.join("cmdline")).map_or(false, |cmdline| {
+                String::from_utf8_lossy(&cmdline)
+                    .replace('\0', " ")
+                    .contains(&cm)
+            })
+    })
 }
 
 pub fn is_login_wayland() -> bool {
@@ -2137,12 +2148,7 @@ where
 /// True when `pred` accepts the `/proc/<pid>/<file>` of any process, NULs turned into spaces,
 /// optionally only of processes owned by `uid`.
 /// Reads `/proc` directly instead of forking `ps` / `pgrep`, for the service-loop callers below.
-fn any_process<F: Fn(&str) -> bool>(
-    uid: Option<u32>,
-    exe: Option<&std::path::Path>,
-    file: &str,
-    pred: F,
-) -> bool {
+fn any_process<F: Fn(&str) -> bool>(uid: Option<u32>, file: &str, pred: F) -> bool {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return false;
     };
@@ -2160,11 +2166,6 @@ fn any_process<F: Fn(&str) -> bool>(
             match std::fs::metadata(&proc_path) {
                 Ok(meta) if meta.uid() == uid => {}
                 _ => continue,
-            }
-        }
-        if let Some(exe) = exe {
-            if std::fs::read_link(proc_path.join("exe")).map_or(true, |p| p != exe) {
-                continue;
             }
         }
         let Ok(content) = std::fs::read(proc_path.join(file)) else {
@@ -2446,7 +2447,7 @@ pub fn change_resolution_directly(name: &str, width: usize, height: usize) -> Re
 #[inline]
 pub fn is_xwayland_running(uid: &str) -> bool {
     // Same test as the `pgrep -a Xwayland` this replaces: the process name, not its command line.
-    any_process(uid.parse::<u32>().ok(), None, "comm", |comm| {
+    any_process(uid.parse::<u32>().ok(), "comm", |comm| {
         comm.contains("Xwayland")
     })
 }
