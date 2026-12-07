@@ -1005,7 +1005,6 @@ pub mod client {
         };
         let start_result = (|| -> ResultType<()> {
             clear_runtime_shmem_state();
-            ensure_ipc_server()?;
             let mut shmem_lock = SHMEM.lock().unwrap();
             let displays = scrap::Display::all()?;
             if displays.is_empty() {
@@ -1059,6 +1058,10 @@ pub mod client {
                 );
             };
             drop(shmem_lock);
+            if let Err(err) = ensure_ipc_server() {
+                clear_runtime_shmem_state();
+                return Err(err);
+            }
             set_runtime_ipc_token(ipc_token.clone());
             let portable_service_arg = format!(
                 "--portable-service {}",
