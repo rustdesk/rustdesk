@@ -458,6 +458,11 @@ pub struct TransferJob {
     digest: FileDigest,
     #[serde(skip)]
     download: Option<download::DownloadState>,
+    // Resume offset confirmed by the digest exchange but not yet applied to the
+    // staging file. While it is pending, write() must refuse to open the
+    // staging file with truncate, or the resume data would be lost.
+    #[serde(skip_serializing)]
+    pending_resume_offset: Option<(i32, u32)>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
@@ -607,6 +612,51 @@ pub fn join_validated_path(base: &PathBuf, name: &str) -> ResultType<PathBuf> {
     validate_file_name_no_traversal(name)?;
     validate_no_symlink_components(base, name)?;
     Ok(TransferJob::join(base, name))
+}
+
+/// Open a transfer target or staging file for writing. The final path
+/// component is never followed through a symlink or reparse point, and
+/// non-regular files are rejected, closing the symlink TOCTOU window that the
+/// path-based validation before the open cannot cover. Parent components keep
+/// relying on that best-effort validation.
+async fn open_write_no_follow(path: &Path, truncate: bool) -> ResultType<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(truncate);
+    #[cfg(unix)]
+    {
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        // Win32 FILE_FLAG_OPEN_REPARSE_POINT opens the reparse point itself
+        // instead of its target; the metadata check below then rejects it.
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).await?;
+    let metadata = file.metadata().await?;
+    if !metadata.is_file() {
+        bail!("{} is not a regular file", path.display());
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+/// Reopen a `.download` staging file for resuming at `offset`. Fails unless
+/// the staging file still holds exactly the bytes agreed in the digest
+/// exchange, so a changed or missing staging file cannot corrupt the result.
+async fn open_resume_staging(path: &Path, offset: u64) -> ResultType<File> {
+    let file = open_write_no_follow(path, false).await?;
+    let metadata = file.metadata().await?;
+    if metadata.len() != offset {
+        bail!(
+            "staging file length {} does not match resume offset {}",
+            metadata.len(),
+            offset
+        );
+    }
+    Ok(file)
 }
 
 impl TransferJob {
@@ -862,20 +912,28 @@ impl TransferJob {
                     bail!("Wrong file number");
                 }
                 if file_num != self.file_num as usize || self.data_stream.is_none() {
+                    if let Some((num, offset)) = self.pending_resume_offset {
+                        if num == block.file_num {
+                            bail!(
+                                "confirmed resume offset {} was not applied, refusing to overwrite the staging file",
+                                offset
+                            );
+                        }
+                    }
                     self.modify_time();
                     if let Some(DataStream::FileStream(file)) = self.data_stream.as_mut() {
                         file.sync_all().await?;
                     }
                     self.file_num = block.file_num;
+                    self.pending_resume_offset = None;
                     let entry = &self.files[file_num];
                     let (path, digest_path) = if self.r#type == JobType::Printer {
                         (p.to_string_lossy().to_string(), None)
                     } else {
                         let path = join_validated_path(p, &entry.name)?;
-                        // NOTE: We intentionally keep path-based validation + regular file open here.
-                        // This still has a known TOCTOU window for symlink races, but avoids a large
-                        // cross-platform rewrite for now.
-                        // Revisit with descriptor/handle-based no-follow open in future hardening.
+                        // The staging file is opened with a no-follow check on its final
+                        // path component; parent components rely on the best-effort
+                        // symlink validation above.
                         if let Some(pp) = path.parent() {
                             std::fs::create_dir_all(pp).ok();
                         }
@@ -890,7 +948,9 @@ impl TransferJob {
                             std::fs::remove_file(dp)?;
                         }
                     }
-                    self.data_stream = Some(DataStream::FileStream(File::create(&path).await?));
+                    self.data_stream = Some(DataStream::FileStream(
+                        open_write_no_follow(Path::new(&path), true).await?,
+                    ));
                     if let Some(dp) = digest_path.as_ref() {
                         std::fs::write(dp, json!(self.digest).to_string()).ok();
                     }
@@ -1241,18 +1301,13 @@ impl TransferJob {
             let digest_path = format!("{}.digest", &file_path);
 
             let mut f = if Path::new(&download_path).exists() && Path::new(&digest_path).exists() {
-                // If both download and digest files exist, seek (writer) to the offset
-                // NOTE: same as write path: best-effort symlink validation happened earlier,
-                // but this reopen remains TOCTOU-prone by design for now.
-                match OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .open(&download_path)
-                    .await
-                {
+                // If both download and digest files exist, seek (writer) to the offset.
+                // The staging file must still match the confirmed offset; otherwise the
+                // resume would punch a hole into or overwrite received data.
+                match open_resume_staging(Path::new(&download_path), offset).await {
                     Ok(f) => f,
                     Err(e) => {
-                        log::warn!("Failed to open file {}: {}", download_path, e);
+                        log::warn!("Failed to resume file {}: {}", download_path, e);
                         return;
                     }
                 }
@@ -1277,6 +1332,7 @@ impl TransferJob {
                 self.data_stream = Some(DataStream::FileStream(f));
                 self.transferred += offset;
                 self.finished_size += offset;
+                self.pending_resume_offset = None;
             }
         }
     }
@@ -1313,6 +1369,7 @@ impl TransferJob {
                     self.set_file_confirmed(true);
                     // If offset is greater than 0, we need to seek to the offset
                     if offset > 0 {
+                        self.pending_resume_offset = Some((r.file_num, offset));
                         self.set_stream_offset(r.file_num as usize, offset as u64)
                             .await;
                     }
@@ -1943,5 +2000,131 @@ mod tests {
         // Cameras and phones name their photos IMG_0001.JPG.
         assert!(is_compressed_file("IMG_0001.JPG"));
         assert!(is_compressed_file("Backup.ZIP"));
+    }
+
+    fn new_upload_receiver_job(id: i32, dir: &Path, name: &str) -> TransferJob {
+        TransferJob::new_write(
+            id,
+            JobType::Generic,
+            "/fake/remote".to_string(),
+            DataSource::FilePath(dir.to_path_buf()),
+            0,
+            false,
+            false,
+            false,
+        )
+        .with_files(vec![new_file_entry(name)])
+        .unwrap()
+    }
+
+    fn resume_request(id: i32, offset: u32) -> FileTransferSendConfirmRequest {
+        FileTransferSendConfirmRequest {
+            id,
+            file_num: 0,
+            union: Some(file_transfer_send_confirm_request::Union::OffsetBlk(offset)),
+            ..Default::default()
+        }
+    }
+
+    fn write_block(id: i32, data: &[u8]) -> FileTransferBlock {
+        FileTransferBlock {
+            id,
+            file_num: 0,
+            data: data.to_vec().into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn write_refuses_to_truncate_staging_when_resume_offset_was_not_applied() {
+        let tmp_root = TestTempDir::new("rustdesk_resume_no_truncate");
+        std::fs::create_dir_all(&tmp_root.path).expect("create temp dir");
+        let staging = tmp_root.join("file.txt.download");
+        std::fs::write(&staging, b"partial").expect("create staging file");
+        std::fs::write(tmp_root.join("file.txt.digest"), "{}").expect("create digest file");
+
+        let mut job = new_upload_receiver_job(1, &tmp_root.path, "file.txt");
+        // The staging file does not match the confirmed offset, so the resume
+        // seek fails and the offset stays pending. write() must refuse to
+        // truncate the staging file in that state.
+        assert!(job.confirm(&resume_request(job.id, 1000)).await);
+        let err = job
+            .write(write_block(job.id, b"tail"))
+            .await
+            .expect_err("write must refuse to truncate unapplied resume data");
+        assert_err_contains(err, "resume");
+        assert_eq!(
+            std::fs::read(&staging).expect("staging readable"),
+            b"partial",
+            "staging prefix must survive"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_resumes_at_confirmed_offset_without_truncating() {
+        let tmp_root = TestTempDir::new("rustdesk_resume_ok");
+        std::fs::create_dir_all(&tmp_root.path).expect("create temp dir");
+        let staging = tmp_root.join("file.txt.download");
+        std::fs::write(&staging, b"prefix-").expect("create staging file");
+        std::fs::write(tmp_root.join("file.txt.digest"), "{}").expect("create digest file");
+
+        let mut job = new_upload_receiver_job(2, &tmp_root.path, "file.txt");
+        assert!(job.confirm(&resume_request(job.id, 7)).await);
+        job.write(write_block(job.id, b"tail"))
+            .await
+            .expect("resume at the confirmed offset must succeed");
+
+        assert_eq!(
+            std::fs::read(&staging).expect("staging readable"),
+            b"prefix-tail"
+        );
+    }
+
+    #[tokio::test]
+    #[cfg_attr(windows, ignore = "requires symlink privilege to create test symlink")]
+    async fn resume_refuses_symlinked_staging_file() {
+        let tmp_root = TestTempDir::new("rustdesk_resume_symlink");
+        std::fs::create_dir_all(&tmp_root.path).expect("create temp dir");
+        let victim = tmp_root.join("victim.txt");
+        std::fs::write(&victim, b"victim").expect("create victim file");
+        let staging = tmp_root.join("file.txt.download");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&victim, &staging).expect("create staging symlink");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&victim, &staging).expect("create staging symlink");
+        std::fs::write(tmp_root.join("file.txt.digest"), "{}").expect("create digest file");
+
+        let mut job = new_upload_receiver_job(3, &tmp_root.path, "file.txt");
+        assert!(job.confirm(&resume_request(job.id, 6)).await);
+        let err = job
+            .write(write_block(job.id, b"tail"))
+            .await
+            .expect_err("resume through a symlink must be refused");
+        assert_err_contains(err, "resume");
+        assert_eq!(
+            std::fs::read(&victim).expect("victim readable"),
+            b"victim",
+            "symlink target must not be written"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn open_write_no_follow_refuses_symlink() {
+        let tmp_root = TestTempDir::new("rustdesk_open_nofollow");
+        std::fs::create_dir_all(&tmp_root.path).expect("create temp dir");
+        let victim = tmp_root.join("victim.txt");
+        std::fs::write(&victim, b"victim").expect("create victim file");
+        let link = tmp_root.join("file.txt.download");
+        std::os::unix::fs::symlink(&victim, &link).expect("create symlink");
+
+        let _err = open_write_no_follow(&link, true)
+            .await
+            .expect_err("symlink must not be followed or truncated");
+        assert_eq!(
+            std::fs::read(&victim).expect("victim readable"),
+            b"victim",
+            "symlink target must not be truncated"
+        );
     }
 }
