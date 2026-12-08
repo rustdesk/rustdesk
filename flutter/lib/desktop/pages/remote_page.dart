@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/utils/multi_window_manager.dart';
 
 import '../../consts.dart';
 import '../../common/widgets/overlay.dart';
@@ -1012,9 +1014,25 @@ class _RemotePageState extends State<RemotePage>
             QualityMonitor(_ffi.qualityMonitorModel), null, null),
       ),
     );
-    return Stack(
+    final stack = Stack(
       children: paints,
     );
+    if (isWeb) {
+      return stack;
+    }
+    // File actions are only served on dedicated file-transfer connections, so
+    // a drop here opens the standard transfer session for this peer.
+    return DropTarget(
+      onDragDone: _handleFileDrop,
+      child: stack,
+    );
+  }
+
+  void _handleFileDrop(DropDoneDetails details) {
+    if (details.files.isEmpty) {
+      return;
+    }
+    rustDeskWinManager.newFileTransfer(widget.id);
   }
 
   @override
