@@ -91,7 +91,14 @@ impl PasteObserver {
         let real_dir = |p: &str| {
             let dir = std::path::Path::new(p).parent()?;
             std::fs::canonicalize(dir)
-                .map_err(|e| log::warn!("failed to resolve {}: {e}", dir.display()))
+                .map_err(|e| {
+                    hbb_common::throttled_log!(
+                        Duration::from_secs(5),
+                        warn,
+                        "failed to resolve {}: {e}",
+                        dir.display()
+                    )
+                })
                 .ok()
         };
         let dir = real_dir(path);
