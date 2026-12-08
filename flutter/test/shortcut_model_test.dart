@@ -231,9 +231,9 @@ void main() {
     (kOptionHideToolbarViewCamera, 'View camera'),
     (kOptionHideToolbarTerminal, 'Terminal (beta)'),
     (kOptionHideToolbarTcpTunneling, 'TCP tunneling'),
-    (kOptionDisableViewCamera, 'View camera'),
-    (kOptionDisableTerminal, 'Terminal (beta)'),
-    (kOptionDisableTcpTunneling, 'TCP tunneling'),
+    (kOptionHideViewCameraMenu, 'View camera'),
+    (kOptionHideTerminalMenu, 'Terminal (beta)'),
+    (kOptionHideTcpTunnelingMenu, 'TCP tunneling'),
   ]) {
     testWidgets('$option hides $label', (tester) async {
       final binding = _ToolbarBinding();

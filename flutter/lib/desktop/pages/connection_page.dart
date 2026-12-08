@@ -366,10 +366,10 @@ class _ConnectionPageState extends State<ConnectionPage>
       entries: [
         action('Connect'),
         action('Transfer file', isFileTransfer: true),
-        if (!isViewCameraDisabled()) action('View camera', isViewCamera: true),
-        if (!isTerminalDisabled())
+        if (!isViewCameraMenuHidden()) action('View camera', isViewCamera: true),
+        if (!isTerminalMenuHidden())
           action('${translate('Terminal')} (beta)', isTerminal: true),
-        if (isDesktop && !isTcpTunnelingDisabled())
+        if (isDesktop && !isTcpTunnelingMenuHidden())
           action('TCP tunneling', isTcpTunneling: true),
       ],
     );
@@ -597,12 +597,12 @@ class _ConnectionPageState extends State<ConnectionPage>
                                       'Transfer file',
                                       () => onConnect(isFileTransfer: true)
                                     ),
-                                    if (!isViewCameraDisabled())
+                                    if (!isViewCameraMenuHidden())
                                       (
                                         'View camera',
                                         () => onConnect(isViewCamera: true)
                                       ),
-                                    if (!isTerminalDisabled())
+                                    if (!isTerminalMenuHidden())
                                       (
                                         '${translate('Terminal')} (beta)',
                                         () => onConnect(isTerminal: true)
@@ -610,7 +610,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                                     // `connect` routes this through the
                                     // desktop path only; the peer card gates
                                     // it the same way.
-                                    if (isDesktop && !isTcpTunnelingDisabled())
+                                    if (isDesktop && !isTcpTunnelingMenuHidden())
                                       (
                                         'TCP tunneling',
                                         () => onConnect(isTcpTunneling: true)
