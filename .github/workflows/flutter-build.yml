@@ -225,6 +225,54 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      - name: Apply School Customizations
+        shell: bash
+        run: |
+          python3 - << 'EOF'
+          path = "libs/hbb_common/src/config.rs"
+          with open(path, "r", encoding="utf-8") as f:
+              code = f.read()
+
+          # 1. Зашиваем ваш белый IP и публичный ключ
+          code = code.replace(
+              'pub const RENDEZVOUS_SERVERS: &[&str] = &["https://rustdesk.com"];',
+              'pub const RENDEZVOUS_SERVERS: &[&str] = &["ВАШ_БЕЛЫЙ_IP"];'
+          )
+          code = code.replace(
+              'pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";',
+              'pub const RS_PUB_KEY: &str = "ВАШ_ПУБЛИЧНЫЙ_КЛЮЧ=";'
+          )
+
+          # 2. Скрываем облачный аккаунт, адресную книгу, запрещаем смену ID и скрываем настройки/ключ
+          hard_block = '''pub static ref HARD_SETTINGS: RwLock<HashMap<String, String>> = RwLock::new(HashMap::from([
+              ("disable-settings".to_owned(), "Y".to_owned()),
+              ("disable-account".to_owned(), "Y".to_owned()),
+              ("disable-ab".to_owned(), "Y".to_owned()),
+              ("disable-change-id".to_owned(), "Y".to_owned()),
+          ]));'''
+          code = code.replace(
+              'pub static ref HARD_SETTINGS: RwLock<HashMap<String, String>> = Default::default();',
+              hard_block
+          )
+
+          # 3. Запрещаем прямой доступ по IP в обход вашего сервера
+          overwrite_block = '''pub static ref OVERWRITE_SETTINGS: RwLock<HashMap<String, String>> = RwLock::new(HashMap::from([
+              ("direct-server".to_owned(), "N".to_owned()),
+              ("custom-rendezvous-server".to_owned(), "".to_owned()),
+              ("relay-server".to_owned(), "".to_owned()),
+              ("key".to_owned(), "".to_owned()),
+              ("api-server".to_owned(), "".to_owned()),
+          ]));'''
+          code = code.replace(
+              'pub static ref OVERWRITE_SETTINGS: RwLock<HashMap<String, String>> = Default::default();',
+              overwrite_block
+          )
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(code)
+          print("School customizations applied!")
+          EOF
+
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
