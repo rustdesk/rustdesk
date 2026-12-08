@@ -1587,13 +1587,6 @@ fn user_main_ipc_server_uid() -> ResultType<u32> {
 
 pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmpl<ConnClient>> {
     #[cfg(windows)]
-    if postfix == crate::portable_service::IPC_SUFFIX {
-        let Some(name) = crate::portable_service::portable_service_shmem_name_from_args() else {
-            bail!("Missing portable service launcher identity");
-        };
-        return portable::connect(ms_timeout, &Config::ipc_path(postfix), &name).await;
-    }
-    #[cfg(windows)]
     if is_windows_main_or_service_ipc(postfix) {
         return Ok(ConnectionTmpl::new(
             timeout(

@@ -1,5 +1,8 @@
-use super::{ConnClient, ConnectionTmpl};
-use crate::{platform::windows::get_current_process_session_id, portable_service::SHMEM_NAME};
+use crate::{
+    ipc::{ConnClient, ConnectionTmpl},
+    platform::windows::get_current_process_session_id,
+    portable_service::SHMEM_NAME,
+};
 use hbb_common::{anyhow::Context, bail, ResultType};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
