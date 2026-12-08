@@ -53,8 +53,23 @@ pub async fn spawn_fake_hbbs(
     signed_id_pk: Vec<u8>,
     rs_sk: sign::SecretKey,
 ) -> SocketAddr {
+    spawn_fake_hbbs_with_peer(Some(peer_addr), signed_id_pk, rs_sk).await
+}
+
+/// An hbbs whose punch reply points at an address nothing listens on, and no relay.
+pub async fn spawn_fake_hbbs_dead_peer(rs_sk: sign::SecretKey) -> SocketAddr {
+    spawn_fake_hbbs_with_peer(None, Vec::new(), rs_sk).await
+}
+
+async fn spawn_fake_hbbs_with_peer(
+    peer_addr: Option<SocketAddr>,
+    signed_id_pk: Vec<u8>,
+    rs_sk: sign::SecretKey,
+) -> SocketAddr {
     let listener = new_listener("127.0.0.1:0", false).await.unwrap();
     let addr = listener.local_addr().unwrap();
+    // Resolved only after the listener holds its port, so the two cannot collide.
+    let peer_addr = peer_addr.unwrap_or_else(unbound_loopback_addr);
     tokio::spawn(async move {
         let (stream, peer) = listener.accept().await.unwrap();
         let mut conn = Stream::from(stream, peer);
@@ -128,6 +143,19 @@ pub async fn spawn_fake_hbbs_offline() -> SocketAddr {
 /// request that follows. The relay reads the controller's `RequestRelay` and then plays the stub
 /// peer on the same connection.
 pub async fn spawn_fake_relay(rs_sk: sign::SecretKey) -> (SocketAddr, SocketAddr) {
+    spawn_fake_relay_inner(rs_sk, false).await
+}
+
+/// Like `spawn_fake_relay`, but the punch reply carries an address nothing listens on together
+/// with the relay, so the controller must try the direct address, fail, and fall back.
+pub async fn spawn_fake_relay_with_dead_peer(rs_sk: sign::SecretKey) -> (SocketAddr, SocketAddr) {
+    spawn_fake_relay_inner(rs_sk, true).await
+}
+
+async fn spawn_fake_relay_inner(
+    rs_sk: sign::SecretKey,
+    dead_peer: bool,
+) -> (SocketAddr, SocketAddr) {
     let relay_listener = new_listener("127.0.0.1:0", false).await.unwrap();
     let relay_addr = relay_listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -144,6 +172,8 @@ pub async fn spawn_fake_relay(rs_sk: sign::SecretKey) -> (SocketAddr, SocketAddr
 
     let hbbs_listener = new_listener("127.0.0.1:0", false).await.unwrap();
     let hbbs_addr = hbbs_listener.local_addr().unwrap();
+    // Resolved only after both listeners hold their ports, so nothing collides.
+    let punch_addr = dead_peer.then(unbound_loopback_addr);
     tokio::spawn(async move {
         let (stream, peer) = hbbs_listener.accept().await.unwrap();
         let mut conn = Stream::from(stream, peer);
@@ -151,12 +181,21 @@ pub async fn spawn_fake_relay(rs_sk: sign::SecretKey) -> (SocketAddr, SocketAddr
         let msg = read_rendezvous(&mut conn).await;
         match msg.union {
             Some(rendezvous_message::Union::PunchHoleRequest(req)) => {
-                assert!(req.force_relay, "the relay fixture is for force_relay");
+                assert_eq!(
+                    req.force_relay,
+                    punch_addr.is_none(),
+                    "the relay fixture punches through only when force_relay set the reply"
+                );
             }
             other => panic!("expected PunchHoleRequest, got {other:?}"),
         }
+        let socket_addr = punch_addr
+            .map(hbb_common::AddrMangle::encode)
+            .unwrap_or_default()
+            .into();
         let mut resp = RendezvousMessage::new();
         resp.set_punch_hole_response(PunchHoleResponse {
+            socket_addr,
             relay_server: relay_addr.to_string(),
             ..Default::default()
         });
@@ -183,6 +222,14 @@ pub async fn spawn_fake_relay(rs_sk: sign::SecretKey) -> (SocketAddr, SocketAddr
     });
 
     (hbbs_addr, relay_addr)
+}
+
+/// A loopback address that was just released, so a TCP connect to it is refused.
+fn unbound_loopback_addr() -> SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("loopback addr");
+    drop(listener);
+    addr
 }
 
 async fn read_rendezvous(conn: &mut Stream) -> RendezvousMessage {

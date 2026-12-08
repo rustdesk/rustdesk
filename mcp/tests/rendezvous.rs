@@ -55,7 +55,8 @@ async fn offline_peer_reports_offline() {
 }
 
 #[tokio::test]
-async fn plaintext_hbbs_without_key_exchange() {
+async fn punch_hole_without_key_exchange_uses_plaintext() {
+    // R2 的「带 key 但 hbbs 沉默 → key_exchange 返回 Ok(None) → 明文继续」分支未覆盖：fake hbbs 需静默等满 RENDEZVOUS_TIMEOUT(12s)，不值得为此加慢测试（已登记为已知缺口）。
     let (peer_addr, signed_id_pk) = common::spawn_stub_peer().await;
     let hbbs_addr = common::spawn_fake_hbbs_plaintext(peer_addr, signed_id_pk).await;
 
@@ -65,6 +66,37 @@ async fn plaintext_hbbs_without_key_exchange() {
 
     assert!(!outcome.via_relay);
     assert_hash(complete_peer_handshake(&mut outcome.conn).await);
+}
+
+#[tokio::test]
+async fn direct_failure_falls_back_to_relay() {
+    let (rs_pk, rs_sk) = common::rs_keypair();
+    let key = STANDARD.encode(rs_pk.0);
+    let (hbbs_addr, _relay_addr) = common::spawn_fake_relay_with_dead_peer(rs_sk).await;
+
+    let mut outcome = connect(common::peer_id(), &hbbs_addr.to_string(), &key, false)
+        .await
+        .unwrap();
+
+    assert!(outcome.via_relay);
+    assert_hash(complete_peer_handshake(&mut outcome.conn).await);
+}
+
+#[tokio::test]
+async fn no_relay_available_reports_error() {
+    let (rs_pk, rs_sk) = common::rs_keypair();
+    let key = STANDARD.encode(rs_pk.0);
+    let hbbs_addr = common::spawn_fake_hbbs_dead_peer(rs_sk).await;
+
+    let err = connect(common::peer_id(), &hbbs_addr.to_string(), &key, false)
+        .await
+        .err()
+        .expect("connect should fail without a relay");
+
+    assert!(
+        err.to_string().contains("no relay server available"),
+        "{err}"
+    );
 }
 
 #[test]

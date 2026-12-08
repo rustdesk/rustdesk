@@ -89,15 +89,13 @@ pub async fn connect(
         Some(Union::PunchHoleResponse(ph)) => {
             if ph.socket_addr.is_empty() {
                 if !ph.other_failure.is_empty() {
-                    bail!(ph.other_failure);
+                    bail!("{}", ph.other_failure);
                 }
-                // An empty address with a relay is how an hbbs that will not punch answers a
-                // relay-forced request; an empty address without one is a failure.
-                if ph.failure.value() == 0 && !ph.relay_server.is_empty() {
+                if force_relay && !ph.relay_server.is_empty() {
                     signed_id_pk = ph.pk.to_vec();
                     relay_server = ph.relay_server;
                 } else {
-                    bail!(punch_failure(ph.failure.value()));
+                    bail!("{}", punch_failure(ph.failure.value()));
                 }
             } else {
                 signed_id_pk = ph.pk.to_vec();
@@ -190,13 +188,13 @@ pub async fn next_non_key_exchange(
     None
 }
 
-fn punch_failure(failure: i32) -> anyhow::Error {
+fn punch_failure(failure: i32) -> &'static str {
     match failure {
-        0 => anyhow!("peer id not found"),
-        2 => anyhow!("peer is offline"),
-        3 => anyhow!("license key mismatch"),
-        4 => anyhow!("license overuse"),
-        n => anyhow!("punch hole failed: {n}"),
+        0 => "peer id not found",
+        2 => "peer is offline",
+        3 => "license key mismatch",
+        4 => "license overuse",
+        _ => "punch hole failed",
     }
 }
 
