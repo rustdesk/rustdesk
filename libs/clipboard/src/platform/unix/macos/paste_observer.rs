@@ -105,6 +105,28 @@ impl PasteObserver {
         dir.is_some() && dir == real_dir(source_path)
     }
 
+    // Every local account can list the placeholder's name in `/tmp`, and the stream covers the
+    // whole disk, so a same-named file another account creates must not pick the paste target.
+    fn created_by_current_user(path: &str) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.uid() == unsafe { libc::geteuid() } => true,
+            Ok(m) => {
+                hbb_common::throttled_log!(
+                    Duration::from_secs(5),
+                    warn,
+                    "ignore {path}: owned by uid {}",
+                    m.uid()
+                );
+                false
+            }
+            Err(e) => {
+                log::trace!("failed to stat {path}: {e}");
+                false
+            }
+        }
+    }
+
     fn init_thread_observer(
         exit: Arc<Mutex<bool>>,
         observer_info: Arc<Mutex<Option<PasteObserverInfo>>>,
@@ -130,6 +152,9 @@ impl PasteObserver {
                                 {
                                     if Self::in_source_dir(&event.path, &observer_info.source_path)
                                     {
+                                        continue;
+                                    }
+                                    if !Self::created_by_current_user(&event.path) {
                                         continue;
                                     }
                                     observer_info.target_path = event.path.clone();
