@@ -1,7 +1,7 @@
 use crate::{
     ipc::{self, new_listener, Connection, Data, DataPortableService, IPC_TOKEN_LEN},
     platform::{
-        set_path_permission_for_portable_service_shmem_dir,
+        set_path_permission, set_path_permission_for_portable_service_shmem_dir,
         set_path_permission_for_portable_service_shmem_file,
         validate_path_for_portable_service_shmem_dir,
     },
@@ -34,7 +34,6 @@ use winapi::{
     shared::minwindef::{BOOL, FALSE, TRUE},
     um::winuser::{self, CURSORINFO, PCURSORINFO},
 };
-#[cfg(feature = "flutter")]
 use windows::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
 
 use super::video_qos;
@@ -1105,10 +1104,9 @@ pub mod client {
                 }
                 StartPara::Logon(username, password) => {
                     let exe = std::env::current_exe()?.to_string_lossy().to_string();
-                    #[cfg(feature = "flutter")]
                     {
                         if let Some(dir) = Path::new(&exe).parent() {
-                            if let Err(err) = crate::platform::set_path_permission(
+                            if let Err(err) = set_path_permission(
                                 Path::new(dir),
                                 FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0,
                             ) {
