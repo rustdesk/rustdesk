@@ -125,14 +125,31 @@ pub fn is_file_url_set_by_rustdesk(url: &Vec<String>) -> bool {
     url.iter()
         .next()
         .map(|s| {
-            for prefix in &["file:///tmp/.rustdesk_", "//tmp/.rustdesk_"] {
-                if s.starts_with(prefix) {
-                    return s[prefix.len()..].parse::<uuid::Uuid>().is_ok();
-                }
-            }
-            false
+            // `.rustdesk_<uuid>` in the per-user temporary folder, see `placeholder_dir()`.
+            s.rsplit('/')
+                .next()
+                .and_then(|name| name.strip_prefix(".rustdesk_"))
+                .map_or(false, |id| id.parse::<uuid::Uuid>().is_ok())
         })
         .unwrap_or(false)
+}
+
+#[cfg(all(test, feature = "unix-file-copy-paste", target_os = "macos"))]
+mod placeholder_url_tests {
+    use super::is_file_url_set_by_rustdesk;
+
+    #[test]
+    fn placeholder_in_user_temp_dir_is_not_synced_back() {
+        let url = format!(
+            "file:////var/folders/ab/cd/T/.rustdesk_{}",
+            uuid::Uuid::new_v4()
+        );
+        assert!(is_file_url_set_by_rustdesk(&vec![url.clone()]));
+        assert!(is_file_url_set_by_rustdesk(&vec![url[7..].to_string()]));
+        assert!(!is_file_url_set_by_rustdesk(&vec![
+            "file:///Users/me/report.pdf".to_string()
+        ]));
+    }
 }
 
 #[cfg(feature = "unix-file-copy-paste")]
