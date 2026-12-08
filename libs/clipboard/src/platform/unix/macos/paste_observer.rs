@@ -86,7 +86,7 @@ impl PasteObserver {
     }
 
     // Copying the placeholder clones it, and FSEvents reports that with the creation flag the
-    // placeholder got earlier. FSEvents reports real paths, so `/tmp` shows up as `/private/tmp`.
+    // placeholder got earlier. FSEvents reports real paths, so `/var` shows up as `/private/var`.
     fn in_source_dir(path: &str, source_path: &str) -> bool {
         let real_dir = |p: &str| {
             let dir = std::path::Path::new(p).parent()?;
@@ -126,19 +126,25 @@ impl PasteObserver {
                         if let Some(source_file) = source_file {
                             let file = Self::get_file_from_path(&event.path);
                             if source_file == file {
-                                let mut info = observer_info.lock().unwrap();
-                                if let Some(observer_info) = info.as_mut() {
+                                if let Some(observer_info) = observer_info.lock().unwrap().as_mut()
+                                {
                                     if Self::in_source_dir(&event.path, &observer_info.source_path)
                                     {
+                                        continue;
+                                    }
+                                    if !observer_info.target_path.is_empty() {
+                                        // Only the first copy is Finder's: other accounts can see
+                                        // the name once it lands in a folder they can list, so a
+                                        // copy elsewhere must not move the paste. Finishing a copy
+                                        // to another volume can recreate the removed placeholder.
+                                        if observer_info.target_path == event.path {
+                                            std::fs::remove_file(&event.path).ok();
+                                        }
                                         continue;
                                     }
                                     observer_info.target_path = event.path.clone();
                                     cb_pasted(observer_info);
                                 }
-                                // Only the first copy is Finder's. Other accounts can see the name
-                                // once that copy lands in a folder they can list, and must not get
-                                // a second paste target by creating the same name elsewhere.
-                                *info = None;
                             }
                         }
                     }
