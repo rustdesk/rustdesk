@@ -1,0 +1,24 @@
+[package]
+name = "rustdesk-mcp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+name = "rustdesk_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustdesk-mcp"
+path = "src/main.rs"
+
+[dependencies]
+base = { path = "../libs/base" }
+hbb_common = { path = "../libs/hbb_common" }
+rmcp = { version = "3", features = ["server", "macros", "transport-io", "schemars"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
