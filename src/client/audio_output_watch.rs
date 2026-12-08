@@ -83,10 +83,12 @@ impl OutputWatch {
 impl Drop for OutputWatch {
     fn drop(&mut self) {
         // Unregister while both the enumerator and callback are still alive.
-        let _ = unsafe {
+        if let Err(error) = unsafe {
             self.enumerator
                 .UnregisterEndpointNotificationCallback(&self.callback)
-        };
+        } {
+            hbb_common::log::warn!("Failed to unregister the audio output watcher: {error}");
+        }
     }
 }
 

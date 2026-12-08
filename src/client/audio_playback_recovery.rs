@@ -1,5 +1,7 @@
-use super::audio_output_watch::OutputWatch;
-use super::{AudioDecoder, AudioFormat, AudioHandler, MediaData, Mono, Stereo};
+use super::{
+    audio_output_watch::OutputWatch, AudioDecoder, AudioFormat, AudioHandler, MediaData, Mono,
+    Stereo,
+};
 use cpal::StreamError;
 use crossbeam_queue::SegQueue;
 use hbb_common::{log, tokio::time::Instant, ResultType};
@@ -164,7 +166,6 @@ impl AudioHandler {
         // Don't keep rendering to the old endpoint after a user-selected route change.
         // Clearing also discards any pending replacement opened on the old route.
         self.clear_playback_stream();
-        self.audio_buffer = Default::default();
         self.playback_recovery.retry_at = Some(now);
     }
 
