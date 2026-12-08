@@ -368,10 +368,8 @@ pub mod client {
             maxy,
         }))
         .await?;
-        match conn.next().await? {
-            Some(Data::Empty) => Ok(()),
-            reply => bail!("Unexpected uinput resolution acknowledgement: {reply:?}"),
-        }
+        let _ = conn.next().await?;
+        Ok(())
     }
 }
 

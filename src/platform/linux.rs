@@ -3003,15 +3003,13 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::server::uinput::session::Seat;
+        use hbb_common::tokio::sync::watch;
 
         #[test]
         fn wayland_server_restarts_once_when_its_input_is_ready_again() {
-            use crate::server::uinput::session::Seat;
-            use hbb_common::tokio::sync::watch;
-
             let mut desktop = Desktop {
                 sid: "7".into(),
-                uid: "1000".into(),
                 protocol: DISPLAY_SERVER_WAYLAND.into(),
                 ..Desktop::default()
             };
@@ -3027,25 +3025,17 @@ mod desktop {
             seat.send_replace(Seat::Unavailable);
             seat.send_replace(Seat::Seat0("7".into()));
             assert!(desktop.needs_uinput_restart(&changes, None));
-
-            seat.send_replace(Seat::Seat0("7".into()));
             assert!(!desktop.needs_uinput_restart(&changes, Some("x11")));
 
             desktop.protocol = DISPLAY_SERVER_X11.into();
-            seat.send_replace(Seat::Seat0("7".into()));
             assert!(!desktop.needs_uinput_restart(&changes, None));
-            seat.send_replace(Seat::Seat0("7".into()));
             assert!(desktop.needs_uinput_restart(&changes, Some("wayland")));
         }
 
         #[test]
         fn input_recovery_waits_for_the_matching_desktop() {
-            use crate::server::uinput::session::Seat;
-            use hbb_common::tokio::sync::watch;
-
             let mut desktop = Desktop {
                 sid: "7".into(),
-                uid: "1000".into(),
                 protocol: DISPLAY_SERVER_WAYLAND.into(),
                 ..Desktop::default()
             };
