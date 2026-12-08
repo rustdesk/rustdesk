@@ -268,6 +268,9 @@ tungstenite = { git = "https://github.com/rustdesk-org/tungstenite-rs", rev = "e
 webrtc = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
 webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
 webrtc-sctp = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
+# The published 2.1.2 plus one commit: its event callback panicked, which aborts the process, on a
+# path that is not UTF-8 (NFS or FUSE volumes can hold one) under the paste observer's watch of `/`.
+fsevent = { git = "https://github.com/rustdesk-org/fsevent-rust", rev = "c491027a537da2b968aaaebf670ae533a4230c40" }
 
 [package.metadata.winres]
 LegalCopyright = "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."
