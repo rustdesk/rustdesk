@@ -3363,6 +3363,7 @@ wf_cliprdr_server_format_data_request(CliprdrClientContext *context,
 	char *globlemem = NULL;
 	HANDLE hClipdata = NULL;
 	UINT32 requestedFormatId;
+	UINT32 fileDescriptorFormatId;
 	CLIPRDR_FORMAT_DATA_RESPONSE response;
 	wfClipboard *clipboard;
 
@@ -3380,8 +3381,14 @@ wf_cliprdr_server_format_data_request(CliprdrClientContext *context,
 	}
 
 	requestedFormatId = formatDataRequest->requestedFormatId;
+	fileDescriptorFormatId = RegisterClipboardFormat(CFSTR_FILEDESCRIPTORW);
+	if (!requestedFormatId || (!context->EnableOthers && requestedFormatId != fileDescriptorFormatId))
+	{
+		rc = ERROR_ACCESS_DENIED;
+		goto exit;
+	}
 
-	if (requestedFormatId == RegisterClipboardFormat(CFSTR_FILEDESCRIPTORW))
+	if (requestedFormatId == fileDescriptorFormatId)
 	{
 		size_t len;
 		size_t i;
