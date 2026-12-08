@@ -2038,6 +2038,18 @@ impl<T: InvokeUiSession> Remote<T> {
                                             let mut offset = 0;
                                             if digest.is_identical && job.is_resume {
                                                 if digest.transferred_size > 0 {
+                                                    if let Err(err) = fs::check_resume_offset(
+                                                        digest.transferred_size,
+                                                    ) {
+                                                        self.cancel_transfer_job(digest.id, peer)
+                                                            .await;
+                                                        self.handle_job_status(
+                                                            digest.id,
+                                                            -1,
+                                                            Some(err.to_string()),
+                                                        );
+                                                        return true;
+                                                    }
                                                     overwrite_strategy = Some(true);
                                                     offset = digest.transferred_size as _;
                                                 }
@@ -2122,6 +2134,22 @@ impl<T: InvokeUiSession> Remote<T> {
                                                             && job.is_resume
                                                             && digest.transferred_size > 0
                                                         {
+                                                            if let Err(err) =
+                                                                fs::check_resume_offset(
+                                                                    digest.transferred_size,
+                                                                )
+                                                            {
+                                                                self.cancel_transfer_job(
+                                                                    digest.id, peer,
+                                                                )
+                                                                .await;
+                                                                self.handle_job_status(
+                                                                    digest.id,
+                                                                    -1,
+                                                                    Some(err.to_string()),
+                                                                );
+                                                                return true;
+                                                            }
                                                             overwrite_strategy = Some(true);
                                                             offset = digest.transferred_size as _;
                                                         }

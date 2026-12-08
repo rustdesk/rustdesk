@@ -1600,6 +1600,23 @@ pub enum DigestCheckResult {
     NoSuchFile,
 }
 
+// The wire field `offset_blk` (uint32) carries the resume offset in bytes
+// despite its name, so a partial file larger than u32::MAX bytes (4 GiB)
+// cannot be represented; casting would silently truncate the offset and
+// seek the transfer to a wrong position.
+pub const MAX_RESUME_OFFSET: u64 = u32::MAX as u64;
+
+/// Reject resume offsets that do not fit the uint32 `offset_blk` wire field.
+pub fn check_resume_offset(offset: u64) -> ResultType<()> {
+    if offset > MAX_RESUME_OFFSET {
+        bail!(
+            "cannot resume: {} bytes already transferred exceeds the 4 GiB resume-offset limit, restart the transfer",
+            offset
+        );
+    }
+    Ok(())
+}
+
 #[inline]
 pub fn is_write_need_confirmation(
     is_resume: bool,
@@ -1943,5 +1960,22 @@ mod tests {
         // Cameras and phones name their photos IMG_0001.JPG.
         assert!(is_compressed_file("IMG_0001.JPG"));
         assert!(is_compressed_file("Backup.ZIP"));
+    }
+
+    #[test]
+    fn resume_offset_within_u32_limit_is_accepted() {
+        assert!(check_resume_offset(0).is_ok());
+        assert!(check_resume_offset(1).is_ok());
+        assert!(check_resume_offset(u32::MAX as u64).is_ok());
+    }
+
+    #[test]
+    fn resume_offset_above_u32_limit_is_rejected_with_clear_error() {
+        let err = check_resume_offset(u32::MAX as u64 + 1)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("4 GiB"), "unexpected message: {}", err);
+        assert!(err.contains("restart"), "unexpected message: {}", err);
+        assert!(check_resume_offset(u64::MAX).is_err());
     }
 }
