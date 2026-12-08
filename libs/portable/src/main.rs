@@ -185,7 +185,10 @@ fn setup(
     let mut metadata_paths = reader.package_paths.clone();
     metadata_paths.extend(remove_dropped_package_files(&dir, &reader.package_paths));
     for file in reader.files.iter() {
-        file.write_to_file(&dir);
+        if let Err(error) = file.write_to_file(&dir) {
+            eprintln!("Failed to extract {}: {}", file.path, error);
+            return None;
+        }
     }
     write_meta(&dir, ts, &metadata_paths);
     #[cfg(windows)]
@@ -311,6 +314,8 @@ fn main() -> Result<(), String> {
             args = vec!["--quick_support".to_owned()];
         }
         execute(exe, args, ui);
+    } else {
+        return Err("Failed to extract the portable application".to_owned());
     }
     Ok(())
 }
@@ -382,6 +387,26 @@ mod win {
 #[cfg(test)]
 mod meta_tests {
     use super::*;
+
+    #[test]
+    fn failed_extraction_does_not_return_an_executable_to_launch() {
+        let blocked = std::env::temp_dir().join(format!("rustdesk-blocked-{}", std::process::id()));
+        std::fs::write(&blocked, b"not a directory").unwrap();
+        let reader = BinaryReader {
+            files: vec![bin_reader::BinaryData {
+                path: "rustdesk.exe".to_owned(),
+                raw: &[11, 3, 128, 112, 97, 121, 108, 111, 97, 100, 3],
+                md5_code: b"00000000000000000000000000000000",
+            }],
+            exe: "rustdesk.exe".to_owned(),
+            package_paths: Vec::new(),
+        };
+        let result = setup(reader, Some(blocked.clone()), false, &vec!["--probe".to_owned()], &mut false);
+        let contents = std::fs::read(&blocked).unwrap();
+        std::fs::remove_file(blocked).unwrap();
+        assert!(result.is_none(), "an extraction error must prevent launching the child");
+        assert_eq!(contents, b"not a directory");
+    }
 
     #[test]
     fn resolve_within_rejects_paths_that_escape() {

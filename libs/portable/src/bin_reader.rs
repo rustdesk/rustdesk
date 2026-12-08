@@ -201,19 +201,19 @@ fn read_resource(name: &str) -> Option<&'static [u8]> {
 }
 
 impl BinaryData {
-    fn decompress(&self) -> Vec<u8> {
+    fn decompress(&self) -> std::io::Result<Vec<u8>> {
         let cursor = Cursor::new(self.raw);
         let mut decoder = brotli::Decompressor::new(cursor, BUF_SIZE);
         let mut buf = Vec::new();
-        decoder.read_to_end(&mut buf).ok();
-        buf
+        decoder.read_to_end(&mut buf)?;
+        Ok(buf)
     }
 
-    pub fn write_to_file(&self, prefix: &Path) {
+    pub fn write_to_file(&self, prefix: &Path) -> std::io::Result<()> {
         let p = prefix.join(&self.path);
         if let Some(parent) = p.parent() {
             if !parent.exists() {
-                let _ = fs::create_dir_all(parent);
+                fs::create_dir_all(parent)?;
             }
         }
         if p.exists() {
@@ -224,13 +224,13 @@ impl BinaryData {
             if digest == md5_record {
                 // same, skip this file
                 println!("skip {}", &self.path);
-                return;
+                return Ok(());
             } else {
                 println!("writing {}", p.display());
                 println!("{} -> {}", md5_record, digest)
             }
         }
-        let _ = fs::write(p, self.decompress());
+        fs::write(p, self.decompress()?)
     }
 }
 
@@ -255,6 +255,23 @@ impl BinaryReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_payload_does_not_truncate_an_existing_file() {
+        let dir = std::env::temp_dir().join(format!("rustdesk-corrupt-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("payload.dll");
+        fs::write(&path, b"existing content").unwrap();
+        let file = BinaryData {
+            path: "payload.dll".to_owned(),
+            raw: b"\xff\xff",
+            md5_code: b"00000000000000000000000000000000",
+        };
+        let _ = file.write_to_file(&dir);
+        let contents = fs::read(&path).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(contents, b"existing content");
+    }
 
     // Builds a blob in the same layout generate.py writes, so these tests pin the
     // cross-language format contract as well as the merge rules.

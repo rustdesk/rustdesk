@@ -25,6 +25,27 @@ on:
       - "flatpak/**"
 
 jobs:
+  portable-extraction-tests:
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Supply a minimal embedded payload for the test binary
+        shell: python
+        run: |
+          from pathlib import Path
+          root = Path('libs/portable')
+          (root / 'data.bin').write_bytes(b'rustdeskrustdesk')
+          (root / 'app_metadata.toml').write_text('timestamp = 0\n')
+      - run: cargo test --locked -p rustdesk-portable-packer
+
   # ensure_cargo_fmt:
   #   name: Ensure 'cargo fmt' has been run
   #   runs-on: ubuntu-20.04
