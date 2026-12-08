@@ -197,6 +197,15 @@ A refactor added to cover a corner case rarely converges. Each new counter, time
 * A test behind a feature that no CI build enables needs a `cargo test` line that names it in a CI workflow, such as the Linux one in `.github/workflows/ci.yml`.
 * Web core tests are `flutter/web/js/src/*.test.ts`, run by jest in that repository's own CI.
 
+## End-to-end tests on a platform you do not have
+
+* A missing local Windows, macOS or Linux machine is no reason to skip an end-to-end test, to call it unverifiable, or to hand it back to the author. Run it on a GitHub-hosted Actions runner (`windows-2022`, `windows-11-arm`, `macos-latest`, `ubuntu-24.04`).
+* Use a `workflow_dispatch` workflow on a throwaway branch, in this repository if you can push to it, otherwise on your fork. Delete the branch when the test is done.
+* Test the build under review: the PR's CI artifact when there is one, otherwise a build made in the workflow. Record the commit, runner image and result in the PR.
+* A peer needs no rendezvous server. Before its first start, write `RustDesk.toml` (`password`) and the `RustDesk2.toml` options `direct-server = 'Y'` and `custom-rendezvous-server = '127.0.0.1'`, so it does not register on the public server. Then connect a controller on the same runner to `127.0.0.1:21118`: a second RustDesk with `--connect 127.0.0.1:21118 --password <pw>`, or a small protocol client.
+* Script or configure on the runner any step that waits for a person, such as a UAC prompt, and say in the PR what you changed.
+* Logs and artifacts of a public repository are public. Use throwaway accounts and passwords, do not print IDs or tokens, and encrypt anything you have to take out.
+
 ## Reviewing a PR
 
 * Review only what the diff introduces. Verify ownership with `gh pr diff` before reporting a finding — if the offending lines are untouched context, it is a pre-existing problem, not this PR's.
