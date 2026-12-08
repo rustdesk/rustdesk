@@ -1459,8 +1459,13 @@ fn tcp_proxy_log_target(url: &str) -> String {
 }
 
 fn api_error_for_log(url: &str, detail: impl std::fmt::Display) -> String {
-    // A transport or proxy error can echo the login code even when the logged URL is redacted.
-    if url::Url::parse(url).is_ok_and(|url| url.path().ends_with("/api/oidc/auth-query")) {
+    // Polling URLs carry the login code, and proxy errors can echo credentials.
+    // When the initial POST hits reqwest's redirect limit, the error includes the
+    // last visited URL. Its query string may contain a login ticket.
+    // https://docs.rs/reqwest/0.12.28/src/reqwest/redirect.rs.html#332
+    if url::Url::parse(url).is_ok_and(|url| {
+        url.path().ends_with("/api/oidc/auth") || url.path().ends_with("/api/oidc/auth-query")
+    }) {
         "OIDC error details omitted".to_owned()
     } else {
         detail.to_string()
@@ -3309,6 +3314,10 @@ mod tests {
 
     #[test]
     fn oidc_retry_logs_omit_error_details() {
+        let auth_url = "https://example.test/tenant/api/oidc/auth";
+        let redirect_error = "too many redirects for https://idp.test/login?ticket=sample-ticket";
+        assert!(!api_error_for_log(auth_url, redirect_error).contains("sample-ticket"));
+
         let detail = "failed to poll https://example.test/?code=sample-code";
         let url = "https://example.test/tenant/api/oidc/auth-query?id=sample-id";
         assert!(!api_error_for_log(url, detail).contains("sample-code"));
