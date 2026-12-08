@@ -95,7 +95,7 @@ pub async fn connect(
                     signed_id_pk = ph.pk.to_vec();
                     relay_server = ph.relay_server;
                 } else {
-                    bail!("{}", punch_failure(ph.failure.value()));
+                    bail!(punch_failure(ph.failure.value()));
                 }
             } else {
                 signed_id_pk = ph.pk.to_vec();
@@ -188,13 +188,13 @@ pub async fn next_non_key_exchange(
     None
 }
 
-fn punch_failure(failure: i32) -> &'static str {
+fn punch_failure(failure: i32) -> anyhow::Error {
     match failure {
-        0 => "peer id not found",
-        2 => "peer is offline",
-        3 => "license key mismatch",
-        4 => "license overuse",
-        _ => "punch hole failed",
+        0 => anyhow!("peer id not found"),
+        2 => anyhow!("peer is offline"),
+        3 => anyhow!("license key mismatch"),
+        4 => anyhow!("license overuse"),
+        n => anyhow!("punch hole failed: {n}"),
     }
 }
 
@@ -274,4 +274,14 @@ async fn create_relay(
         .await
         .with_context(|| "failed to send relay connect request")?;
     Ok(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_punch_failure_keeps_code() {
+        assert_eq!(punch_failure(9).to_string(), "punch hole failed: 9");
+    }
 }
