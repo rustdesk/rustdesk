@@ -237,6 +237,7 @@ async fn selected_folder_transfers_directly_and_preserves_data_on_publish_failur
     write_tests::failed_finalization_discards_partial_data(path, &output).await;
     write_tests::replacement_preserves_opened_digest(path, &output).await;
     write_tests::changed_source_without_timestamp_rejects_resume(path, &output).await;
+    write_tests::resume_confirmation_cannot_shift_a_fresh_receive(path, &output).await;
     let mut empty = receiving(&format!("{path}/empty.txt"));
     empty.write(block(0, b"")).await.unwrap();
     assert_eq!(std::fs::metadata(&output).unwrap().len(), 0);

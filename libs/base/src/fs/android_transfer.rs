@@ -15,6 +15,7 @@ pub(super) struct DocumentTransfer {
     reader: Option<DocumentDescriptor>,
     pending: Option<PendingWrite>,
     confirmed_file: Option<i32>,
+    resume_offset: Option<(i32, u32)>,
     pub error: Option<String>,
 }
 
@@ -40,9 +41,15 @@ impl TransferJob {
             Some(file_transfer_send_confirm_request::Union::OffsetBlk(0))
                 | Some(file_transfer_send_confirm_request::Union::Skip(false))
         );
-        self.document_transfer.confirmed_file = (overwrite
-            && self.files.get(request.file_num as usize).is_some())
-        .then_some(request.file_num);
+        let resume_offset = match request.union {
+            Some(file_transfer_send_confirm_request::Union::OffsetBlk(offset)) => offset,
+            _ => 0,
+        };
+        let confirmed = self.files.get(request.file_num as usize).is_some();
+        self.document_transfer.confirmed_file =
+            (overwrite && confirmed).then_some(request.file_num);
+        self.document_transfer.resume_offset =
+            (resume_offset > 0 && confirmed).then_some((request.file_num, resume_offset));
     }
 
     fn document_path(&self, file_num: usize) -> ResultType<String> {
@@ -143,6 +150,15 @@ impl TransferJob {
         let path = self.document_path(block.file_num as usize)?;
         if self.document_transfer.pending.as_ref().map(|p| &p.path) != Some(&path) {
             self.finish_document().await?;
+            // SAF receives always start a fresh temporary file, so a confirmed
+            // resume offset would publish shifted data; refuse before opening.
+            if self
+                .document_transfer
+                .resume_offset
+                .is_some_and(|(file_num, offset)| offset > 0 && file_num == block.file_num)
+            {
+                bail!("Document transfers must be restarted after interruption");
+            }
             // Upload senders handle confirmation when overwrite detection is supported.
             let overwrite = (!self.is_remote && self.enable_overwrite_detection)
                 || self.document_transfer.confirmed_file.take() == Some(block.file_num);

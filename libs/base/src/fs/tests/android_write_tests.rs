@@ -130,6 +130,43 @@ pub(super) async fn changed_source_without_timestamp_rejects_resume(path: &str, 
     std::fs::remove_file(output).unwrap();
 }
 
+pub(super) async fn resume_confirmation_cannot_shift_a_fresh_receive(path: &str, output: &Path) {
+    let files = vec![FileEntry {
+        name: "notes.txt".into(),
+        ..Default::default()
+    }];
+    let mut job = TransferJob::new_write(
+        1,
+        JobType::Generic,
+        String::new(),
+        DataSource::FilePath(path.into()),
+        1,
+        false,
+        true,
+        false,
+    )
+    .with_files(files)
+    .unwrap();
+    let mut confirmation = FileTransferSendConfirmRequest {
+        id: job.id(),
+        file_num: 0,
+        ..Default::default()
+    };
+    confirmation.set_offset_blk(4);
+    job.confirm(&confirmation).await;
+    let error = job
+        .write(block(0, b"resume tail"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "Document transfers must be restarted after interruption"
+    );
+    assert_eq!(job.job_error(), Some(error));
+    assert!(!output.exists(), "No data may be published for a refused resume");
+}
+
 async fn stale_metadata_uses_current_digest(path: &str) {
     for (size, modified_time) in [(12, 1), (13, 0)] {
         let mut sender = sending(path, true)
