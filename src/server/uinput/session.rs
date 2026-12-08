@@ -107,7 +107,7 @@ fn listen_for_seat_changes(state: &watch::Sender<Seat>) -> ResultType<()> {
     while !state.is_closed() {
         if let Some(msg) = bus.channel().blocking_pop_message(BUS_TIMEOUT)? {
             if seat_changed(&msg, &owner)? {
-                // Revoke immediately and defer server launches until the new seat is known.
+                // Revoke before asking logind which session is now active.
                 state.send_replace(Seat::Changing);
                 state.send_replace(current_seat(&bus, &owner)?);
             }
