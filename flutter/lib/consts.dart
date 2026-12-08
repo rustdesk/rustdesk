@@ -212,6 +212,10 @@ const String kOptionHideProxySetting = "hide-proxy-settings";
 const String kOptionHideWebSocketSetting = "hide-websocket-settings";
 const String kOptionHideStopService = "hide-stop-service";
 const String kOptionHideAccountPasswordLogin = "hide-account-password-login";
+// Menu entries for outgoing connections on the controlling side.
+const String kOptionHideViewCameraMenu = "hide-view-camera-menu";
+const String kOptionHideTerminalMenu = "hide-terminal-menu";
+const String kOptionHideTcpTunnelingMenu = "hide-tcp-tunneling-menu";
 const String kOptionHideToolbarOsPassword = "hide-toolbar-os-password";
 const String kOptionHideToolbarSendClipboardKeystrokes =
     "hide-toolbar-send-clipboard-keystrokes";

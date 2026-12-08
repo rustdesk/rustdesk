@@ -4008,6 +4008,15 @@ setResizable(bool resizable) {
 
 isOptionFixed(String key) => bind.mainIsOptionFixed(key: key);
 
+bool isViewCameraMenuHidden() =>
+    bind.mainGetBuildinOption(key: kOptionHideViewCameraMenu) == 'Y';
+
+bool isTerminalMenuHidden() =>
+    bind.mainGetBuildinOption(key: kOptionHideTerminalMenu) == 'Y';
+
+bool isTcpTunnelingMenuHidden() =>
+    bind.mainGetBuildinOption(key: kOptionHideTcpTunnelingMenu) == 'Y';
+
 bool isChangePermanentPasswordDisabled() =>
     bind.mainGetBuildinOption(key: kOptionDisableChangePermanentPassword) ==
     'Y';
