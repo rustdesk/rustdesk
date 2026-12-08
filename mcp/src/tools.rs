@@ -153,6 +153,10 @@ impl McpServer {
 impl ServerHandler for McpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(rmcp::model::Implementation::new(
+                "rustdesk-mcp",
+                env!("CARGO_PKG_VERSION"),
+            ))
             .with_instructions(INSTRUCTIONS)
     }
 }
@@ -170,5 +174,13 @@ mod tests {
             "mouse_click", "mouse_double_click", "mouse_drag", "mouse_move", "mouse_scroll",
             "type_text",
         ]);
+    }
+
+    #[test]
+    fn server_info_reports_this_crate() {
+        use rmcp::ServerHandler;
+        let info = McpServer::new().get_info();
+        assert_eq!(info.server_info.name, "rustdesk-mcp");
+        assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
     }
 }
