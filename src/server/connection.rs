@@ -4194,6 +4194,13 @@ impl Connection {
                     if request.display as usize
                         >= Self::screenshot_source_count(self.video_source())
                     {
+                        let mut response = ScreenshotResponse::new();
+                        response.sid = request.sid;
+                        response.msg =
+                            "Failed to take screenshot, please try again later.".to_owned();
+                        let mut msg_out = Message::new();
+                        msg_out.set_screenshot_response(response);
+                        self.send(msg_out).await;
                         return true;
                     }
                     if let Some(tx) = self.inner.tx.clone() {
