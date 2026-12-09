@@ -525,8 +525,10 @@ class _FileManagerViewState extends State<FileManagerView> {
       _fileTransferMinimumWidth = defaultColumnWidth / 3;
       _nameColWidth.value = defaultColumnWidth;
       _modifiedColWidth.value = defaultColumnWidth;
-      _typeColWidth.value = _fileTransferMinimumWidth;
-      // Size fills what is left, so Type's width comes out of it.
+      // Size fills what is left, so Type's width comes out of it. 0.45 splits
+      // that space so both headers fit their label and sort arrow from about
+      // a 1,200 px window.
+      _typeColWidth.value = defaultColumnWidth * 0.45;
       _sizeColWidth.value = defaultColumnWidth - _typeColWidth.value;
     }
 
