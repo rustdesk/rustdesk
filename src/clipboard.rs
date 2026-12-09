@@ -257,13 +257,14 @@ fn update_clipboard_(multi_clipboards: Vec<Clipboard>, side: ClipboardSide) {
     do_update_clipboard_(to_update_data, side);
 }
 
-/// arboard writes both `ImageData::Rgba` (encoded to PNG) and `ImageData::Png` as `image/png` on
-/// Linux, so an image a peer sends in both formats, as macOS does, would be offered twice.
-#[cfg(any(target_os = "linux", test))]
+/// arboard's X11 backend, which Wayland sessions without data-control also use, writes both
+/// `ImageData::Rgba` (encoded to PNG) and `ImageData::Png` as `image/png`, so an image a peer sends
+/// in both formats, as macOS does, would be offered twice.
+#[cfg(all(not(target_os = "android"), any(target_os = "linux", test)))]
 fn drop_rgba_beside_png(mut data: Vec<ClipboardData>) -> Vec<ClipboardData> {
     let has_png = data
         .iter()
-        .any(|c| matches!(c, ClipboardData::Image(arboard::ImageData::Png(_))));
+        .any(|c| matches!(c, ClipboardData::Image(arboard::ImageData::Png(p)) if !p.is_empty()));
     if has_png {
         data.retain(|c| !matches!(c, ClipboardData::Image(arboard::ImageData::Rgba(_))));
     }
