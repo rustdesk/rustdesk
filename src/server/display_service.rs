@@ -647,7 +647,7 @@ where
             }
             match try_restore(name, *w, *h, *freq) {
                 Ok(()) => {
-                    log::info!(
+                    log::trace!(
                         "Restored resolution of display '{}' to {} on retry",
                         name,
                         format_mode(*w, *h, *freq)
@@ -655,7 +655,7 @@ where
                     false
                 }
                 Err(e) => {
-                    log::warn!(
+                    log::trace!(
                         "Retry restore resolution of display '{}' to {} failed: {}",
                         name,
                         format_mode(*w, *h, *freq),
@@ -710,12 +710,16 @@ pub fn restore_resolutions() {
                 },
             );
             if RESTORE_GENERATION.load(Ordering::Acquire) == generation {
-                for (name, w, h, freq) in remaining {
-                    log::error!(
-                        "Giving up restoring resolution of display '{}' to {} after retries",
-                        name,
-                        format_mode(w, h, freq)
-                    );
+                if remaining.is_empty() {
+                    log::info!("Restored pending display resolutions on retry");
+                } else {
+                    for (name, w, h, freq) in remaining {
+                        log::error!(
+                            "Giving up restoring resolution of display '{}' to {} after retries",
+                            name,
+                            format_mode(w, h, freq)
+                        );
+                    }
                 }
             }
         });

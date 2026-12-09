@@ -3253,7 +3253,7 @@ pub(crate) fn restore_resolution_with_frequency(
         if let Some(hz) = target_hz {
             dm.dmDisplayFrequency = hz;
             dm.dmFields |= DM_DISPLAYFREQUENCY;
-            log::warn!(
+            log::trace!(
                 "Change resolution of '{}' to ({},{})@{}Hz",
                 name,
                 width,
@@ -3261,7 +3261,7 @@ pub(crate) fn restore_resolution_with_frequency(
                 hz
             );
         } else {
-            log::warn!("Change resolution of '{}' to ({},{})", name, width, height);
+            log::trace!("Change resolution of '{}' to ({},{})", name, width, height);
         }
         let res = ChangeDisplaySettingsExW(
             device_name.as_ptr(),
