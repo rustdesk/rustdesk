@@ -690,16 +690,18 @@ class _RemotePageState extends State<RemotePage>
     if (closeSession) {
       clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     }
-    await _ffi.close(closeSession: closeSession);
+    // Release peer registrations before unmount clears widget and a reconnect
+    // can register a new session with the same peer ID.
+    Get.delete<FFI>(tag: widget.id);
+    removeSharedStates(widget.id);
     _timer?.cancel();
+    await _ffi.close(closeSession: closeSession);
     _ffi.dialogManager.dismissAll();
     if (closeSession) {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
           overlays: SystemUiOverlay.values);
     }
     WakelockManager.disable(_uniqueKey);
-    await Get.delete<FFI>(tag: widget.id);
-    removeSharedStates(widget.id);
   }
 
   Widget emptyOverlay() => BlockableOverlay(
