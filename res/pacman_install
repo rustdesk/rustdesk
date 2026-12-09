@@ -4,8 +4,7 @@
 
 # arg 1:  the new package version
 post_install() {
-	# do something here
-	cp /usr/share/rustdesk/files/rustdesk.service /etc/systemd/system/rustdesk.service
+	# rustdesk.service is installed by the package to /usr/lib/systemd/system.
 	cp /usr/share/rustdesk/files/rustdesk.desktop /usr/share/applications/
 	cp /usr/share/rustdesk/files/rustdesk-link.desktop /usr/share/applications/
 	systemctl daemon-reload
@@ -18,12 +17,19 @@ post_install() {
 # arg 2:  the old package version
 pre_upgrade() {
     systemctl stop rustdesk || true
+    # Packages before this change copied rustdesk.service to /etc/systemd/system, where
+    # it shadows the packaged unit. Remove that copy only while it is still identical to
+    # the old package's file, so a unit written by `systemctl edit --full` is kept.
+    if [ -f /etc/systemd/system/rustdesk.service ] && [ ! -L /etc/systemd/system/rustdesk.service ] &&
+        cmp -s /etc/systemd/system/rustdesk.service /usr/share/rustdesk/files/rustdesk.service; then
+        systemctl disable rustdesk || true
+        rm -f /etc/systemd/system/rustdesk.service
+    fi
 }
 
 # arg 1:  the new package version
 # arg 2:  the old package version
 post_upgrade() {
-	cp /usr/share/rustdesk/files/rustdesk.service /etc/systemd/system/rustdesk.service
 	cp /usr/share/rustdesk/files/rustdesk.desktop /usr/share/applications/
 	cp /usr/share/rustdesk/files/rustdesk-link.desktop /usr/share/applications/
 	systemctl daemon-reload

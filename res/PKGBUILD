@@ -35,6 +35,11 @@ package() {
   install -Dm 644 $HBB/res/rustdesk.service -t "${pkgdir}/usr/share/rustdesk/files"
   install -Dm 644 $HBB/res/rustdesk.desktop -t "${pkgdir}/usr/share/rustdesk/files"
   install -Dm 644 $HBB/res/rustdesk-link.desktop -t "${pkgdir}/usr/share/rustdesk/files"
+  # Owned by the package, so pacman can upgrade, remove or replace it. The desktop entries are
+  # still copied by pacman_install: packages before this one left unowned copies in
+  # /usr/share/applications, and owning those paths now would make every upgrade fail with
+  # "exists in filesystem", which pacman checks before any install script runs.
+  install -Dm 644 $HBB/res/rustdesk.service -t "${pkgdir}/usr/lib/systemd/system"
   install -Dm 644 $HBB/res/128x128@2x.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/rustdesk.png"
   install -Dm 644 $HBB/res/scalable.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/rustdesk.svg"
 }
