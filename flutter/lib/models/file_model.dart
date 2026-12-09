@@ -98,6 +98,13 @@ class FileModel {
     await remoteController.onReady();
   }
 
+  // Once per file transfer session, not in onReady, so a reconnect keeps
+  // the order each pane has chosen since.
+  void restoreSortStyle() {
+    localController.restoreSortStyle();
+    remoteController.restoreSortStyle();
+  }
+
   Future<void> close() async {
     await evtLoop.close();
     parent.target?.dialogManager.dismissAll();
@@ -421,7 +428,6 @@ class FileController {
   }
 
   Future<void> onReady() async {
-    _restoreSortStyle();
     if (isLocal) {
       options.value.home = await bind.mainGetHomeDir();
     }
@@ -506,7 +512,7 @@ class FileController {
 
   static const _sortOptionKey = 'file-transfer-sort';
 
-  void _restoreSortStyle() {
+  void restoreSortStyle() {
     final saved = bind.mainGetLocalOption(key: _sortOptionKey).split(',');
     final sort = SortBy.values.asNameMap()[saved.first];
     if (sort == null) return;

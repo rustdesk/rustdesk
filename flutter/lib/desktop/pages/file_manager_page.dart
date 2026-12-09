@@ -98,6 +98,7 @@ class _FileManagerPageState extends State<FileManagerPage>
   void initState() {
     super.initState();
     _ffi = FFI(null);
+    _ffi.fileModel.restoreSortStyle();
     _ffi.start(widget.id,
         isFileTransfer: true,
         password: widget.password,
@@ -524,9 +525,9 @@ class _FileManagerViewState extends State<FileManagerView> {
       _fileTransferMinimumWidth = defaultColumnWidth / 3;
       _nameColWidth.value = defaultColumnWidth;
       _modifiedColWidth.value = defaultColumnWidth;
-      _typeColWidth.value = defaultColumnWidth / 2;
+      _typeColWidth.value = _fileTransferMinimumWidth;
       // Size fills what is left, so Type's width comes out of it.
-      _sizeColWidth.value = defaultColumnWidth / 2;
+      _sizeColWidth.value = defaultColumnWidth - _typeColWidth.value;
     }
 
     if (_windowWidthPrev != windowWidthNow) {

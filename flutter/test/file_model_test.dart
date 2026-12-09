@@ -35,6 +35,28 @@ FileController _createController(FileFetcher fileFetcher) {
   );
 }
 
+// Lists a.txt and b.txt for every remote directory read.
+FileFetcher _twoFileFetcher() {
+  late final FileFetcher fileFetcher;
+  fileFetcher = FileFetcher(
+    () => _sessionId,
+    readRemoteDirectory: (_, path, __) {
+      fileFetcher.tryCompleteTask(
+          jsonEncode({
+            'id': 0,
+            'path': path,
+            'entries': [
+              for (final name in ['a.txt', 'b.txt'])
+                {'entry_type': 4, 'modified_time': 0, 'name': name, 'size': 0},
+            ],
+          }),
+          'false');
+      return Future<void>.value();
+    },
+  );
+  return fileFetcher;
+}
+
 FileDirectory _directory(String path) => FileDirectory()..path = path;
 
 String _directoryJson(String path) => jsonEncode({
@@ -219,36 +241,29 @@ void main() {
   test('the chosen sort order applies when file transfer opens again',
       () async {
     platformFFI.setBindingForTesting(_OptionBinding());
-    late final FileFetcher fileFetcher;
-    fileFetcher = FileFetcher(
-      () => _sessionId,
-      readRemoteDirectory: (_, path, __) {
-        fileFetcher.tryCompleteTask(
-            jsonEncode({
-              'id': 0,
-              'path': path,
-              'entries': [
-                for (final name in ['a.txt', 'b.txt'])
-                  {
-                    'entry_type': 4,
-                    'modified_time': 0,
-                    'name': name,
-                    'size': 0
-                  },
-              ],
-            }),
-            'false');
-        return Future<void>.value();
-      },
-    );
+    final fileFetcher = _twoFileFetcher();
     _createController(fileFetcher)
         .changeSortStyle(SortBy.name, ascending: false);
 
-    final reopened = _createController(fileFetcher);
+    final reopened = _createController(fileFetcher)..restoreSortStyle();
     await reopened.onReady();
 
     expect(reopened.directory.value.entries.map((entry) => entry.name),
         ['b.txt', 'a.txt']);
+  });
+
+  test('reconnecting keeps the sort order each pane chose', () async {
+    platformFFI.setBindingForTesting(_OptionBinding());
+    final fileFetcher = _twoFileFetcher();
+    final pane = _createController(fileFetcher)
+      ..changeSortStyle(SortBy.name, ascending: true);
+    _createController(fileFetcher)
+        .changeSortStyle(SortBy.name, ascending: false);
+
+    await pane.onReady();
+
+    expect(pane.directory.value.entries.map((entry) => entry.name),
+        ['a.txt', 'b.txt']);
   });
 
   test('a fast remote response is matched after registration', () async {
