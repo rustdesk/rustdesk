@@ -1,16 +1,14 @@
+mod mapping;
+
 use crate::{
     ipc::{self, new_listener, Connection, Data, DataPortableService, IPC_TOKEN_LEN},
-    platform::{
-        set_path_permission, set_path_permission_for_portable_service_shmem_dir,
-        set_path_permission_for_portable_service_shmem_file,
-        validate_path_for_portable_service_shmem_dir,
-    },
+    platform::set_path_permission,
 };
 use base::message_proto::{KeyEvent, MouseEvent};
 use core::slice;
 use hbb_common::{
     allow_err,
-    anyhow::anyhow,
+    anyhow::{anyhow, Context},
     bail, libc, log,
     protobuf::Message,
     tokio::{self, sync::mpsc},
@@ -19,11 +17,9 @@ use hbb_common::{
 #[cfg(feature = "vram")]
 use scrap::AdapterDevice;
 use scrap::{Capturer, Frame, TraitCapturer, TraitPixelBuffer};
-use shared_memory::*;
 use std::{
     mem::size_of,
-    ops::{Deref, DerefMut},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -57,7 +53,6 @@ const MIN_RUNTIME_SHMEM_LEN: usize = ADDR_CAPTURE_FRAME + FRAME_ALIGN;
 const IPC_SUFFIX: &str = "_portable_service";
 pub const SHMEM_NAME: &str = "_portable_service";
 pub const SHMEM_ARG_PREFIX: &str = "--portable-service-shmem-name=";
-const SHMEM_PARENT_DIR: &str = "portable_service_shmem";
 const SHMEM_NAME_MAX_LEN: usize = 64;
 const MAX_NACK: usize = 3;
 pub(crate) const PORTABLE_SERVICE_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -133,54 +128,6 @@ fn is_valid_capture_frame_length(shmem_len: usize, frame_len: usize) -> bool {
 }
 
 #[inline]
-fn shared_memory_flink_path_by_name(name: &str) -> ResultType<PathBuf> {
-    let mut dir = crate::platform::user_accessible_folder()?;
-    dir = dir.join(hbb_common::config::APP_NAME.read().unwrap().clone());
-    dir = dir.join(SHMEM_PARENT_DIR);
-    Ok(dir.join(format!("shared_memory{}", name)))
-}
-
-#[inline]
-fn remove_shared_memory_flink_once(name: &str, log_on_error: bool, log_context: &str) -> bool {
-    let flink = match shared_memory_flink_path_by_name(name) {
-        Ok(path) => path,
-        Err(err) => {
-            if log_on_error {
-                log::warn!(
-                    "{} failed to resolve portable service shared-memory flink path for '{}': {}",
-                    log_context,
-                    name,
-                    err
-                );
-            }
-            return false;
-        }
-    };
-    match std::fs::remove_file(&flink) {
-        Ok(()) => {
-            log::info!(
-                "{} removed portable service shared-memory flink artifact: {:?}",
-                log_context,
-                flink
-            );
-            true
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
-        Err(err) => {
-            if log_on_error {
-                log::warn!(
-                    "{} failed to remove portable service shared-memory flink artifact {:?}: {}",
-                    log_context,
-                    flink,
-                    err
-                );
-            }
-            false
-        }
-    }
-}
-
-#[inline]
 fn write_ipc_token_to_shmem(shmem: &SharedMemory, token: &str) -> ResultType<()> {
     if !is_valid_portable_service_ipc_token(token) {
         bail!("Invalid portable service ipc token");
@@ -233,81 +180,33 @@ pub fn has_portable_service_shmem_arg() -> bool {
 }
 
 pub struct SharedMemory {
-    inner: Shmem,
+    inner: mapping::Mapping,
 }
 
 unsafe impl Send for SharedMemory {}
 unsafe impl Sync for SharedMemory {}
 
-impl Deref for SharedMemory {
-    type Target = Shmem;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl DerefMut for SharedMemory {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
-    }
-}
-
 impl SharedMemory {
     pub fn create(name: &str, size: usize) -> ResultType<Self> {
-        let flink = Self::flink(name.to_string())?;
-        let shmem = match ShmemConf::new()
-            .size(size)
-            .flink(&flink)
-            .force_create_flink()
-            .create()
-        {
-            Ok(m) => m,
-            Err(ShmemError::LinkExists) => {
-                bail!(
-                    "Unable to force create shmem flink {}, which should not happen.",
-                    flink
-                )
-            }
-            Err(e) => {
-                bail!("Unable to create shmem flink {} : {}", flink, e);
-            }
-        };
-        log::info!("Create shared memory, size: {}, flink: {}", size, flink);
-        if let Err(err) = set_path_permission_for_portable_service_shmem_file(Path::new(&flink)) {
-            // Release shmem handle first so best-effort flink cleanup has a chance to succeed.
-            drop(shmem);
-            match std::fs::remove_file(&flink) {
-                Ok(()) => {
-                    log::info!(
-                        "Create cleanup removed portable service shared-memory flink artifact: {}",
-                        flink
-                    );
-                }
-                Err(remove_err) if remove_err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(remove_err) => {
-                    log::warn!(
-                        "Create cleanup failed to remove portable service shared-memory flink artifact {}: {}",
-                        flink,
-                        remove_err
-                    );
-                }
-            }
-            return Err(err);
-        }
-        Ok(SharedMemory { inner: shmem })
+        let inner = mapping::Mapping::create(name, size)
+            .context("Failed to create portable service shared memory")?;
+        log::info!("Created portable service shared memory, size: {size}");
+        Ok(Self { inner })
     }
 
     pub fn open_existing(name: &str) -> ResultType<Self> {
-        let flink = Self::flink(name.to_string())?;
-        let shmem = match ShmemConf::new().flink(&flink).allow_raw(true).open() {
-            Ok(m) => m,
-            Err(e) => {
-                bail!("Unable to open existing shmem flink {} : {}", flink, e);
-            }
-        };
-        log::info!("open existing shared memory, flink: {:?}", flink);
-        Ok(SharedMemory { inner: shmem })
+        let inner = mapping::Mapping::open(name)
+            .context("Failed to open existing portable service shared memory")?;
+        log::info!("Opened existing portable service shared memory");
+        Ok(Self { inner })
+    }
+
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    fn as_ptr(&self) -> *mut u8 {
+        self.inner.as_ptr()
     }
 
     pub fn write(&self, addr: usize, data: &[u8]) {
@@ -317,28 +216,6 @@ impl SharedMemory {
             let shared_mem_slice = slice::from_raw_parts_mut(ptr, data.len());
             shared_mem_slice.copy_from_slice(data);
         }
-    }
-
-    fn flink(name: String) -> ResultType<String> {
-        let mut dir = crate::platform::user_accessible_folder()?;
-        dir = dir.join(hbb_common::config::APP_NAME.read().unwrap().clone());
-        dir = dir.join(SHMEM_PARENT_DIR);
-        let parent_created = !dir.exists();
-        if parent_created {
-            std::fs::create_dir_all(&dir)?;
-        }
-        if parent_created || crate::platform::is_root() {
-            // Harden parent ACL on first provisioning and periodically on SYSTEM path.
-            set_path_permission_for_portable_service_shmem_dir(&dir)?;
-        } else {
-            // Existing parents still need type/reparse validation. Non-SYSTEM callers may lack
-            // WRITE_DAC on a valid parent, so avoid rebuilding the ACL here.
-            validate_path_for_portable_service_shmem_dir(&dir)?;
-        }
-        Ok(dir
-            .join(format!("shared_memory{}", name))
-            .to_string_lossy()
-            .to_string())
     }
 }
 
@@ -486,15 +363,15 @@ pub mod server {
             }
         };
         let (authenticated, ready) = std::sync::mpsc::channel();
-        let name = shmem_name.clone();
-        let ipc_thread =
-            match std::thread::Builder::new().spawn(move || run_ipc_client(&name, authenticated)) {
-                Ok(thread) => thread,
-                Err(err) => {
-                    log::error!("Failed to start portable service IPC: {err}");
-                    return;
-                }
-            };
+        let ipc_thread = match std::thread::Builder::new()
+            .spawn(move || run_ipc_client(&shmem_name, authenticated))
+        {
+            Ok(thread) => thread,
+            Err(err) => {
+                log::error!("Failed to start portable service IPC: {err}");
+                return;
+            }
+        };
         let Ok(shmem) = ready.recv() else {
             if ipc_thread.join().is_err() {
                 log::error!("Portable service IPC thread panicked during startup");
@@ -535,8 +412,6 @@ pub mod server {
                 Err(e) => log::error!("record_pos_handle join error {:?}", &e),
             }
         }
-        drop(shmem);
-        remove_shared_memory_flink_with_retry(&shmem_name);
     }
 
     fn run_exit_check() {
@@ -558,24 +433,6 @@ pub mod server {
             );
             std::process::exit(0);
         }
-    }
-
-    fn remove_shared_memory_flink_with_retry(name: &str) {
-        const MAX_RETRY: usize = 20;
-        const RETRY_INTERVAL: Duration = Duration::from_millis(200);
-        for attempt in 0..MAX_RETRY {
-            let is_last_attempt = attempt + 1 == MAX_RETRY;
-            if remove_shared_memory_flink_once(name, is_last_attempt, "SYSTEM cleanup") {
-                return;
-            }
-            if !is_last_attempt {
-                std::thread::sleep(RETRY_INTERVAL);
-            }
-        }
-        log::warn!(
-            "SYSTEM cleanup failed to remove portable service shared-memory flink artifact '{}' after retry",
-            name
-        );
     }
 
     fn run_get_cursor_info(shmem: Arc<SharedMemory>) {
@@ -876,24 +733,6 @@ pub mod client {
     }
 
     #[inline]
-    fn schedule_remove_runtime_shmem_flink_retry(name: String) {
-        std::thread::spawn(move || {
-            const MAX_RETRY: usize = 20;
-            const RETRY_INTERVAL: Duration = Duration::from_millis(200);
-            for _ in 0..MAX_RETRY {
-                std::thread::sleep(RETRY_INTERVAL);
-                if remove_shared_memory_flink_once(&name, false, "Client cleanup") {
-                    return;
-                }
-            }
-            log::warn!(
-                "Failed to remove portable service shared-memory flink artifact '{}' after retry",
-                name
-            );
-        });
-    }
-
-    #[inline]
     fn clear_runtime_shmem_state() {
         let mut runtime_token = IPC_RUNTIME_TOKEN.lock().unwrap();
         let mut shmem_lock = SHMEM.lock().unwrap();
@@ -901,15 +740,8 @@ pub mod client {
             clear_ipc_token_in_shmem(shmem);
         }
         *shmem_lock = None;
-        let runtime_name = SHMEM_RUNTIME_NAME.lock().unwrap().take();
+        *SHMEM_RUNTIME_NAME.lock().unwrap() = None;
         *runtime_token = None;
-        drop(runtime_token);
-        drop(shmem_lock);
-        if let Some(name) = runtime_name.as_deref() {
-            if !remove_shared_memory_flink_once(name, true, "Client cleanup") {
-                schedule_remove_runtime_shmem_flink_retry(name.to_owned());
-            }
-        }
     }
 
     #[inline]
@@ -1047,7 +879,6 @@ pub mod client {
                 bail!("Generated invalid portable service shared memory name");
             }
             let ipc_token = ipc::generate_one_time_ipc_token()?;
-            // os error 112, no enough space
             *shmem_lock = Some(crate::portable_service::SharedMemory::create(
                 &shmem_name,
                 shmem_size,
@@ -1628,7 +1459,7 @@ mod tests {
 
     #[hbb_common::tokio::test]
     async fn portable_helper_releases_shared_memory_to_workers_only_after_token_acceptance() {
-        use super::{ipc, server::authenticate_shmem, Connection, SharedMemory};
+        use super::{ipc, server::connect_to_main, Connection, SharedMemory};
         use hbb_common::tokio;
         let name = ipc::portable::new_shmem_name().unwrap();
         let token = ipc::generate_one_time_ipc_token().unwrap();
@@ -1637,14 +1468,8 @@ mod tests {
             .incoming()
             .unwrap();
         for accept in [false, true] {
-            let mapping = SharedMemory {
-                inner: shared_memory::ShmemConf::new()
-                    .size(super::MIN_RUNTIME_SHMEM_LEN)
-                    .create()
-                    .unwrap(),
-            };
+            let mapping = SharedMemory::create(&name, super::MIN_RUNTIME_SHMEM_LEN).unwrap();
             super::write_ipc_token_to_shmem(&mapping, &token).unwrap();
-            let mut helper = ipc::portable::connect(1_000, &path, &name).await.unwrap();
             let main = async {
                 let mut stream = Connection::new(incoming.next().await.unwrap().unwrap());
                 ipc::portable_service_ipc_handshake_as_server(&mut stream, true, |candidate| {
@@ -1654,7 +1479,7 @@ mod tests {
             };
             let (helper, main) =
                 tokio::time::timeout(super::PORTABLE_SERVICE_STARTUP_TIMEOUT, async {
-                    tokio::join!(authenticate_shmem(&mut helper, mapping), main)
+                    tokio::join!(connect_to_main(&path, &name), main)
                 })
                 .await
                 .expect("portable helper handshake timed out");
