@@ -690,8 +690,7 @@ class _RemotePageState extends State<RemotePage>
     if (closeSession) {
       clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     }
-    // Release peer registrations before unmount clears widget and a reconnect
-    // can register a new session with the same peer ID.
+    // A reconnect can register the same peer ID while the old session closes.
     Get.delete<FFI>(tag: widget.id);
     removeSharedStates(widget.id);
     _timer?.cancel();
