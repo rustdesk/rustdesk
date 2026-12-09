@@ -20,7 +20,21 @@ const DUMMY_DISPLAY_SIDE_MAX_SIZE: usize = 1024;
 struct ChangedResolution {
     original: (i32, i32),
     changed: (i32, i32),
+    #[cfg(windows)]
+    original_frequency: Option<u32>,
 }
+
+#[cfg(windows)]
+static RESTORE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(windows)]
+const RESTORE_RETRY_DELAYS: &[Duration] = &[
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_millis(1500),
+    Duration::from_secs(2),
+    Duration::from_millis(2500),
+];
 
 lazy_static::lazy_static! {
     static ref IS_CAPTURER_MAGNIFIER_SUPPORTED: bool = is_capturer_mag_supported();
@@ -574,20 +588,142 @@ pub(super) fn check_display_changed(
 
 #[inline]
 pub fn set_last_changed_resolution(display_name: &str, original: (i32, i32), changed: (i32, i32)) {
+    #[cfg(windows)]
+    RESTORE_GENERATION.fetch_add(1, Ordering::AcqRel);
     let mut lock = CHANGED_RESOLUTIONS.write().unwrap();
     match lock.get_mut(display_name) {
         Some(res) => res.changed = changed,
         None => {
+            #[cfg(windows)]
+            let original_frequency = crate::platform::windows::current_display_frequency(display_name);
             lock.insert(
                 display_name.to_owned(),
-                ChangedResolution { original, changed },
+                ChangedResolution {
+                    original,
+                    changed,
+                    #[cfg(windows)]
+                    original_frequency,
+                },
             );
         }
     }
 }
 
+#[cfg(any(windows, test))]
+type PendingRestore = (String, i32, i32, Option<u32>);
+
+#[cfg(any(windows, test))]
+fn format_mode(w: i32, h: i32, freq: Option<u32>) -> String {
+    match freq.filter(|&hz| hz > 1) {
+        Some(hz) => format!("({}, {})@{}Hz", w, h, hz),
+        None => format!("({}, {})", w, h),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn run_restore_retries<C, F>(
+    mut pending: Vec<PendingRestore>,
+    delays: &[Duration],
+    mut is_cancelled: C,
+    mut try_restore: F,
+) -> Vec<PendingRestore>
+where
+    C: FnMut() -> bool,
+    F: FnMut(&str, i32, i32, Option<u32>) -> ResultType<()>,
+{
+    for &delay in delays {
+        if pending.is_empty() {
+            break;
+        }
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        if is_cancelled() {
+            return pending;
+        }
+        pending.retain(|(name, w, h, freq)| {
+            if is_cancelled() {
+                return true;
+            }
+            match try_restore(name, *w, *h, *freq) {
+                Ok(()) => {
+                    log::info!(
+                        "Restored resolution of display '{}' to {} on retry",
+                        name,
+                        format_mode(*w, *h, *freq)
+                    );
+                    false
+                }
+                Err(e) => {
+                    log::warn!(
+                        "Retry restore resolution of display '{}' to {} failed: {}",
+                        name,
+                        format_mode(*w, *h, *freq),
+                        e
+                    );
+                    true
+                }
+            }
+        });
+        if is_cancelled() {
+            return pending;
+        }
+    }
+    pending
+}
+
 #[inline]
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(windows)]
+pub fn restore_resolutions() {
+    let generation = RESTORE_GENERATION.load(Ordering::Acquire);
+    let entries = std::mem::take(&mut *CHANGED_RESOLUTIONS.write().unwrap());
+    let mut failed = Vec::new();
+    for (name, res) in entries {
+        let (w, h) = res.original;
+        let mode = format_mode(w, h, res.original_frequency);
+        log::info!("Restore resolution of display '{}' to {}", name, mode);
+        if let Err(e) = crate::platform::windows::restore_resolution_with_frequency(
+            &name,
+            w as _,
+            h as _,
+            res.original_frequency,
+        ) {
+            log::error!(
+                "Failed to restore resolution of display '{}' to {}: {}",
+                name,
+                mode,
+                e
+            );
+            failed.push((name, w, h, res.original_frequency));
+        }
+    }
+    if !failed.is_empty() {
+        std::thread::spawn(move || {
+            let remaining = run_restore_retries(
+                failed,
+                RESTORE_RETRY_DELAYS,
+                || RESTORE_GENERATION.load(Ordering::Acquire) != generation,
+                |name, w, h, freq| {
+                    crate::platform::windows::restore_resolution_with_frequency(
+                        name, w as _, h as _, freq,
+                    )
+                },
+            );
+            if RESTORE_GENERATION.load(Ordering::Acquire) == generation {
+                for (name, w, h, freq) in remaining {
+                    log::error!(
+                        "Giving up restoring resolution of display '{}' to {} after retries",
+                        name,
+                        format_mode(w, h, freq)
+                    );
+                }
+            }
+        });
+    }
+}
+
+#[inline]
+#[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
 pub fn restore_resolutions() {
     for (name, res) in CHANGED_RESOLUTIONS.read().unwrap().iter() {
         let (w, h) = res.original;
@@ -1209,5 +1345,74 @@ mod wayland_layout_tests {
         l.observe(&rotated);
         l.reset_baseline(rotated.clone());
         assert!(!l.edge(&rotated, false, 0));
+    }
+}
+
+#[cfg(test)]
+mod restore_resolution_tests {
+    use super::run_restore_retries;
+    use hbb_common::bail;
+    use std::{cell::Cell, time::Duration};
+
+    #[test]
+    fn retries_succeed_after_transient_driver_failure_with_saved_frequency() {
+        let pending = vec![(r"\\.\DISPLAY1".to_owned(), 3840, 2160, Some(240))];
+        let delays = [Duration::ZERO; 5];
+        let mut failures_left = 2;
+        let mut restored = None;
+
+        let remaining = run_restore_retries(
+            pending,
+            &delays,
+            || false,
+            |_name, w, h, freq| {
+                if failures_left > 0 {
+                    failures_left -= 1;
+                    bail!("ChangeDisplaySettingsExW failed, res=-1");
+                }
+                restored = Some((w, h, freq));
+                Ok(())
+            },
+        );
+
+        assert!(remaining.is_empty());
+        assert_eq!(restored, Some((3840, 2160, Some(240))));
+    }
+
+    #[test]
+    fn retries_abort_when_cancelled_by_new_session() {
+        let pending = vec![(r"\\.\DISPLAY1".to_owned(), 2560, 1600, Some(165))];
+        let delays = [Duration::ZERO; 5];
+        let cancelled = Cell::new(false);
+
+        let remaining = run_restore_retries(
+            pending,
+            &delays,
+            || cancelled.get(),
+            |_name, _w, _h, _freq| {
+                if !cancelled.replace(true) {
+                    bail!("ChangeDisplaySettingsExW failed, res=-1");
+                }
+                // Would clear `remaining` if cancellation did not stop retries.
+                Ok(())
+            },
+        );
+
+        assert_eq!(remaining.len(), 1);
+    }
+
+    #[test]
+    fn retries_stop_after_bound_on_persistent_failure() {
+        let pending = vec![(r"\\.\DISPLAY1".to_owned(), 3840, 2160, Some(144))];
+        let delays = [Duration::ZERO; 3];
+
+        let remaining = run_restore_retries(
+            pending.clone(),
+            &delays,
+            || false,
+            |_name, _w, _h, _freq| bail!("ChangeDisplaySettingsExW failed, res=-1"),
+        );
+
+        assert_eq!(remaining, pending);
     }
 }
