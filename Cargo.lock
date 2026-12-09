@@ -1305,7 +1305,7 @@ dependencies = [
 [[package]]
 name = "clipboard-master"
 version = "4.0.0-beta.6"
-source = "git+https://github.com/fufesou/clipboard-master?branch=fix/clipboard-clear-sync#1dcc07a23dec59829f8e10c9bcc9096872a23ec1"
+source = "git+https://github.com/fufesou/clipboard-master?branch=fix/clipboard-clear-sync#8f4a8b035f13a288f708fcb95e9690e4e2da1e10"
 dependencies = [
  "objc",
  "objc-foundation",
