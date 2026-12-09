@@ -199,13 +199,13 @@ A refactor added to cover a corner case rarely converges. Each new counter, time
 
 ## End-to-end tests on a platform you do not have
 
-* A missing local Windows, macOS or Linux machine is no reason to skip an end-to-end test, to call it unverifiable, or to hand it back to the author. Run it on a GitHub-hosted Actions runner (`windows-2022`, `windows-11-arm`, `macos-latest`, `ubuntu-24.04`).
-* Use a workflow that runs on `push` to a throwaway branch, in this repository if you can push to it, otherwise on your fork. `workflow_dispatch` only starts a workflow that already exists on the default branch. Delete the branch when the test is done.
-* Test the build under review: the PR's CI artifact when there is one, otherwise a build made in the workflow. Record the commit, runner image and result in the PR.
-* A peer needs no rendezvous server. Before its first start, write `RustDesk.toml` (`password`) and the `RustDesk2.toml` options `direct-server = 'Y'` and `custom-rendezvous-server = '127.0.0.1'`, so it does not register on the public server. Then connect a controller on the same runner to `127.0.0.1:21118`: a second RustDesk with `--connect 127.0.0.1:21118 --password <pw>`, or a small protocol client.
-* Script or configure on the runner any step that waits for a person, such as a UAC prompt, and say in the PR what you changed.
-* On `windows-2022` the job runs as `runneradmin` with a full administrator token, even through a scheduled task with the limited run level, and UAC consent needs no click (`ConsentPromptBehaviorAdmin = 0`). To test a standard user or an administrator with a split token, create local accounts with `New-LocalUser` (`net user` prompts for passwords over 14 characters) and start the app as that account with `CreateProcessWithLogonW`.
-* Logs and artifacts of a public repository are public. Use throwaway accounts and passwords, do not print IDs or tokens, and encrypt anything you have to take out.
+* A missing local Windows, macOS or Linux machine is no reason to skip an end-to-end test or to hand it back to the author: run it on a GitHub-hosted runner (`windows-2022`, `windows-11-arm`, `macos-latest`, `ubuntu-24.04`).
+* Start the workflow with a `push` to a throwaway branch (`workflow_dispatch` only sees workflows on the default branch), and delete the branch afterwards.
+* Test the PR's CI artifact, or a build made in the workflow, and record the commit, runner image and result in the PR.
+* Peers need no rendezvous server: before the first start, write `password` in `RustDesk.toml` and `direct-server = 'Y'`, `custom-rendezvous-server = '127.0.0.1'` in `RustDesk2.toml`, then connect to `127.0.0.1:21118` with `--connect ... --password <pw>` or a small protocol client.
+* Script any step that waits for a person, such as UAC, and say so in the PR. On `windows-2022` the job is a full administrator and UAC asks nothing; for a standard or split-token user, create one with `New-LocalUser` and start the app with `CreateProcessWithLogonW`.
+* Logs and artifacts of this repository are public: use throwaway accounts and passwords, print no IDs or tokens, and encrypt anything you take out.
+* Put PR screenshots in a secret gist (`gh gist create` without `--public`, then push the PNGs with git, since it takes no binary files) and embed them by their `gist.githubusercontent.com/<user>/<id>/raw/<sha>/<file>` URL.
 
 ## Reviewing a PR
 
