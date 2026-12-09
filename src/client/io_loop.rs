@@ -1,5 +1,5 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use crate::clipboard::{clipboard_listener, update_clipboard, ClipboardSide};
+use crate::clipboard::{clipboard_listener, disconnect::ClipboardWriter, ClipboardSide};
 #[cfg(not(any(target_os = "ios")))]
 use crate::{audio_service, clipboard::CLIPBOARD_INTERVAL, ConnInner, CLIENT_SERVER};
 use crate::{
@@ -90,6 +90,8 @@ pub struct Remote<T: InvokeUiSession> {
     // The connection loop clears this when handling its result or a live clipboard update.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     initial_clipboard_pending: bool,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    clipboard_writer: ClipboardWriter,
     first_frame: bool,
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     client_conn_id: i32, // used for file clipboard
@@ -142,6 +144,8 @@ impl<T: InvokeUiSession> Remote<T> {
             is_connected: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             initial_clipboard_pending: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            clipboard_writer: ClipboardWriter::default(),
             first_frame: false,
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
             client_conn_id: 0,
@@ -1897,7 +1901,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         {
                             self.initial_clipboard_pending = false;
-                            update_clipboard(vec![cb], ClipboardSide::Client);
+                            self.clipboard_writer
+                                .update(vec![cb], ClipboardSide::Client)
+                                .await;
                         }
                         #[cfg(target_os = "ios")]
                         {
@@ -1935,7 +1941,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         {
                             self.initial_clipboard_pending = false;
-                            update_clipboard(_mcb.clipboards, ClipboardSide::Client);
+                            self.clipboard_writer
+                                .update(_mcb.clipboards, ClipboardSide::Client)
+                                .await;
                         }
                         #[cfg(target_os = "ios")]
                         {

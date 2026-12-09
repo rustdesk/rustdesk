@@ -282,11 +282,14 @@ enum MessageInput {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Mouse(InputMouse),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    Key((KeyEvent, bool)),
+    Key {
+        msg: KeyEvent,
+        press: bool,
+        #[cfg(target_os = "linux")]
+        pending_paste: Option<tokio::sync::watch::Receiver<i32>>,
+    },
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Pointer((PointerDeviceEvent, i32)),
-    #[cfg(target_os = "linux")]
-    Flush(tokio::sync::oneshot::Sender<()>),
     BlockOn,
     BlockOff,
 }
@@ -421,6 +424,10 @@ pub struct Connection<'a> {
     network_delay: u32,
     lock_after_session_end: bool,
     clear_clipboard_on_disconnect: bool,
+    #[cfg(not(target_os = "ios"))]
+    clipboard_writer: crate::clipboard::disconnect::ClipboardWriter,
+    #[cfg(not(target_os = "ios"))]
+    clipboard_session: Option<crate::clipboard::disconnect::HostSession>,
     show_remote_cursor: bool,
     // by peer
     ip: String,
@@ -662,6 +669,10 @@ impl Connection<'_> {
             network_delay: 0,
             lock_after_session_end: false,
             clear_clipboard_on_disconnect: false,
+            #[cfg(not(target_os = "ios"))]
+            clipboard_writer: Default::default(),
+            #[cfg(not(target_os = "ios"))]
+            clipboard_session: None,
             show_remote_cursor: false,
             follow_remote_cursor: false,
             follow_remote_window: false,
@@ -1368,7 +1379,12 @@ impl Connection<'_> {
                             mouse_input.show_cursor,
                         );
                     }
-                    MessageInput::Key((mut msg, press)) => {
+                    MessageInput::Key {
+                        mut msg,
+                        press,
+                        #[cfg(target_os = "linux")]
+                        pending_paste: _pending_paste,
+                    } => {
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
                         if press {
@@ -1383,10 +1399,6 @@ impl Connection<'_> {
                     }
                     MessageInput::Pointer((msg, id)) => {
                         handle_pointer(&msg, id);
-                    }
-                    #[cfg(target_os = "linux")]
-                    MessageInput::Flush(done) => {
-                        let _ = done.send(());
                     }
                     MessageInput::BlockOn => {
                         let (ok, msg) = crate::platform::block_input(true);
@@ -2027,6 +2039,13 @@ impl Connection<'_> {
         } else {
             (0, AuthConnType::Remote)
         };
+        #[cfg(not(target_os = "ios"))]
+        if auth_conn_type == AuthConnType::Remote {
+            self.clipboard_session = Some(crate::clipboard::disconnect::HostSession::new(
+                self.session_key(),
+                self.inner.id(),
+            ));
+        }
         self.authed_conn_id = Some(self::raii::AuthedConnID::new(
             self.inner.id(),
             auth_conn_type,
@@ -2632,7 +2651,32 @@ impl Connection<'_> {
     fn input_key(&self, msg: KeyEvent, press: bool) {
         // to-do: if is the legacy mode, and the key is function key "LockScreen".
         // Switch to the primary display.
-        self.tx_input.send(MessageInput::Key((msg, press))).ok();
+        self.tx_input
+            .send(MessageInput::Key {
+                #[cfg(target_os = "linux")]
+                pending_paste: self.pending_wayland_paste(&msg),
+                msg,
+                press,
+            })
+            .ok();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pending_wayland_paste(&self, msg: &KeyEvent) -> Option<tokio::sync::watch::Receiver<i32>> {
+        let mode = msg.mode.enum_value_or(KeyboardMode::Legacy);
+        if crate::platform::is_x11() || mode == KeyboardMode::Map {
+            return None;
+        }
+        let session = self.clipboard_session.as_ref()?;
+        let may_paste = match msg.union.as_ref()? {
+            key_event::Union::Seq(text) => !text.chars().all(is_ascii_printable),
+            key_event::Union::Chr(code) | key_event::Union::Unicode(code) => {
+                mode != KeyboardMode::Translate
+                    && char::from_u32(*code).is_some_and(|c| !is_ascii_printable(c))
+            }
+            _ => false,
+        };
+        may_paste.then(|| session.pending_paste())
     }
 
     // Auto Login: the password and Return the client would otherwise type itself, typed only if a
@@ -3564,7 +3608,9 @@ impl Connection<'_> {
                 Some(message::Union::Clipboard(cb)) => {
                     if self.should_handle_text_clipboard_message() && self.clipboard_enabled() {
                         #[cfg(not(target_os = "ios"))]
-                        crate::clipboard::disconnect::update_host(vec![cb]).await;
+                        self.clipboard_writer
+                            .update(vec![cb], crate::clipboard::ClipboardSide::Host)
+                            .await;
                         // ios as the controlled side is actually not supported for now.
                         // The following code is only used to preserve the logic of handling text clipboard on mobile.
                         #[cfg(target_os = "ios")]
@@ -3590,7 +3636,9 @@ impl Connection<'_> {
                 Some(message::Union::MultiClipboards(_mcb)) => {
                     if self.should_handle_text_clipboard_message() && self.clipboard_enabled() {
                         #[cfg(not(target_os = "ios"))]
-                        crate::clipboard::disconnect::update_host(_mcb.clipboards).await;
+                        self.clipboard_writer
+                            .update(_mcb.clipboards, crate::clipboard::ClipboardSide::Host)
+                            .await;
                     }
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -5575,22 +5623,8 @@ impl Connection<'_> {
             && self.peer_keyboard_enabled()
             && self.is_authed_remote_conn()
         {
-            #[cfg(target_os = "linux")]
-            if !crate::platform::is_x11() {
-                // Queued Wayland keystrokes can still write to CLIPBOARD and PRIMARY.
-                let (done, flushed) = tokio::sync::oneshot::channel();
-                if self.tx_input.send(MessageInput::Flush(done)).is_ok() {
-                    // A stopped input worker has also finished writing to the clipboard.
-                    let _ = flushed.await;
-                }
-            }
-            let id = self.inner.id();
-            let key = self.session_key();
-            let cleanup = crate::clipboard::disconnect::clear_host(move || {
-                raii::AuthedConnID::session_reconnected(id, &key)
-            });
-            if let Err(error) = cleanup.await {
-                log::warn!("Failed to clear the host clipboard on disconnect: {error}");
+            if let Some(session) = self.clipboard_session.take() {
+                session.clear_on_disconnect().await;
             }
         }
         if lock
