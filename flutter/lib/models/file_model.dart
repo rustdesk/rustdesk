@@ -421,6 +421,7 @@ class FileController {
   }
 
   Future<void> onReady() async {
+    _restoreSortStyle();
     if (isLocal) {
       options.value.home = await bind.mainGetHomeDir();
     }
@@ -498,6 +499,19 @@ class FileController {
     directory.update((dir) {
       dir?.changeSortStyle(sort, ascending: ascending);
     });
+    bind.mainSetLocalOption(
+        key: _sortOptionKey,
+        value: '${sort.name},${ascending ? 'asc' : 'desc'}');
+  }
+
+  static const _sortOptionKey = 'file-transfer-sort';
+
+  void _restoreSortStyle() {
+    final saved = bind.mainGetLocalOption(key: _sortOptionKey).split(',');
+    final sort = SortBy.values.asNameMap()[saved.first];
+    if (sort == null) return;
+    sortBy.value = sort;
+    sortAscending = saved.last != 'desc';
   }
 
   Future<bool> refresh() async {
@@ -538,7 +552,7 @@ class FileController {
       if (requestGeneration != _directoryRequestGeneration) {
         return true;
       }
-      fd.format(isWindows, sort: sortBy.value);
+      fd.format(isWindows, sort: sortBy.value, ascending: sortAscending);
       selectedItems.reconcile(fd.entries);
       directory.value = fd;
       return true;
@@ -607,7 +621,8 @@ class FileController {
     try {
       final fd = FileDirectory.fromJson(jsonDecode(evt['value']));
       final isHomeResponse = fileFetcher.isLikelyRemoteHomeResponse(fd.path);
-      fd.format(options.value.isWindows, sort: sortBy.value);
+      fd.format(options.value.isWindows,
+          sort: sortBy.value, ascending: sortAscending);
       if (fd.id > 0) {
         final jobIndex = jobController.getJob(fd.id);
         if (jobIndex != -1) {
@@ -1766,12 +1781,12 @@ class FileDirectory {
   }
 
   // generate full path for every entry , init sort style if need.
-  format(bool isWindows, {SortBy? sort}) {
+  format(bool isWindows, {SortBy? sort, bool ascending = true}) {
     for (var entry in entries) {
       entry.path = PathUtil.join(path, entry.name, isWindows);
     }
     if (sort != null) {
-      changeSortStyle(sort);
+      changeSortStyle(sort, ascending: ascending);
     }
   }
 
@@ -2080,6 +2095,12 @@ class SelectedItems {
   }
 }
 
+// Dotfiles such as ".bashrc" have no extension.
+String fileExtension(String name) {
+  final dot = name.lastIndexOf('.');
+  return dot > 0 ? name.substring(dot + 1) : '';
+}
+
 // edited from [https://github.com/DevsOnFlutter/file_manager/blob/c1bf7f0225b15bcb86eba602c60acd5c4da90dd8/lib/file_manager.dart#L22]
 List<Entry> _sortList(List<Entry> list, SortBy sortType, bool ascending) {
   if (sortType == SortBy.name) {
@@ -2126,12 +2147,15 @@ List<Entry> _sortList(List<Entry> list, SortBy sortType, bool ascending) {
     // making the list of files
     final files = list.where((element) => element.isFile).toList();
 
-    // sorting files list by extension.
-    files.sort((a, b) => a.name
-        .toLowerCase()
-        .split('.')
-        .last
-        .compareTo(b.name.toLowerCase().split('.').last));
+    // sorting files list by extension, then by name.
+    files.sort((a, b) {
+      final byType = fileExtension(a.name)
+          .toLowerCase()
+          .compareTo(fileExtension(b.name).toLowerCase());
+      return byType != 0
+          ? byType
+          : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
     return ascending
         ? [...dirs, ...files]
         : [...dirs.reversed.toList(), ...files.reversed.toList()];
