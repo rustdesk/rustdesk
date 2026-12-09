@@ -12,7 +12,7 @@ use windows::{
         },
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-            COINIT_MULTITHREADED,
+            COINIT_APARTMENTTHREADED,
         },
     },
 };
@@ -61,7 +61,9 @@ pub struct OutputWatch {
 impl OutputWatch {
     pub fn new() -> Result<Self> {
         // The owner thread initializes COM and drops the interfaces before uninitializing.
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        // STA is what CPAL sets up on this thread anyway, and Windows 8 wants the first
+        // IAudioClient use on an STA thread. The callback is agile, so it needs no message pump.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
         let com = ComGuard;
         let enumerator: IMMDeviceEnumerator =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)? };
