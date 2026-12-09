@@ -150,12 +150,13 @@ pub fn is_file_url_set_by_rustdesk(url: &Vec<String>) -> bool {
 pub fn check_clipboard_files(
     ctx: &mut Option<ClipboardContext>,
     side: ClipboardSide,
+    force: bool,
 ) -> Option<Vec<String>> {
     if ctx.is_none() {
         *ctx = ClipboardContext::new().ok();
     }
     let ctx2 = ctx.as_mut()?;
-    match ctx2.get_files(side) {
+    match ctx2.get_files(side, force) {
         Ok(Some(urls)) => {
             if !urls.is_empty() {
                 return Some(urls);
@@ -425,11 +426,11 @@ impl ClipboardContext {
         let _lock = ARBOARD_MTX.lock().unwrap();
         // A clear belongs to its originating selection. The default Wayland seat may be different.
         if matches!(read, ClipboardRead::Cleared(..)) {
-            return read.empty_formats(formats, clipboard_listener::current_generation());
+            return read.empty_formats(formats, clipboard_listener::current_generation);
         }
         let data = self.get_formats(formats)?;
         if data.is_empty() {
-            return read.empty_formats(formats, clipboard_listener::current_generation());
+            return read.empty_formats(formats, clipboard_listener::current_generation);
         }
         if !matches!(read, ClipboardRead::Initial) {
             for c in data.iter() {
@@ -452,14 +453,22 @@ impl ClipboardContext {
     }
 
     #[cfg(feature = "unix-file-copy-paste")]
-    pub fn get_files(&mut self, side: ClipboardSide) -> ResultType<Option<Vec<String>>> {
+    pub fn get_files(
+        &mut self,
+        side: ClipboardSide,
+        force: bool,
+    ) -> ResultType<Option<Vec<String>>> {
         let data = self.get_formats_filter(
             &[
                 ClipboardFormat::FileUrl,
                 ClipboardFormat::Special(RUSTDESK_CLIPBOARD_OWNER_FORMAT),
             ],
             side,
-            ClipboardRead::Changed,
+            if force {
+                ClipboardRead::Initial
+            } else {
+                ClipboardRead::Changed
+            },
         )?;
         Ok(data.into_iter().find_map(|c| match c {
             ClipboardData::FileUrl(urls) => Some(urls),
@@ -1232,7 +1241,7 @@ pub mod clipboard_listener {
             };
             handler.on_clipboard_clear_pending();
             assert!(earlier
-                .empty_formats(&[arboard::ClipboardFormat::Text], current_generation())
+                .empty_formats(&[arboard::ClipboardFormat::Text], current_generation)
                 .unwrap()
                 .is_empty());
             assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));

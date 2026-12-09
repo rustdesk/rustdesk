@@ -177,7 +177,7 @@ fn should_skip_wayland_clipboard_sync(msg: &Message) -> bool {
 impl Handler {
     #[cfg(feature = "unix-file-copy-paste")]
     fn check_clipboard_file(&mut self) {
-        if let Some(urls) = check_clipboard_files(&mut self.ctx, ClipboardSide::Host) {
+        if let Some(urls) = check_clipboard_files(&mut self.ctx, ClipboardSide::Host, false) {
             if !urls.is_empty() {
                 #[cfg(target_os = "macos")]
                 if crate::clipboard::is_file_url_set_by_rustdesk(&urls) {

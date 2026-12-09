@@ -13,7 +13,7 @@ impl ClipboardRead {
     pub(super) fn empty_formats(
         self,
         formats: &[ClipboardFormat],
-        current_generation: usize,
+        current_generation: impl Fn() -> usize,
     ) -> ResultType<Vec<ClipboardData>> {
         if !formats
             .iter()
@@ -25,7 +25,9 @@ impl ClipboardRead {
             Self::Initial => false,
             // A newer change may contain only a format RustDesk cannot read.
             Self::Cleared(generation, still_empty) => {
-                generation == current_generation && still_empty()?
+                generation == current_generation()
+                    && still_empty()?
+                    && generation == current_generation()
             }
             #[cfg(target_os = "windows")]
             Self::Changed => crate::platform::windows::is_clipboard_empty()?,
@@ -45,7 +47,10 @@ mod tests {
     use super::ClipboardRead;
     use crate::clipboard::{proto, RUSTDESK_CLIPBOARD_OWNER_FORMAT};
     use arboard::{ClipboardData, ClipboardFormat};
-    use std::sync::Arc;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
 
     const CURRENT: usize = 1;
 
@@ -99,7 +104,7 @@ mod tests {
     #[test]
     fn native_clear_sends_one_empty_text_entry() {
         let data = ClipboardRead::Cleared(CURRENT, Arc::new(|| Ok(true)))
-            .empty_formats(&[ClipboardFormat::Text], CURRENT)
+            .empty_formats(&[ClipboardFormat::Text], || CURRENT)
             .unwrap();
         let message = proto::create_multi_clipboards(data);
         let received = proto::from_multi_clipboards(message.clipboards);
@@ -127,7 +132,21 @@ mod tests {
             #[cfg(not(target_os = "windows"))]
             (ClipboardRead::Changed, text),
         ] {
-            assert!(read.empty_formats(formats, CURRENT).unwrap().is_empty());
+            assert!(read.empty_formats(formats, || CURRENT).unwrap().is_empty());
         }
+
+        let generation = Arc::new(AtomicUsize::new(CURRENT));
+        let changed = generation.clone();
+        let clear = ClipboardRead::Cleared(
+            CURRENT,
+            Arc::new(move || {
+                changed.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            }),
+        );
+        assert!(clear
+            .empty_formats(text, || generation.load(Ordering::SeqCst))
+            .unwrap()
+            .is_empty());
     }
 }

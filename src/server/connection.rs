@@ -5,9 +5,7 @@ use super::login_failure_check::{
 };
 use super::{input_service::*, *};
 #[cfg(feature = "unix-file-copy-paste")]
-use crate::clipboard::try_empty_clipboard_files;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use crate::clipboard::{update_clipboard, ClipboardSide};
+use crate::clipboard::{try_empty_clipboard_files, ClipboardSide};
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use crate::clipboard_file::*;
 #[cfg(target_os = "android")]
@@ -287,6 +285,8 @@ enum MessageInput {
     Key((KeyEvent, bool)),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Pointer((PointerDeviceEvent, i32)),
+    #[cfg(target_os = "linux")]
+    Flush(tokio::sync::oneshot::Sender<()>),
     BlockOn,
     BlockOff,
 }
@@ -1383,6 +1383,10 @@ impl Connection<'_> {
                     }
                     MessageInput::Pointer((msg, id)) => {
                         handle_pointer(&msg, id);
+                    }
+                    #[cfg(target_os = "linux")]
+                    MessageInput::Flush(done) => {
+                        let _ = done.send(());
                     }
                     MessageInput::BlockOn => {
                         let (ok, msg) = crate::platform::block_input(true);
@@ -3559,8 +3563,8 @@ impl Connection<'_> {
                 }
                 Some(message::Union::Clipboard(cb)) => {
                     if self.should_handle_text_clipboard_message() && self.clipboard_enabled() {
-                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                        update_clipboard(vec![cb], ClipboardSide::Host);
+                        #[cfg(not(target_os = "ios"))]
+                        crate::clipboard::disconnect::update_host(vec![cb]).await;
                         // ios as the controlled side is actually not supported for now.
                         // The following code is only used to preserve the logic of handling text clipboard on mobile.
                         #[cfg(target_os = "ios")]
@@ -3581,16 +3585,12 @@ impl Connection<'_> {
                                 }
                             }
                         }
-                        #[cfg(target_os = "android")]
-                        crate::clipboard::handle_msg_clipboard(cb);
                     }
                 }
                 Some(message::Union::MultiClipboards(_mcb)) => {
                     if self.should_handle_text_clipboard_message() && self.clipboard_enabled() {
-                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                        update_clipboard(_mcb.clipboards, ClipboardSide::Host);
-                        #[cfg(target_os = "android")]
-                        crate::clipboard::handle_msg_multi_clipboards(_mcb);
+                        #[cfg(not(target_os = "ios"))]
+                        crate::clipboard::disconnect::update_host(_mcb.clipboards).await;
                     }
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -5574,9 +5574,22 @@ impl Connection<'_> {
             && self.clipboard
             && self.peer_keyboard_enabled()
             && self.is_authed_remote_conn()
-            && !raii::AuthedConnID::session_reconnected(self.inner.id(), &self.session_key())
         {
-            if let Err(error) = crate::clipboard::disconnect::clear_host().await {
+            #[cfg(target_os = "linux")]
+            if !crate::platform::is_x11() {
+                // Queued Wayland keystrokes can still write to CLIPBOARD and PRIMARY.
+                let (done, flushed) = tokio::sync::oneshot::channel();
+                if self.tx_input.send(MessageInput::Flush(done)).is_ok() {
+                    // A stopped input worker has also finished writing to the clipboard.
+                    let _ = flushed.await;
+                }
+            }
+            let id = self.inner.id();
+            let key = self.session_key();
+            let cleanup = crate::clipboard::disconnect::clear_host(move || {
+                raii::AuthedConnID::session_reconnected(id, &key)
+            });
+            if let Err(error) = cleanup.await {
                 log::warn!("Failed to clear the host clipboard on disconnect: {error}");
             }
         }
