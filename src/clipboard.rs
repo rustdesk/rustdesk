@@ -249,10 +249,55 @@ pub fn check_clipboard_cm() -> ResultType<MultiClipboards> {
 #[cfg(not(target_os = "android"))]
 fn update_clipboard_(multi_clipboards: Vec<Clipboard>, side: ClipboardSide) {
     let to_update_data = proto::from_multi_clipboards(multi_clipboards);
+    #[cfg(target_os = "linux")]
+    let to_update_data = drop_rgba_beside_png(to_update_data);
     if to_update_data.is_empty() {
         return;
     }
     do_update_clipboard_(to_update_data, side);
+}
+
+/// arboard writes both `ImageData::Rgba` (encoded to PNG) and `ImageData::Png` as `image/png` on
+/// Linux, so an image a peer sends in both formats, as macOS does, would be offered twice.
+#[cfg(any(target_os = "linux", test))]
+fn drop_rgba_beside_png(mut data: Vec<ClipboardData>) -> Vec<ClipboardData> {
+    let has_png = data
+        .iter()
+        .any(|c| matches!(c, ClipboardData::Image(arboard::ImageData::Png(_))));
+    if has_png {
+        data.retain(|c| !matches!(c, ClipboardData::Image(arboard::ImageData::Rgba(_))));
+    }
+    data
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod image_format_tests {
+    use super::drop_rgba_beside_png;
+    use arboard::{ClipboardData, ImageData};
+
+    #[test]
+    fn an_image_sent_as_rgba_and_png_is_written_once() {
+        let data = vec![
+            ClipboardData::Image(ImageData::rgba(1, 1, vec![0u8; 4].into())),
+            ClipboardData::Image(ImageData::png(vec![0x89, b'P', b'N', b'G'].into())),
+            ClipboardData::Text("caption".to_owned()),
+        ];
+
+        let kept = drop_rgba_beside_png(data);
+
+        assert_eq!(kept.len(), 2);
+        assert!(matches!(kept[0], ClipboardData::Image(ImageData::Png(_))));
+        assert!(matches!(kept[1], ClipboardData::Text(_)));
+    }
+
+    #[test]
+    fn an_image_sent_only_as_rgba_is_kept() {
+        let data = vec![ClipboardData::Image(ImageData::rgba(1, 1, vec![0u8; 4].into()))];
+
+        let kept = drop_rgba_beside_png(data);
+
+        assert!(matches!(kept[..], [ClipboardData::Image(ImageData::Rgba(_))]));
+    }
 }
 
 #[cfg(not(target_os = "android"))]
