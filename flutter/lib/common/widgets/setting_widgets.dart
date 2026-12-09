@@ -228,6 +228,8 @@ List<(String, String)> otherDefaultSettings() {
     ('Mute', kOptionDisableAudio),
     if (isDesktop) ('Enable file copy and paste', kOptionEnableFileCopyPaste),
     ('Disable clipboard', kOptionDisableClipboard),
+    if (isDesktop || isAndroid || isWeb)
+      ('Clear remote clipboard on disconnect', kOptionClearClipboardOnDisconnect),
     ('Lock after session end', kOptionLockAfterSessionEnd),
     ('Privacy mode', kOptionPrivacyMode),
     ('True color (4:4:4)', kOptionI444),
