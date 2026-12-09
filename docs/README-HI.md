@@ -159,17 +159,17 @@ target/release/rustdesk
 
 ## फ़ाइल संरचना
 
-- **[लाइब्स/एचबीबी_कॉमन](https://github.com/rustdesk/hbb_common)**: कॉन्फिग, टीसीपी/यूडीपी रैपर, और सर्वर के साथ साझा किए गए कुछ अन्य उपयोगिता कार्य
-- **[लाइब्स/बेस](https://github.com/rustdesk/rustdesk/tree/master/libs/base)**: प्रोटोबफ, फ़ाइल स्थानांतरण के लिए एफ़एस कार्य, केवल इस ऐप द्वारा उपयोग किया जाने वाला कीबोर्ड और प्लेटफ़ॉर्म कोड
-- **[लाइब्स/स्क्रैप](https://github.com/rustdesk/rustdesk/tree/master/libs/scrap)**: स्क्रीन कैप्चर और वीडियो कोडेक
-- **[लाइब्स/एनिगो](https://github.com/rustdesk/rustdesk/tree/master/libs/enigo)**: प्लेटफ़ॉर्म-विशिष्ट कीबोर्ड/माउस नियंत्रण
-- **[लाइब्स/क्लिपबोर्ड](https://github.com/rustdesk/rustdesk/tree/master/libs/clipboard)**: विंडोज़, लिनक्स, मैकओएस के लिए फ़ाइल कॉपी और पेस्ट कार्यान्वयन
-- **[एसआरसी/यूआई](https://github.com/rustdesk/rustdesk/tree/master/src/ui)**: अप्रचलित स्किटर यूआई
-- **[एसआरसी/सर्वर](https://github.com/rustdesk/rustdesk/tree/master/src/server)**: ऑडियो/क्लिपबोर्ड/इनपुट/वीडियो सेवाएँ, और नेटवर्क कनेक्शन
-- **[एसआरसी/क्लाइंट.आरएस](https://github.com/rustdesk/rustdesk/tree/master/src/client.rs)**: एक पीयर कनेक्शन शुरू करें
-- **[एसआरसी/रेंडेज़वस_मीडिएटर.आरएस](https://github.com/rustdesk/rustdesk/tree/master/src/rendezvous_mediator.rs)**: [रस्टडस्क-सर्वर](https://github.com/rustdesk/rustdesk-server) के साथ संवाद करें, रिमोट डायरेक्ट (टीसीपी होल पंचिंग) या रिले कनेक्शन की प्रतीक्षा करें
-- **[एसआरसी/प्लेटफ़ॉर्म](https://github.com/rustdesk/rustdesk/tree/master/src/platform)**: प्लेटफ़ॉर्म-विशिष्ट कोड
-- **[फ़्लटर](https://github.com/rustdesk/rustdesk/tree/master/flutter)**: डेस्कटॉप और मोबाइल के लिए फ़्लटर कोड
+- **[libs/hbb_common](https://github.com/rustdesk/hbb_common)**: कॉन्फिग, टीसीपी/यूडीपी रैपर, और सर्वर के साथ साझा किए गए कुछ अन्य उपयोगिता कार्य
+- **[libs/base](https://github.com/rustdesk/rustdesk/tree/master/libs/base)**: प्रोटोबफ, फ़ाइल स्थानांतरण के लिए एफ़एस कार्य, केवल इस ऐप द्वारा उपयोग किया जाने वाला कीबोर्ड और प्लेटफ़ॉर्म कोड
+- **[libs/scrap](https://github.com/rustdesk/rustdesk/tree/master/libs/scrap)**: स्क्रीन कैप्चर और वीडियो कोडेक
+- **[libs/enigo](https://github.com/rustdesk/rustdesk/tree/master/libs/enigo)**: प्लेटफ़ॉर्म-विशिष्ट कीबोर्ड/माउस नियंत्रण
+- **[libs/clipboard](https://github.com/rustdesk/rustdesk/tree/master/libs/clipboard)**: विंडोज़, लिनक्स, मैकओएस के लिए फ़ाइल कॉपी और पेस्ट कार्यान्वयन
+- **[src/ui](https://github.com/rustdesk/rustdesk/tree/master/src/ui)**: अप्रचलित स्किटर यूआई
+- **[src/server](https://github.com/rustdesk/rustdesk/tree/master/src/server)**: ऑडियो/क्लिपबोर्ड/इनपुट/वीडियो सेवाएँ, और नेटवर्क कनेक्शन
+- **[src/client.rs](https://github.com/rustdesk/rustdesk/tree/master/src/client.rs)**: एक पीयर कनेक्शन शुरू करें
+- **[src/rendezvous_mediator.rs](https://github.com/rustdesk/rustdesk/tree/master/src/rendezvous_mediator.rs)**: [RustDesk सर्वर](https://github.com/rustdesk/rustdesk-server) के साथ संवाद करें, रिमोट डायरेक्ट (टीसीपी होल पंचिंग) या रिले कनेक्शन की प्रतीक्षा करें
+- **[src/platform](https://github.com/rustdesk/rustdesk/tree/master/src/platform)**: प्लेटफ़ॉर्म-विशिष्ट कोड
+- **[flutter](https://github.com/rustdesk/rustdesk/tree/master/flutter)**: डेस्कटॉप और मोबाइल के लिए फ़्लटर कोड
 
 ## स्क्रीनशॉट
 
