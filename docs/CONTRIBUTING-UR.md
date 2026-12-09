@@ -30,7 +30,7 @@ Git کی مخصوص ہدایات کے لیے [GitHub ورک فلو 101](https://
 
 ## Conduct
 
-https://github.com/rustdesk/rustdesk/blob/master/docs/CODE_OF_CONDUCT.md
+https://github.com/rustdesk/rustdesk/blob/master/docs/CODE_OF_CONDUCT-UR.md
 
 ## Communication
 
