@@ -31,6 +31,16 @@ final Color _kTapDownColor = Colors.blue.withOpacity(0.7);
 final Color _kWidgetHighlightColor = Colors.white.withOpacity(0.9);
 const int _kInputTimerIntervalMillis = 100;
 
+// The remote page shows these widgets inside its SafeArea, where MediaQuery still reports the
+// full view size. Lay them out in the area the SafeArea leaves, or a display cutout's inset
+// pushes them past the opposite edge. The Scaffold keeps the bottom inset for its bottom bar.
+Size _getSafeAreaSize(BuildContext context) {
+  final size = MediaQuery.of(context).size;
+  final padding = MediaQueryData.fromView(View.of(context)).padding;
+  return Size(
+      size.width - padding.left - padding.right, size.height - padding.top);
+}
+
 class FloatingMouseWidgets extends StatefulWidget {
   final FFI ffi;
   const FloatingMouseWidgets({
@@ -137,7 +147,7 @@ class _FloatingWheelState extends State<FloatingWheel> {
   }
 
   void _resetPosition() {
-    final size = MediaQuery.of(context).size;
+    final size = _getSafeAreaSize(context);
     setState(() {
       _position = Offset(
         size.width - _wheelWidth - _kSpaceToHorizontalEdge,
@@ -468,7 +478,7 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
     final ps = bind.getLocalFlutterOption(k: _getPositionKey(ori));
     final pos = _loadPositionFromString(ps);
     if (pos == null) {
-      final size = MediaQuery.of(context).size;
+      final size = _getSafeAreaSize(context);
       _position = Offset(_getOffsetX(size.width),
           size.height - _kSpaceToVerticalEdge - _kLeftRightButtonHeight);
     } else {
@@ -499,7 +509,7 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
 
   void _onMoveUpdateDelta(Offset delta) {
     final context = this.context;
-    final size = MediaQuery.of(context).size;
+    final size = _getSafeAreaSize(context);
     Offset newPosition = _position + delta;
     double minX = _kSpaceToHorizontalEdge;
     double minY = _kSpaceToVerticalEdge;
