@@ -38,18 +38,31 @@ class _FFI extends Fake implements FFI {
   late final FfiModel ffiModel;
   @override
   late final CursorModel cursorModel;
+  @override
+  final canvasModel = _Canvas();
   _Cursor get cursor => cursorModel as _Cursor;
+}
+
+class _Canvas extends Fake implements CanvasModel {
+  @override
+  final ViewStyle viewStyle = ViewStyle.defaultViewStyle();
 }
 
 Uint8List _pixels(int size, int seed) =>
     Uint8List.fromList(List.generate(size * size * 4, (i) => (i + seed) % 256));
 
 /// A shape as the core delivers it, and keeps it.
-Future<void> _feed(_FFI ffi, String id, {int size = 8, int seed = 0}) {
+Future<void> _feed(_FFI ffi, String id,
+    {int size = 8, int seed = 0, double scale = 0}) {
   final pixels = _pixels(size, seed);
-  ffi.cursor.core[id] =
-      CursorShape(hotx: 0, hoty: 0, width: size, height: size, colors: pixels);
-  return ffi.ffiModel.handleCursorData(id, 0, 0, size, size, pixels);
+  ffi.cursor.core[id] = CursorShape(
+      hotx: 0,
+      hoty: 0,
+      width: size,
+      height: size,
+      scale: scale,
+      colors: pixels);
+  return ffi.ffiModel.handleCursorData(id, 0, 0, size, size, pixels, scale);
 }
 
 void _select(_FFI ffi, String id) {
@@ -73,6 +86,7 @@ void main() {
   final deleted = <String>[];
   late _FFI ffi;
   setUp(() {
+    binding.platformDispatcher.views.single.devicePixelRatio = 1;
     registered.clear();
     deleted.clear();
     binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
@@ -90,6 +104,7 @@ void main() {
     ffi = _FFI();
   });
   tearDown(() {
+    binding.platformDispatcher.views.single.resetDevicePixelRatio();
     ffi.cursorModel.disposeImages();
     binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
   });
@@ -125,7 +140,7 @@ void main() {
     await _settle();
     expect(ffi.cursor.fetched, isEmpty, reason: 'nothing had to be decoded');
     expect(registered.length, 2);
-    expect((cursor.cache!.rasterWidth, cursor.cache!.rasterHeight), (16, 16));
+    expect(cursor.cache!.scale, 0.5);
 
     await _feed(ffi, '2');
     expect(cursor.cachedShape('1')!.hasPixels, isFalse,
@@ -152,7 +167,7 @@ void main() {
 
     _select(ffi, '0');
     expect(_key(buildCursorOfCache(cursor, 1.0, cursor.cache)),
-        cursor.nativeKey(cursor.cache!, 1.0));
+        cursor.nativeKey(cursor.cache!, 1.0, devicePixelRatio: 1.0));
     await _settle();
     expect(ffi.cursor.fetched, isEmpty, reason: 'its cursor is still there');
     expect(registered.length, 100);
@@ -161,7 +176,7 @@ void main() {
   test('a new raster of a shape without pixels keeps the cursor shown before',
       () async {
     final cursor = ffi.cursorModel;
-    await _feed(ffi, '1', size: 32);
+    await _feed(ffi, '1', size: 32, scale: 2.0);
     buildCursorOfCache(cursor, 1.0, cursor.cache);
     await _settle();
     await _feed(ffi, '2', size: 32);
@@ -171,8 +186,10 @@ void main() {
     expect(_key(buildCursorOfCache(cursor, 0.5, cursor.cache)), shown);
     await _settle();
     expect(ffi.cursor.fetched, ['1']);
+    expect(cursor.cache!.pixelRatio, 2.0);
+    expect(cursor.cache!.width, 32);
     expect(_key(buildCursorOfCache(cursor, 0.5, cursor.cache)),
-        cursor.nativeKey(cursor.cache!, 0.5));
+        cursor.nativeKey(cursor.cache!, 0.5, devicePixelRatio: 1.0));
   });
 
   test('a shape painted again is decoded again, the last one shown meanwhile',

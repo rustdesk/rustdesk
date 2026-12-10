@@ -165,6 +165,19 @@ pub fn is_peer_naming_cursors_by_content(ver: i64) -> bool {
     ver >= hbb_common::get_version_number("1.5.0")
 }
 
+/// A decoded RGBA cursor may occupy at most 1 MiB.
+pub(crate) const MAX_CURSOR_SIZE: i32 = 512;
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn macos_cursor_capture_scale(long_edge: f64, scale: f64) -> f64 {
+    if (long_edge * scale).round() <= f64::from(MAX_CURSOR_SIZE) {
+        scale
+    } else {
+        // Keep the point-sized image on the legacy Retina display-scaling path.
+        0.0
+    }
+}
+
 /// One id per cursor look, however many handles a platform gives it. Held to 53 bits: the web
 /// client decodes a u64 into a JS number and drops the whole message when it does not fit.
 pub fn cursor_content_id(width: i32, height: i32, hotx: i32, hoty: i32, colors: &[u8]) -> u64 {
@@ -173,6 +186,28 @@ pub fn cursor_content_id(width: i32, height: i32, hotx: i32, hoty: i32, colors: 
         hasher.update(&v.to_le_bytes());
     }
     hasher.update(colors);
+    hasher.digest() & ((1 << 53) - 1)
+}
+
+pub(crate) fn cursor_data_content_id(data: &CursorData) -> u64 {
+    let id = cursor_content_id(data.width, data.height, data.hotx, data.hoty, &data.colors);
+    if data.scale == 0.0 && data.high_resolution.is_none() {
+        return id;
+    }
+    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+    hasher.update(&id.to_le_bytes());
+    hasher.update(&data.scale.to_le_bytes());
+    if let Some(physical) = data.high_resolution.as_ref() {
+        let id = cursor_content_id(
+            physical.width,
+            physical.height,
+            physical.hotx,
+            physical.hoty,
+            &physical.colors,
+        );
+        hasher.update(&id.to_le_bytes());
+        hasher.update(&physical.scale.to_le_bytes());
+    }
     hasher.digest() & ((1 << 53) - 1)
 }
 
@@ -3110,6 +3145,13 @@ mod tests {
         self,
         time::{interval, interval_at, sleep, Duration, Instant, Interval},
     };
+
+    #[test]
+    fn retina_cursor_only_adds_an_image_the_receiver_can_decode() {
+        assert_eq!(macos_cursor_capture_scale(256.0, 2.0), 2.0);
+        assert_eq!(macos_cursor_capture_scale(300.0, 2.0), 0.0);
+        assert_eq!(macos_cursor_capture_scale(32.0, 1.0), 1.0);
+    }
 
     #[test]
     fn relay_uuid_rejects_control_bytes_but_not_other_id_formats() {

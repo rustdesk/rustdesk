@@ -1196,6 +1196,7 @@ class CursorPaint extends StatelessWidget {
     double hotx = cursorModel.hotx;
     double hoty = cursorModel.hoty;
     var image = cursorModel.image;
+    final density = image == null ? 0.0 : cursorModel.cache?.pixelRatio ?? 0.0;
     if (image == null) {
       if (preDefaultCursor.image != null) {
         image = preDefaultCursor.image;
@@ -1211,7 +1212,11 @@ class CursorPaint extends StatelessWidget {
       return const Offstage();
     }
     return CustomPaint(
-      painter: ImagePainter(image: image, x: -hotx, y: -hoty, scale: scale),
+      painter: ImagePainter(
+          image: image,
+          x: -hotx,
+          y: -hoty,
+          scale: density > 0 ? scale / density : scale),
     );
   }
 }

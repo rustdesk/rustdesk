@@ -2194,6 +2194,7 @@ mod tests {
             width: mode.0,
             height: mode.1,
             logical_size: None,
+            scale_factor: 1,
             refresh_rate: 60,
             transform: 0,
         }

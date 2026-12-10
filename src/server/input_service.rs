@@ -543,6 +543,9 @@ impl CursorShapes {
             .entry(cd.id)
             .or_insert_with(|| {
                 *bytes += cd.colors.len();
+                if let Some(physical) = cd.high_resolution.as_ref() {
+                    *bytes += physical.colors.len();
+                }
                 msg.clone()
             })
             .clone()
@@ -555,13 +558,16 @@ impl CursorShapes {
 /// being compressed again.
 fn cursor_shape_message(
     mut data: CursorData,
-    compress: impl FnOnce(&[u8]) -> Vec<u8>,
+    mut compress: impl FnMut(&[u8]) -> Vec<u8>,
 ) -> Arc<Message> {
-    data.id = crate::cursor_content_id(data.width, data.height, data.hotx, data.hoty, &data.colors);
+    data.id = crate::cursor_data_content_id(&data);
     if let Some(msg) = cursor_data_message(data.id) {
         return msg;
     }
     data.colors = compress(&data.colors[..]).into();
+    if let Some(physical) = data.high_resolution.as_mut() {
+        physical.colors = compress(&physical.colors).into();
+    }
     let mut msg = Message::new();
     msg.set_cursor_data(data);
     shared_cursor_shape(Arc::new(msg))

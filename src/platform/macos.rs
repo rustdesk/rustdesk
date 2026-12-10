@@ -47,12 +47,14 @@ use verified_dmg::{
     VerifiedDmg,
 };
 
+mod cursor;
+
 // macOS boolean_t is defined as `int` in <mach/boolean.h>
 type BooleanT = hbb_common::libc::c_int;
 
 static PRIVILEGES_SCRIPTS_DIR: Dir =
     include_dir!("$CARGO_MANIFEST_DIR/src/platform/privileges_scripts");
-static mut LATEST_SEED: i32 = 0;
+static mut LATEST_SEED: (i32, f64) = (0, 0.0);
 const UPDATE_CLEANUP_FAILED_AFTER_COMMIT: &str = "UPDATE_CLEANUP_FAILED_AFTER_COMMIT";
 const UPDATE_DMG_FALLBACK: &str = "UPDATE_DMG_FALLBACK";
 // `kill -9` may not work without administrator privileges.
@@ -650,33 +652,46 @@ pub fn get_cursor() -> ResultType<Option<u64>> {
 // and the closed hand alike, and the arrows with a badge, so a switch between them went unsent.
 fn unsafe_get_cursor() -> ResultType<Option<u64>> {
     unsafe {
-        let seed = CGSCurrentCursorSeed();
+        let seed = (CGSCurrentCursorSeed(), cursor::scale()?);
         if seed == LATEST_SEED {
             return Ok(None);
         }
         LATEST_SEED = seed;
-        Ok(Some(seed as u32 as u64))
+        Ok(Some(cursor::cache_id(seed.0 as u32 as u64, seed.1)))
     }
 }
 
 pub fn reset_input_cache() {
     unsafe {
-        LATEST_SEED = 0;
+        LATEST_SEED = (0, 0.0);
     }
 }
 
 pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
-    autoreleasepool(|| unsafe_get_cursor_data(hcursor))
+    let result = autoreleasepool(|| unsafe_get_cursor_data(hcursor));
+    if result.is_err() {
+        // A failed capture must be retried even if the seed and density stay unchanged.
+        reset_input_cache();
+    }
+    result
 }
 
 // https://github.com/stweil/OSXvnc/blob/master/OSXvnc-server/mousecursor.c
 fn unsafe_get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
     unsafe {
+        // Keep the poll's density if the pointer crosses displays before capture.
+        let scale = LATEST_SEED.1;
         // The cursor shown is captured even if it changed after get_cursor read the seed: the
         // content names the shape, and that change moved the seed on, so the next poll captures it.
         let c: id = msg_send![class!(NSCursor), currentSystemCursor];
         if c == nil {
             bail!("Failed to call [NSCursor currentSystemCursor]");
+        }
+        // NSImage.size is in points; using it as bitmap dimensions can crop Retina
+        // artwork. Render the full image and convert its hotspot to pixels;
+        // keep the existing 1x sampling path below.
+        if scale > 1.0 {
+            return cursor::data(c, hcursor, scale);
         }
         let hotspot: NSPoint = msg_send![c, hotSpot];
         let img: id = msg_send![c, image];
@@ -711,6 +726,7 @@ fn unsafe_get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
                 let g: f64 = msg_send![color, greenComponent];
                 let b: f64 = msg_send![color, blueComponent];
                 let a: f64 = msg_send![color, alphaComponent];
+                // Keep straight RGBA on the wire for older Web/Sciter receivers.
                 colors.push((r * 255.) as _);
                 colors.push((g * 255.) as _);
                 colors.push((b * 255.) as _);
@@ -724,6 +740,7 @@ fn unsafe_get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
             hoty: hotspot.y as _,
             width: size.width as _,
             height: size.height as _,
+            scale: 1.0,
             ..Default::default()
         })
     }
