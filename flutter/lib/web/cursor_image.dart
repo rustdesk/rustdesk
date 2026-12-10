@@ -34,12 +34,8 @@ img.Image resizeWebCursor(img.Image image, int width, int height) {
   return resized;
 }
 
-({Uint8List png, int width, int height}) trimWebCursor(Uint8List png,
+({Uint8List png, int width, int height}) encodeWebCursor(img.Image image,
     {required int hotX, required int hotY}) {
-  final image = img.decodePng(png);
-  if (image == null) {
-    throw const FormatException('Invalid PNG for Web cursor');
-  }
   // DRM buffers can exceed CSS cursor limits despite containing small artwork.
   // Keep the origin and hotspot; remove only transparent right/bottom padding.
   var width = hotX.clamp(0, image.width - 1) + 1;
@@ -49,13 +45,8 @@ img.Image resizeWebCursor(img.Image image, int width, int height) {
     width = max(width, pixel.x + 1);
     height = max(height, pixel.y + 1);
   }
-  if (width == image.width && height == image.height) {
-    return (png: png, width: width, height: height);
-  }
-  final cropped = img.copyCrop(image, x: 0, y: 0, width: width, height: height);
-  return (
-    png: Uint8List.fromList(img.encodePng(cropped)),
-    width: width,
-    height: height,
-  );
+  final raster = width == image.width && height == image.height
+      ? image
+      : img.copyCrop(image, x: 0, y: 0, width: width, height: height);
+  return (png: img.encodePng(raster), width: width, height: height);
 }

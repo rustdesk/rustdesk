@@ -789,7 +789,7 @@ class FfiModel with ChangeNotifier {
   Future<void> updateCurDisplay(SessionID sessionId,
       {updateCursorPos = false}) async {
     // Display selection or layout can change without changing the bounding rect.
-    parent.target?.inputModel.remotePointerPosition.value = null;
+    parent.target?.inputModel.localCursorDisplayScale.value = null;
     final newRect = displaysRect();
     if (newRect == null) {
       return;
@@ -2906,7 +2906,6 @@ class CursorData {
   // Zero preserves legacy sizing for capture backends without density metadata.
   final double pixelRatio;
   double scale;
-  Uint8List? data;
   final double hotxOrigin;
   final double hotyOrigin;
   double hotx;
@@ -2917,11 +2916,22 @@ class CursorData {
   /// False for a shape not in use; only the shape in use keeps pixels, for a new raster.
   bool get hasPixels => _nativeImage != null || _image != null;
 
+  int get _webWidth => max(1, (width * scale).round());
+  int get _webHeight => max(1, (height * scale).round());
+
+  img2.Image? get webRaster {
+    final image = _image;
+    if (image == null ||
+        (image.width == _webWidth && image.height == _webHeight)) {
+      return image;
+    }
+    return resizeWebCursor(image, _webWidth, _webHeight);
+  }
+
   void releasePixels() {
     _image = null;
     _nativeImage?.dispose();
     _nativeImage = null;
-    data = null;
   }
 
   CursorData({
@@ -2931,7 +2941,6 @@ class CursorData {
     ui.Image? nativeImage,
     this.pixelRatio = 0,
     required this.scale,
-    this.data,
     required this.hotxOrigin,
     required this.hotyOrigin,
     required this.width,
@@ -2944,7 +2953,7 @@ class CursorData {
   int _doubleToInt(double v) => (v * 10e6).round().toInt();
 
   // Keep the minimum-size policy here. Native callers let the plugin rasterize
-  // the original ui.Image; Web keeps the encoded-image resizing path.
+  // the original ui.Image; Web resizes when registering a CSS cursor.
   double? _validatedScale(double scale,
       {required bool useLegacyMinimum, required double rasterScale}) {
     if (!scale.isFinite ||
@@ -2970,22 +2979,15 @@ class CursorData {
   }
 
   void _checkUpdateScale(double scale) {
+    this.scale = scale;
     if (isWeb) {
-      // A thin axis still needs one pixel in the CSS cursor.
-      final webWidth = max(1, (width * scale).round());
-      final webHeight = max(1, (height * scale).round());
-      final image = _image;
-      if (image != null && _doubleToInt(this.scale) != _doubleToInt(scale)) {
-        data = img2.encodePng(resizeWebCursor(image, webWidth, webHeight));
-      }
       // CSS hotspots must follow the actual rounded PNG dimensions.
-      hotx = hotxOrigin * webWidth / width;
-      hoty = hotyOrigin * webHeight / height;
+      hotx = hotxOrigin * _webWidth / width;
+      hoty = hotyOrigin * _webHeight / height;
     } else {
       hotx = hotxOrigin * scale;
       hoty = hotyOrigin * scale;
     }
-    this.scale = scale;
   }
 
   String? updateGetKey(double scale,
@@ -3062,7 +3064,6 @@ class PredefinedCursor {
           image: isWeb ? _image2!.clone() : null,
           nativeImage: isWeb ? null : nativeImage.clone(),
           scale: 1.0,
-          data: isWeb ? pngBytes : null,
           hotxOrigin:
               hotxGetter != null ? hotxGetter!(_image2!.width.toDouble()) : 0,
           hotyOrigin:
@@ -3590,7 +3591,6 @@ class CursorModel with ChangeNotifier {
     int h, {
     required double pixelRatio,
   }) async {
-    Uint8List? data;
     img2.Image? webImage;
     if (isWeb) {
       // Use the same straight-alpha pixels for the original CSS cursor and every resize.
@@ -3606,7 +3606,6 @@ class CursorModel with ChangeNotifier {
           bytes: pixels.buffer,
           bytesOffset: pixels.offsetInBytes,
           order: img2.ChannelOrder.rgba);
-      data = img2.encodePng(webImage);
     }
     if (generation != _generation) {
       return false;
@@ -3618,7 +3617,6 @@ class CursorModel with ChangeNotifier {
       nativeImage: isWeb ? null : image.clone(),
       pixelRatio: pixelRatio,
       scale: 1.0,
-      data: data,
       hotxOrigin: hotx,
       hotyOrigin: hoty,
       width: w,
@@ -4613,6 +4611,18 @@ class PeerInfo with ChangeNotifier {
   double scaleOfDisplay(int display) {
     if (display >= 0 && display < displays.length) {
       return displays[display].scale;
+    }
+    return 1.0;
+  }
+
+  double displayScaleAt(Offset position) {
+    for (final display in getCurDisplays()) {
+      // Linux output origins are logical, but dimensions are physical pixels.
+      if (Rect.fromLTWH(display.x, display.y, display.width / display.scale,
+              display.height / display.scale)
+          .contains(position)) {
+        return display.scale;
+      }
     }
     return 1.0;
   }

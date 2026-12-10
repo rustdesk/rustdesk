@@ -1152,15 +1152,11 @@ class _ImagePaintState extends State<ImagePaint> {
                       useLocalPointer: true) *
                   (isWindows ? dpr : 1.0);
             }
-            if (isDesktop &&
-                isViewScaled() &&
-                zoomCursor.isFalse &&
-                peerDpr == 0 &&
-                (widget.ffi.ffiModel.isPeerLinux ||
-                    (widget.ffi.ffiModel.isPeerWindows &&
-                        cache != null &&
-                        identical(cache, cursor.cache)))) {
-              // Keep the baseline output-scale policy when capture has no density.
+            if (isDesktop && isViewScaled() && zoomCursor.isFalse) {
+              // Unzoomed macOS cursor artwork is sized in points.
+              if (widget.ffi.ffiModel.pi.platform == kPeerPlatformMacOS) {
+                return isWindows ? dpr : 1.0;
+              }
               return _cursorImageScale(widget.ffi, cursor,
                       useLocalPointer: true, unzoomed: true) /
                   (isWindows ? 1 : dpr);
@@ -1317,11 +1313,14 @@ class _ImagePaintState extends State<ImagePaint> {
           top: (displays[i].y - rect.top) * s + offset.dy,
           width: displays[i].width * sizeScale,
           height: displays[i].height * sizeScale,
-          child: Obx(() => Texture(
-                textureId: textureId.value,
-                filterQuality:
-                    isViewOriginal ? FilterQuality.none : FilterQuality.low,
-              )),
+          child: _trackCursorDisplay(
+            Obx(() => Texture(
+                  textureId: textureId.value,
+                  filterQuality:
+                      isViewOriginal ? FilterQuality.none : FilterQuality.low,
+                )),
+            displays[i],
+          ),
         ));
       }
     }
@@ -1329,6 +1328,21 @@ class _ImagePaintState extends State<ImagePaint> {
       width: size.width,
       height: size.height,
       child: Stack(children: children),
+    );
+  }
+
+  Widget _trackCursorDisplay(Widget child, Display display) {
+    final peer = widget.ffi.ffiModel;
+    if (!(isDesktop || isWebDesktop) ||
+        !peer.isPeerLinux ||
+        peer.pi.currentDisplay != kAllDisplayValue) {
+      return child;
+    }
+    final scale = widget.ffi.inputModel.localCursorDisplayScale;
+    return MouseRegion(
+      onEnter: (_) => scale.value = display.scale,
+      onHover: (_) => scale.value = display.scale,
+      child: child,
     );
   }
 
@@ -1570,8 +1584,7 @@ double? _legacyMacCursorScale(FFI ffi, CursorData? cache,
 
 /// Match video geometry, using unit zoom for legacy unzoomed cursors.
 /// Linux display geometry, not cursor density, determines this ratio.
-/// Native mixed-display cursors use mapped local input; overlays use the host
-/// position. Callers apply minimum size, controller DPR and hotspot offsets.
+/// Mixed-display cursors follow the local pointer or the painted host position.
 double _cursorImageScale(FFI ffi, CursorModel cursor,
     {bool useLocalPointer = false, bool unzoomed = false}) {
   final scale = unzoomed ? 1.0 : ffi.canvasModel.scale;
@@ -1581,21 +1594,12 @@ double _cursorImageScale(FFI ffi, CursorModel cursor,
   if (displays.length == 1) return scale / displays.first.scale;
   final rect = peer.rect;
   if (rect != null) {
-    // Mapped local input is already in host desktop coordinates. CursorModel's
-    // position is relative to rect, so restore its origin for display lookup.
-    // Before the first local movement, both paths use the host position.
-    final position =
-        (useLocalPointer ? ffi.inputModel.remotePointerPosition.value : null) ??
-            Offset(cursor.x + rect.left, cursor.y + rect.top);
-    for (final display in displays) {
-      // Display origins are desktop coordinates; dimensions are physical pixels.
-      // Convert the dimensions so these bounds use the same units as position.
-      if (Rect.fromLTWH(display.x, display.y, display.width / display.scale,
-              display.height / display.scale)
-          .contains(position)) {
-        return scale / display.scale;
-      }
-    }
+    final localScale =
+        useLocalPointer ? ffi.inputModel.localCursorDisplayScale.value : null;
+    final displayScale = localScale ??
+        peer.pi
+            .displayScaleAt(Offset(cursor.x + rect.left, cursor.y + rect.top));
+    return scale / displayScale;
   }
   return scale;
 }

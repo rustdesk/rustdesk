@@ -10,6 +10,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/main.dart' show kWindowId;
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart' as floating;
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/native/custom_cursor.dart';
@@ -72,7 +73,7 @@ class _Input extends Fake implements InputModel {
   @override
   final relativeMouseMode = false.obs;
   @override
-  final remotePointerPosition = Rxn<Offset>();
+  final localCursorDisplayScale = Rxn<double>();
 }
 
 class _Display extends Display {
@@ -101,6 +102,8 @@ class _FFI extends Fake implements FFI {
   final _Canvas canvasModel;
   @override
   final imageModel = _Image();
+  @override
+  late final textureModel = TextureModel(WeakReference(this));
   @override
   final ffiModel = _Peer();
   @override
@@ -200,6 +203,65 @@ void main() {
     }
   }
   testWidgets(
+      'unzoomed predefined cursors keep their native size on HiDPI',
+      (tester) => tester.runAsync(() async {
+            final ffi = _FFI(_Canvas(kRemoteViewStyleAdaptive));
+            final cursor = ffi.cursorModel;
+            addTearDown(() => _dispose(cursor));
+            addTearDown(ffi.canvasModel.dispose);
+            tester.view.devicePixelRatio = 2;
+            while (preDefaultCursor.cache == null ||
+                preForbiddenCursor.cache == null) {
+              await Future<void>.delayed(Duration.zero);
+            }
+            for (final (peer, keyboard, pixels) in [
+              (kPeerPlatformAndroid, true, 32),
+              (kPeerPlatformWindows, false, 32),
+              (kPeerPlatformMacOS, false, 64),
+            ]) {
+              ffi.ffiModel.pi.platform = peer;
+              await _pumpCursor(tester, cursor, keyboard: keyboard);
+              await _ensureRegistered(cursor);
+              _expectSize(registrations.last, (pixels, pixels));
+            }
+            await tester.pumpWidget(const SizedBox.shrink());
+          }));
+  testWidgets(
+      'passive hover resizes the native cursor across Linux displays',
+      (tester) => tester.runAsync(() async {
+            final canvas = _Canvas(kRemoteViewStyleOriginal)..scale = 1;
+            final ffi = _FFI(canvas);
+            (ffi.ffiModel as _Peer).rect = const Rect.fromLTWH(0, 0, 200, 160);
+            ffi.ffiModel.pi
+              ..platform = kPeerPlatformLinux
+              ..currentDisplay = kAllDisplayValue
+              ..displays.addAll([
+                Display()..width = 100,
+                _Display()
+                  ..x = 100
+                  ..width = 200
+                  ..scale = 2,
+              ]);
+            final data = await _data((32, 32));
+            final cursor = _Cursor(data, ffi);
+            addTearDown(() => _dispose(cursor));
+            addTearDown(data.releasePixels);
+            addTearDown(canvas.dispose);
+            await _pumpCursor(tester, cursor);
+            final mouse =
+                await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+            await mouse.addPointer(location: const Offset(20, 20));
+            await tester.pump();
+            await _ensureRegistered(cursor);
+            _expectSize(registrations.last, (32, 32));
+            await mouse.moveTo(const Offset(150, 20));
+            await tester.pump();
+            await _ensureRegistered(cursor);
+            _expectSize(registrations.last, (16, 16));
+            await mouse.removePointer();
+            await tester.pumpWidget(const SizedBox.shrink());
+          }));
+  testWidgets(
       'Retina overlay and floating mouse keep logical size and hotspot',
       (tester) => tester.runAsync(() async {
             final canvas = _Canvas(kRemoteViewStyleAdaptive)..scale = 0.5;
@@ -242,7 +304,7 @@ void main() {
                   const Offset(-12, -12));
             }
           }));
-  test('display refresh discards the mapped pointer without a geometry update',
+  test('display refresh discards the pointer scale without a geometry update',
       () async {
     final canvas = _Canvas(kRemoteViewStyleOriginal);
     final ffi = _FFI(canvas);
@@ -252,13 +314,13 @@ void main() {
     peer.pi.platform = kPeerPlatformLinux;
     // Empty geometry exercises the early return without resizing a native session.
     for (final display in [kAllDisplayValue, 0, kAllDisplayValue]) {
-      ffi.inputModel.remotePointerPosition.value = const Offset(10, 20);
+      ffi.inputModel.localCursorDisplayScale.value = 2;
       peer.switchToNewDisplay(display, ffi.sessionId, 'size');
-      expect(ffi.inputModel.remotePointerPosition.value, isNull);
+      expect(ffi.inputModel.localCursorDisplayScale.value, isNull);
     }
-    ffi.inputModel.remotePointerPosition.value = const Offset(10, 20);
+    ffi.inputModel.localCursorDisplayScale.value = 2;
     await peer.updateCurDisplay(ffi.sessionId);
-    expect(ffi.inputModel.remotePointerPosition.value, isNull);
+    expect(ffi.inputModel.localCursorDisplayScale.value, isNull);
   });
   testWidgets(
       'routed drag remembers the destination without moving the canvas',
@@ -268,7 +330,14 @@ void main() {
             (ffi.ffiModel as _Peer).rect = const Rect.fromLTWH(0, 0, 800, 320);
             ffi.ffiModel.pi
               ..platform = kPeerPlatformLinux
-              ..currentDisplay = kAllDisplayValue;
+              ..currentDisplay = kAllDisplayValue
+              ..displays.addAll([
+                Display()..width = 400,
+                _Display()
+                  ..x = 400
+                  ..width = 800
+                  ..scale = 2,
+              ]);
             final input = _RoutingInput(WeakReference(ffi));
             // Relative mode never starts; close its observer without native teardown.
             addTearDown(input.relativeMouseMode.close);
@@ -280,7 +349,6 @@ void main() {
             final start = origin + const Offset(10, 10);
             input.onPointHoverImage(PointerHoverEvent(
                 kind: ui.PointerDeviceKind.mouse, position: start));
-            expect(input.remotePointerPosition.value, const Offset(10, 10));
             input.onPointDownImage(PointerDownEvent(
                 kind: ui.PointerDeviceKind.mouse,
                 position: start,
@@ -297,7 +365,7 @@ void main() {
                 buttons: kPrimaryMouseButton));
             expect(
                 (input.lastEvent?['x'], input.lastEvent?['y']), ('450', '60'));
-            expect(input.remotePointerPosition.value, const Offset(450, 60));
+            expect(input.localCursorDisplayScale.value, 2);
             expect(canvas.localCursorUpdates, localUpdates);
           }));
 }
@@ -523,6 +591,30 @@ const _viewCases = [
   (2.0, kPeerPlatformWindows, 1.0),
 ];
 
+Future<void> _pumpCursor(WidgetTester tester, CursorModel cursor,
+    {bool zoom = false, bool keyboard = true}) {
+  final ffi = cursor.parent.target!;
+  return tester.pumpWidget(MediaQuery(
+    data: MediaQueryData(devicePixelRatio: tester.view.devicePixelRatio),
+    child: Directionality(
+      textDirection: TextDirection.ltr,
+      child: MultiProvider(
+          providers: [
+            ChangeNotifierProvider<ImageModel>.value(value: ffi.imageModel),
+            ChangeNotifierProvider<CanvasModel>.value(value: ffi.canvasModel),
+            ChangeNotifierProvider<CursorModel>.value(value: cursor),
+          ],
+          child: ImagePaint(
+              ffi: ffi,
+              id: 'size',
+              zoomCursor: zoom.obs,
+              cursorOverImage: true.obs,
+              keyboardEnabled: keyboard.obs,
+              remoteCursorMoved: false.obs)),
+    ),
+  ));
+}
+
 Future<void> _checkView(WidgetTester tester, (String, bool) mode,
     List<Map<dynamic, dynamic>> registrations,
     {required double density}) async {
@@ -547,24 +639,7 @@ Future<void> _checkView(WidgetTester tester, (String, bool) mode,
             ? 1.0 / dpr
             : canvas.viewStyle.scale;
     tester.view.devicePixelRatio = dpr;
-    await tester.pumpWidget(MediaQuery(
-      data: MediaQueryData(devicePixelRatio: dpr),
-      child: MultiProvider(
-        providers: [
-          ChangeNotifierProvider<ImageModel>(create: (_) => _Image()),
-          ChangeNotifierProvider<CanvasModel>.value(value: canvas),
-          ChangeNotifierProvider<CursorModel>.value(value: cursor),
-        ],
-        child: ImagePaint(
-          ffi: ffi,
-          id: 'size',
-          zoomCursor: mode.$2.obs,
-          cursorOverImage: true.obs,
-          keyboardEnabled: true.obs,
-          remoteCursorMoved: false.obs,
-        ),
-      ),
-    ));
+    await _pumpCursor(tester, cursor, zoom: mode.$2);
     await _ensureRegistered(cursor);
     final video = tester.widget<CustomPaint>(find.byType(CustomPaint)).painter
         as ImagePainter;

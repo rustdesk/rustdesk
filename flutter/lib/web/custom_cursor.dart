@@ -111,13 +111,12 @@ MouseCursor buildCursorOfCache(
     final key = cursor.nativeKey(cache, scale, useLegacyMinimum: scale == 1.0);
     if (key == null) return MouseCursor.defer;
     if (!cursor.cachedKeys.contains(key)) {
-      // data should be checked here, because it may be changed after `updateGetKey()`
-      final data = cache.data;
-      if (data == null) {
+      final raster = cache.webRaster;
+      if (raster == null) {
         cursor.restorePixels(cache.id);
         return _shownCursor(cursor);
       }
-      final webCursor = trimWebCursor(data,
+      final webCursor = encodeWebCursor(raster,
           hotX: cache.hotx.round(), hotY: cache.hoty.round());
       debugPrint(
           "Register custom cursor with key $key (${cache.hotx},${cache.hoty})");

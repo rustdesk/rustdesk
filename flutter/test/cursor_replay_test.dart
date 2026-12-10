@@ -123,7 +123,6 @@ void main() {
     expect(ffi.cursorModel.shapeIds, ['3']);
     for (final id in ['1', '2']) {
       expect(ffi.cursorModel.cachedShape(id)!.hasPixels, isFalse);
-      expect(ffi.cursorModel.cachedShape(id)!.data, isNull);
     }
     expect(ffi.cursor.fetched, isEmpty);
   });

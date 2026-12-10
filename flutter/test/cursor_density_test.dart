@@ -3,7 +3,6 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:image/image.dart' as img;
 import 'package:uuid/uuid.dart';
 
 class _Session extends Fake implements FFI {
@@ -19,8 +18,7 @@ class _Session extends Fake implements FFI {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('only Web needs an encoded cursor for registration and resizing',
-      () async {
+  test('only Web keeps a cursor raster for CSS registration', () async {
     final session = _Session();
     final cursor = session.cursorModel;
     addTearDown(cursor.disposeImages);
@@ -29,12 +27,12 @@ void main() {
         .handleCursorData('1', 0, 0, size, size, Uint8List(size * size * 4));
     final cache = cursor.cache!;
     if (kIsWeb) {
-      expect(img.decodePng(cache.data!)!.width, size);
+      expect(cache.webRaster!.width, size);
       cursor.nativeKey(cache, 0.5);
-      expect(img.decodePng(cache.data!)!.width, size ~/ 2);
+      expect(cache.webRaster!.width, size ~/ 2);
     } else {
       expect(cache.nativeImage.width, size);
-      expect(cache.data, isNull);
+      expect(cache.webRaster, isNull);
     }
   });
 
