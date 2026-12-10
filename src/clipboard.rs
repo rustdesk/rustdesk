@@ -270,6 +270,8 @@ fn do_update_clipboard_(mut to_update_data: Vec<ClipboardData>, side: ClipboardS
         }
     }
     if let Some(ctx) = ctx.as_mut() {
+        #[cfg(target_os = "linux")]
+        drop_rgba_if_png(&mut to_update_data);
         to_update_data = append_owner_marker(to_update_data, side);
         if let Err(e) = ctx.set(&to_update_data) {
             log::debug!("Failed to set clipboard: {}", e);
@@ -292,6 +294,18 @@ fn append_owner_marker(mut data: Vec<ClipboardData>, side: ClipboardSide) -> Vec
     #[cfg(not(target_os = "windows"))]
     data.push(marker);
     data
+}
+
+// arboard's X11 backend offers both RGBA and PNG images as `image/png`, so a peer that sends
+// both would list that target twice and some apps paste the image twice.
+#[cfg(target_os = "linux")]
+fn drop_rgba_if_png(data: &mut Vec<ClipboardData>) {
+    if data
+        .iter()
+        .any(|c| matches!(c, ClipboardData::Image(arboard::ImageData::Png(_))))
+    {
+        data.retain(|c| !matches!(c, ClipboardData::Image(arboard::ImageData::Rgba(_))));
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -843,6 +857,36 @@ mod rgba_tests {
         assert_eq!(valid_rgba_dimensions(i32::MAX, i32::MAX, 4), None);
         #[cfg(target_pointer_width = "32")]
         assert_eq!(valid_rgba_dimensions(i32::MAX, 2, 0), None);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_image_tests {
+    use super::{drop_rgba_if_png, ClipboardData};
+    use arboard::ImageData;
+
+    fn rgba() -> ClipboardData {
+        ClipboardData::Image(ImageData::rgba(1, 1, vec![0, 0, 0, 255].into()))
+    }
+
+    fn png() -> ClipboardData {
+        ClipboardData::Image(ImageData::png(vec![0x89, b'P', b'N', b'G'].into()))
+    }
+
+    #[test]
+    fn offers_one_image_when_peer_sends_rgba_and_png() {
+        let mut data = vec![ClipboardData::Text("a".to_owned()), rgba(), png()];
+        drop_rgba_if_png(&mut data);
+        assert_eq!(data.len(), 2);
+        assert!(matches!(data[0], ClipboardData::Text(_)));
+        assert!(matches!(data[1], ClipboardData::Image(ImageData::Png(_))));
+
+        let mut data = vec![rgba()];
+        drop_rgba_if_png(&mut data);
+        assert!(matches!(
+            data[..],
+            [ClipboardData::Image(ImageData::Rgba(_))]
+        ));
     }
 }
 
