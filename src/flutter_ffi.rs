@@ -1327,6 +1327,12 @@ pub fn main_handle_wayland_screencast_restore_token(_key: String, _value: String
     } else if _value == "clear" {
         match crate::ipc::clear_wayland_screencast_restore_token(_key.clone()) {
             Ok(true) => {
+                if _key == scrap::wayland::pipewire::RESTORE_TOKEN_CONF_KEY {
+                    set_local_option(
+                        scrap::wayland::pipewire::RDP_RESTORE_TOKEN_CONF_KEY.to_owned(),
+                        "".to_owned(),
+                    );
+                }
                 set_local_option(_key, "".to_owned());
                 "".to_owned()
             }
