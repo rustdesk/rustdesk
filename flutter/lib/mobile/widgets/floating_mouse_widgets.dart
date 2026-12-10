@@ -477,26 +477,23 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   void _restorePosition(Orientation ori) {
     final ps = bind.getLocalFlutterOption(k: _getPositionKey(ori));
     final pos = _loadPositionFromString(ps);
-    if (pos == null) {
+    if (pos == null || !_fitsSafeArea(pos)) {
       final size = _getSafeAreaSize(context);
       _position = Offset(_getOffsetX(size.width),
           size.height - _kSpaceToVerticalEdge - _kLeftRightButtonHeight);
     } else {
-      _position = _keepInSafeArea(pos);
-      _preSavedPos = _position;
+      _position = pos;
+      _preSavedPos = pos;
     }
   }
 
   // 1.5.0 to 1.5.5 laid the buttons out against the full view size on Android 15+, and saved
-  // their default position on close, so a saved position can be past the SafeArea's right or
-  // bottom edge. Not saved back, so the stored position returns once the area allows it.
-  Offset _keepInSafeArea(Offset pos) {
+  // their default position on close, so a saved position can leave a button partly outside the
+  // SafeArea. Use the default then: unlike positions pulled in one by one, the two never overlap.
+  bool _fitsSafeArea(Offset pos) {
     final size = _getSafeAreaSize(context);
-    return Offset(
-        min(pos.dx,
-            size.width - _kLeftRightButtonWidth - _kSpaceToHorizontalEdge),
-        min(pos.dy,
-            size.height - _kLeftRightButtonHeight - _kSpaceToVerticalEdge));
+    return pos.dx + _kLeftRightButtonWidth <= size.width &&
+        pos.dy + _kLeftRightButtonHeight <= size.height;
   }
 
   void _resetPosition(Orientation ori) {
