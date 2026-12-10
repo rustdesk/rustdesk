@@ -481,6 +481,9 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
       final size = _getSafeAreaSize(context);
       _position = Offset(_getOffsetX(size.width),
           size.height - _kSpaceToVerticalEdge - _kLeftRightButtonHeight);
+      // Do not save this default over the saved position on close: the view may be smaller only
+      // for now, such as while the system bars show. A drag still saves.
+      if (pos != null) _preSavedPos = _position;
     } else {
       _position = pos;
       _preSavedPos = pos;
@@ -489,7 +492,7 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
 
   // 1.5.0 to 1.5.5 laid the buttons out against the full view size on Android 15+, and saved
   // their default position on close, so a saved position can leave a button partly outside the
-  // SafeArea. Use the default then: unlike positions pulled in one by one, the two never overlap.
+  // SafeArea. Use the default then: the two defaults never overlap, as clamped positions can.
   bool _fitsSafeArea(Offset pos) {
     final size = _getSafeAreaSize(context);
     return pos.dx + _kLeftRightButtonWidth <= size.width &&

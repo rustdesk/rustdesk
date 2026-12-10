@@ -53,7 +53,7 @@ void main() {
     tester.view.padding = const FakeViewPadding(top: 52);
     addTearDown(tester.view.reset);
     // The default position 1.5.0 to 1.5.5 saved on Android 15+: laid out
-    // against the full view height, so it ends 52 px below the SafeArea.
+    // against the full view height, so it sits 52 px low and 3 px of it shows.
     platformFFI.setBindingForTesting(
         _Binding()..options['rp-mouse-btn-pos'] = '{"x":220.0,"y":845.0}');
     await tester.pumpWidget(MaterialApp(
