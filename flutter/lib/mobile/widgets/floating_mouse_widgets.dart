@@ -482,9 +482,21 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
       _position = Offset(_getOffsetX(size.width),
           size.height - _kSpaceToVerticalEdge - _kLeftRightButtonHeight);
     } else {
-      _position = pos;
-      _preSavedPos = pos;
+      _position = _keepInSafeArea(pos);
+      _preSavedPos = _position;
     }
+  }
+
+  // 1.5.0 to 1.5.5 laid the buttons out against the full view size on Android 15+, and saved
+  // their default position on close, so a saved position can be past the SafeArea's right or
+  // bottom edge. Not saved back, so the stored position returns once the area allows it.
+  Offset _keepInSafeArea(Offset pos) {
+    final size = _getSafeAreaSize(context);
+    return Offset(
+        min(pos.dx,
+            size.width - _kLeftRightButtonWidth - _kSpaceToHorizontalEdge),
+        min(pos.dy,
+            size.height - _kLeftRightButtonHeight - _kSpaceToVerticalEdge));
   }
 
   void _resetPosition(Orientation ori) {
