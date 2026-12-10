@@ -437,7 +437,6 @@ class InputModel {
   var _stopFling = true;
   var _fling = false;
   String? _activeTrackpadScrollEventType;
-  var _activeLinuxTrackpadScrollMode = LinuxTrackpadScrollMode.legacy;
   Timer? _flingTimer;
   final _flingBaseDelay = 30;
   final _trackpadAdjustPeerLinux = 0.06;
@@ -1683,7 +1682,7 @@ class InputModel {
     _interruptFling(finishScroll: true);
     if (isViewOnly) return;
     if (isViewCamera) return;
-    _activeLinuxTrackpadScrollMode = _linuxTrackpadScrollMode;
+    _trackpadScrollAccumulator.mode = _linuxTrackpadScrollMode;
     if (peerPlatform == kPeerPlatformAndroid) {
       handlePointerEvent('touch', kMouseEventTypePanStart, e.position);
     }
@@ -1724,7 +1723,7 @@ class InputModel {
     var y = delta.dy.toInt();
     var scrollMode = LinuxTrackpadScrollMode.legacy;
     if (peerPlatform == kPeerPlatformLinux) {
-      scrollMode = _activeLinuxTrackpadScrollMode;
+      scrollMode = _trackpadScrollAccumulator.mode;
       final emitted = _takeLinuxTrackpadDelta(delta, scrollMode);
       x = emitted.dx.toInt();
       y = emitted.dy.toInt();
@@ -1850,7 +1849,7 @@ class InputModel {
       var dy = y.toInt();
       var scrollMode = LinuxTrackpadScrollMode.legacy;
       if (parent.target?.ffiModel.pi.platform == kPeerPlatformLinux) {
-        scrollMode = _activeLinuxTrackpadScrollMode;
+        scrollMode = _trackpadScrollAccumulator.mode;
         final emitted = _takeLinuxTrackpadFlingDelta(Offset(x, y), scrollMode);
         dx = emitted.dx.toInt();
         dy = emitted.dy.toInt();
@@ -1907,7 +1906,7 @@ class InputModel {
       minFlingValue *= _trackpadAdjustMacToWin;
     }
     if (shouldStartTrackpadFling(
-        scrollMode: _activeLinuxTrackpadScrollMode,
+        scrollMode: _trackpadScrollAccumulator.mode,
         isViewOnly: isViewOnly,
         delta: _trackpadLastDelta,
         minimumDelta: minFlingValue,

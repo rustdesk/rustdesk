@@ -28,11 +28,12 @@ void main() {
         Offset.zero);
   });
 
-  test('fractional units are conserved independently on both axes', () {
+  test('gestures in the same mode preserve fractional units on both axes', () {
     final accumulator = TrackpadScrollAccumulator();
     var emitted = Offset.zero;
 
     for (var i = 0; i < 5; i++) {
+      accumulator.mode = LinuxTrackpadScrollMode.highResolutionWheel;
       emitted +=
           accumulator.take(const Offset(1, -1), highResolutionUnitsPerPoint);
     }
@@ -40,13 +41,14 @@ void main() {
     expect(emitted, const Offset(36, -36));
   });
 
-  test('changing resolution mode converts fractional units', () {
+  test('the first scroll after a mode change follows the new gesture', () {
     final accumulator = TrackpadScrollAccumulator();
 
-    expect(accumulator.take(const Offset(10, 0), legacyUnitsPerPoint),
+    expect(accumulator.take(const Offset(0, 15), legacyUnitsPerPoint),
         Offset.zero);
-    expect(accumulator.take(const Offset(0.1, 0), highResolutionUnitsPerPoint),
-        const Offset(72, 0));
+    accumulator.mode = LinuxTrackpadScrollMode.highResolutionWheel;
+    expect(accumulator.take(const Offset(0, -2), highResolutionUnitsPerPoint),
+        const Offset(0, -14));
   });
 
   testSmoothFlingOwnership();

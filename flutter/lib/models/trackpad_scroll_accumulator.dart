@@ -26,7 +26,15 @@ bool shouldStartTrackpadFling({
 
 class TrackpadScrollAccumulator {
   static const _integerPrecisionTolerance = 1e-9;
+  var _mode = LinuxTrackpadScrollMode.legacy;
   Offset _remainder = Offset.zero;
+
+  LinuxTrackpadScrollMode get mode => _mode;
+  set mode(LinuxTrackpadScrollMode value) {
+    if (_mode == value) return;
+    _mode = value;
+    _remainder = Offset.zero;
+  }
 
   Offset takeHighResolutionFling(Offset delta, double stepsPerPoint) {
     final steps = delta * stepsPerPoint;
@@ -35,13 +43,12 @@ class TrackpadScrollAccumulator {
   }
 
   Offset take(Offset delta, double unitsPerPoint) {
-    final total = _remainder + delta;
-    final scaled = total * unitsPerPoint;
+    final scaled = _remainder + delta * unitsPerPoint;
     final emitted = Offset(
       _truncateToInteger(scaled.dx),
       _truncateToInteger(scaled.dy),
     );
-    _remainder = total - emitted / unitsPerPoint;
+    _remainder = scaled - emitted;
     return emitted;
   }
 
