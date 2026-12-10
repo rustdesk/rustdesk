@@ -1,5 +1,5 @@
 use super::xdo::EnigoXdo;
-use crate::{Key, KeyboardControllable, MouseButton, MouseControllable, ResultType};
+use crate::{Key, KeyboardControllable, MouseButton, MouseControllable, ResultType, ScrollMode};
 use std::io::Read;
 use tfc::{traits::*, Context as TFC_Context, Key as TFC_Key};
 
@@ -217,6 +217,17 @@ impl MouseControllable for Enigo {
             }
         }
     }
+    fn scroll_mode(&self) -> Option<ScrollMode> {
+        self.custom_mouse
+            .as_ref()
+            .and_then(|mouse| mouse.scroll_mode())
+    }
+    fn mouse_scroll_smooth(&mut self, x: i32, y: i32) -> crate::ResultType {
+        match &mut self.custom_mouse {
+            Some(mouse) => mouse.mouse_scroll_smooth(x, y),
+            None => Err("smooth scroll mouse is not configured".into()),
+        }
+    }
 }
 
 fn get_led_state(key: Key) -> bool {
@@ -416,6 +427,9 @@ fn test_custom_mouse_dispatch_follows_is_x11() {
         fn mouse_click(&mut self, _button: MouseButton) {}
         fn mouse_scroll_x(&mut self, _length: i32) {}
         fn mouse_scroll_y(&mut self, _length: i32) {}
+        fn scroll_mode(&self) -> Option<ScrollMode> {
+            Some(ScrollMode::HighResolution)
+        }
     }
 
     let calls = Arc::new(AtomicUsize::new(0));
@@ -438,4 +452,6 @@ fn test_custom_mouse_dispatch_follows_is_x11() {
         1,
         "custom mouse was reached on the x11 branch"
     );
+
+    assert_eq!(en.scroll_mode(), Some(ScrollMode::HighResolution));
 }

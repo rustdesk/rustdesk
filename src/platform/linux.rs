@@ -939,6 +939,7 @@ fn start_uinput_service(control: uinput_session::SessionChanges) {
     use crate::server::uinput::service;
     let keyboard = control.clone();
     let mouse = control.clone();
+    let scroll = control.clone();
     std::thread::spawn(move || {
         service::start_service_control(control);
     });
@@ -948,6 +949,12 @@ fn start_uinput_service(control: uinput_session::SessionChanges) {
     std::thread::spawn(move || {
         service::start_service_mouse(mouse);
     });
+    if let Err(err) = std::thread::Builder::new()
+        .name("uinput-high-resolution-scroll".into())
+        .spawn(move || service::start_service_high_resolution_scroll(scroll))
+    {
+        log::error!("Failed to start high-resolution uinput scroll service: {err}");
+    }
 }
 
 /// Suggests the best terminal type based on the environment.

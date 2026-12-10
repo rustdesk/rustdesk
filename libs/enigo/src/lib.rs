@@ -91,6 +91,20 @@ extern crate serde;
 ///
 pub type ResultType = std::result::Result<(), Box<dyn std::error::Error>>;
 
+/// Number of high-resolution scroll units in one legacy wheel detent.
+pub const HIGH_RESOLUTION_SCROLL_UNITS_PER_STEP: i32 = 120;
+/// Number of fixed-point smooth-scroll units in one logical point.
+pub const SMOOTH_SCROLL_UNITS_PER_POINT: i32 = 120;
+
+/// Trackpad scroll events that an input backend can accept in addition to wheel steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollMode {
+    /// Fractional wheel detents.
+    HighResolution,
+    /// Finger motion in logical points, followed by a gesture finish.
+    Smooth,
+}
+
 #[cfg_attr(feature = "with_serde", derive(Serialize, Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 /// MouseButton represents a mouse button,
@@ -256,6 +270,17 @@ pub trait MouseControllable {
     /// enigo.mouse_scroll_y(2);
     /// ```
     fn mouse_scroll_y(&mut self, length: i32);
+
+    /// Returns the backend's trackpad mode. `None` selects discrete wheel steps.
+    fn scroll_mode(&self) -> Option<ScrollMode> {
+        None
+    }
+
+    /// Scrolls both axes in fixed-point logical points.
+    /// Passing zero for both axes ends the current finger sequence.
+    fn mouse_scroll_smooth(&mut self, _x: i32, _y: i32) -> ResultType {
+        Err("smooth scrolling is not supported".into())
+    }
 }
 
 /// A key on the keyboard.

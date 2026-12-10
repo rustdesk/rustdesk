@@ -1,7 +1,7 @@
 use super::input_service::set_clipboard_for_paste_sync;
 use crate::uinput::service::{can_input_via_keysym, char_to_keysym, map_key};
-use dbus::{blocking::SyncConnection, Path};
-use enigo::{Key, KeyboardControllable, MouseButton, MouseControllable};
+use dbus::{arg, blocking::SyncConnection, Path};
+use enigo::{Key, KeyboardControllable, MouseButton, MouseControllable, ScrollMode};
 use hbb_common::{log, ResultType};
 use scrap::wayland::pipewire::{get_portal, PwStreamInfo};
 use scrap::wayland::remote_desktop_portal::OrgFreedesktopPortalRemoteDesktop as remote_desktop_portal;
@@ -308,11 +308,29 @@ pub mod client {
             .any(|name| name.eq_ignore_ascii_case("niri"))
     }
 
+    fn portal_scroll_mode(desktop: &str) -> Option<ScrollMode> {
+        for name in desktop.split(':') {
+            if name.eq_ignore_ascii_case(DISPLAY_DESKTOP_KDE)
+                || name.eq_ignore_ascii_case("kwin_wayland")
+                || name.eq_ignore_ascii_case("COSMIC")
+            {
+                // These portals do not forward finger completion. Use discrete wheel steps.
+                return None;
+            }
+            if name.eq_ignore_ascii_case("GNOME") {
+                break;
+            }
+        }
+        Some(ScrollMode::Smooth)
+    }
+
     lazy_static::lazy_static! {
         static ref SHOULD_SCALE_POINTER_COORDINATES: bool =
             std::env::var(XDG_CURRENT_DESKTOP)
                 .map(|desktop| desktop == DISPLAY_DESKTOP_KDE || desktop_is_niri(&desktop))
                 .unwrap_or(false);
+        static ref PORTAL_SCROLL_MODE: Option<ScrollMode> =
+            portal_scroll_mode(&std::env::var(XDG_CURRENT_DESKTOP).unwrap_or_default());
     }
 
     // xdg-desktop-portal-kde 6.8 and older pass each discrete step to KWin fake input as one
@@ -419,9 +437,50 @@ pub mod client {
         }
     }
 
+    fn smooth_axis_delta(length: i32) -> f64 {
+        length as f64 / enigo::SMOOTH_SCROLL_UNITS_PER_POINT as f64
+    }
+
+    fn scroll_axis_options(x: i32, y: i32) -> arg::PropMap {
+        let mut options = arg::PropMap::new();
+        if x == 0 && y == 0 {
+            options.insert("finish".into(), arg::Variant(Box::new(true)));
+        }
+        options
+    }
+
     #[cfg(test)]
     mod tests {
-        use super::desktop_is_niri;
+        use super::{
+            desktop_is_niri, portal_scroll_mode, scroll_axis_options, smooth_axis_delta, ScrollMode,
+        };
+
+        #[test]
+        fn portals_without_finger_finish_use_discrete_wheel_steps() {
+            for desktop in [
+                "KDE",
+                "KDE:GNOME",
+                "LXQt:kwin_wayland",
+                "COSMIC",
+                "cosmic:GNOME",
+            ] {
+                let flags =
+                    crate::server::input_service::scroll_capabilities(portal_scroll_mode(desktop));
+                assert_eq!(flags["supports_high_resolution_scroll"], false, "{desktop}");
+                assert_eq!(flags["supports_smooth_scroll"], false, "{desktop}");
+            }
+        }
+
+        #[test]
+        fn other_desktops_preserve_the_portal_finish_contract() {
+            for desktop in ["ubuntu:GNOME", "GNOME:KDE", "niri", "LXQt:labwc", ""] {
+                assert_eq!(
+                    portal_scroll_mode(desktop),
+                    Some(ScrollMode::Smooth),
+                    "{desktop}"
+                );
+            }
+        }
 
         #[test]
         fn detects_niri_in_desktop_list() {
@@ -429,6 +488,26 @@ pub mod client {
             assert!(desktop_is_niri("NIRI"));
             assert!(desktop_is_niri("GNOME:niri"));
             assert!(!desktop_is_niri("GNOME"));
+        }
+
+        #[test]
+        fn sends_smooth_motion_in_logical_points() {
+            let point = enigo::SMOOTH_SCROLL_UNITS_PER_POINT;
+
+            assert_eq!(smooth_axis_delta(point), 1.0);
+            assert_eq!(smooth_axis_delta(-(point / 4)), -0.25);
+        }
+
+        #[test]
+        fn marks_zero_delta_as_scroll_sequence_end() {
+            let finish_options = scroll_axis_options(0, 0);
+            let scroll_options = scroll_axis_options(1, 0);
+
+            assert_eq!(
+                dbus::arg::prop_cast::<bool>(&finish_options, "finish"),
+                Some(&true)
+            );
+            assert!(dbus::arg::prop_cast::<bool>(&scroll_options, "finish").is_none());
         }
 
         #[test]
@@ -526,6 +605,20 @@ pub mod client {
                 0, // vertical
                 portal_scroll_steps(&self.conn, length),
             );
+        }
+        fn scroll_mode(&self) -> Option<ScrollMode> {
+            *PORTAL_SCROLL_MODE
+        }
+        fn mouse_scroll_smooth(&mut self, x: i32, y: i32) -> enigo::ResultType {
+            let portal = get_portal(&self.conn);
+            remote_desktop_portal::notify_pointer_axis(
+                &portal,
+                &self.session,
+                scroll_axis_options(x, y),
+                smooth_axis_delta(x),
+                smooth_axis_delta(y),
+            )?;
+            Ok(())
         }
     }
 
