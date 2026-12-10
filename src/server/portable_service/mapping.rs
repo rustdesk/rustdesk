@@ -45,7 +45,10 @@ impl Mapping {
             bail!("Invalid portable service shared-memory size: {len}");
         }
         let sid = current_process_user_sid_string()?;
-        let sddl = wide_string(&format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid})"));
+        // Medium label with no-read-up: Low-integrity processes of the same user cannot read frames.
+        let sddl = wide_string(&format!(
+            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid})S:(ML;;NWNR;;;ME)"
+        ));
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -151,8 +154,25 @@ impl Drop for View {
 
 #[cfg(test)]
 mod tests {
-    use super::{session_mapping_name, Mapping};
+    use super::{session_mapping_name, wide_string, Mapping};
     use crate::ipc::portable::new_shmem_name;
+    use std::mem::size_of;
+    use windows::{
+        core::{Owned, HRESULT, PCWSTR},
+        Win32::{
+            Foundation::{ERROR_ACCESS_DENIED, HANDLE, HLOCAL},
+            Security::{
+                Authorization::ConvertStringSidToSidW, DuplicateTokenEx, GetLengthSid,
+                SecurityImpersonation, SetTokenInformation, TokenImpersonation,
+                TokenIntegrityLevel, PSID, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
+                TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+            },
+            System::{
+                Memory::{OpenFileMappingW, FILE_MAP_READ},
+                Threading::{GetCurrentProcess, OpenProcessToken, SetThreadToken},
+            },
+        },
+    };
 
     #[test]
     fn shares_mapping_by_launch_name_until_the_last_handle_closes() {
@@ -176,6 +196,62 @@ mod tests {
     fn rejects_invalid_launch_names_for_mappings() {
         for invalid in ["", "two words", "two/components"] {
             assert!(session_mapping_name(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn low_integrity_callers_cannot_read_the_mapping() {
+        let name = new_shmem_name().unwrap();
+        let _creator = Mapping::create(&name, 64).unwrap();
+        let mapping_name = session_mapping_name(&name).unwrap();
+        let opened = as_low_integrity(|| unsafe {
+            OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR(mapping_name.as_ptr()))
+                .map(|handle| Owned::new(handle))
+        });
+        assert_eq!(
+            opened.err().map(|err| err.code()),
+            Some(HRESULT::from_win32(ERROR_ACCESS_DENIED.0))
+        );
+    }
+
+    fn as_low_integrity<T>(f: impl FnOnce() -> T) -> T {
+        const SE_GROUP_INTEGRITY: u32 = 0x20;
+        let low = wide_string("S-1-16-4096");
+        unsafe {
+            let mut process = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE, &mut process).unwrap();
+            let process = Owned::new(process);
+            let mut token = HANDLE::default();
+            DuplicateTokenEx(
+                *process,
+                TOKEN_IMPERSONATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT,
+                None,
+                SecurityImpersonation,
+                TokenImpersonation,
+                &mut token,
+            )
+            .unwrap();
+            let token = Owned::new(token);
+            let mut sid = PSID::default();
+            ConvertStringSidToSidW(PCWSTR(low.as_ptr()), &mut sid).unwrap();
+            let _sid = Owned::new(HLOCAL(sid.0));
+            let label = TOKEN_MANDATORY_LABEL {
+                Label: SID_AND_ATTRIBUTES {
+                    Sid: sid,
+                    Attributes: SE_GROUP_INTEGRITY,
+                },
+            };
+            SetTokenInformation(
+                *token,
+                TokenIntegrityLevel,
+                &label as *const _ as _,
+                size_of::<TOKEN_MANDATORY_LABEL>() as u32 + GetLengthSid(sid),
+            )
+            .unwrap();
+            SetThreadToken(None, Some(*token)).unwrap();
+            let result = f();
+            SetThreadToken(None, None).unwrap();
+            result
         }
     }
 }
