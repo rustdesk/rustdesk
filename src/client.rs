@@ -4480,10 +4480,30 @@ pub fn auto_login(p: String, pi: &PeerInfo, interface: impl Interface) {
     });
 }
 
-/// Windows and macOS peers from the 1.5.1 release handle `os_login`.
+/// Windows and macOS peers from the 1.5.1 release, and Linux peers from 1.5.6, handle `os_login`.
 fn is_peer_handling_os_login(pi: &PeerInfo) -> bool {
+    if pi.platform == crate::common::PLATFORM_LINUX {
+        return hbb_common::get_version_number(&pi.version)
+            >= hbb_common::get_version_number("1.5.6");
+    }
     (pi.platform == crate::common::PLATFORM_WINDOWS || pi.platform == crate::common::PLATFORM_MACOS)
         && hbb_common::get_version_number(&pi.version) >= hbb_common::get_version_number("1.5.1")
+}
+
+#[cfg(test)]
+mod os_login_tests {
+    use super::*;
+
+    #[test]
+    fn linux_peers_from_1_5_6_check_the_lock_screen_themselves() {
+        let peer = |version: &str| PeerInfo {
+            platform: crate::common::PLATFORM_LINUX.to_owned(),
+            version: version.to_owned(),
+            ..Default::default()
+        };
+        assert!(is_peer_handling_os_login(&peer("1.5.6")));
+        assert!(!is_peer_handling_os_login(&peer("1.5.5")));
+    }
 }
 
 #[derive(Copy, Clone)]

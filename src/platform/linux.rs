@@ -1786,6 +1786,17 @@ pub fn is_locked() -> bool {
     is_session_locked(session)
 }
 
+// Auto-login types the OS password on this, so a state that cannot be read counts as unlocked.
+// So does a screen locker that does not set logind's `LockedHint` (GNOME and KDE set it): the
+// password is then dropped instead of typed into the desktop.
+pub fn is_logon_screen() -> bool {
+    if is_login_screen_wayland() {
+        return true;
+    }
+    // With no user name, `is_prelogin()` lists every account and finds a nologin one.
+    !get_active_username().is_empty() && (is_prelogin() || is_locked())
+}
+
 pub fn is_root() -> bool {
     crate::username() == "root"
 }

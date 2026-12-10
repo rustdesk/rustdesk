@@ -2629,7 +2629,7 @@ impl Connection<'_> {
 
     // Auto Login: the password and Return the client would otherwise type itself, typed only if a
     // check right before finds the logon or lock screen.
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     async fn type_auto_login_password(&self, password: String) {
         // A peer can send this at any rate, hence the throttled logs.
         let at_logon_screen = tokio::task::spawn_blocking(crate::platform::is_logon_screen)
@@ -3546,7 +3546,7 @@ impl Connection<'_> {
                     }
                     self.update_auto_disconnect_timer();
                 }
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                 Some(message::Union::OsLogin(login)) => {
                     if self.peer_keyboard_enabled() {
                         self.type_auto_login_password(login.password).await;
