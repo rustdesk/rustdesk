@@ -1,6 +1,4 @@
-use super::super::{
-    session::Connection, HIGH_RESOLUTION_SCROLL_DEVICE_NAME, SCROLL_DEVICE_NAME_KEY,
-};
+use super::super::{session::Connection, HIGH_RESOLUTION_SCROLL_DEVICE_NAME};
 use crate::ipc::{Data, DataMouse};
 use hbb_common::{log, ResultType};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,19 +14,10 @@ pub(super) fn device_name() -> String {
     )
 }
 
-pub(super) async fn next_scroll(
-    stream: &mut Connection,
-    device_name: &str,
-) -> ResultType<Option<(i32, i32)>> {
+pub(super) async fn next_scroll(stream: &mut Connection) -> ResultType<Option<(i32, i32)>> {
     loop {
         match stream.next().await? {
             Some(Data::Mouse(DataMouse::ScrollHighResolution(x, y))) => return Ok(Some((x, y))),
-            // Old clients skip this query and can send scroll events immediately.
-            Some(Data::Config((key, None))) if key == SCROLL_DEVICE_NAME_KEY => {
-                stream
-                    .send(&Data::Config((key, Some(device_name.to_owned()))))
-                    .await?;
-            }
             Some(data) => log::trace!("Unexpected high-resolution uinput data: {data:?}"),
             None => return Ok(None),
         }

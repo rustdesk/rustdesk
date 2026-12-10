@@ -129,22 +129,24 @@ pub(super) fn spawn_high_resolution_scroll_handler(stream: Connection) {
         ))
         .await;
         if let Err(err) = stream
-            .send(&Data::Config((SCROLL_SERVICE_READY_KEY.to_owned(), None)))
+            .send(&Data::Config((
+                SCROLL_SERVICE_READY_KEY.to_owned(),
+                Some(device_name),
+            )))
             .await
         {
             log::error!("Failed to acknowledge high-resolution uinput scroll device: {err}");
             return;
         }
         loop {
-            let (x, y) =
-                match high_resolution_connection::next_scroll(&mut stream, &device_name).await {
-                    Ok(Some(delta)) => delta,
-                    Ok(None) => break,
-                    Err(err) => {
-                        log::info!("High-resolution uinput ipc connection closed: {err}");
-                        break;
-                    }
-                };
+            let (x, y) = match high_resolution_connection::next_scroll(&mut stream).await {
+                Ok(Some(delta)) => delta,
+                Ok(None) => break,
+                Err(err) => {
+                    log::info!("High-resolution uinput ipc connection closed: {err}");
+                    break;
+                }
+            };
             if let Err(err) = mouse.scroll(x, y) {
                 hbb_common::throttled_log!(
                     crate::server::input_service::SCROLL_ERROR_LOG_INTERVAL,

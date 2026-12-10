@@ -34,7 +34,6 @@ const X11_SCROLL_SETTINGS_POLL_MS: u64 = 1_000;
 const SCROLL_FINISH_RESPONSE_TIMEOUT_MS: u64 = IPC_REQUEST_TIMEOUT + 500;
 const HIGH_RESOLUTION_SCROLL_DEVICE_NAME: &str = "RustDesk High Resolution Scroll";
 const SCROLL_SERVICE_READY_KEY: &str = "scroll_service_ready";
-const SCROLL_DEVICE_NAME_KEY: &str = "scroll_device_name";
 
 pub mod client {
     use super::{layout::LayoutKey, *};
@@ -461,16 +460,22 @@ pub mod client {
         pub async fn enable_high_resolution_scroll(&mut self) -> ResultType<()> {
             let mut conn =
                 ipc::connect(IPC_CONN_TIMEOUT, IPC_POSTFIX_HIGH_RESOLUTION_SCROLL).await?;
-            match conn.next_timeout(IPC_REQUEST_TIMEOUT).await? {
-                Some(Data::Config((key, None))) if key == SCROLL_SERVICE_READY_KEY => {}
+            let device_name = match conn.next_timeout(IPC_REQUEST_TIMEOUT).await? {
+                Some(Data::Config((key, Some(name))))
+                    if key == SCROLL_SERVICE_READY_KEY
+                        && name.starts_with(&format!("{HIGH_RESOLUTION_SCROLL_DEVICE_NAME} "))
+                        && !name.contains('\0') =>
+                {
+                    name
+                }
                 Some(resp) => bail!(
                     "unexpected high-resolution uinput scroll response: {:?}",
                     &resp
                 ),
                 None => bail!("high-resolution uinput scroll service closed"),
-            }
+            };
             let device_name = if crate::platform::is_x11() {
-                Some(prepare_x11_high_resolution_device(&mut conn).await?)
+                Some(wait_for_x11_scroll_device(device_name).await?)
             } else {
                 None
             };
@@ -604,27 +609,6 @@ pub mod client {
                 "high-resolution uinput scroll acknowledgement timed out: {err}"
             )),
         }
-    }
-
-    async fn prepare_x11_high_resolution_device(conn: &mut Connection) -> ResultType<String> {
-        // Keep the initial ready reply unchanged for old clients. Query identity separately.
-        conn.send(&Data::Config((SCROLL_DEVICE_NAME_KEY.to_owned(), None)))
-            .await?;
-        let device_name = match conn.next_timeout(IPC_REQUEST_TIMEOUT).await {
-            Ok(Some(Data::Config((key, Some(name)))))
-                if key == SCROLL_DEVICE_NAME_KEY
-                    && name.starts_with(&format!("{HIGH_RESOLUTION_SCROLL_DEVICE_NAME} "))
-                    && !name.contains('\0') =>
-            {
-                name
-            }
-            Ok(Some(response)) => bail!("unexpected high-resolution device identity: {response:?}"),
-            Ok(None) => bail!("high-resolution service closed before providing its device identity"),
-            Err(err) => bail!(
-                "Failed to query high-resolution device identity; update the local RustDesk service if it is older: {err}"
-            ),
-        };
-        wait_for_x11_scroll_device(device_name).await
     }
 
     const XI_MAJOR_VERSION: i32 = 2;
