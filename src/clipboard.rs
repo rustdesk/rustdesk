@@ -298,16 +298,33 @@ fn append_owner_marker(mut data: Vec<ClipboardData>, side: ClipboardSide) -> Vec
 
 // A peer sends a copied image as both RGBA and PNG. arboard's X11 backend offers both as
 // `image/png`, and on macOS it writes them as two pasteboard items, so apps may paste the
-// image twice. Windows keeps both: they become two distinct formats there, CF_DIBV5 and PNG,
-// and many apps read only the DIB.
+// image twice. The RGBA goes only when the PNG has a readable header of the same size: the
+// sender reads the two from its pasteboard separately, so a broken PNG or one from another
+// item must not replace it. Windows keeps both: they become two distinct formats there,
+// CF_DIBV5 and PNG, and many apps read only the DIB.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn drop_rgba_if_png(data: &mut Vec<ClipboardData>) {
-    if data
-        .iter()
-        .any(|c| matches!(c, ClipboardData::Image(arboard::ImageData::Png(_))))
-    {
-        data.retain(|c| !matches!(c, ClipboardData::Image(arboard::ImageData::Rgba(_))));
+    let Some(size) = data.iter().find_map(|c| match c {
+        ClipboardData::Image(arboard::ImageData::Png(png)) => png_size(png),
+        _ => None,
+    }) else {
+        return;
+    };
+    data.retain(|c| {
+        !matches!(c, ClipboardData::Image(arboard::ImageData::Rgba(rgba))
+            if (rgba.width, rgba.height) == size)
+    });
+}
+
+// The width and height in a PNG's IHDR chunk; None if the bytes do not start as a PNG.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn png_size(png: &[u8]) -> Option<(usize, usize)> {
+    if png.len() < 24 || !png.starts_with(b"\x89PNG\r\n\x1a\n") || &png[12..16] != b"IHDR" {
+        return None;
     }
+    let width = u32::from_be_bytes(png[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(png[20..24].try_into().ok()?);
+    Some((width as usize, height as usize))
 }
 
 #[cfg(target_os = "linux")]
@@ -867,28 +884,51 @@ mod image_tests {
     use super::{drop_rgba_if_png, ClipboardData};
     use arboard::ImageData;
 
-    fn rgba() -> ClipboardData {
-        ClipboardData::Image(ImageData::rgba(1, 1, vec![0, 0, 0, 255].into()))
+    fn rgba(size: usize) -> ClipboardData {
+        ClipboardData::Image(ImageData::rgba(size, size, vec![0; size * size * 4].into()))
     }
 
-    fn png() -> ClipboardData {
-        ClipboardData::Image(ImageData::png(vec![0x89, b'P', b'N', b'G'].into()))
+    // The signature and IHDR chunk header, which is all the filter reads.
+    fn png(size: u32) -> ClipboardData {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        bytes.extend_from_slice(&size.to_be_bytes());
+        bytes.extend_from_slice(&size.to_be_bytes());
+        ClipboardData::Image(ImageData::png(bytes.into()))
+    }
+
+    fn kinds(data: &[ClipboardData]) -> Vec<&'static str> {
+        data.iter()
+            .map(|c| match c {
+                ClipboardData::Image(ImageData::Rgba(_)) => "rgba",
+                ClipboardData::Image(ImageData::Png(_)) => "png",
+                _ => "other",
+            })
+            .collect()
     }
 
     #[test]
     fn offers_one_image_when_peer_sends_rgba_and_png() {
-        let mut data = vec![ClipboardData::Text("a".to_owned()), rgba(), png()];
+        let mut data = vec![ClipboardData::Text("a".to_owned()), rgba(2), png(2)];
         drop_rgba_if_png(&mut data);
-        assert_eq!(data.len(), 2);
-        assert!(matches!(data[0], ClipboardData::Text(_)));
-        assert!(matches!(data[1], ClipboardData::Image(ImageData::Png(_))));
+        assert_eq!(kinds(&data), ["other", "png"]);
 
-        let mut data = vec![rgba()];
+        let mut data = vec![rgba(2)];
         drop_rgba_if_png(&mut data);
-        assert!(matches!(
-            data[..],
-            [ClipboardData::Image(ImageData::Rgba(_))]
-        ));
+        assert_eq!(kinds(&data), ["rgba"]);
+    }
+
+    #[test]
+    fn keeps_rgba_when_png_is_broken_or_another_image() {
+        let mut data = vec![
+            rgba(2),
+            ClipboardData::Image(ImageData::png(Vec::new().into())),
+        ];
+        drop_rgba_if_png(&mut data);
+        assert_eq!(kinds(&data), ["rgba", "png"]);
+
+        let mut data = vec![rgba(3), png(1)];
+        drop_rgba_if_png(&mut data);
+        assert_eq!(kinds(&data), ["rgba", "png"]);
     }
 }
 
