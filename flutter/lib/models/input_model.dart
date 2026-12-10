@@ -1763,9 +1763,10 @@ class InputModel {
           Offset delta, LinuxTrackpadScrollMode mode) =>
       switch (mode) {
         LinuxTrackpadScrollMode.legacy => delta * _trackpadAdjustPeerLinux,
-        LinuxTrackpadScrollMode.highResolutionWheel ||
-        LinuxTrackpadScrollMode.smooth =>
-          _takeLinuxTrackpadDelta(delta, mode),
+        LinuxTrackpadScrollMode.highResolutionWheel =>
+          _trackpadScrollAccumulator.takeHighResolutionFling(
+              delta, _trackpadAdjustPeerLinux),
+        LinuxTrackpadScrollMode.smooth => _takeLinuxTrackpadDelta(delta, mode),
       };
 
   String _trackpadEventTypeFor(LinuxTrackpadScrollMode mode) => switch (mode) {

@@ -16,6 +16,18 @@ void main() {
         const Offset(7, 0));
   });
 
+  test('high-resolution fling stops below one wheel step per tick', () {
+    final scroll = TrackpadScrollAccumulator();
+
+    expect(
+        scroll.takeHighResolutionFling(
+            const Offset(-18, 3), legacyUnitsPerPoint),
+        const Offset(-129, 21));
+    expect(
+        scroll.takeHighResolutionFling(const Offset(0, 3), legacyUnitsPerPoint),
+        Offset.zero);
+  });
+
   test('fractional units are conserved independently on both axes', () {
     final accumulator = TrackpadScrollAccumulator();
     var emitted = Offset.zero;

@@ -1,5 +1,7 @@
 import 'dart:ui';
 
+import '../consts.dart';
+
 enum LinuxTrackpadScrollMode { legacy, highResolutionWheel, smooth }
 
 // Match the pause threshold used by Flutter's VelocityTracker.
@@ -25,6 +27,12 @@ bool shouldStartTrackpadFling({
 class TrackpadScrollAccumulator {
   static const _integerPrecisionTolerance = 1e-9;
   Offset _remainder = Offset.zero;
+
+  Offset takeHighResolutionFling(Offset delta, double stepsPerPoint) {
+    final steps = delta * stepsPerPoint;
+    if (steps.dx.abs() < 1 && steps.dy.abs() < 1) return Offset.zero;
+    return take(delta, stepsPerPoint * kHighResolutionScrollUnitsPerStep);
+  }
 
   Offset take(Offset delta, double unitsPerPoint) {
     final total = _remainder + delta;
