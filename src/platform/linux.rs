@@ -1788,13 +1788,51 @@ pub fn is_locked() -> bool {
 
 // Auto-login types the OS password on this, so a state that cannot be read counts as unlocked.
 // So does a screen locker that does not set logind's `LockedHint` (GNOME and KDE set it): the
-// password is then dropped instead of typed into the desktop.
+// password is then dropped instead of typed into the desktop. A greeter is told by its session
+// class, not its user, whose name varies (GDM 49 and later use `gdm-greeter`).
 pub fn is_logon_screen() -> bool {
-    if is_login_screen_wayland() {
-        return true;
+    let sid = get_values_of_seat0_with_gdm_wayland(&[0]).swap_remove(0);
+    if sid.is_empty() {
+        return false;
     }
-    // With no user name, `is_prelogin()` lists every account and finds a nologin one.
-    !get_active_username().is_empty() && (is_prelogin() || is_locked())
+    let failure = match Command::new(CMD_LOGINCTL.as_str())
+        .args(["show-session", "-p", "Class", "-p", "LockedHint", &sid])
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            return is_logon_screen_props(&String::from_utf8_lossy(&output.stdout));
+        }
+        Ok(output) => output.status.to_string(),
+        Err(err) => err.to_string(),
+    };
+    hbb_common::throttled_log!(
+        Duration::from_secs(60),
+        warn,
+        "loginctl show-session {sid} failed ({failure}); not taken for a login or lock screen"
+    );
+    false
+}
+
+fn is_logon_screen_props(props: &str) -> bool {
+    props.lines().any(|line| {
+        matches!(
+            line.trim(),
+            "Class=greeter" | "Class=lock-screen" | "LockedHint=yes"
+        )
+    })
+}
+
+#[cfg(test)]
+mod logon_screen_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_greeter_or_a_locked_session_gets_the_password() {
+        // What `loginctl show-session -p Class -p LockedHint` prints.
+        assert!(!is_logon_screen_props("Class=user\nLockedHint=no\n"));
+        assert!(is_logon_screen_props("Class=user\nLockedHint=yes\n"));
+        assert!(is_logon_screen_props("Class=greeter\nLockedHint=no\n"));
+    }
 }
 
 pub fn is_root() -> bool {
