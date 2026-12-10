@@ -5,6 +5,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
 void main() {
+  test('shrinking a cursor preserves translucent edge colors', () {
+    final image = img.Image(width: 6, height: 1, numChannels: 4)
+      ..setPixelRgba(0, 0, 255, 255, 255, 255)
+      ..setPixelRgba(2, 0, 120, 60, 30, 128)
+      ..setPixelRgba(3, 0, 0, 0, 0, 64);
+    final resized = resizeWebCursor(image, 3, 1);
+
+    expect(resized.getPixel(0, 0).toList(), [255, 255, 255, 127]);
+    expect(resized.getPixel(1, 0).toList(), [80, 40, 20, 96]);
+    expect(resized.getPixel(2, 0).toList(), [0, 0, 0, 0]);
+  });
+
   test('DRM padding does not enlarge the CSS cursor or alter its pixels', () {
     final image = img.Image(width: 256, height: 256, numChannels: 4)
       ..setPixelRgba(0, 0, 10, 20, 30, 255)

@@ -40,6 +40,7 @@ import 'package:vector_math/vector_math.dart' show Vector2;
 
 import '../common.dart';
 import '../utils/image.dart' as img;
+import '../web/cursor_image.dart' show resizeWebCursor;
 import '../common/widgets/dialog.dart';
 import 'input_model.dart';
 import 'platform_model.dart';
@@ -2975,10 +2976,7 @@ class CursorData {
       final webHeight = max(1, (height * scale).round());
       final image = _image;
       if (image != null && _doubleToInt(this.scale) != _doubleToInt(scale)) {
-        data = img2.encodePng(img2.copyResize(image,
-            width: webWidth,
-            height: webHeight,
-            interpolation: img2.Interpolation.average));
+        data = img2.encodePng(resizeWebCursor(image, webWidth, webHeight));
       }
       // CSS hotspots must follow the actual rounded PNG dimensions.
       hotx = hotxOrigin * webWidth / width;
@@ -3542,8 +3540,7 @@ class CursorModel with ChangeNotifier {
       _markUnavailable(generation, id);
       return;
     }
-    if (!await _updateCache(
-        generation, rgba, image, id, hotx, hoty, width, height,
+    if (!await _updateCache(generation, image, id, hotx, hoty, width, height,
         pixelRatio: pixelRatio)) {
       image.dispose();
       _markUnavailable(generation, id);
@@ -3585,7 +3582,6 @@ class CursorModel with ChangeNotifier {
 
   Future<bool> _updateCache(
     int generation,
-    Uint8List rgba,
     ui.Image image,
     String id,
     double hotx,
@@ -3597,18 +3593,20 @@ class CursorModel with ChangeNotifier {
     Uint8List? data;
     img2.Image? webImage;
     if (isWeb) {
-      final imgBytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      if (imgBytes == null) {
-        debugPrint('Unable to encode cursor $id as PNG');
+      // Use the same straight-alpha pixels for the original CSS cursor and every resize.
+      final pixels =
+          await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+      if (pixels == null) {
+        debugPrint('Unable to read cursor $id pixels');
         return false;
       }
-      data = Uint8List.sublistView(imgBytes);
       webImage = img2.Image.fromBytes(
           width: w,
           height: h,
-          bytes: rgba.buffer,
-          bytesOffset: rgba.offsetInBytes,
+          bytes: pixels.buffer,
+          bytesOffset: pixels.offsetInBytes,
           order: img2.ChannelOrder.rgba);
+      data = img2.encodePng(webImage);
     }
     if (generation != _generation) {
       return false;
