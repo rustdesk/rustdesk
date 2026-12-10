@@ -301,7 +301,7 @@ fn append_owner_marker(mut data: Vec<ClipboardData>, side: ClipboardSide) -> Vec
 // image twice. The RGBA goes only when the PNG has a readable header of the same size: the
 // sender reads the two from its pasteboard separately, so a broken PNG or one from another
 // item must not replace it. Windows keeps both: they become two distinct formats there,
-// CF_DIBV5 and PNG, and many apps read only the DIB.
+// CF_DIBV5 and `image/png`, and many apps read only the DIB.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn drop_rgba_if_png(data: &mut Vec<ClipboardData>) {
     let Some(size) = data.iter().find_map(|c| match c {
@@ -316,7 +316,6 @@ fn drop_rgba_if_png(data: &mut Vec<ClipboardData>) {
     });
 }
 
-// The width and height in a PNG's IHDR chunk; None if the bytes do not start as a PNG.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn png_size(png: &[u8]) -> Option<(usize, usize)> {
     if png.len() < 24 || !png.starts_with(b"\x89PNG\r\n\x1a\n") || &png[12..16] != b"IHDR" {
