@@ -270,7 +270,7 @@ fn do_update_clipboard_(mut to_update_data: Vec<ClipboardData>, side: ClipboardS
         }
     }
     if let Some(ctx) = ctx.as_mut() {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         drop_rgba_if_png(&mut to_update_data);
         to_update_data = append_owner_marker(to_update_data, side);
         if let Err(e) = ctx.set(&to_update_data) {
@@ -296,9 +296,11 @@ fn append_owner_marker(mut data: Vec<ClipboardData>, side: ClipboardSide) -> Vec
     data
 }
 
-// arboard's X11 backend offers both RGBA and PNG images as `image/png`, so a peer that sends
-// both would list that target twice and some apps paste the image twice.
-#[cfg(target_os = "linux")]
+// A peer sends a copied image as both RGBA and PNG. arboard's X11 backend offers both as
+// `image/png`, and on macOS it writes them as two pasteboard items, so apps may paste the
+// image twice. Windows keeps both: they become two distinct formats there, CF_DIBV5 and PNG,
+// and many apps read only the DIB.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn drop_rgba_if_png(data: &mut Vec<ClipboardData>) {
     if data
         .iter()
@@ -860,8 +862,8 @@ mod rgba_tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
-mod linux_image_tests {
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod image_tests {
     use super::{drop_rgba_if_png, ClipboardData};
     use arboard::ImageData;
 
