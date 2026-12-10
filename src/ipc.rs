@@ -1608,6 +1608,11 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
             let uid = user_main_ipc_server_uid()?;
             return unix_credentials::verified_main(ms_timeout, uid).await;
         }
+        if postfix.is_empty() {
+            let uid = unsafe { hbb_common::libc::geteuid() };
+            let path = Config::ipc_path_for_uid(uid, postfix);
+            return unix_credentials::connect_main_with_uid(ms_timeout, &path, uid).await;
+        }
         let path = Config::ipc_path(postfix);
         return connect_with_path(ms_timeout, &path).await;
     }
@@ -2456,6 +2461,11 @@ pub async fn get_terminal_session_count() -> ResultType<usize> {
             }
         };
         let mut ipc_conn = ConnectionTmpl::new(connection);
+        if let Err(err) = unix_credentials::verify_main_peer_uid(ipc_conn.peer_uid(), candidate_uid)
+        {
+            last_err = Some(err);
+            continue;
+        }
         if let Err(err) = ipc_conn.send(&Data::TerminalSessionCount(0)).await {
             last_err = Some(anyhow::anyhow!(
                 "Failed to request terminal session count via ipc at {}: {}",

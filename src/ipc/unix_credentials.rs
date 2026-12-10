@@ -23,6 +23,21 @@ fn verify_main_peer(connection: &Connection, target: u32) -> ResultType<()> {
     ensure_peer_executable_matches_current_by_pid_opt(connection.peer_pid(), "")
 }
 
+pub(super) async fn connect_main_with_uid(
+    ms_timeout: u64,
+    path: &str,
+    target: u32,
+) -> ResultType<Connection> {
+    let connection = connect_with_path(ms_timeout, path).await?;
+    verify_main_peer_uid(connection.peer_uid(), target)?;
+    Ok(connection)
+}
+
+pub(super) fn verify_main_peer_uid(peer_uid: Option<u32>, target: u32) -> ResultType<()> {
+    ensure!(peer_uid == Some(target), "Unexpected main IPC server UID");
+    Ok(())
+}
+
 // Full service sync delegates credential changes to the actual user main server.
 pub(super) async fn verify_sync_client(connection: &Connection) -> ResultType<()> {
     let uid = connection
@@ -57,6 +72,29 @@ mod tests {
     const TEST_TIMEOUT_MS: u64 = 10_000;
     // libtest also exits successfully when an exact filter selects no tests.
     const OWNER_VERIFIED: i32 = 42;
+
+    #[tokio::test]
+    async fn main_ipc_connection_checks_peer_uid() -> ResultType<()> {
+        let directory = env::temp_dir().join(format!("rd-{}", uuid::Uuid::new_v4()));
+        fs::DirBuilder::new().mode(0o700).create(&directory)?;
+        let path = directory.join("ipc");
+        let _cleanup = crate::SimpleCallOnReturn {
+            b: true,
+            f: Box::new(move || fs::remove_dir_all(&directory).unwrap()),
+        };
+        let _listener = UnixListener::bind(&path)?;
+        let path = path.to_str().expect("IPC test path must be UTF-8");
+        let uid = unsafe { hbb_common::libc::geteuid() };
+
+        connect_main_with_uid(TEST_TIMEOUT_MS, path, uid).await?;
+        let err = connect_main_with_uid(TEST_TIMEOUT_MS, path, uid.wrapping_add(1))
+            .await
+            .err()
+            .expect("Accepted an unexpected main IPC server UID");
+        assert_eq!(err.to_string(), "Unexpected main IPC server UID");
+        assert!(verify_main_peer_uid(None, uid).is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn service_sync_requires_main_listener_owner() -> ResultType<()> {
