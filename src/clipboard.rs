@@ -270,7 +270,9 @@ fn do_update_clipboard_(mut to_update_data: Vec<ClipboardData>, side: ClipboardS
         }
     }
     if let Some(ctx) = ctx.as_mut() {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        keep_first_image(&mut to_update_data);
+        #[cfg(target_os = "macos")]
         drop_rgba_if_png(&mut to_update_data);
         to_update_data = append_owner_marker(to_update_data, side);
         if let Err(e) = ctx.set(&to_update_data) {
@@ -296,13 +298,31 @@ fn append_owner_marker(mut data: Vec<ClipboardData>, side: ClipboardSide) -> Vec
     data
 }
 
-// A peer sends a copied image as both RGBA and PNG. arboard's X11 backend offers both as
-// `image/png`, and on macOS it writes them as two pasteboard items, so apps may paste the
-// image twice. The RGBA goes only when the PNG has a readable header of the same size: the
-// sender reads the two from its pasteboard separately, so a broken PNG or one from another
-// item must not replace it. Windows keeps both: they become two distinct formats there,
-// CF_DIBV5 and `image/png`, and many apps read only the DIB.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+// A peer sends a copied image as both RGBA and PNG. arboard on Linux offers both as
+// `image/png` but serves only the first, so X11 apps may list the image twice and paste it
+// twice. Dropping the later one leaves every byte an app can read unchanged. Windows keeps
+// both: they become two distinct formats there, CF_DIBV5 and `image/png`, and many apps read
+// only the DIB.
+#[cfg(target_os = "linux")]
+fn keep_first_image(data: &mut Vec<ClipboardData>) {
+    let mut seen = false;
+    data.retain(|c| {
+        let image = matches!(
+            c,
+            ClipboardData::Image(arboard::ImageData::Rgba(_) | arboard::ImageData::Png(_))
+        );
+        let keep = !(image && seen);
+        seen |= image;
+        keep
+    });
+}
+
+// On macOS arboard writes the RGBA and the PNG as two pasteboard items, so apps may paste the
+// image twice. The PNG is the one to keep: macOS derives TIFF from a PNG, not PNG from a TIFF.
+// The RGBA goes only when the PNG has a readable header of the same size: the sender reads the
+// two from its pasteboard separately, so a broken PNG or one from another item must not
+// replace it.
+#[cfg(target_os = "macos")]
 fn drop_rgba_if_png(data: &mut Vec<ClipboardData>) {
     let Some(size) = data.iter().find_map(|c| match c {
         ClipboardData::Image(arboard::ImageData::Png(png)) => png_size(png),
@@ -316,7 +336,7 @@ fn drop_rgba_if_png(data: &mut Vec<ClipboardData>) {
     });
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn png_size(png: &[u8]) -> Option<(usize, usize)> {
     if png.len() < 24 || !png.starts_with(b"\x89PNG\r\n\x1a\n") || &png[12..16] != b"IHDR" {
         return None;
@@ -880,7 +900,7 @@ mod rgba_tests {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod image_tests {
-    use super::{drop_rgba_if_png, ClipboardData};
+    use super::*;
     use arboard::ImageData;
 
     fn rgba(size: usize) -> ClipboardData {
@@ -905,8 +925,21 @@ mod image_tests {
             .collect()
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn offers_one_image_when_peer_sends_rgba_and_png() {
+    fn offers_first_image_when_peer_sends_rgba_and_png() {
+        let mut data = vec![ClipboardData::Text("a".to_owned()), rgba(2), png(2)];
+        keep_first_image(&mut data);
+        assert_eq!(kinds(&data), ["other", "rgba"]);
+
+        let mut data = vec![png(2)];
+        keep_first_image(&mut data);
+        assert_eq!(kinds(&data), ["png"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn offers_png_when_peer_sends_rgba_and_png() {
         let mut data = vec![ClipboardData::Text("a".to_owned()), rgba(2), png(2)];
         drop_rgba_if_png(&mut data);
         assert_eq!(kinds(&data), ["other", "png"]);
@@ -916,6 +949,7 @@ mod image_tests {
         assert_eq!(kinds(&data), ["rgba"]);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn keeps_rgba_when_png_is_broken_or_another_image() {
         let mut data = vec![
