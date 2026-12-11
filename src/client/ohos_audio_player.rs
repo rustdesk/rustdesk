@@ -81,7 +81,10 @@ impl OhosAudioPlayer {
                 anyhow::bail!("OH_AudioStreamBuilder_Create(renderer) failed: {}", rc);
             }
             let result = Self::build(builder, channels);
-            let _ = OH_AudioStreamBuilder_Destroy(builder);
+            let rc = OH_AudioStreamBuilder_Destroy(builder);
+            if rc != AUDIOSTREAM_SUCCESS {
+                log::warn!("OH_AudioStreamBuilder_Destroy failed: {}", rc);
+            }
             result
         }
     }

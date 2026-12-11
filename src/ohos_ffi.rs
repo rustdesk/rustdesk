@@ -868,6 +868,7 @@ pub extern "C" fn ohos_input_hid_key(
     session_id: *const c_char,
     usb_hid: c_int,
     down: c_int,
+    lock_modes: c_int,
 ) -> c_int {
     let Some(session_id) = parse_session_id(session_id) else {
         return -1;
@@ -881,7 +882,7 @@ pub extern "C" fn ohos_input_hid_key(
         if crate::keyboard::get_keyboard_mode_enum(&keyboard_mode) == KeyboardMode::Legacy {
             return -2;
         }
-        session.handle_flutter_key_event(session_id, &keyboard_mode, "", usb_hid, 0, down != 0);
+        session.handle_flutter_key_event(session_id, &keyboard_mode, "", usb_hid, lock_modes, down != 0);
         return 0;
     }
     -1
@@ -1271,8 +1272,10 @@ pub extern "C" fn ohos_alternative_codecs(session_id: *const c_char) -> *mut c_c
 
 pub mod connection_manager {
     use crate::ui_cm_interface::{start_listen, Client, ConnectionManager, InvokeUiCM};
-    use hbb_common::log;
-    use hbb_common::tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+    use hbb_common::{
+        log,
+        tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender},
+    };
 
     // In-process counterpart of flutter.rs::connection_manager::start_channel:
     // every Connection hands us one half of its channel pair and we run the CM

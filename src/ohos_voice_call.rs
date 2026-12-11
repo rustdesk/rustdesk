@@ -15,7 +15,13 @@
 use crate::ohos_audio::*;
 use hbb_common::{anyhow::anyhow, bail, log, ResultType};
 use magnum_opus::{Application, Channels, Encoder as OpusEncoder};
-use std::{ptr, sync::mpsc::Sender};
+use std::{
+    ptr,
+    sync::{
+        atomic::{AtomicU16, AtomicU32, Ordering},
+        mpsc::Sender,
+    },
+};
 
 pub const VOICE_CALL_SAMPLE_RATE: u32 = 48000;
 
@@ -25,8 +31,10 @@ struct CapturerCtx {
     pending: std::sync::Mutex<Vec<f32>>,
     encoder: std::sync::Mutex<OpusEncoder>,
     sender: Sender<base::message_proto::Message>,
-    channels: u16,
-    rate: u32,
+    // Written once after Start reports the actual layout, while the callback
+    // may already be running, so both are atomic.
+    channels: AtomicU16,
+    rate: AtomicU32,
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -135,15 +143,17 @@ unsafe extern "C" fn on_read_data(
     // rate and resampled — the same treatment the controlled-side mic gets
     // in the audio service, which is what keeps that case from reading back
     // as 2x garbled audio.
-    let in_frame = PACKET_SAMPLES * ctx.channels as usize;
+    let rate = ctx.rate.load(Ordering::Relaxed);
+    let channels = ctx.channels.load(Ordering::Relaxed);
+    let in_frame = PACKET_SAMPLES * channels as usize;
     while pending.len() >= in_frame {
         let packet: Vec<f32> = pending.drain(..in_frame).collect();
-        let mono = if ctx.rate == VOICE_CALL_SAMPLE_RATE && ctx.channels == 1 {
+        let mono = if rate == VOICE_CALL_SAMPLE_RATE && channels == 1 {
             packet
         } else {
-            let mut m = downmix(&packet, ctx.channels as usize);
-            if ctx.rate != VOICE_CALL_SAMPLE_RATE {
-                m = resample_mono(&m, ctx.rate);
+            let mut m = downmix(&packet, channels as usize);
+            if rate != VOICE_CALL_SAMPLE_RATE {
+                m = resample_mono(&m, rate);
             }
             m
         };
@@ -169,6 +179,7 @@ unsafe extern "C" fn on_read_data(
 pub struct OhosVoiceCallCapturer {
     capturer: *mut OH_AudioCapturer,
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ctx: *mut CapturerCtx,
 }
 
 // The raw capturer handle is only passed back into the OHAudio C API
@@ -188,7 +199,10 @@ impl OhosVoiceCallCapturer {
                 bail!("OH_AudioStreamBuilder_Create(capturer) failed: {}", rc);
             }
             let result = Self::build(builder, channels, tx);
-            let _ = OH_AudioStreamBuilder_Destroy(builder);
+            let rc = OH_AudioStreamBuilder_Destroy(builder);
+            if rc != AUDIOSTREAM_SUCCESS {
+                log::warn!("OH_AudioStreamBuilder_Destroy failed: {}", rc);
+            }
             if result.is_err() {
                 deactivate_mix_session();
             }
@@ -226,8 +240,8 @@ impl OhosVoiceCallCapturer {
             pending: std::sync::Mutex::new(Vec::new()),
             encoder: std::sync::Mutex::new(encoder),
             sender: tx,
-            channels: channels as u16,
-            rate: VOICE_CALL_SAMPLE_RATE,
+            channels: AtomicU16::new(channels as u16),
+            rate: AtomicU32::new(VOICE_CALL_SAMPLE_RATE),
             stopped: stopped.clone(),
         }));
         let callbacks = OH_AudioCapturer_Callbacks {
@@ -259,17 +273,14 @@ impl OhosVoiceCallCapturer {
             let (mut rate, mut reported_channels) = (0i32, 0i32);
             let _ = OH_AudioCapturer_GetSamplingRate(capturer, &mut rate);
             let _ = OH_AudioCapturer_GetChannelCount(capturer, &mut reported_channels);
-            let ctx_ref = unsafe { &*ctx };
             let rate = if rate > 0 { rate as u32 } else { VOICE_CALL_SAMPLE_RATE };
             let reported_channels =
                 if reported_channels > 0 { reported_channels as u16 } else { 1 };
-            // The callback reads these once packets flow; plain writes are
-            // fine here because Start has not begun delivering yet.
-            let ctx_mut = ctx_ref as *const CapturerCtx as *mut CapturerCtx;
-            unsafe {
-                (*ctx_mut).rate = rate;
-                (*ctx_mut).channels = reported_channels;
-            }
+            let ctx_ref = unsafe { &*ctx };
+            ctx_ref.rate.store(rate, Ordering::Relaxed);
+            ctx_ref
+                .channels
+                .store(reported_channels, Ordering::Relaxed);
             if rate != VOICE_CALL_SAMPLE_RATE || reported_channels != 1 {
                 log::info!(
                     "ohos voice call capturer runs at {rate} Hz/{reported_channels} ch (requested 48000/1); the callback converts"
@@ -280,6 +291,7 @@ impl OhosVoiceCallCapturer {
         Ok(Self {
             capturer,
             stopped,
+            ctx,
         })
     }
 
@@ -291,6 +303,11 @@ impl OhosVoiceCallCapturer {
                 let _ = OH_AudioCapturer_Stop(self.capturer);
                 let _ = OH_AudioCapturer_Release(self.capturer);
                 self.capturer = ptr::null_mut();
+            }
+            // Release has returned, so no callback can still be running.
+            if !self.ctx.is_null() {
+                drop(Box::from_raw(self.ctx));
+                self.ctx = ptr::null_mut();
             }
         }
         deactivate_mix_session();
@@ -362,6 +379,7 @@ pub struct OhosMicSource {
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     reported_rate: u32,
     reported_channels: u16,
+    ctx: *mut MicCtx,
 }
 
 // The raw capturer handle is only passed back into the OHAudio C API
@@ -379,7 +397,10 @@ impl OhosMicSource {
                 bail!("OH_AudioStreamBuilder_Create(mic capturer) failed: {}", rc);
             }
             let result = Self::build(builder);
-            let _ = OH_AudioStreamBuilder_Destroy(builder);
+            let rc = OH_AudioStreamBuilder_Destroy(builder);
+            if rc != AUDIOSTREAM_SUCCESS {
+                log::warn!("OH_AudioStreamBuilder_Destroy failed: {}", rc);
+            }
             if result.is_err() {
                 deactivate_mix_session();
             }
@@ -434,8 +455,6 @@ impl OhosMicSource {
             drop(Box::from_raw(ctx));
             bail!("OH_AudioCapturer_Start failed");
         }
-        // The ctx stays leaked: the callback may still run while stop()
-        // releases the stream, so it cannot be freed on the Rust side.
         let (mut rate, mut channels) = (0i32, 0i32);
         let _ = OH_AudioCapturer_GetSamplingRate(capturer, &mut rate);
         let _ = OH_AudioCapturer_GetChannelCount(capturer, &mut channels);
@@ -453,6 +472,7 @@ impl OhosMicSource {
             stopped,
             reported_rate,
             reported_channels,
+            ctx,
         })
     }
 
@@ -483,6 +503,11 @@ impl OhosMicSource {
                 let _ = OH_AudioCapturer_Stop(self.capturer);
                 let _ = OH_AudioCapturer_Release(self.capturer);
                 self.capturer = ptr::null_mut();
+            }
+            // Release has returned, so no callback can still be running.
+            if !self.ctx.is_null() {
+                drop(Box::from_raw(self.ctx));
+                self.ctx = ptr::null_mut();
             }
         }
         deactivate_mix_session();

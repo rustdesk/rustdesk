@@ -11,10 +11,12 @@ use crate::{
 };
 use base::message_proto::{EncodedVideoFrame, EncodedVideoFrames, VideoFrame};
 use hbb_common::{bail, bytes::Bytes, log, ResultType};
-use std::collections::VecDeque;
-use std::os::raw::{c_char, c_int, c_uchar, c_uint, c_void};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    os::raw::{c_char, c_int, c_uchar, c_uint, c_void},
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
+};
 
 const AV_ERR_OK: c_int = 0;
 const AV_ERR_INVALID_STATE: c_int = 8;

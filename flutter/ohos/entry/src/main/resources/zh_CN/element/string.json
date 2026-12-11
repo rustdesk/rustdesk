@@ -23,6 +23,10 @@
     {
       "name": "CONTROL_DEVICE_reason",
       "value": "允许已授权的远程控制端向本机注入鼠标、触摸与键盘输入。"
+    },
+    {
+      "name": "MICROPHONE_reason",
+      "value": "允许 RustDesk 在语音通话时采集麦克风音频。"
     }
   ]
 }

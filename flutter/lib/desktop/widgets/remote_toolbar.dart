@@ -2900,8 +2900,12 @@ class _ChatMenuState extends State<_ChatMenu> {
     return MenuButton(
       child: Text(translate('Voice call')),
       ffi: widget.ffi,
-      onPressed: () =>
-          bind.sessionRequestVoiceCall(sessionId: widget.ffi.sessionId),
+      onPressed: () async {
+        if (isOhos) {
+          await platformFFI.requestMicrophonePermission();
+        }
+        bind.sessionRequestVoiceCall(sessionId: widget.ffi.sessionId);
+      },
     );
   }
 }

@@ -611,6 +611,20 @@ class PlatformFFI {
     }
   }
 
+  /// Requests the microphone grant a voice call needs; other platforms already
+  /// prompt for it in the audio backend or do not use one.
+  Future<bool> requestMicrophonePermission() async {
+    if (!isOhos) return true;
+    try {
+      return await _toOhosChannel
+              .invokeMethod<bool>('requestMicrophonePermission') ??
+          false;
+    } catch (error) {
+      debugPrint('OHOS microphone permission request failed: $error');
+      return false;
+    }
+  }
+
   Future<void> syncOhosHostPermissions({bool promptIfMissing = false}) async {
     if (!isOhos) return;
     try {

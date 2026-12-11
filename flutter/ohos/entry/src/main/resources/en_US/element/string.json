@@ -15,6 +15,10 @@
     {
       "name": "READ_PASTEBOARD_reason",
       "value": "Allow RustDesk to synchronize clipboard text with authorized remote desktop sessions."
+    },
+    {
+      "name": "MICROPHONE_reason",
+      "value": "Allow RustDesk to capture microphone audio during voice calls."
     }
   ]
 }

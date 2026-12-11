@@ -2702,9 +2702,10 @@ impl<T: InvokeUiSession> Remote<T> {
                         self.handler.on_voice_call_incoming();
                     } else {
                         log::debug!("The remote has requested to close the voice call");
+                        self.incoming_voice_call_timestamp = None;
+                        self.handler.on_voice_call_closed("");
                         if let Some(sender) = self.stop_voice_call_sender.take() {
                             allow_err!(sender.send(()));
-                            self.handler.on_voice_call_closed("");
                         }
                     }
                 }

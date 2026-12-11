@@ -23,6 +23,10 @@
     {
       "name": "CONTROL_DEVICE_reason",
       "value": "Allow authorized remote controllers to inject mouse, touch, and keyboard input on this device."
+    },
+    {
+      "name": "MICROPHONE_reason",
+      "value": "Allow RustDesk to capture microphone audio during voice calls."
     }
   ]
 }

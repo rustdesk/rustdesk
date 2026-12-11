@@ -21,7 +21,7 @@ export const sendMouse: (uuid: string, mask: number, x: number, y: number, alt: 
                          ctrl: boolean, shift: boolean, command: boolean) => number;
 export const inputKey: (uuid: string, name: string, down: boolean, press: boolean,
                         alt: boolean, ctrl: boolean, shift: boolean, command: boolean) => number;
-export const inputHidKey: (uuid: string, usbHid: number, down: boolean) => number;
+export const inputHidKey: (uuid: string, usbHid: number, down: boolean, lockModes: number) => number;
 export const inputString: (uuid: string, value: string) => number;
 export const refreshVideo: (uuid: string) => number;
 export const switchDisplay: (uuid: string, display: number) => number;

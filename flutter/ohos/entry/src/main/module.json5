@@ -83,6 +83,17 @@
         "name": "ohos.permission.INPUT_MONITORING"
       },
       {
+        "name": "ohos.permission.MICROPHONE",
+        "reason": "$string:MICROPHONE_reason",
+        "usedScene": {
+          "when": "inuse",
+          "abilities": [
+            "EntryAbility",
+            "SessionAbility"
+          ]
+        }
+      },
+      {
         "name": "ohos.permission.CUSTOM_SCREEN_RECORDING",
         "reason": "$string:CUSTOM_SCREEN_RECORDING_reason",
         "usedScene": {

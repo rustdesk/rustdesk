@@ -852,8 +852,11 @@ class ServerModel with ChangeNotifier {
     );
   }
 
-  handleVoiceCall(Client client, bool accept) {
+  Future<void> handleVoiceCall(Client client, bool accept) async {
     parent.target?.invokeMethod("cancel_notification", client.id);
+    if (isOhos && accept) {
+      await platformFFI.requestMicrophonePermission();
+    }
     bind.cmHandleIncomingVoiceCall(id: client.id, accept: accept);
   }
 

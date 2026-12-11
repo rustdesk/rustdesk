@@ -353,6 +353,11 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
         case 'checkHostPermissions':
           result.success(this.checkHostPermissions());
           return;
+        case 'requestMicrophonePermission':
+          this.requestMicrophonePermission()
+            .then((granted: boolean) => result.success(granted))
+            .catch((error: Error) => result.error('OHOS_PERMISSION_ERROR', this.errorMessage(error), null));
+          return;
         case 'requestHostPermissionsOnSetting':
           this.requestHostPermissionsOnSetting()
             .then((status: Map<string, boolean>) => result.success(status))
@@ -561,6 +566,18 @@ export default class RustDeskPlatformBridge implements FlutterPlugin, MethodCall
       }
     }
     return this.checkHostPermissions();
+  }
+
+  /// Requests the microphone grant voice calls need before the capturer starts.
+  private async requestMicrophonePermission(): Promise<boolean> {
+    const context = this.abilityContext;
+    if (context === null) {
+      return false;
+    }
+    const outcome = await abilityAccessCtrl.createAtManager()
+      .requestPermissionsFromUser(context, ['ohos.permission.MICROPHONE']);
+    return outcome.authResults.length > 0 &&
+      outcome.authResults[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
   }
 
   private usesCustomDesktopTitleBar(

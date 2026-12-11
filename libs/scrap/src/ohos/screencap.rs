@@ -26,9 +26,13 @@
 
 use super::ffi;
 use lazy_static::lazy_static;
-use std::os::raw::{c_char, c_int, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::{
+    os::raw::{c_char, c_int, c_void},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, OnceLock,
+    },
+};
 
 pub type OH_AVScreenCapture = c_void;
 pub type OH_AudioCaptureSourceType = c_int;
@@ -419,7 +423,14 @@ fn notify_state(state: c_int) {
 pub fn start(width: i32, height: i32) -> Result<(), String> {
     let mut guard = CAPTURE.lock().unwrap();
     if guard.is_some() {
-        return Ok(());
+        // The pump keeps CAPTURE until teardown finishes after `stop()` cleared
+        // RUNNING; report the gap so the caller retries instead of believing a
+        // new capture started.
+        return if RUNNING.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err("screen capture is still stopping; retry shortly".to_owned())
+        };
     }
     unsafe {
         let capture = OH_AVScreenCapture_Create();

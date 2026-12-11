@@ -14,6 +14,7 @@ import { wantAgent, WantAgent } from '@kit.AbilityKit';
 import { ffiInit, ffiSetCallbacks, ffiServerStart, ffiServerStartService,
   ffiCaptureStart, ffiCaptureRunning, ffiRequestInputInjection,
   ffiInputInjectionStatus, ffiCmHandleIncomingVoiceCall, ffiGetServerId,
+  ffiGetOption,
   ffiGetServerPassword, ffiHasPermanentPassword,
   ffiServerPushClipboard } from '../ohos_ffi';
 import { globalEvents, parseEvent, RdeskEvent } from '../model/RdeskEvents';
@@ -363,6 +364,11 @@ export default class EntryAbility extends UIAbility {
   // a manual retry after a cancelled consent.
   private autoStartShare(): void {
     if (ffiCaptureRunning() === 1) {
+      return;
+    }
+    // An explicit stop sets `stop-service`; coming back to the foreground must
+    // not silently undo it. A manual Start clears the flag first.
+    if (ffiGetOption('stop-service') === 'Y') {
       return;
     }
     // One automatic attempt is enough while the permission is off, otherwise a

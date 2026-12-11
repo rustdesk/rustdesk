@@ -248,11 +248,13 @@ class _OhosSessionLaunchPageState extends State<_OhosSessionLaunchPage> {
         if (!mounted || OhosSessionWindow.closing.value) return;
         await connect(context, payload['id'] as String,
             isFileTransfer: payload['isFileTransfer'] == true,
+            isViewCamera: payload['isViewCamera'] == true,
             isTerminal: payload['isTerminal'] == true,
             forceRelay: payload['forceRelay'] == true,
             password: payload['password'] as String?,
             connToken: payload['connToken'] as String?,
             isSharedPassword: payload['isSharedPassword'] as bool?,
+            loginMethod: payload['loginMethod'] as String? ?? '',
             openInCurrentWindow: true);
       } catch (error) {
         debugPrint('OHOS session window failed (${error.runtimeType})');

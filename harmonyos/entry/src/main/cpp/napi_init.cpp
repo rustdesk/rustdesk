@@ -66,7 +66,8 @@ typedef int32_t (*fn_ohos_send_mouse_t)(const char* uuid, int32_t mask, int32_t 
 typedef int32_t (*fn_ohos_input_key_t)(const char* uuid, const char* name, int32_t down,
                                        int32_t press, int32_t alt, int32_t ctrl,
                                        int32_t shift, int32_t command);
-typedef int32_t (*fn_ohos_input_hid_key_t)(const char* uuid, int32_t usb_hid, int32_t down);
+typedef int32_t (*fn_ohos_input_hid_key_t)(const char* uuid, int32_t usb_hid, int32_t down,
+                                              int32_t lock_modes);
 typedef int32_t (*fn_ohos_input_string_t)(const char* uuid, const char* value);
 typedef int32_t (*fn_ohos_session_refresh_t)(const char* uuid);
 typedef int32_t (*fn_ohos_switch_display_t)(const char* uuid, int32_t display);
@@ -705,6 +706,10 @@ static napi_value NapiVersion(napi_env env, napi_callback_info info) {
     }
     const char* v = reinterpret_cast<fn_ohos_version_t>(fn)();
     std::string result = v != nullptr ? v : "";
+    fn_ohos_free_string_t free_fn = g_fns.free_string;
+    if (v != nullptr && free_fn != nullptr) {
+        free_fn(const_cast<char*>(v));
+    }
     napi_value out = nullptr;
     if (napi_create_string_utf8(env, result.c_str(), result.size(), &out) != napi_ok) {
         return ThrowErr(env, "version: failed to create result string");
@@ -910,20 +915,22 @@ static napi_value NapiInputKey(napi_env env, napi_callback_info info) {
 
 static napi_value NapiInputHidKey(napi_env env, napi_callback_info info) {
     CallArgs args;
-    if (!GetCallArgs(env, info, 3, &args)) {
+    if (!GetCallArgs(env, info, 4, &args)) {
         return nullptr;
     }
     std::string uuid;
     int32_t usb_hid = 0;
     bool down = false;
+    int32_t lock_modes = 0;
     if (!GetArgStr(env, args.argv[0], &uuid) || !GetArgInt32(env, args.argv[1], &usb_hid) ||
-        !GetArgBool(env, args.argv[2], &down) || usb_hid <= 0) {
+        !GetArgBool(env, args.argv[2], &down) || !GetArgInt32(env, args.argv[3], &lock_modes) ||
+        usb_hid <= 0) {
         return ThrowErr(env, "inputHidKey: invalid arguments");
     }
     return CallIntWithUuid(env, info, "ohos_input_hid_key",
                            [&](void* fn) -> int32_t {
                                return reinterpret_cast<fn_ohos_input_hid_key_t>(fn)(
-                                   uuid.c_str(), usb_hid, down ? 1 : 0);
+                                   uuid.c_str(), usb_hid, down ? 1 : 0, lock_modes);
                            });
 }
 

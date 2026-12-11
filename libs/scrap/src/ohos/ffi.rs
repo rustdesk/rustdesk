@@ -4,10 +4,12 @@
 // `enable` decides whether pushing costs anything.
 use base::message_proto::MultiClipboards;
 use lazy_static::lazy_static;
-use std::collections::VecDeque;
-use std::ops::Not;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    ops::Not,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 lazy_static! {
     static ref VIDEO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("video", MAX_VIDEO_FRAME_TIMEOUT));

@@ -2653,11 +2653,13 @@ connect(BuildContext context, String id,
         await platformFFI.openSessionWindow({
           'id': id,
           'isFileTransfer': isFileTransfer,
+          'isViewCamera': isViewCamera,
           'isTerminal': isTerminal,
           'forceRelay': forceRelay,
           'password': password,
           'connToken': connToken,
           'isSharedPassword': isSharedPassword,
+          'loginMethod': loginMethod,
         }, '${bind.mainGetAppNameSync()} - $id');
       } catch (error) {
         debugPrint('Failed to open OHOS session window (${error.runtimeType})');
@@ -2671,16 +2673,33 @@ connect(BuildContext context, String id,
     final Widget page;
     if (isFileTransfer) {
       page = desktop_file_manager.FileManagerPage(
-          id: id, password: password, isSharedPassword: isSharedPassword);
+          id: id,
+          password: password,
+          loginMethod: loginMethod,
+          connToken: connToken,
+          isSharedPassword: isSharedPassword,
+          forceRelay: forceRelay);
+    } else if (isViewCamera) {
+      page = desktop_view_camera.ViewCameraPage(
+          key: ValueKey(id),
+          id: id,
+          toolbarState: ToolbarState(),
+          password: password,
+          loginMethod: loginMethod,
+          connToken: connToken,
+          isSharedPassword: isSharedPassword,
+          forceRelay: forceRelay);
     } else if (isTerminal) {
       page = TerminalPage(id: id, password: password, connToken: connToken,
-          isSharedPassword: isSharedPassword, forceRelay: forceRelay);
+          isSharedPassword: isSharedPassword, forceRelay: forceRelay,
+          loginMethod: loginMethod);
     } else {
       page = desktop_remote.RemotePage(
           key: ValueKey(id),
           id: id,
           toolbarState: ToolbarState(),
           password: password,
+          loginMethod: loginMethod,
           isSharedPassword: isSharedPassword,
           forceRelay: forceRelay);
     }

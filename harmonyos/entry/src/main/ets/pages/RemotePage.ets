@@ -1523,8 +1523,12 @@ struct RemotePage {
     return (hid >= 0x04 && hid <= 0x27) || (hid >= 0x2c && hid <= 0x38) || hid === 0x64;
   }
 
-  private sendHidKey(hid: number, down: boolean): boolean {
-    if (ffiInputHidKey(this.uuid, hid, down) !== 0) {
+  private lockModesOf(e: KeyEvent): number {
+    return (e.isCapsLockOn === true ? 1 : 0) | (e.isNumLockOn === true ? 2 : 0);
+  }
+
+  private sendHidKey(hid: number, down: boolean, lockModes: number): boolean {
+    if (ffiInputHidKey(this.uuid, hid, down, lockModes) !== 0) {
       return false;
     }
     if (down) {
@@ -1537,7 +1541,7 @@ struct RemotePage {
 
   private releaseHwKeys(): void {
     for (const hid of this.hwDownHids) {
-      ffiInputHidKey(this.uuid, hid, false);
+      ffiInputHidKey(this.uuid, hid, false, 0);
     }
     this.hwDownHids.clear();
   }
@@ -1577,7 +1581,7 @@ struct RemotePage {
     // path below in that case.
     const hid = this.hidFromKeyCode(code);
     if (hid !== 0 && !(this.textInputFocused && this.isHidTextKey(hid))) {
-      if (this.sendHidKey(hid, down)) {
+      if (this.sendHidKey(hid, down, this.lockModesOf(e))) {
         return;
       }
     }
