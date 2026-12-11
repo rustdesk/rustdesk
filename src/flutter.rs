@@ -942,8 +942,10 @@ impl InvokeUiSession for FlutterHandler {
     fn set_displays(&self, displays: &Vec<DisplayInfo>) {
         {
             let mut peer_info = self.peer_info.write().unwrap();
-            // Capability-only updates must not reset the UI's viewport offsets.
-            if peer_info.displays == *displays {
+            // Linux capability-only updates must not reset the UI's viewport offsets.
+            if peer_info.platform == crate::common::PLATFORM_LINUX
+                && peer_info.displays == *displays
+            {
                 return;
             }
             peer_info.displays = displays.clone();
