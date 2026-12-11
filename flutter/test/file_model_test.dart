@@ -35,6 +35,28 @@ FileController _createController(FileFetcher fileFetcher) {
   );
 }
 
+// Lists a.txt and b.txt for every remote directory read.
+FileFetcher _twoFileFetcher() {
+  late final FileFetcher fileFetcher;
+  fileFetcher = FileFetcher(
+    () => _sessionId,
+    readRemoteDirectory: (_, path, __) {
+      fileFetcher.tryCompleteTask(
+          jsonEncode({
+            'id': 0,
+            'path': path,
+            'entries': [
+              for (final name in ['a.txt', 'b.txt'])
+                {'entry_type': 4, 'modified_time': 0, 'name': name, 'size': 0},
+            ],
+          }),
+          'false');
+      return Future<void>.value();
+    },
+  );
+  return fileFetcher;
+}
+
 FileDirectory _directory(String path) => FileDirectory()..path = path;
 
 String _directoryJson(String path) => jsonEncode({
@@ -70,6 +92,27 @@ class _FileBinding extends Fake implements RustdeskImpl {
   @override
   String mainGetCommonSync({required String key, dynamic hint}) =>
       '${++_jobId}';
+}
+
+class _OptionBinding extends _FileBinding {
+  final localOptions = <String, String>{};
+
+  @override
+  String mainGetLocalOption({required String key, dynamic hint}) =>
+      localOptions[key] ?? '';
+
+  @override
+  Future<void> mainSetLocalOption(
+      {required String key, required String value, dynamic hint}) async {
+    localOptions[key] = value;
+  }
+
+  @override
+  Future<String> sessionGetPeerOption(
+          {required UuidValue sessionId,
+          required String name,
+          dynamic hint}) async =>
+      name == 'remote_dir' ? '/saved' : '';
 }
 
 class _DeletingController extends FileController {
@@ -181,6 +224,46 @@ void main() {
           unorderedEquals(['C:', 'D:']),
           reason: '$sort');
     }
+  });
+
+  test('sorting by type groups files by extension, then by name', () {
+    final directory = FileDirectory()
+      ..entries = ['b.txt', 'Makefile', 'a.TXT', 'c.dll', 'docs']
+          .map((name) => Entry()
+            ..name = name
+            ..entryType = name == 'docs' ? 0 : 4)
+          .toList();
+    directory.changeSortStyle(SortBy.type);
+    expect(directory.entries.map((entry) => entry.name),
+        ['docs', 'Makefile', 'c.dll', 'a.TXT', 'b.txt']);
+  });
+
+  test('the chosen sort order applies when file transfer opens again',
+      () async {
+    platformFFI.setBindingForTesting(_OptionBinding());
+    final fileFetcher = _twoFileFetcher();
+    _createController(fileFetcher)
+        .changeSortStyle(SortBy.name, ascending: false);
+
+    final reopened = _createController(fileFetcher)..restoreSortStyle();
+    await reopened.onReady();
+
+    expect(reopened.directory.value.entries.map((entry) => entry.name),
+        ['b.txt', 'a.txt']);
+  });
+
+  test('reconnecting keeps the sort order each pane chose', () async {
+    platformFFI.setBindingForTesting(_OptionBinding());
+    final fileFetcher = _twoFileFetcher();
+    final pane = _createController(fileFetcher)
+      ..changeSortStyle(SortBy.name, ascending: true);
+    _createController(fileFetcher)
+        .changeSortStyle(SortBy.name, ascending: false);
+
+    await pane.onReady();
+
+    expect(pane.directory.value.entries.map((entry) => entry.name),
+        ['a.txt', 'b.txt']);
   });
 
   test('a fast remote response is matched after registration', () async {
