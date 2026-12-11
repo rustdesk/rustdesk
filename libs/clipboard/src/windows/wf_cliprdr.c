@@ -63,8 +63,9 @@
 /* On-demand CF_HDROP materialization limits (for IM apps like WeChat/Lark that only query CF_HDROP). */
 #define WF_CLIPRDR_HDROP_MAX_TOTAL_BYTES (200ULL * 1024ULL * 1024ULL)
 #define WF_CLIPRDR_HDROP_CHUNK_SIZE (1024u * 1024u)
-#define WF_CLIPRDR_HDROP_TOTAL_TIMEOUT_MS 60000ULL
+#define WF_CLIPRDR_HDROP_TOTAL_TIMEOUT_MS 30000ULL
 #define WF_CLIPRDR_HDROP_TTL_SECS 3600ULL
+/* Must stay in sync with RUSTDESK_CLIPRDR_REMOTE_MARKER_FORMAT in src/clipboard.rs. */
 static const WCHAR WF_CLIPRDR_REMOTE_MARKER_FORMAT[] = L"dyn.com.rustdesk.cliprdr.remote";
 static const WCHAR WF_CLIPRDR_HDROP_SUBDIR[] = L"RustDesk\\clip_paste";
 static const WCHAR WF_CLIPRDR_SUPERSCRIPT_DIGITS[] = L"\x00B9\x00B2\x00B3";
@@ -1914,6 +1915,17 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 			pMedium->hGlobal = NULL;
 			return DV_E_FORMATETC;
 		}
+		if (instance->m_hdrop_cache &&
+			instance->m_hdrop_cache_size > sizeof(DROPFILES) + sizeof(WCHAR))
+		{
+			const WCHAR *first_path = (const WCHAR *)(instance->m_hdrop_cache + sizeof(DROPFILES));
+			if (GetFileAttributesW(first_path) == INVALID_FILE_ATTRIBUTES)
+			{
+				wf_cliprdr_hdrop_free_buffer(instance->m_hdrop_cache);
+				instance->m_hdrop_cache = NULL;
+				instance->m_hdrop_cache_size = 0;
+			}
+		}
 		if (!instance->m_hdrop_cache || instance->m_hdrop_cache_size == 0)
 		{
 			HRESULT hr = wf_cliprdr_hdrop_materialize(instance, clipboard);
@@ -1941,7 +1953,11 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 		static const BYTE marker = 1;
 		HGLOBAL hMarker = wf_cliprdr_hdrop_alloc_hglobal(&marker, sizeof(marker));
 		if (!hMarker)
+		{
+			pMedium->tymed = TYMED_NULL;
+			pMedium->hGlobal = NULL;
 			return E_OUTOFMEMORY;
+		}
 		pMedium->tymed = TYMED_HGLOBAL;
 		pMedium->hGlobal = hMarker;
 		pMedium->pUnkForRelease = NULL;
@@ -2150,7 +2166,7 @@ static BOOL wf_create_file_obj(UINT32 *connID, wfClipboard *clipboard, IDataObje
 {
 	FORMATETC fmtetc[4];
 	STGMEDIUM stgmeds[4];
-	ULONG count = 3;
+	ULONG count = 2;
 	UINT marker_id;
 
 	if (!ppDataObject)
@@ -2172,18 +2188,21 @@ static BOOL wf_create_file_obj(UINT32 *connID, wfClipboard *clipboard, IDataObje
 	stgmeds[1].tymed = TYMED_ISTREAM;
 	stgmeds[1].pstm = NULL;
 	stgmeds[1].pUnkForRelease = NULL;
-	fmtetc[2].cfFormat = CF_HDROP;
-	fmtetc[2].dwAspect = DVASPECT_CONTENT;
-	fmtetc[2].lindex = -1;
-	fmtetc[2].ptd = NULL;
-	fmtetc[2].tymed = TYMED_HGLOBAL;
-	stgmeds[2].tymed = TYMED_HGLOBAL;
-	stgmeds[2].hGlobal = NULL;
-	stgmeds[2].pUnkForRelease = NULL;
 
+	/* Only advertise CF_HDROP when the remote marker format is also registered so
+	 * is_file_descriptor_from_remote() can always distinguish remote from local CF_HDROP. */
 	marker_id = wf_cliprdr_remote_marker_format_id();
 	if (marker_id != 0)
 	{
+		fmtetc[2].cfFormat = CF_HDROP;
+		fmtetc[2].dwAspect = DVASPECT_CONTENT;
+		fmtetc[2].lindex = -1;
+		fmtetc[2].ptd = NULL;
+		fmtetc[2].tymed = TYMED_HGLOBAL;
+		stgmeds[2].tymed = TYMED_HGLOBAL;
+		stgmeds[2].hGlobal = NULL;
+		stgmeds[2].pUnkForRelease = NULL;
+
 		fmtetc[3].cfFormat = (CLIPFORMAT)marker_id;
 		fmtetc[3].dwAspect = DVASPECT_CONTENT;
 		fmtetc[3].lindex = -1;

@@ -27,6 +27,7 @@ pub fn is_sync_clipboard_between_sessions_enabled() -> bool {
 
 // This format is used to store the flag in the clipboard.
 const RUSTDESK_CLIPBOARD_OWNER_FORMAT: &'static str = "dyn.com.rustdesk.owner";
+// Must stay in sync with WF_CLIPRDR_REMOTE_MARKER_FORMAT in libs/clipboard/src/windows/wf_cliprdr.c.
 #[cfg(target_os = "windows")]
 const RUSTDESK_CLIPRDR_REMOTE_MARKER_FORMAT: &'static str = "dyn.com.rustdesk.cliprdr.remote";
 
