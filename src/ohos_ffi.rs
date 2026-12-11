@@ -1350,6 +1350,12 @@ pub fn cm_write_clipboard(clipboards: &MultiClipboards) {
             _ => {}
         }
     }
+    #[cfg(feature = "flutter")]
+    crate::flutter::push_ohos_event(
+        "cm_clipboard_write",
+        &[("text", text), ("html", html), ("png", &png)],
+    );
+    #[cfg(not(feature = "flutter"))]
     push_event(
         "cm_clipboard_write",
         &[("text", text), ("html", html), ("png", &png)],

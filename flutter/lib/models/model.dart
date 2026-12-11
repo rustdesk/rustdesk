@@ -362,6 +362,12 @@ class FfiModel with ChangeNotifier {
         await parent.target?.cursorModel.updateCursorPosition(evt, peerId);
       } else if (name == 'clipboard') {
         Clipboard.setData(ClipboardData(text: evt['content']));
+      } else if (name == 'cm_clipboard_write') {
+        final text = evt['text']?.toString() ?? '';
+        if (text.isNotEmpty) {
+          await Clipboard.setData(ClipboardData(text: text));
+          parent.target?.serverModel.noteOhosHostClipboard(text);
+        }
       } else if (name == 'permission') {
         updatePermission(evt, peerId);
       } else if (name == 'chat_client_mode') {

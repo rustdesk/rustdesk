@@ -43,6 +43,8 @@ typedef _OhosCaptureStopC = Int32 Function();
 typedef _OhosCaptureStopDart = int Function();
 typedef _OhosCaptureRunningC = Int32 Function();
 typedef _OhosCaptureRunningDart = int Function();
+typedef _OhosPushClipboardC = Int32 Function(Pointer<Utf8>, Pointer<Utf8>);
+typedef _OhosPushClipboardDart = int Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef _OhosHostInputStatusC = Int32 Function();
 typedef _OhosHostInputStatusDart = int Function();
 typedef _OhosSetHostInputPermissionC = Int32 Function(Int32);
@@ -101,11 +103,13 @@ class PlatformFFI {
   late final _OhosCaptureStartDart _ohosCaptureStart;
   late final _OhosCaptureStopDart _ohosCaptureStop;
   late final _OhosCaptureRunningDart _ohosCaptureRunning;
+  _OhosPushClipboardDart? _ohosPushClipboard;
   _OhosHostInputStatusDart? _ohosHostInputStatus;
   _OhosSetHostInputPermissionDart? _ohosSetHostInputPermission;
   bool _ohosCustomScreenRecordingGranted = false;
   bool _ohosControlDeviceGranted = false;
   bool _ohosHostInputAuthorized = false;
+  bool _ohosPasteboardGranted = false;
 
   /// Whether the OpenHarmony core is capturing the screen for the controlled side.
   ///
@@ -252,6 +256,12 @@ class PlatformFFI {
                 "ohos_capture_stop");
         _ohosCaptureRunning = dylib.lookupFunction<_OhosCaptureRunningC,
             _OhosCaptureRunningDart>("ohos_capture_running");
+        try {
+          _ohosPushClipboard = dylib.lookupFunction<_OhosPushClipboardC,
+              _OhosPushClipboardDart>("ohos_server_push_clipboard");
+        } on ArgumentError {
+          _ohosPushClipboard = null;
+        }
         try {
           _ohosHostInputStatus = dylib.lookupFunction<_OhosHostInputStatusC,
               _OhosHostInputStatusDart>("ohos_flutter_host_input_status");
@@ -611,6 +621,37 @@ class PlatformFFI {
     }
   }
 
+  bool get isOhosPasteboardGranted => isOhos && _ohosPasteboardGranted;
+
+  /// Requests the pasteboard read grant the host clipboard sync needs.
+  Future<bool> requestPasteboardPermission() async {
+    if (!isOhos) return true;
+    try {
+      _ohosPasteboardGranted = await _toOhosChannel
+              .invokeMethod<bool>('requestPasteboardPermission') ??
+          false;
+    } catch (error) {
+      debugPrint('OHOS pasteboard permission request failed: $error');
+      _ohosPasteboardGranted = false;
+    }
+    return _ohosPasteboardGranted;
+  }
+
+  /// Pushes the host's local clipboard text into the server clipboard queue.
+  Future<void> pushOhosHostClipboard(String text) async {
+    if (!isOhos || text.isEmpty) return;
+    final push = _ohosPushClipboard;
+    if (push == null) return;
+    final textPtr = text.toNativeUtf8();
+    final htmlPtr = ''.toNativeUtf8();
+    try {
+      push(textPtr, htmlPtr);
+    } finally {
+      malloc.free(textPtr);
+      malloc.free(htmlPtr);
+    }
+  }
+
   /// Requests the microphone grant a voice call needs; other platforms already
   /// prompt for it in the audio backend or do not use one.
   Future<bool> requestMicrophonePermission() async {
@@ -655,6 +696,7 @@ class PlatformFFI {
   Future<String> startOhosHost() async {
     if (!isOhos) return 'OHOS host is unavailable';
     await syncOhosHostPermissions();
+    await requestPasteboardPermission();
     if (_ohosServerStart() != 0) {
       return 'Failed to start the HarmonyOS server';
     }

@@ -133,6 +133,23 @@ pub(crate) fn ohos_cleanup_video_session(session: &FlutterSession) {
         .retain(|_, s| !Arc::ptr_eq(s, session));
 }
 
+#[cfg(target_env = "ohos")]
+pub(crate) fn push_ohos_event<V>(name: &str, event: &[(&str, V)])
+where
+    V: Sized + serde::Serialize + Clone,
+{
+    let mut h: HashMap<&str, serde_json::Value> =
+        event.iter().map(|(k, v)| (*k, json!(*v))).collect();
+    h.insert("name", json!(name));
+    let payload = serde_json::ser::to_string(&h).unwrap_or_default();
+    let streams = GLOBAL_EVENT_STREAM.read().unwrap();
+    for channel in [APP_TYPE_MAIN, "cm"] {
+        if let Some(s) = streams.get(channel) {
+            s.add(payload.clone());
+        }
+    }
+}
+
 lazy_static::lazy_static! {
     pub(crate) static ref CUR_SESSION_ID: RwLock<SessionID> = Default::default(); // For desktop only
     static ref GLOBAL_EVENT_STREAM: RwLock<HashMap<String, StreamSink<String>>> = Default::default(); // rust to dart event channel

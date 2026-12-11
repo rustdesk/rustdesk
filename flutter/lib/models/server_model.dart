@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/mobile/pages/settings_page.dart';
@@ -49,6 +50,7 @@ class ServerModel with ChangeNotifier {
   bool _ohosCmWindowOpening = false;
   int _ohosPermPollTick = 0;
   bool _ohosHostPermReminded = false;
+  String? _ohosLastHostClipboard;
 
   late String _emptyIdShow;
   late final IDTextEditingController _serverId;
@@ -227,6 +229,10 @@ class ServerModel with ChangeNotifier {
           _inputOk = inputOk;
           notifyListeners();
         }
+      }
+
+      if (isOhos) {
+        unawaited(_pollOhosHostClipboard());
       }
 
       updatePasswordModel();
@@ -747,6 +753,30 @@ class ServerModel with ChangeNotifier {
           debugPrint('Failed to open OHOS CM window: $error');
         })
         .whenComplete(() => _ohosCmWindowOpening = false);
+  }
+
+  void noteOhosHostClipboard(String text) {
+    if (isOhos) _ohosLastHostClipboard = text;
+  }
+
+  Future<void> _pollOhosHostClipboard() async {
+    if (!isOhos ||
+        !_isStart ||
+        desktopType == DesktopType.cm ||
+        !platformFFI.isOhosPasteboardGranted) {
+      return;
+    }
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final text = data?.text;
+      if (text == null || text.isEmpty || text == _ohosLastHostClipboard) {
+        return;
+      }
+      _ohosLastHostClipboard = text;
+      await platformFFI.pushOhosHostClipboard(text);
+    } catch (error) {
+      debugPrint('OHOS host clipboard poll failed: $error');
+    }
   }
 
   void _maybeRemindOhosHostPermissions() {
