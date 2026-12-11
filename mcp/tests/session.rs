@@ -555,6 +555,38 @@ async fn display_errors_are_reported() {
 }
 
 #[tokio::test]
+async fn connect_through_rendezvous_punch_and_login() {
+    let png = vec![9u8, 8, 7];
+    let stub = common::spawn_session_stub(common::StubPeerConfig {
+        screenshot: common::StubScreenshot::Reply {
+            msg: String::new(),
+            data: png.clone(),
+        },
+        ..Default::default()
+    })
+    .await;
+    let hbbs =
+        common::spawn_fake_hbbs(stub.addr, stub.signed_id_pk.clone(), common::rs_keypair().1).await;
+    let cfg = SessionConfig {
+        peer_id: common::peer_id().to_owned(),
+        password: "pw".to_owned(),
+        rendezvous_server: hbbs.to_string(),
+        rendezvous_key: STANDARD.encode(common::rs_keypair().0),
+        force_relay: false,
+    };
+
+    let session = Session::connect(cfg)
+        .await
+        .expect("the full rendezvous and login path should succeed");
+    assert!(session.state().connected);
+    let captured = session
+        .screenshot(None, 5000)
+        .await
+        .expect("screenshot over the punched connection");
+    assert_eq!(captured.as_ref(), png.as_slice());
+}
+
+#[tokio::test]
 async fn keyboard_permission_off_rejects_input() {
     let stub = common::spawn_session_stub(common::StubPeerConfig {
         after_login: vec![permission(Permission::Keyboard, false)],
