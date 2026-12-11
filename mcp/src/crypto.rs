@@ -50,7 +50,7 @@ pub fn hash_password(password: &str, salt: &str, challenge: &str) -> Vec<u8> {
     hasher.update(salt.as_bytes());
     let h1 = hasher.finalize();
     let mut hasher = Sha256::new();
-    hasher.update(&h1);
+    hasher.update(h1);
     hasher.update(challenge.as_bytes());
     hasher.finalize().to_vec()
 }

@@ -545,7 +545,7 @@ async fn handle_inbound(
             match pending.remove(&response.sid) {
                 Some(reply) => {
                     let result = if response.msg.is_empty() {
-                        Ok(response.data.into())
+                        Ok(response.data)
                     } else {
                         Err(anyhow!("screenshot failed: {}", response.msg))
                     };
