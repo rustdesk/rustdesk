@@ -477,26 +477,31 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   void _restorePosition(Orientation ori) {
     final ps = bind.getLocalFlutterOption(k: _getPositionKey(ori));
     final pos = _loadPositionFromString(ps);
-    if (pos == null || !_fitsSafeArea(pos)) {
+    if (pos == null) {
       final size = _getSafeAreaSize(context);
       _position = Offset(_getOffsetX(size.width),
           size.height - _kSpaceToVerticalEdge - _kLeftRightButtonHeight);
-      // Do not save this default over the saved position on close: the view may be smaller only
-      // for now, such as while the system bars show. A drag still saves.
-      if (pos != null) _preSavedPos = _position;
     } else {
-      _position = pos;
-      _preSavedPos = pos;
+      _position = _fitSafeArea(pos);
+      // Not pos: close must not save a coordinate replaced to fit, as the view may be smaller only
+      // for now, such as while the system bars show. A drag still saves.
+      _preSavedPos = _position;
     }
   }
 
   // 1.5.0 to 1.5.5 laid the buttons out against the full view size on Android 15+, and saved
   // their default position on close, so a saved position can leave a button partly outside the
-  // SafeArea. Use the default then: the two defaults never overlap, as clamped positions can.
-  bool _fitsSafeArea(Offset pos) {
+  // SafeArea. Replace only the coordinate that does not fit with its default: pulling the button
+  // in to the edge instead can put both buttons on one spot.
+  Offset _fitSafeArea(Offset pos) {
     final size = _getSafeAreaSize(context);
-    return pos.dx + _kLeftRightButtonWidth <= size.width &&
-        pos.dy + _kLeftRightButtonHeight <= size.height;
+    return Offset(
+        pos.dx + _kLeftRightButtonWidth <= size.width
+            ? pos.dx
+            : _getOffsetX(size.width),
+        pos.dy + _kLeftRightButtonHeight <= size.height
+            ? pos.dy
+            : size.height - _kSpaceToVerticalEdge - _kLeftRightButtonHeight);
   }
 
   void _resetPosition(Orientation ori) {
