@@ -260,7 +260,11 @@ pub fn get_cached_displays() -> CachedDisplays {
         Ok(cache) => CachedDisplays::Ready(cache.clone()),
         Err(std::sync::TryLockError::WouldBlock) => CachedDisplays::Busy,
         Err(err) => {
-            warn!("Failed to read cached Wayland displays: {}", err);
+            hbb_common::throttled_log!(
+                Duration::from_secs(60),
+                warn,
+                "Failed to read cached Wayland displays: {err}"
+            );
             CachedDisplays::Ready(None)
         }
     }

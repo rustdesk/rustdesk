@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 use x11rb::{
-    protocol::xproto::{Atom, ConnectionExt},
+    protocol::xproto::{Atom, ConnectionExt, GetPropertyReply},
     rust_connection::RustConnection,
     NONE,
 };
@@ -124,9 +124,19 @@ fn read_settings(settings: &mut X11Settings) -> ResultType<f64> {
             .atom;
     }
     let property = settings.property;
+    if property == NONE {
+        return Ok(0.0);
+    }
     let reply = connection
         .get_property(false, owner, property, property, 0, u32::MAX)?
         .reply()?;
+    property_scale(&reply)
+}
+
+fn property_scale(reply: &GetPropertyReply) -> ResultType<f64> {
+    if reply.type_ == NONE {
+        return Ok(0.0);
+    }
     if reply.format != 8 || reply.bytes_after != 0 {
         bail!("Incomplete XSETTINGS property");
     }
@@ -180,6 +190,11 @@ fn wayland_scale(display: &base::platform::linux::WaylandDisplayInfo) -> ResultT
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpublished_xsettings_property_has_unknown_density() {
+        assert_eq!(property_scale(&GetPropertyReply::default()).unwrap(), 0.0);
+    }
 
     #[test]
     fn x11_cursor_polls_reuse_density_until_refresh() {
