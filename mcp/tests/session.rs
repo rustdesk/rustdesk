@@ -3,8 +3,8 @@ mod common;
 use std::time::Duration;
 
 use base::message_proto::{
-    message, misc, permission_info::Permission, CaptureDisplays, DisplayInfo, KeyEvent, Message,
-    Misc, PeerInfo, PermissionInfo, TestDelay,
+    message, misc, permission_info::Permission, CaptureDisplays, ControlKey, DisplayInfo, KeyEvent,
+    Message, Misc, PeerInfo, PermissionInfo, TestDelay,
 };
 use hbb_common::{
     base64::{engine::general_purpose::STANDARD, Engine},
@@ -350,6 +350,90 @@ async fn screenshot_times_out_without_response() {
         .await
         .expect_err("a missing response must time out");
     assert!(err.to_string().contains("timeout"), "{err}");
+}
+
+#[tokio::test]
+async fn mouse_click_sends_move_down_up() {
+    let stub = common::spawn_session_stub(Default::default()).await;
+    let session = attach(&stub, "pw").await.unwrap();
+    let display = session.display(None).unwrap();
+    let (x, y) = rustdesk_mcp::input::normalized_to_pixels(0.5, 0.5, &display).unwrap();
+    let button = rustdesk_mcp::input::button_mask("left").unwrap();
+
+    for (event_type, buttons) in [
+        (rustdesk_mcp::input::MOUSE_TYPE_MOVE, 0),
+        (rustdesk_mcp::input::MOUSE_TYPE_DOWN, button),
+        (rustdesk_mcp::input::MOUSE_TYPE_UP, button),
+    ] {
+        session
+            .send_mouse(rustdesk_mcp::input::mouse_mask(event_type, buttons), x, y)
+            .await
+            .unwrap();
+    }
+
+    common::wait_for(
+        &stub.received,
+        |msg| matches!(&msg.union, Some(message::Union::MouseEvent(event)) if event.mask == 10),
+    )
+    .await
+    .expect("the stub should have read the mouse up event");
+
+    let events: Vec<_> = stub
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|msg| match &msg.union {
+            Some(message::Union::MouseEvent(event)) => Some((event.mask, event.x, event.y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(
+        events.iter().map(|event| event.0).collect::<Vec<_>>(),
+        vec![0, 9, 10]
+    );
+    assert!(events.iter().all(|event| event.1 == x && event.2 == y));
+}
+
+#[tokio::test]
+async fn key_press_sends_modifier_framed_events() {
+    let stub = common::spawn_session_stub(Default::default()).await;
+    let session = attach(&stub, "pw").await.unwrap();
+
+    let events = rustdesk_mcp::input::key_events_for_combo("ctrl+c", "Windows").unwrap();
+    for event in events {
+        session.send_key(event).await.unwrap();
+    }
+
+    common::wait_for(&stub.received, |msg| {
+        matches!(
+            &msg.union,
+            Some(message::Union::KeyEvent(event))
+                if event.modifiers.is_empty() && !event.down && !event.press
+        )
+    })
+    .await
+    .expect("the stub should have read the final modifier release");
+
+    let events: Vec<_> = stub
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|msg| match &msg.union {
+            Some(message::Union::KeyEvent(event)) => Some(event.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert!(events[0].down && !events[0].press);
+    assert_eq!(events[0].control_key(), ControlKey::Control);
+    assert!(events[1].press && !events[1].down);
+    assert_eq!(events[1].chr(), 'c' as u32);
+    assert_eq!(events[1].modifiers, vec![ControlKey::Control.into()]);
+    assert!(!events[2].down && !events[2].press);
+    assert_eq!(events[2].control_key(), ControlKey::Control);
 }
 
 #[tokio::test]
