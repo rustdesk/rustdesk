@@ -240,7 +240,6 @@ jobs:
           version: ${{ env.LLVM_VERSION }}
 
       - name: Ensure unzip is available for Flutter
-        if: ${{ matrix.job.arch == 'x86_64' }}
         shell: bash
         run: |
           if ! command -v unzip >/dev/null; then
