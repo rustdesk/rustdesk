@@ -6,6 +6,7 @@ import android.Manifest
 import android.content.Context
 import android.media.*
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.media.projection.MediaProjection
 import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
@@ -67,10 +68,16 @@ class AudioRecordHandle(private var context: Context, private var isVideoStart: 
             return false
         }
 
+        // Some Android 11 TV audio HALs abort on PCM float input buffer queries.
+        val audioEncoding = if (Build.VERSION.SDK_INT == Build.VERSION_CODES.R &&
+            (context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
+            Configuration.UI_MODE_TYPE_TELEVISION
+        ) AudioFormat.ENCODING_PCM_16BIT else AUDIO_ENCODING
+
         var builder = AudioRecord.Builder()
         .setAudioFormat(
             AudioFormat.Builder()
-                .setEncoding(AUDIO_ENCODING)
+                .setEncoding(audioEncoding)
                 .setSampleRate(AUDIO_SAMPLE_RATE)
                 .setChannelMask(AUDIO_CHANNEL_MASK).build()
         );
@@ -101,12 +108,16 @@ class AudioRecordHandle(private var context: Context, private var isVideoStart: 
     }
 
     @RequiresApi(Build.VERSION_CODES.M)
-    private fun checkAudioReader() {
+    private fun checkAudioReader(recorder: AudioRecord) {
         if (audioReader != null && minBufferSize != 0) {
             return
         }
-        // read f32 to byte , length * 4
-        val bufferSize = 2 * 4 * AudioRecord.getMinBufferSize(
+        val pcm16 = recorder.audioFormat == AudioFormat.ENCODING_PCM_16BIT
+        val bufferSize = if (pcm16) {
+            // The Android Opus sender splits input into 960-sample blocks.
+            // Read two blocks so it can encode both as 10 ms stereo frames.
+            2 * 960 * Float.SIZE_BYTES
+        } else 2 * 4 * AudioRecord.getMinBufferSize(
             AUDIO_SAMPLE_RATE,
             AUDIO_CHANNEL_MASK,
             AUDIO_ENCODING
@@ -115,7 +126,7 @@ class AudioRecordHandle(private var context: Context, private var isVideoStart: 
             Log.d(logTag, "get min buffer size fail!")
             return
         }
-        audioReader = AudioReader(bufferSize, 4)
+        audioReader = AudioReader(bufferSize, 4, pcm16)
         minBufferSize = bufferSize
         Log.d(logTag, "init audioData len:$minBufferSize")
     }
@@ -157,7 +168,7 @@ class AudioRecordHandle(private var context: Context, private var isVideoStart: 
         }
         var audioFramePublisherAcquired = false
         return try {
-            checkAudioReader()
+            checkAudioReader(recorder)
             val reader = audioReader
             if (reader == null || minBufferSize == 0) {
                 releaseRecorder(recorder)

@@ -1,3 +1,4 @@
+use crate::audio_frame_queue::AudioFrameQueue;
 use jni::objects::JByteBuffer;
 use jni::objects::JString;
 use jni::objects::JValue;
@@ -24,7 +25,7 @@ lazy_static! {
     static ref MAIN_SERVICE_CTX: RwLock<Option<GlobalRef>> = RwLock::new(None); // MainService -> video service / audio service / info
     static ref APPLICATION_CONTEXT: RwLock<Option<GlobalRef>> = RwLock::new(None);
     static ref VIDEO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("video", MAX_VIDEO_FRAME_TIMEOUT));
-    static ref AUDIO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("audio", MAX_AUDIO_FRAME_TIMEOUT));
+    static ref AUDIO_RAW: Mutex<AudioFrameQueue> = Mutex::new(AudioFrameQueue::default());
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
     static ref MEDIA_CODEC_INFOS: RwLock<Option<MediaCodecInfos>> = RwLock::new(None);
     static ref CLIPBOARD_MANAGER: RwLock<Option<GlobalRef>> = RwLock::new(None);
@@ -33,7 +34,6 @@ lazy_static! {
 }
 
 const MAX_VIDEO_FRAME_TIMEOUT: Duration = Duration::from_millis(100);
-const MAX_AUDIO_FRAME_TIMEOUT: Duration = Duration::from_millis(1000);
 
 struct FrameRaw {
     name: &'static str,
@@ -97,8 +97,8 @@ pub fn get_video_raw<'a>(dst: &mut Vec<u8>, last: &mut Vec<u8>) -> Option<()> {
     VIDEO_RAW.lock().ok()?.take(dst, last)
 }
 
-pub fn get_audio_raw<'a>(dst: &mut Vec<u8>, last: &mut Vec<u8>) -> Option<()> {
-    AUDIO_RAW.lock().ok()?.take(dst, last)
+pub fn get_audio_raw(dst: &mut Vec<u8>) -> Option<()> {
+    AUDIO_RAW.lock().ok()?.take(dst)
 }
 
 pub fn get_clipboards(client: bool) -> Option<MultiClipboards> {
@@ -132,7 +132,12 @@ pub extern "system" fn Java_ffi_FFI_onAudioFrameUpdate(
     let jb = JByteBuffer::from(buffer);
     if let Ok(data) = env.get_direct_buffer_address(&jb) {
         if let Ok(len) = env.get_direct_buffer_capacity(&jb) {
-            AUDIO_RAW.lock().unwrap().update(data, len);
+            // JNI owns the direct buffer for this call; queue an owned copy.
+            if !data.is_null() && len != 0 {
+                if let Ok(mut queue) = AUDIO_RAW.lock() {
+                    queue.push(unsafe { std::slice::from_raw_parts(data, len) });
+                }
+            }
         }
     }
 }
@@ -172,7 +177,9 @@ pub extern "system" fn Java_ffi_FFI_setFrameRawEnable(
         if name.eq("video") {
             VIDEO_RAW.lock().unwrap().set_enable(value);
         } else if name.eq("audio") {
-            AUDIO_RAW.lock().unwrap().set_enable(value);
+            if let Ok(mut queue) = AUDIO_RAW.lock() {
+                queue.set_enable(value);
+            }
         }
     };
 }

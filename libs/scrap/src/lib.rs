@@ -23,4 +23,8 @@ pub mod dxgi;
 #[cfg(target_os = "android")]
 pub mod android;
 
+#[cfg(any(target_os = "android", test))]
+#[path = "android/audio_frame_queue.rs"]
+mod audio_frame_queue;
+
 mod common;
