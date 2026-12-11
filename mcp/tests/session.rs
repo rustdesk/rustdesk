@@ -3,7 +3,8 @@ mod common;
 use std::time::Duration;
 
 use base::message_proto::{
-    message, misc, permission_info::Permission, KeyEvent, Message, Misc, PermissionInfo, TestDelay,
+    message, misc, permission_info::Permission, CaptureDisplays, DisplayInfo, KeyEvent, Message,
+    Misc, PeerInfo, PermissionInfo, TestDelay,
 };
 use hbb_common::{
     base64::{engine::general_purpose::STANDARD, Engine},
@@ -231,6 +232,124 @@ async fn close_reason_marks_disconnected() {
         .await
         .expect_err("input must be rejected after the peer closed the session");
     assert!(err.to_string().contains("not connected"), "{err}");
+}
+
+fn two_displays() -> PeerInfo {
+    let display = |name: &str, x: i32| DisplayInfo {
+        x,
+        width: 1920,
+        height: 1080,
+        name: name.to_owned(),
+        online: true,
+        ..Default::default()
+    };
+    PeerInfo {
+        platform: "Windows".to_owned(),
+        displays: vec![
+            display("\\\\.\\DISPLAY1", 0),
+            display("\\\\.\\DISPLAY2", 1920),
+        ],
+        current_display: 0,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn screenshot_returns_png_for_current_display() {
+    let png = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
+    let stub = common::spawn_session_stub(common::StubPeerConfig {
+        screenshot: common::StubScreenshot::Reply {
+            msg: String::new(),
+            data: png.clone(),
+        },
+        ..Default::default()
+    })
+    .await;
+    let session = attach(&stub, "pw").await.unwrap();
+
+    let data = session
+        .screenshot(None, 5000)
+        .await
+        .expect("the peer answered the screenshot request");
+    assert_eq!(data.as_ref(), png.as_slice());
+
+    let request = common::wait_for(&stub.received, |msg| {
+        matches!(&msg.union, Some(message::Union::ScreenshotRequest(_)))
+    })
+    .await
+    .expect("the stub should have read the screenshot request");
+    let Some(message::Union::ScreenshotRequest(request)) = request.union else {
+        panic!("expected ScreenshotRequest, got {request:?}");
+    };
+    assert_eq!(request.display, 0);
+    assert!(!request.sid.is_empty());
+}
+
+#[tokio::test]
+async fn screenshot_of_other_display_requests_capture() {
+    let png = vec![1u8, 2, 3];
+    let stub = common::spawn_session_stub(common::StubPeerConfig {
+        peer_info: Some(two_displays()),
+        screenshot: common::StubScreenshot::Reply {
+            msg: String::new(),
+            data: png,
+        },
+        ..Default::default()
+    })
+    .await;
+    let session = attach(&stub, "pw").await.unwrap();
+
+    session
+        .screenshot(Some(1), 5000)
+        .await
+        .expect("the peer answered the screenshot request");
+
+    common::wait_for(&stub.received, |msg| {
+        matches!(
+            &msg.union,
+            Some(message::Union::Misc(misc))
+                if matches!(&misc.union, Some(misc::Union::CaptureDisplays(CaptureDisplays { add, .. })) if add == &[1])
+        )
+    })
+    .await
+    .expect("capturing display 1 must be requested first");
+
+    common::wait_for(&stub.received, |msg| {
+        matches!(&msg.union, Some(message::Union::ScreenshotRequest(request)) if request.display == 1)
+    })
+    .await
+    .expect("the screenshot request must target display 1");
+}
+
+#[tokio::test]
+async fn screenshot_failure_is_reported() {
+    let stub = common::spawn_session_stub(common::StubPeerConfig {
+        screenshot: common::StubScreenshot::Reply {
+            msg: "not supported".to_owned(),
+            data: Vec::new(),
+        },
+        ..Default::default()
+    })
+    .await;
+    let session = attach(&stub, "pw").await.unwrap();
+
+    let err = session
+        .screenshot(None, 5000)
+        .await
+        .expect_err("a failed capture must be reported");
+    assert!(err.to_string().contains("not supported"), "{err}");
+}
+
+#[tokio::test]
+async fn screenshot_times_out_without_response() {
+    let stub = common::spawn_session_stub(Default::default()).await;
+    let session = attach(&stub, "pw").await.unwrap();
+
+    let err = session
+        .screenshot(None, 300)
+        .await
+        .expect_err("a missing response must time out");
+    assert!(err.to_string().contains("timeout"), "{err}");
 }
 
 #[tokio::test]

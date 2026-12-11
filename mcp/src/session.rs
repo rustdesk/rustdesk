@@ -4,11 +4,13 @@ use std::{
 };
 
 use base::message_proto::{
-    login_response, message, misc, permission_info::Permission, Clipboard, ClipboardFormat,
-    DisplayInfo, KeyEvent, LoginRequest, Message, MouseEvent, PeerInfo, PublicKey,
+    login_response, message, misc, permission_info::Permission, CaptureDisplays, Clipboard,
+    ClipboardFormat, DisplayInfo, KeyEvent, LoginRequest, Message, Misc, MouseEvent, PeerInfo,
+    PublicKey, ScreenshotRequest,
 };
 use hbb_common::{
     anyhow::{anyhow, bail},
+    bytes::Bytes,
     compress,
     config::READ_TIMEOUT,
     log,
@@ -16,7 +18,7 @@ use hbb_common::{
     rand,
     sodiumoxide::crypto::sign,
     tcp::{kx_version_for, KxTranscript},
-    timeout, whoami, ResultType, Stream,
+    timeout, uuid, whoami, ResultType, Stream,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -64,6 +66,11 @@ enum Command {
     SetClipboard {
         text: String,
         reply: oneshot::Sender<ResultType<()>>,
+    },
+    Screenshot {
+        display: i32,
+        capture: bool,
+        reply: oneshot::Sender<ResultType<Bytes>>,
     },
     Close {
         reply: oneshot::Sender<ResultType<()>>,
@@ -117,7 +124,7 @@ impl Session {
         lock_state(&self.state).clone()
     }
 
-    pub fn display(&self, index: Option<i32>) -> ResultType<DisplayInfo> {
+    pub fn display_index(&self, index: Option<i32>) -> ResultType<i32> {
         let state = self.state();
         let info = state
             .peer_info
@@ -134,7 +141,18 @@ impl Session {
         if display.width == 0 || display.height == 0 {
             bail!("display {index} has no resolution");
         }
-        Ok(display.clone())
+        Ok(index)
+    }
+
+    pub fn display(&self, index: Option<i32>) -> ResultType<DisplayInfo> {
+        let index = self.display_index(index)?;
+        let state = self.state();
+        state
+            .peer_info
+            .as_ref()
+            .and_then(|info| info.displays.get(index as usize))
+            .cloned()
+            .ok_or_else(|| anyhow!("display {index} does not exist"))
     }
 
     pub async fn send_mouse(&self, mask: i32, x: i32, y: i32) -> ResultType<()> {
@@ -160,6 +178,34 @@ impl Session {
             reply,
         })
         .await
+    }
+
+    pub async fn screenshot(&self, display: Option<i32>, timeout_ms: u64) -> ResultType<Bytes> {
+        let state = self.state();
+        if !state.connected {
+            bail!("not connected");
+        }
+        let info = state
+            .peer_info
+            .as_ref()
+            .ok_or_else(|| anyhow!("peer information is not available"))?;
+        let index = display.unwrap_or(info.current_display);
+        self.display(Some(index))?;
+        let capture = index != info.current_display;
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Screenshot {
+                display: index,
+                capture,
+                reply,
+            })
+            .await
+            .map_err(|_| anyhow!("not connected"))?;
+        match timeout(timeout_ms, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(anyhow!("not connected")),
+            Err(_) => bail!("screenshot timeout after {timeout_ms} ms"),
+        }
     }
 
     pub async fn close(&self) -> ResultType<()> {
@@ -399,13 +445,14 @@ async fn run_actor(
     state: Arc<Mutex<SessionState>>,
     mut rx: mpsc::Receiver<Command>,
 ) {
+    let mut pending: HashMap<String, oneshot::Sender<ResultType<Bytes>>> = HashMap::new();
     loop {
         tokio::select! {
             frame = conn.next() => {
                 match frame {
                     Some(Ok(bytes)) => match Message::parse_from_bytes(&bytes) {
                         Ok(msg) => {
-                            if !handle_inbound(msg, &mut conn, &state).await {
+                            if !handle_inbound(msg, &mut conn, &state, &mut pending).await {
                                 break;
                             }
                         }
@@ -425,7 +472,7 @@ async fn run_actor(
             cmd = rx.recv() => {
                 match cmd {
                     Some(cmd) => {
-                        if !handle_command(cmd, &mut conn, &state).await {
+                        if !handle_command(cmd, &mut conn, &state, &mut pending).await {
                             break;
                         }
                     }
@@ -434,9 +481,17 @@ async fn run_actor(
             }
         }
     }
+    for (_, reply) in pending.drain() {
+        let _ = reply.send(Err(anyhow!("connection closed")));
+    }
 }
 
-async fn handle_inbound(msg: Message, conn: &mut Stream, state: &Arc<Mutex<SessionState>>) -> bool {
+async fn handle_inbound(
+    msg: Message,
+    conn: &mut Stream,
+    state: &Arc<Mutex<SessionState>>,
+    pending: &mut HashMap<String, oneshot::Sender<ResultType<Bytes>>>,
+) -> bool {
     match msg.union {
         Some(message::Union::TestDelay(t)) => {
             if t.from_client {
@@ -485,6 +540,20 @@ async fn handle_inbound(msg: Message, conn: &mut Stream, state: &Arc<Mutex<Sessi
             }
             true
         }
+        Some(message::Union::ScreenshotResponse(response)) => {
+            match pending.remove(&response.sid) {
+                Some(reply) => {
+                    let result = if response.msg.is_empty() {
+                        Ok(response.data.into())
+                    } else {
+                        Err(anyhow!("screenshot failed: {}", response.msg))
+                    };
+                    let _ = reply.send(result);
+                }
+                None => log::trace!("dropping screenshot response for an unknown sid"),
+            }
+            true
+        }
         _ => {
             log::trace!("ignoring peer message");
             true
@@ -510,8 +579,55 @@ fn apply_clipboard(clipboard: &Clipboard, state: &Mutex<SessionState>) {
     );
 }
 
-async fn handle_command(cmd: Command, conn: &mut Stream, state: &Arc<Mutex<SessionState>>) -> bool {
+async fn handle_command(
+    cmd: Command,
+    conn: &mut Stream,
+    state: &Arc<Mutex<SessionState>>,
+    pending: &mut HashMap<String, oneshot::Sender<ResultType<Bytes>>>,
+) -> bool {
     match cmd {
+        Command::Screenshot {
+            display,
+            capture,
+            reply,
+        } => {
+            if !is_connected(state) {
+                let _ = reply.send(Err(anyhow!("not connected")));
+                return true;
+            }
+            if capture {
+                let mut misc = Misc::new();
+                misc.set_capture_displays(CaptureDisplays {
+                    add: vec![display],
+                    ..Default::default()
+                });
+                let mut msg = Message::new();
+                msg.set_misc(misc);
+                if let Err(err) = conn.send(&msg).await {
+                    let _ = reply.send(Err(anyhow!("failed to send message: {err}")));
+                    mark_disconnected(state, "connection closed by peer");
+                    return false;
+                }
+            }
+            let sid = uuid::Uuid::new_v4().to_string();
+            let mut msg = Message::new();
+            msg.set_screenshot_request(ScreenshotRequest {
+                display,
+                sid: sid.clone(),
+                ..Default::default()
+            });
+            pending.insert(sid.clone(), reply);
+            match conn.send(&msg).await {
+                Ok(()) => true,
+                Err(err) => {
+                    if let Some(reply) = pending.remove(&sid) {
+                        let _ = reply.send(Err(anyhow!("failed to send message: {err}")));
+                    }
+                    mark_disconnected(state, "connection closed by peer");
+                    false
+                }
+            }
+        }
         Command::Close { reply } => {
             let _ = reply.send(Ok(()));
             lock_state(state).connected = false;

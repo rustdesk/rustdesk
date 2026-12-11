@@ -7,7 +7,8 @@ use std::{
 };
 
 use base::message_proto::{
-    login_response, message, DisplayInfo, Hash, LoginResponse, Message, PeerInfo, SignedId,
+    login_response, message, DisplayInfo, Hash, LoginResponse, Message, PeerInfo,
+    ScreenshotResponse, SignedId,
 };
 use hbb_common::{
     anyhow::{anyhow, bail},
@@ -356,13 +357,20 @@ async fn run_stub_peer(conn: &mut Stream, sign_sk: &sign::SecretKey) -> hbb_comm
     Ok(())
 }
 
+pub enum StubScreenshot {
+    Reply { msg: String, data: Vec<u8> },
+    Silent,
+}
+
 /// Options for a stub peer that answers the login request and then plays a scripted peer.
 pub struct StubPeerConfig {
     pub salt: String,
     pub challenge: String,
     pub login_error: Option<String>,
+    pub peer_info: Option<PeerInfo>,
     pub before_login_response: Vec<Message>,
     pub after_login: Vec<Message>,
+    pub screenshot: StubScreenshot,
 }
 
 impl Default for StubPeerConfig {
@@ -371,8 +379,10 @@ impl Default for StubPeerConfig {
             salt: "salt".to_owned(),
             challenge: "challenge".to_owned(),
             login_error: None,
+            peer_info: None,
             before_login_response: Vec::new(),
             after_login: Vec::new(),
+            screenshot: StubScreenshot::Silent,
         }
     }
 }
@@ -424,8 +434,10 @@ async fn run_session_stub(
         salt,
         challenge,
         login_error,
+        peer_info,
         after_login,
         before_login_response,
+        screenshot,
     } = cfg;
     let (our_pk_b, our_sk_b) = box_::gen_keypair();
     let id_pk = IdPk {
@@ -496,7 +508,9 @@ async fn run_session_stub(
 
     let mut resp = Message::new();
     resp.set_login_response(LoginResponse {
-        union: Some(login_response::Union::PeerInfo(session_peer_info())),
+        union: Some(login_response::Union::PeerInfo(
+            peer_info.unwrap_or_else(session_peer_info),
+        )),
         ..Default::default()
     });
     conn.send(&resp).await?;
@@ -508,6 +522,20 @@ async fn run_session_stub(
     while let Some(bytes) = conn.next_timeout(5000).await.and_then(|res| res.ok()) {
         if let Ok(msg) = Message::parse_from_bytes(&bytes) {
             record(&received, &msg);
+            if let (
+                Some(message::Union::ScreenshotRequest(request)),
+                StubScreenshot::Reply { msg, data },
+            ) = (&msg.union, &screenshot)
+            {
+                let mut resp = Message::new();
+                resp.set_screenshot_response(ScreenshotResponse {
+                    sid: request.sid.clone(),
+                    msg: msg.clone(),
+                    data: data.clone().into(),
+                    ..Default::default()
+                });
+                conn.send(&resp).await?;
+            }
         }
     }
     Ok(())

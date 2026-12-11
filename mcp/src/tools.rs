@@ -1,13 +1,38 @@
+use std::sync::Arc;
+
+use hbb_common::base64::{engine::general_purpose::STANDARD, Engine};
 use rmcp::{
-    handler::server::router::tool::ToolRouter,
+    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig},
-    tool, tool_handler, tool_router, ServerHandler,
+    schemars, tool, tool_handler, tool_router, ServerHandler,
 };
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::Mutex;
+
+use crate::session::Session;
 
 const INSTRUCTIONS: &str = "RustDesk remote desktop control. Call desktop_connect(id, password) first; every other tool fails with a not-connected error until then. Coordinates are normalized 0.0-1.0 relative to the target display unless normalized=false. desktop_state reports displays, permissions and connection state; check it before acting.";
 
 pub struct McpServer {
     tool_router: ToolRouter<Self>,
+    session: Mutex<Option<Arc<Session>>>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ScreenshotArgs {
+    #[schemars(
+        description = "display index from desktop_state; default is the peer's current display"
+    )]
+    pub display: Option<i32>,
+    #[schemars(
+        description = "absolute path to also write the PNG to; the image is always returned as content too"
+    )]
+    pub save_path: Option<String>,
+}
+
+fn tool_error(message: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(message.into())])
 }
 
 #[tool_router(router = tool_router)]
@@ -15,7 +40,24 @@ impl McpServer {
     pub fn new() -> Self {
         Self {
             tool_router: Self::tool_router(),
+            session: Mutex::new(None),
         }
+    }
+
+    async fn session(&self) -> Result<Arc<Session>, CallToolResult> {
+        let mut guard = self.session.lock().await;
+        let Some(session) = guard.as_ref().cloned() else {
+            return Err(tool_error("not connected: call desktop_connect first"));
+        };
+        let state = session.state();
+        if state.connected {
+            return Ok(session);
+        }
+        *guard = None;
+        Err(tool_error(match state.last_error {
+            Some(reason) => format!("not connected: {reason}"),
+            None => "not connected: call desktop_connect first".to_owned(),
+        }))
     }
 
     pub fn tool_names() -> Vec<String> {
@@ -56,8 +98,47 @@ impl McpServer {
         name = "desktop_screenshot",
         description = "Capture a PNG screenshot of a display of the remote desktop."
     )]
-    async fn desktop_screenshot(&self) -> CallToolResult {
-        CallToolResult::error(vec![ContentBlock::text("not implemented yet")])
+    async fn desktop_screenshot(
+        &self,
+        Parameters(args): Parameters<ScreenshotArgs>,
+    ) -> CallToolResult {
+        let session = match self.session().await {
+            Ok(session) => session,
+            Err(error) => return error,
+        };
+        let display = match session.display(args.display) {
+            Ok(display) => display,
+            Err(err) => return tool_error(err.to_string()),
+        };
+        let png = match session.screenshot(args.display, 15000).await {
+            Ok(png) => png,
+            Err(err) => return tool_error(err.to_string()),
+        };
+        if let Some(path) = args.save_path.as_deref() {
+            if let Err(err) = std::fs::write(path, &png) {
+                return tool_error(format!("failed to write {path}: {err}"));
+            }
+        }
+        let index = match args.display {
+            Some(index) => index,
+            None => session
+                .state()
+                .peer_info
+                .as_ref()
+                .map(|info| info.current_display)
+                .unwrap_or(0),
+        };
+        let meta = json!({
+            "display": index,
+            "width": display.width,
+            "height": display.height,
+            "bytes": png.len(),
+            "saved_to": args.save_path,
+        });
+        CallToolResult::success(vec![
+            ContentBlock::text(meta.to_string()),
+            ContentBlock::image(STANDARD.encode(&png), "image/png"),
+        ])
     }
 
     #[tool(
@@ -116,18 +197,12 @@ impl McpServer {
         CallToolResult::error(vec![ContentBlock::text("not implemented yet")])
     }
 
-    #[tool(
-        name = "key_up",
-        description = "Release a key on the remote desktop."
-    )]
+    #[tool(name = "key_up", description = "Release a key on the remote desktop.")]
     async fn key_up(&self) -> CallToolResult {
         CallToolResult::error(vec![ContentBlock::text("not implemented yet")])
     }
 
-    #[tool(
-        name = "type_text",
-        description = "Type text on the remote desktop."
-    )]
+    #[tool(name = "type_text", description = "Type text on the remote desktop.")]
     async fn type_text(&self) -> CallToolResult {
         CallToolResult::error(vec![ContentBlock::text("not implemented yet")])
     }
@@ -168,12 +243,26 @@ mod tests {
     #[test]
     fn tool_names_are_the_p1_surface() {
         let names = McpServer::tool_names();
-        assert_eq!(names, vec![
-            "clipboard_get", "clipboard_set", "desktop_connect", "desktop_disconnect",
-            "desktop_screenshot", "desktop_state", "key_down", "key_press", "key_up",
-            "mouse_click", "mouse_double_click", "mouse_drag", "mouse_move", "mouse_scroll",
-            "type_text",
-        ]);
+        assert_eq!(
+            names,
+            vec![
+                "clipboard_get",
+                "clipboard_set",
+                "desktop_connect",
+                "desktop_disconnect",
+                "desktop_screenshot",
+                "desktop_state",
+                "key_down",
+                "key_press",
+                "key_up",
+                "mouse_click",
+                "mouse_double_click",
+                "mouse_drag",
+                "mouse_move",
+                "mouse_scroll",
+                "type_text",
+            ]
+        );
     }
 
     #[test]
