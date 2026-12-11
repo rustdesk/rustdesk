@@ -5689,7 +5689,9 @@ impl Connection<'_> {
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
         #[cfg(target_env = "ohos")]
-        crate::platform::ohos::release_pressed_input();
+        if self.authed_conn_type() == Some(AuthConnType::Remote) {
+            crate::platform::ohos::release_pressed_input();
+        }
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
         if lock
             && self.lock_after_session_end
