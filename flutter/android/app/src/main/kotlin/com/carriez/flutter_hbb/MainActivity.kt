@@ -389,7 +389,10 @@ class MainActivity : FlutterActivity() {
 
                 }
                 "try_sync_clipboard" -> {
-                    rdClipboardManager?.syncClipboard(true)
+                    // Android also returns a null clip when this activity lacks input focus.
+                    if (hasWindowFocus()) {
+                        rdClipboardManager?.syncClipboard(true)
+                    }
                     result.success(true)
                 }
                 GET_START_ON_BOOT_OPT -> {

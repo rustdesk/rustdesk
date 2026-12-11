@@ -5,9 +5,7 @@ use super::login_failure_check::{
 };
 use super::{input_service::*, *};
 #[cfg(feature = "unix-file-copy-paste")]
-use crate::clipboard::try_empty_clipboard_files;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use crate::clipboard::{update_clipboard, ClipboardSide};
+use crate::clipboard::{try_empty_clipboard_files, ClipboardSide};
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use crate::clipboard_file::*;
 #[cfg(target_os = "android")]
@@ -284,7 +282,12 @@ enum MessageInput {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Mouse(InputMouse),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    Key((KeyEvent, bool)),
+    Key {
+        msg: KeyEvent,
+        press: bool,
+        #[cfg(target_os = "linux")]
+        pending_paste: Option<tokio::sync::watch::Receiver<i32>>,
+    },
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Pointer((PointerDeviceEvent, i32)),
     BlockOn,
@@ -420,6 +423,11 @@ pub struct Connection<'a> {
     last_test_delay: Option<Instant>,
     network_delay: u32,
     lock_after_session_end: bool,
+    clear_clipboard_on_disconnect: bool,
+    #[cfg(not(target_os = "ios"))]
+    clipboard_writer: crate::clipboard::disconnect::ClipboardWriter,
+    #[cfg(not(target_os = "ios"))]
+    clipboard_session: Option<crate::clipboard::disconnect::HostSession>,
     show_remote_cursor: bool,
     // by peer
     ip: String,
@@ -660,6 +668,11 @@ impl Connection<'_> {
             last_test_delay: None,
             network_delay: 0,
             lock_after_session_end: false,
+            clear_clipboard_on_disconnect: false,
+            #[cfg(not(target_os = "ios"))]
+            clipboard_writer: Default::default(),
+            #[cfg(not(target_os = "ios"))]
+            clipboard_session: None,
             show_remote_cursor: false,
             follow_remote_cursor: false,
             follow_remote_window: false,
@@ -1202,7 +1215,8 @@ impl Connection<'_> {
                         }
                         Some(message::Union::MultiClipboards(_multi_clipboards)) => {
                             #[cfg(not(target_os = "ios"))]
-                            if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
+                            if !crate::clipboard::is_support_multi_clipboard(&conn.lr.version, &conn.lr.my_platform) {
+                                let Some(msg_out) = crate::clipboard::plain_text_clipboard_message(_multi_clipboards) else { continue };
                                 if let Err(err) = conn.stream.send(&msg_out).await {
                                     conn.on_close(&err.to_string(), false).await;
                                     break;
@@ -1365,7 +1379,12 @@ impl Connection<'_> {
                             mouse_input.show_cursor,
                         );
                     }
-                    MessageInput::Key((mut msg, press)) => {
+                    MessageInput::Key {
+                        mut msg,
+                        press,
+                        #[cfg(target_os = "linux")]
+                        pending_paste: _pending_paste,
+                    } => {
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
                         if press {
@@ -2020,6 +2039,13 @@ impl Connection<'_> {
         } else {
             (0, AuthConnType::Remote)
         };
+        #[cfg(not(target_os = "ios"))]
+        if auth_conn_type == AuthConnType::Remote {
+            self.clipboard_session = Some(crate::clipboard::disconnect::HostSession::new(
+                self.session_key(),
+                self.inner.id(),
+            ));
+        }
         self.authed_conn_id = Some(self::raii::AuthedConnID::new(
             self.inner.id(),
             auth_conn_type,
@@ -2060,14 +2086,15 @@ impl Connection<'_> {
             pi.hostname = DEVICE_NAME.lock().unwrap().clone();
             pi.platform = "Android".into();
         }
-        #[cfg(all(target_os = "macos", not(feature = "unix-file-copy-paste")))]
+        #[cfg(not(target_os = "ios"))]
         let mut platform_additions = serde_json::Map::new();
-        #[cfg(any(
-            target_os = "windows",
-            target_os = "linux",
-            all(target_os = "macos", feature = "unix-file-copy-paste")
-        ))]
-        let mut platform_additions = serde_json::Map::new();
+        #[cfg(not(target_os = "ios"))]
+        if self.is_authed_remote_conn() {
+            platform_additions.insert(
+                keys::OPTION_CLEAR_CLIPBOARD_ON_DISCONNECT.into(),
+                json!(true),
+            );
+        }
         #[cfg(target_os = "linux")]
         {
             if crate::platform::current_is_wayland() {
@@ -2123,7 +2150,7 @@ impl Connection<'_> {
             platform_additions.insert("support_view_camera".into(), json!(true));
         }
 
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        #[cfg(not(target_os = "ios"))]
         if !platform_additions.is_empty() {
             pi.platform_additions = serde_json::to_string(&platform_additions).unwrap_or("".into());
         }
@@ -2624,7 +2651,32 @@ impl Connection<'_> {
     fn input_key(&self, msg: KeyEvent, press: bool) {
         // to-do: if is the legacy mode, and the key is function key "LockScreen".
         // Switch to the primary display.
-        self.tx_input.send(MessageInput::Key((msg, press))).ok();
+        self.tx_input
+            .send(MessageInput::Key {
+                #[cfg(target_os = "linux")]
+                pending_paste: self.pending_wayland_paste(&msg),
+                msg,
+                press,
+            })
+            .ok();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pending_wayland_paste(&self, msg: &KeyEvent) -> Option<tokio::sync::watch::Receiver<i32>> {
+        let mode = msg.mode.enum_value_or(KeyboardMode::Legacy);
+        if crate::platform::is_x11() || mode == KeyboardMode::Map {
+            return None;
+        }
+        let session = self.clipboard_session.as_ref()?;
+        let may_paste = match msg.union.as_ref()? {
+            key_event::Union::Seq(text) => !text.chars().all(is_ascii_printable),
+            key_event::Union::Chr(code) | key_event::Union::Unicode(code) => {
+                mode != KeyboardMode::Translate
+                    && char::from_u32(*code).is_some_and(|c| !is_ascii_printable(c))
+            }
+            _ => false,
+        };
+        may_paste.then(|| session.pending_paste())
     }
 
     // Auto Login: the password and Return the client would otherwise type itself, typed only if a
@@ -3555,8 +3607,10 @@ impl Connection<'_> {
                 }
                 Some(message::Union::Clipboard(cb)) => {
                     if self.should_handle_text_clipboard_message() && self.clipboard_enabled() {
-                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                        update_clipboard(vec![cb], ClipboardSide::Host);
+                        #[cfg(not(target_os = "ios"))]
+                        self.clipboard_writer
+                            .update(vec![cb], crate::clipboard::ClipboardSide::Host)
+                            .await;
                         // ios as the controlled side is actually not supported for now.
                         // The following code is only used to preserve the logic of handling text clipboard on mobile.
                         #[cfg(target_os = "ios")]
@@ -3577,16 +3631,14 @@ impl Connection<'_> {
                                 }
                             }
                         }
-                        #[cfg(target_os = "android")]
-                        crate::clipboard::handle_msg_clipboard(cb);
                     }
                 }
                 Some(message::Union::MultiClipboards(_mcb)) => {
                     if self.should_handle_text_clipboard_message() && self.clipboard_enabled() {
-                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                        update_clipboard(_mcb.clipboards, ClipboardSide::Host);
-                        #[cfg(target_os = "android")]
-                        crate::clipboard::handle_msg_multi_clipboards(_mcb);
+                        #[cfg(not(target_os = "ios"))]
+                        self.clipboard_writer
+                            .update(_mcb.clipboards, crate::clipboard::ClipboardSide::Host)
+                            .await;
                     }
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -5125,6 +5177,11 @@ impl Connection<'_> {
                 self.lock_after_session_end = q == BoolOption::Yes;
             }
         }
+        if let Ok(value @ (BoolOption::Yes | BoolOption::No)) =
+            o.clear_clipboard_on_disconnect.enum_value()
+        {
+            self.clear_clipboard_on_disconnect = value == BoolOption::Yes;
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Ok(q) = o.show_remote_cursor.enum_value() {
             if q != BoolOption::NotSet {
@@ -5559,6 +5616,17 @@ impl Connection<'_> {
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
+        #[cfg(not(target_os = "ios"))]
+        if self.clear_clipboard_on_disconnect
+            // The host clipboard permission applies independently of the controller's sync setting.
+            && self.clipboard
+            && self.peer_keyboard_enabled()
+            && self.is_authed_remote_conn()
+        {
+            if let Some(session) = self.clipboard_session.take() {
+                session.clear_on_disconnect().await;
+            }
+        }
         if lock
             && self.lock_after_session_end
             && self.keyboard
@@ -6243,6 +6311,7 @@ impl Connection<'_> {
             && option.custom_image_quality == 0
             && option.custom_fps == 0
             && Self::is_bool_option_not_set(option.lock_after_session_end)
+            && Self::is_bool_option_not_set(option.clear_clipboard_on_disconnect)
             && Self::is_bool_option_not_set(option.show_remote_cursor)
             && Self::is_bool_option_not_set(option.privacy_mode)
             && Self::is_bool_option_not_set(option.block_input)
@@ -6386,6 +6455,7 @@ impl Connection<'_> {
 
     fn option_has_non_view_camera_login_field(option: &OptionMessage) -> bool {
         !(Self::is_bool_option_not_set(option.lock_after_session_end)
+            && Self::is_bool_option_not_set(option.clear_clipboard_on_disconnect)
             && Self::is_bool_option_not_set(option.show_remote_cursor)
             && Self::is_bool_option_not_set(option.privacy_mode)
             && Self::is_bool_option_not_set(option.block_input)
@@ -6405,6 +6475,7 @@ impl Connection<'_> {
             || option.custom_fps != 0
             || option.supported_decoding.is_some()
             || !Self::is_bool_option_not_set(option.lock_after_session_end)
+            || !Self::is_bool_option_not_set(option.clear_clipboard_on_disconnect)
             || !Self::is_bool_option_not_set(option.show_remote_cursor)
             || !Self::is_bool_option_not_set(option.privacy_mode)
             || !Self::is_bool_option_not_set(option.block_input)
