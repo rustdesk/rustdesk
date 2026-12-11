@@ -44,8 +44,13 @@ pub fn normalized_to_pixels(x: f64, y: f64, d: &DisplayInfo) -> ResultType<(i32,
     if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
         bail!("coordinate out of range: {x},{y}");
     }
-    let px = d.x + (x * d.width as f64).round() as i32;
-    let py = d.y + (y * d.height as f64).round() as i32;
+    if d.width <= 0 || d.height <= 0 {
+        bail!("display has no resolution");
+    }
+    // Map 0.0..=1.0 onto the last pixel inside the display, so 1.0 never lands on the
+    // first pixel of the adjacent display.
+    let px = d.x + (x * (d.width - 1) as f64).round() as i32;
+    let py = d.y + (y * (d.height - 1) as f64).round() as i32;
     Ok((px, py))
 }
 
@@ -270,11 +275,32 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(normalized_to_pixels(0.0, 0.0, &d).unwrap(), (100, 50));
-        assert_eq!(normalized_to_pixels(1.0, 1.0, &d).unwrap(), (2020, 1130));
+        // 1.0 is the last pixel inside the display, never the first pixel of the next one.
+        assert_eq!(normalized_to_pixels(1.0, 1.0, &d).unwrap(), (2019, 1129));
         assert_eq!(normalized_to_pixels(0.5, 0.5, &d).unwrap(), (1060, 590));
         assert!(normalized_to_pixels(-0.1, 0.5, &d).is_err());
         assert!(normalized_to_pixels(0.5, 1.1, &d).is_err());
         assert!(normalized_to_pixels(f64::NAN, 0.5, &d).is_err());
+    }
+
+    #[test]
+    fn normalized_coordinates_stay_inside_adjacent_displays() {
+        let left = DisplayInfo {
+            x: 0,
+            width: 1920,
+            height: 1080,
+            online: true,
+            ..Default::default()
+        };
+        let right = DisplayInfo {
+            x: 1920,
+            width: 1920,
+            height: 1080,
+            online: true,
+            ..Default::default()
+        };
+        assert_eq!(normalized_to_pixels(1.0, 0.0, &left).unwrap(), (1919, 0));
+        assert_eq!(normalized_to_pixels(0.0, 0.0, &right).unwrap(), (1920, 0));
     }
 
     #[test]

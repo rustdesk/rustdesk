@@ -64,6 +64,8 @@ current display.
 ```
 
 Set `enabled: false` on the entry when the server should not load by default.
+Point `command` at the `rustdesk-mcp` binary from your own checkout; the path
+above is this machine's.
 
 ## Environment
 
@@ -84,6 +86,11 @@ Set `enabled: false` on the entry when the server should not load by default.
   `key_press("ctrl+v")`; `type_text` uses `KeyEvent.seq`, which some peers may
   drop characters from.
 - Screenshots require a peer of at least 1.4.0.
+- Capturing a display other than the peer's current one adds a `CaptureDisplays`
+  subscription that P1 never removes; the session keeps receiving that display's
+  video frames for its lifetime.
+- A connected session continuously receives the peer's video stream (it is
+  parsed and dropped); this is inherent to how RustDesk serves screenshots.
 - The controlled peer must have `enable-keyboard` / `enable-clipboard` turned on.
 - There is no CI job for `mcp/` yet; run `cd mcp && cargo test` manually.
 

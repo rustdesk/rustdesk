@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use base::message_proto::{
     message, misc, permission_info::Permission, CaptureDisplays, Clipboard, ClipboardFormat,
-    ControlKey, DisplayInfo, KeyEvent, Message, Misc, PeerInfo, PermissionInfo, TestDelay,
+    ControlKey, DisplayInfo, KeyEvent, KeyboardMode, Message, Misc, PeerInfo, PermissionInfo,
+    TestDelay,
 };
 use hbb_common::{
     base64::{engine::general_purpose::STANDARD, Engine},
@@ -483,6 +484,74 @@ async fn clipboard_get_without_content_is_an_error() {
     let session = attach(&stub, "pw").await.unwrap();
 
     assert!(session.state().last_clipboard.is_none());
+}
+
+#[tokio::test]
+async fn type_text_sends_seq_event() {
+    let stub = common::spawn_session_stub(Default::default()).await;
+    let session = attach(&stub, "pw").await.unwrap();
+
+    session.type_text("hi 你好").await.unwrap();
+
+    let message = common::wait_for(&stub.received, |msg| {
+        matches!(&msg.union, Some(message::Union::KeyEvent(_)))
+    })
+    .await
+    .expect("the stub should have read the text key event");
+    let Some(message::Union::KeyEvent(event)) = message.union else {
+        panic!("expected KeyEvent, got {message:?}");
+    };
+    assert_eq!(event.seq(), "hi 你好");
+    assert!(!event.down && !event.press);
+    assert_eq!(event.mode.enum_value().unwrap(), KeyboardMode::Legacy);
+}
+
+#[tokio::test]
+async fn display_errors_are_reported() {
+    let peer_info = PeerInfo {
+        platform: "Windows".to_owned(),
+        displays: vec![
+            DisplayInfo {
+                width: 1920,
+                height: 1080,
+                online: true,
+                ..Default::default()
+            },
+            DisplayInfo {
+                width: 1920,
+                height: 1080,
+                online: false,
+                ..Default::default()
+            },
+            DisplayInfo {
+                width: 0,
+                height: 0,
+                online: true,
+                ..Default::default()
+            },
+        ],
+        current_display: 2,
+        ..Default::default()
+    };
+    let stub = common::spawn_session_stub(common::StubPeerConfig {
+        peer_info: Some(peer_info),
+        ..Default::default()
+    })
+    .await;
+    let session = attach(&stub, "pw").await.unwrap();
+
+    assert_eq!(
+        session.display(None).unwrap_err().to_string(),
+        "display 2 has no resolution"
+    );
+    assert_eq!(
+        session.display(Some(1)).unwrap_err().to_string(),
+        "display 1 is offline"
+    );
+    assert_eq!(
+        session.display(Some(5)).unwrap_err().to_string(),
+        "display 5 does not exist"
+    );
 }
 
 #[tokio::test]

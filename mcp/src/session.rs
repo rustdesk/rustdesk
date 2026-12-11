@@ -447,6 +447,7 @@ async fn run_actor(
 ) {
     let mut pending: HashMap<String, oneshot::Sender<ResultType<Bytes>>> = HashMap::new();
     loop {
+        pending.retain(|_, reply| !reply.is_closed());
         tokio::select! {
             frame = conn.next() => {
                 match frame {
