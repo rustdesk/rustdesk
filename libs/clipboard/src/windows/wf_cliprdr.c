@@ -60,6 +60,13 @@
 /* Largest range served in one request, here and by the unix file server (MAX_RANGE_READ in
  * serv_files.rs). Larger IStream reads are split into requests of this size. */
 #define WF_CLIPRDR_MAX_RANGE_READ (16u * 1024u * 1024u)
+/* On-demand CF_HDROP materialization limits (for IM apps like WeChat/Lark that only query CF_HDROP). */
+#define WF_CLIPRDR_HDROP_MAX_TOTAL_BYTES (200ULL * 1024ULL * 1024ULL)
+#define WF_CLIPRDR_HDROP_CHUNK_SIZE (1024u * 1024u)
+#define WF_CLIPRDR_HDROP_TOTAL_TIMEOUT_MS 60000ULL
+#define WF_CLIPRDR_HDROP_TTL_SECS 3600ULL
+static const WCHAR WF_CLIPRDR_REMOTE_MARKER_FORMAT[] = L"dyn.com.rustdesk.cliprdr.remote";
+static const WCHAR WF_CLIPRDR_HDROP_SUBDIR[] = L"RustDesk\\clip_paste";
 static const WCHAR WF_CLIPRDR_SUPERSCRIPT_DIGITS[] = L"\x00B9\x00B2\x00B3";
 static const WCHAR WF_CLIPRDR_INVALID_FILE_NAME_CHARS[] = L"<>:\"|?*";
 
@@ -396,6 +403,8 @@ struct _CliprdrDataObject
 	void *m_pData;
 	DWORD m_processID;
 	UINT32 m_connID;
+	BYTE *m_hdrop_cache;
+	SIZE_T m_hdrop_cache_size;
 };
 typedef struct _CliprdrDataObject CliprdrDataObject;
 
@@ -959,6 +968,745 @@ static HRESULT wf_cliprdr_fail_locked_file_descriptor_data(wfClipboard *clipboar
 }
 
 /**
+ * On-demand CF_HDROP support (for apps like WeChat/Lark/QQ/browsers that ignore
+ * FileGroupDescriptorW virtual streams).
+ */
+
+typedef LONG (WINAPI *fnI_RpcBindingInqLocalClientPID)(void *Binding, DWORD *Pid);
+
+static UINT wf_cliprdr_remote_marker_format_id(void)
+{
+	static volatile LONG cached = 0;
+	LONG id = InterlockedCompareExchange(&cached, 0, 0);
+	if (id == 0)
+	{
+		UINT registered = RegisterClipboardFormatW(WF_CLIPRDR_REMOTE_MARKER_FORMAT);
+		if (registered != 0)
+		{
+			InterlockedCompareExchange(&cached, (LONG)registered, 0);
+			return registered;
+		}
+		return 0;
+	}
+	return (UINT)id;
+}
+
+static BOOL wf_cliprdr_pid_is_explorer(DWORD pid)
+{
+	HANDLE hProc;
+	WCHAR path[MAX_PATH];
+	DWORD len = MAX_PATH;
+	const WCHAR *base;
+
+	if (pid == 0 || pid == GetCurrentProcessId())
+		return FALSE;
+
+	hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+	if (!hProc)
+		return FALSE;
+
+	if (!QueryFullProcessImageNameW(hProc, 0, path, &len) || len == 0)
+	{
+		CloseHandle(hProc);
+		return FALSE;
+	}
+	CloseHandle(hProc);
+
+	base = wcsrchr(path, L'\\');
+	base = base ? base + 1 : path;
+	return _wcsicmp(base, L"explorer.exe") == 0;
+}
+
+static BOOL wf_cliprdr_is_explorer_caller(void)
+{
+	static volatile PVOID cached_fn = NULL;
+	static volatile LONG init_done = 0;
+	fnI_RpcBindingInqLocalClientPID pfn;
+	DWORD pid = 0;
+
+	if (InterlockedCompareExchange(&init_done, 0, 0) == 0)
+	{
+		HMODULE hRpc = GetModuleHandleA("rpcrt4.dll");
+		if (!hRpc)
+			hRpc = LoadLibraryA("rpcrt4.dll");
+		if (hRpc)
+		{
+			FARPROC proc = GetProcAddress(hRpc, "I_RpcBindingInqLocalClientPID");
+			InterlockedCompareExchangePointer(&cached_fn, (PVOID)proc, NULL);
+		}
+		InterlockedExchange(&init_done, 1);
+	}
+
+	pfn = (fnI_RpcBindingInqLocalClientPID)InterlockedCompareExchangePointer(&cached_fn, NULL, NULL);
+	if (pfn && pfn(NULL, &pid) == 0 && pid != 0)
+		return wf_cliprdr_pid_is_explorer(pid);
+
+	{
+		HWND owner = GetOpenClipboardWindow();
+		if (owner)
+		{
+			GetWindowThreadProcessId(owner, &pid);
+			return wf_cliprdr_pid_is_explorer(pid);
+		}
+	}
+
+	return FALSE;
+}
+
+BOOL wf_cliprdr_hdrop_join_safe_path(const WCHAR *base_dir, const WCHAR *rel_name,
+									 WCHAR *out_path, SIZE_T out_cap)
+{
+	SIZE_T base_len;
+	SIZE_T rel_len;
+	SIZE_T total_len;
+	SIZE_T i;
+
+	if (!base_dir || !rel_name || !out_path || out_cap == 0)
+		return FALSE;
+
+	if (!wf_cliprdr_file_descriptor_name_valid(rel_name))
+		return FALSE;
+
+	base_len = wcslen(base_dir);
+	while (base_len > 0 && (base_dir[base_len - 1] == L'\\' || base_dir[base_len - 1] == L'/'))
+		base_len--;
+	if (base_len == 0)
+		return FALSE;
+
+	rel_len = wcslen(rel_name);
+	if (rel_len == 0)
+		return FALSE;
+
+	if (base_len > MAX_PATH || rel_len > MAX_PATH)
+		return FALSE;
+	total_len = base_len + 1 + rel_len;
+	if (total_len + 1 > out_cap || total_len + 1 > MAX_PATH)
+		return FALSE;
+
+	CopyMemory(out_path, base_dir, base_len * sizeof(WCHAR));
+	out_path[base_len] = L'\\';
+	for (i = 0; i < rel_len; i++)
+	{
+		WCHAR ch = rel_name[i];
+		out_path[base_len + 1 + i] = (ch == L'/') ? L'\\' : ch;
+	}
+	out_path[total_len] = L'\0';
+	return TRUE;
+}
+
+BOOL wf_cliprdr_hdrop_extract_top_level(const WCHAR *rel_name, WCHAR *out_top, SIZE_T out_cap)
+{
+	SIZE_T top_len = 0;
+
+	if (!rel_name || !out_top || out_cap == 0)
+		return FALSE;
+
+	if (!wf_cliprdr_file_descriptor_name_valid(rel_name))
+		return FALSE;
+
+	while (rel_name[top_len] != L'\0' && rel_name[top_len] != L'\\' && rel_name[top_len] != L'/')
+		top_len++;
+
+	if (top_len == 0 || top_len + 1 > out_cap)
+		return FALSE;
+
+	CopyMemory(out_top, rel_name, top_len * sizeof(WCHAR));
+	out_top[top_len] = L'\0';
+	return wf_cliprdr_file_descriptor_name_valid(out_top);
+}
+
+BOOL wf_cliprdr_hdrop_accumulate_size(UINT64 current_total, UINT64 add_size, UINT64 limit,
+									  UINT64 *new_total)
+{
+	if (!new_total)
+		return FALSE;
+	if (add_size > limit || current_total > limit - add_size)
+		return FALSE;
+	*new_total = current_total + add_size;
+	return TRUE;
+}
+
+BYTE *wf_cliprdr_hdrop_build_dropfiles(const WCHAR *const *paths, SIZE_T count, SIZE_T *out_size)
+{
+	SIZE_T i;
+	SIZE_T total_wchars = 1; /* final extra NUL */
+	SIZE_T total_bytes;
+	BYTE *buf;
+	DROPFILES *df;
+	WCHAR *dst;
+
+	if (!paths || count == 0 || !out_size)
+		return NULL;
+
+	for (i = 0; i < count; i++)
+	{
+		SIZE_T len;
+		if (!paths[i])
+			return NULL;
+		len = wcslen(paths[i]);
+		if (len == 0)
+			return NULL;
+		if (len + 1 > ((SIZE_T)-1) - total_wchars)
+			return NULL;
+		total_wchars += len + 1;
+	}
+
+	if (total_wchars > (((SIZE_T)-1) - sizeof(DROPFILES)) / sizeof(WCHAR))
+		return NULL;
+
+	total_bytes = sizeof(DROPFILES) + total_wchars * sizeof(WCHAR);
+	buf = (BYTE *)calloc(1, total_bytes);
+	if (!buf)
+		return NULL;
+
+	df = (DROPFILES *)buf;
+	df->pFiles = (DWORD)sizeof(DROPFILES);
+	df->pt.x = 0;
+	df->pt.y = 0;
+	df->fNC = FALSE;
+	df->fWide = TRUE;
+
+	dst = (WCHAR *)(buf + sizeof(DROPFILES));
+	for (i = 0; i < count; i++)
+	{
+		SIZE_T len = wcslen(paths[i]);
+		CopyMemory(dst, paths[i], (len + 1) * sizeof(WCHAR));
+		dst += len + 1;
+	}
+	*dst = L'\0';
+	*out_size = total_bytes;
+	return buf;
+}
+
+void wf_cliprdr_hdrop_free_buffer(BYTE *buf)
+{
+	free(buf);
+}
+
+static void wf_cliprdr_hdrop_remove_dir_tree(const WCHAR *dir_path)
+{
+	DWORD attrs;
+	WCHAR pattern[MAX_PATH];
+	WIN32_FIND_DATAW ffd;
+	HANDLE hFind;
+
+	if (!dir_path || dir_path[0] == L'\0')
+		return;
+
+	attrs = GetFileAttributesW(dir_path);
+	if (attrs == INVALID_FILE_ATTRIBUTES)
+		return;
+
+	/* Never follow junctions or symlinks during recursive deletion. */
+	if (attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+	{
+		RemoveDirectoryW(dir_path);
+		return;
+	}
+
+	if (FAILED(StringCchPrintfW(pattern, MAX_PATH, L"%s\\*", dir_path)))
+		return;
+
+	hFind = FindFirstFileW(pattern, &ffd);
+	if (hFind != INVALID_HANDLE_VALUE)
+	{
+		do
+		{
+			WCHAR child[MAX_PATH];
+			if (wcscmp(ffd.cFileName, L".") == 0 || wcscmp(ffd.cFileName, L"..") == 0)
+				continue;
+			if (FAILED(StringCchPrintfW(child, MAX_PATH, L"%s\\%s", dir_path, ffd.cFileName)))
+				continue;
+			if (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			{
+				if (ffd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+					RemoveDirectoryW(child);
+				else
+					wf_cliprdr_hdrop_remove_dir_tree(child);
+			}
+			else
+			{
+				if (ffd.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
+					SetFileAttributesW(child, ffd.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY);
+				DeleteFileW(child);
+			}
+		} while (FindNextFileW(hFind, &ffd));
+		FindClose(hFind);
+	}
+
+	if (attrs & FILE_ATTRIBUTE_READONLY)
+		SetFileAttributesW(dir_path, attrs & ~FILE_ATTRIBUTE_READONLY);
+	RemoveDirectoryW(dir_path);
+}
+
+UINT32 wf_cliprdr_hdrop_cleanup_expired_dirs(const WCHAR *root_dir, UINT64 max_age_secs)
+{
+	WCHAR pattern[MAX_PATH];
+	WIN32_FIND_DATAW ffd;
+	HANDLE hFind;
+	FILETIME now_ft;
+	UINT64 now_ticks;
+	UINT32 removed = 0;
+
+	if (!root_dir || root_dir[0] == L'\0')
+		return 0;
+
+	if (FAILED(StringCchPrintfW(pattern, MAX_PATH, L"%s\\*", root_dir)))
+		return 0;
+
+	GetSystemTimeAsFileTime(&now_ft);
+	now_ticks = ((UINT64)now_ft.dwHighDateTime << 32) | now_ft.dwLowDateTime;
+
+	hFind = FindFirstFileW(pattern, &ffd);
+	if (hFind == INVALID_HANDLE_VALUE)
+		return 0;
+
+	do
+	{
+		WCHAR sub_path[MAX_PATH];
+		UINT64 mtime_ticks;
+		UINT64 age_secs;
+
+		if (wcscmp(ffd.cFileName, L".") == 0 || wcscmp(ffd.cFileName, L"..") == 0)
+			continue;
+		if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+			continue;
+
+		mtime_ticks =
+			((UINT64)ffd.ftLastWriteTime.dwHighDateTime << 32) | ffd.ftLastWriteTime.dwLowDateTime;
+		age_secs = (now_ticks > mtime_ticks) ? ((now_ticks - mtime_ticks) / 10000000ULL) : 0ULL;
+		if (age_secs < max_age_secs)
+			continue;
+
+		if (FAILED(StringCchPrintfW(sub_path, MAX_PATH, L"%s\\%s", root_dir, ffd.cFileName)))
+			continue;
+
+		wf_cliprdr_hdrop_remove_dir_tree(sub_path);
+		if (GetFileAttributesW(sub_path) == INVALID_FILE_ATTRIBUTES)
+			removed++;
+	} while (FindNextFileW(hFind, &ffd));
+
+	FindClose(hFind);
+	return removed;
+}
+
+static BOOL wf_cliprdr_hdrop_get_root_dir(WCHAR *root_dir, SIZE_T cap, BOOL create)
+{
+	WCHAR temp_dir[MAX_PATH];
+	WCHAR parent_dir[MAX_PATH];
+	DWORD len = GetTempPathW(MAX_PATH, temp_dir);
+
+	if (len == 0 || len >= MAX_PATH)
+		return FALSE;
+	while (len > 0 && (temp_dir[len - 1] == L'\\' || temp_dir[len - 1] == L'/'))
+		temp_dir[--len] = L'\0';
+	if (len == 0)
+		return FALSE;
+
+	if (FAILED(StringCchPrintfW(parent_dir, MAX_PATH, L"%s\\RustDesk", temp_dir)))
+		return FALSE;
+	if (FAILED(StringCchPrintfW(root_dir, cap, L"%s\\%s", temp_dir, WF_CLIPRDR_HDROP_SUBDIR)))
+		return FALSE;
+
+	if (create)
+	{
+		if (!CreateDirectoryW(parent_dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+			return FALSE;
+		if (!CreateDirectoryW(root_dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static void wf_cliprdr_hdrop_cleanup_default_root(void)
+{
+	WCHAR root_dir[MAX_PATH];
+	if (wf_cliprdr_hdrop_get_root_dir(root_dir, MAX_PATH, FALSE))
+		wf_cliprdr_hdrop_cleanup_expired_dirs(root_dir, WF_CLIPRDR_HDROP_TTL_SECS);
+}
+
+static BOOL wf_cliprdr_hdrop_ensure_dirs_under_base(const WCHAR *base_dir, const WCHAR *full_path,
+													BOOL include_leaf)
+{
+	WCHAR cur[MAX_PATH];
+	SIZE_T base_len = wcslen(base_dir);
+	SIZE_T full_len = wcslen(full_path);
+	SIZE_T i;
+
+	if (full_len <= base_len || full_len >= MAX_PATH)
+		return FALSE;
+	CopyMemory(cur, full_path, (full_len + 1) * sizeof(WCHAR));
+
+	for (i = base_len + 1; i < full_len; i++)
+	{
+		if (cur[i] == L'\\')
+		{
+			cur[i] = L'\0';
+			if (!CreateDirectoryW(cur, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+				return FALSE;
+			cur[i] = L'\\';
+		}
+	}
+
+	if (include_leaf)
+	{
+		if (!CreateDirectoryW(cur, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static BOOL wf_cliprdr_hdrop_add_unique_path(WCHAR ***list, SIZE_T *count, SIZE_T *cap,
+											 const WCHAR *path)
+{
+	SIZE_T i;
+	WCHAR *dup;
+
+	for (i = 0; i < *count; i++)
+	{
+		if (_wcsicmp((*list)[i], path) == 0)
+			return TRUE;
+	}
+
+	if (*count == *cap)
+	{
+		SIZE_T new_cap = (*cap == 0) ? 8 : (*cap * 2);
+		WCHAR **grown = (WCHAR **)realloc(*list, new_cap * sizeof(WCHAR *));
+		if (!grown)
+			return FALSE;
+		*list = grown;
+		*cap = new_cap;
+	}
+
+	dup = _wcsdup(path);
+	if (!dup)
+		return FALSE;
+	(*list)[(*count)++] = dup;
+	return TRUE;
+}
+
+static HGLOBAL wf_cliprdr_hdrop_alloc_hglobal(const BYTE *buf, SIZE_T size)
+{
+	HGLOBAL hMem;
+	BYTE *dst;
+
+	if (!buf || size == 0)
+		return NULL;
+
+	hMem = GlobalAlloc(GHND, size);
+	if (!hMem)
+		return NULL;
+
+	dst = (BYTE *)GlobalLock(hMem);
+	if (!dst)
+	{
+		GlobalFree(hMem);
+		return NULL;
+	}
+	CopyMemory(dst, buf, size);
+	GlobalUnlock(hMem);
+	return hMem;
+}
+
+static HRESULT wf_cliprdr_hdrop_materialize(CliprdrDataObject *instance, wfClipboard *clipboard)
+{
+	static volatile LONG batch_seq = 0;
+	UINT fsid;
+	FILEGROUPDESCRIPTORW *dsc_locked = NULL;
+	FILEGROUPDESCRIPTORW *dsc_copy = NULL;
+	SIZE_T hmem_size = 0;
+	UINT count = 0;
+	UINT32 clipDataId = 0;
+	UINT64 *file_sizes = NULL;
+	UINT64 total_declared = 0;
+	UINT64 total_written = 0;
+	ULONGLONG start_tick;
+	WCHAR root_dir[MAX_PATH];
+	WCHAR batch_dir[MAX_PATH];
+	BOOL batch_created = FALSE;
+	WCHAR **top_paths = NULL;
+	SIZE_T top_count = 0;
+	SIZE_T top_cap = 0;
+	BYTE *drop_buf = NULL;
+	SIZE_T drop_size = 0;
+	UINT i;
+	HRESULT hr = E_FAIL;
+
+	fsid = RegisterClipboardFormat(CFSTR_FILEDESCRIPTORW);
+	if (!fsid)
+		return E_UNEXPECTED;
+
+	if (cliprdr_send_data_request(instance->m_connID, clipboard, fsid) != 0 || !clipboard->hmem)
+		return E_UNEXPECTED;
+
+	dsc_locked = (FILEGROUPDESCRIPTORW *)GlobalLock(clipboard->hmem);
+	if (!dsc_locked)
+	{
+		GlobalFree(clipboard->hmem);
+		clipboard->hmem = NULL;
+		clipboard->hmem_data_len = 0;
+		return E_UNEXPECTED;
+	}
+
+	hmem_size = clipboard->hmem_data_len;
+	if (hmem_size < offsetof(FILEGROUPDESCRIPTORW, fgd) ||
+		!wf_cliprdr_file_group_descriptor_size_valid(hmem_size, dsc_locked->cItems) ||
+		!wf_cliprdr_file_group_descriptor_names_valid(dsc_locked, dsc_locked->cItems))
+	{
+		GlobalUnlock(clipboard->hmem);
+		GlobalFree(clipboard->hmem);
+		clipboard->hmem = NULL;
+		clipboard->hmem_data_len = 0;
+		return E_UNEXPECTED;
+	}
+
+	count = dsc_locked->cItems;
+	clipDataId = wf_cliprdr_file_list_id((const BYTE *)dsc_locked, hmem_size);
+	dsc_copy = (FILEGROUPDESCRIPTORW *)malloc(hmem_size);
+	if (dsc_copy)
+		CopyMemory(dsc_copy, dsc_locked, hmem_size);
+
+	GlobalUnlock(clipboard->hmem);
+	GlobalFree(clipboard->hmem);
+	clipboard->hmem = NULL;
+	clipboard->hmem_data_len = 0;
+
+	if (!dsc_copy)
+		return E_OUTOFMEMORY;
+
+	file_sizes = (UINT64 *)calloc(count, sizeof(UINT64));
+	if (!file_sizes)
+	{
+		hr = E_OUTOFMEMORY;
+		goto cleanup;
+	}
+
+	start_tick = GetTickCount64();
+
+	/* Pass 1: validate total size up front before writing anything to disk. */
+	for (i = 0; i < count; i++)
+	{
+		const FILEDESCRIPTORW *fgd = &dsc_copy->fgd[i];
+		BOOL is_dir = ((fgd->dwFlags & FD_ATTRIBUTES) != 0) &&
+					  ((fgd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+		UINT64 size = 0;
+
+		if (clipboard->context->IsStopped ||
+			(GetTickCount64() - start_tick) > WF_CLIPRDR_HDROP_TOTAL_TIMEOUT_MS)
+		{
+			DEBUG_CLIPRDR("CF_HDROP size query canceled or timed out");
+			hr = E_ABORT;
+			goto cleanup;
+		}
+
+		if (!is_dir)
+		{
+			if (fgd->dwFlags & FD_FILESIZE)
+			{
+				size = ((UINT64)fgd->nFileSizeHigh << 32) | fgd->nFileSizeLow;
+			}
+			else
+			{
+				UINT32 streamId = (UINT32)InterlockedIncrement(&clipboard->req_f_stream_id_seq);
+				UINT rc = cliprdr_send_request_filecontents(clipboard, instance->m_connID,
+															streamId, clipDataId, i,
+															FILECONTENTS_SIZE, 0, 0, 8);
+				if (rc != CHANNEL_RC_OK || !clipboard->req_fdata ||
+					clipboard->req_fsize < sizeof(LONGLONG))
+				{
+					free(clipboard->req_fdata);
+					clipboard->req_fdata = NULL;
+					hr = E_FAIL;
+					goto cleanup;
+				}
+				{
+					LONGLONG sz = 0;
+					CopyMemory(&sz, clipboard->req_fdata, sizeof(sz));
+					free(clipboard->req_fdata);
+					clipboard->req_fdata = NULL;
+					if (sz < 0)
+					{
+						hr = E_FAIL;
+						goto cleanup;
+					}
+					size = (UINT64)sz;
+				}
+			}
+
+			if (!wf_cliprdr_hdrop_accumulate_size(total_declared, size,
+												  WF_CLIPRDR_HDROP_MAX_TOTAL_BYTES,
+												  &total_declared))
+			{
+				DEBUG_CLIPRDR("CF_HDROP total size exceeds 200MB limit");
+				hr = E_FAIL;
+				goto cleanup;
+			}
+			file_sizes[i] = size;
+		}
+	}
+
+	if (!wf_cliprdr_hdrop_get_root_dir(root_dir, MAX_PATH, TRUE))
+		goto cleanup;
+	wf_cliprdr_hdrop_cleanup_expired_dirs(root_dir, WF_CLIPRDR_HDROP_TTL_SECS);
+
+	if (FAILED(StringCchPrintfW(batch_dir, MAX_PATH, L"%s\\%llx_%lx_%lx", root_dir,
+								(unsigned long long)start_tick, (unsigned long)GetCurrentProcessId(),
+								(unsigned long)InterlockedIncrement(&batch_seq))))
+		goto cleanup;
+
+	if (!CreateDirectoryW(batch_dir, NULL))
+		goto cleanup;
+	batch_created = TRUE;
+
+	/* Pass 2: materialize directories and files into the dedicated batch directory. */
+	for (i = 0; i < count; i++)
+	{
+		const FILEDESCRIPTORW *fgd = &dsc_copy->fgd[i];
+		BOOL is_dir = ((fgd->dwFlags & FD_ATTRIBUTES) != 0) &&
+					  ((fgd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+		WCHAR full_path[MAX_PATH];
+		WCHAR top_name[MAX_PATH];
+		WCHAR top_full_path[MAX_PATH];
+
+		if (clipboard->context->IsStopped ||
+			(GetTickCount64() - start_tick) > WF_CLIPRDR_HDROP_TOTAL_TIMEOUT_MS)
+		{
+			DEBUG_CLIPRDR("CF_HDROP download canceled or timed out");
+			hr = E_ABORT;
+			goto cleanup;
+		}
+
+		if (!wf_cliprdr_hdrop_join_safe_path(batch_dir, fgd->cFileName, full_path, MAX_PATH) ||
+			!wf_cliprdr_hdrop_extract_top_level(fgd->cFileName, top_name, MAX_PATH) ||
+			!wf_cliprdr_hdrop_join_safe_path(batch_dir, top_name, top_full_path, MAX_PATH))
+		{
+			hr = E_UNEXPECTED;
+			goto cleanup;
+		}
+
+		if (!wf_cliprdr_hdrop_add_unique_path(&top_paths, &top_count, &top_cap, top_full_path))
+		{
+			hr = E_OUTOFMEMORY;
+			goto cleanup;
+		}
+
+		if (is_dir)
+		{
+			if (!wf_cliprdr_hdrop_ensure_dirs_under_base(batch_dir, full_path, TRUE))
+				goto cleanup;
+			continue;
+		}
+
+		if (!wf_cliprdr_hdrop_ensure_dirs_under_base(batch_dir, full_path, FALSE))
+			goto cleanup;
+
+		{
+			HANDLE hFile = CreateFileW(full_path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+									   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+			UINT64 remaining = file_sizes[i];
+			UINT64 offset = 0;
+			UINT32 streamId;
+
+			if (hFile == INVALID_HANDLE_VALUE)
+				goto cleanup;
+
+			streamId = (UINT32)InterlockedIncrement(&clipboard->req_f_stream_id_seq);
+			while (remaining > 0)
+			{
+				ULONG req_len = (remaining > WF_CLIPRDR_HDROP_CHUNK_SIZE)
+									? WF_CLIPRDR_HDROP_CHUNK_SIZE
+									: (ULONG)remaining;
+				UINT rc;
+				ULONG chunk_len;
+				ULONG written_total = 0;
+
+				if (clipboard->context->IsStopped ||
+					(GetTickCount64() - start_tick) > WF_CLIPRDR_HDROP_TOTAL_TIMEOUT_MS)
+				{
+					CloseHandle(hFile);
+					hr = E_ABORT;
+					goto cleanup;
+				}
+
+				rc = cliprdr_send_request_filecontents(clipboard, instance->m_connID, streamId,
+													   clipDataId, i, FILECONTENTS_RANGE,
+													   (DWORD)(offset >> 32),
+													   (DWORD)(offset & 0xFFFFFFFFu), req_len);
+				if (rc != CHANNEL_RC_OK || !clipboard->req_fdata || clipboard->req_fsize == 0 ||
+					clipboard->req_fsize > req_len)
+				{
+					free(clipboard->req_fdata);
+					clipboard->req_fdata = NULL;
+					CloseHandle(hFile);
+					goto cleanup;
+				}
+
+				chunk_len = clipboard->req_fsize;
+				if (!wf_cliprdr_hdrop_accumulate_size(total_written, chunk_len,
+													  WF_CLIPRDR_HDROP_MAX_TOTAL_BYTES,
+													  &total_written))
+				{
+					free(clipboard->req_fdata);
+					clipboard->req_fdata = NULL;
+					CloseHandle(hFile);
+					goto cleanup;
+				}
+
+				while (written_total < chunk_len)
+				{
+					DWORD written_now = 0;
+					if (!WriteFile(hFile, clipboard->req_fdata + written_total,
+								   chunk_len - written_total, &written_now, NULL) ||
+						written_now == 0)
+					{
+						free(clipboard->req_fdata);
+						clipboard->req_fdata = NULL;
+						CloseHandle(hFile);
+						goto cleanup;
+					}
+					written_total += written_now;
+				}
+
+				free(clipboard->req_fdata);
+				clipboard->req_fdata = NULL;
+				offset += chunk_len;
+				remaining -= chunk_len;
+			}
+
+			CloseHandle(hFile);
+		}
+	}
+
+	drop_buf = wf_cliprdr_hdrop_build_dropfiles((const WCHAR *const *)top_paths, top_count, &drop_size);
+	if (!drop_buf)
+	{
+		hr = E_OUTOFMEMORY;
+		goto cleanup;
+	}
+
+	wf_cliprdr_hdrop_free_buffer(instance->m_hdrop_cache);
+	instance->m_hdrop_cache = drop_buf;
+	instance->m_hdrop_cache_size = drop_size;
+	drop_buf = NULL;
+	hr = S_OK;
+
+cleanup:
+	if (FAILED(hr) && batch_created)
+		wf_cliprdr_hdrop_remove_dir_tree(batch_dir);
+	wf_cliprdr_hdrop_free_buffer(drop_buf);
+	if (top_paths)
+	{
+		SIZE_T k;
+		for (k = 0; k < top_count; k++)
+			free(top_paths[k]);
+		free(top_paths);
+	}
+	free(file_sizes);
+	free(dsc_copy);
+	return hr;
+}
+
+/**
  * IDataObject
  */
 
@@ -1157,6 +1905,47 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 		else
 			return E_INVALIDARG;
 	}
+	else if (instance->m_pFormatEtc[idx].cfFormat == CF_HDROP)
+	{
+		HGLOBAL hDrop;
+		if (wf_cliprdr_is_explorer_caller())
+		{
+			pMedium->tymed = TYMED_NULL;
+			pMedium->hGlobal = NULL;
+			return DV_E_FORMATETC;
+		}
+		if (!instance->m_hdrop_cache || instance->m_hdrop_cache_size == 0)
+		{
+			HRESULT hr = wf_cliprdr_hdrop_materialize(instance, clipboard);
+			if (FAILED(hr))
+			{
+				pMedium->tymed = TYMED_NULL;
+				pMedium->hGlobal = NULL;
+				return hr;
+			}
+		}
+		hDrop = wf_cliprdr_hdrop_alloc_hglobal(instance->m_hdrop_cache, instance->m_hdrop_cache_size);
+		if (!hDrop)
+		{
+			pMedium->tymed = TYMED_NULL;
+			pMedium->hGlobal = NULL;
+			return E_OUTOFMEMORY;
+		}
+		pMedium->tymed = TYMED_HGLOBAL;
+		pMedium->hGlobal = hDrop;
+		pMedium->pUnkForRelease = NULL;
+	}
+	else if (wf_cliprdr_remote_marker_format_id() != 0 &&
+			 instance->m_pFormatEtc[idx].cfFormat == wf_cliprdr_remote_marker_format_id())
+	{
+		static const BYTE marker = 1;
+		HGLOBAL hMarker = wf_cliprdr_hdrop_alloc_hglobal(&marker, sizeof(marker));
+		if (!hMarker)
+			return E_OUTOFMEMORY;
+		pMedium->tymed = TYMED_HGLOBAL;
+		pMedium->hGlobal = hMarker;
+		pMedium->pUnkForRelease = NULL;
+	}
 	else
 		return E_UNEXPECTED;
 
@@ -1180,6 +1969,9 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_QueryGetData(IDataObject *Thi
 
 	if (!pformatetc)
 		return E_INVALIDARG;
+
+	if (pformatetc->cfFormat == CF_HDROP && wf_cliprdr_is_explorer_caller())
+		return DV_E_FORMATETC;
 
 	if (cliprdr_lookup_format(instance, pformatetc) == -1)
 		return DV_E_FORMATETC;
@@ -1346,14 +2138,20 @@ void CliprdrDataObject_Delete(CliprdrDataObject *instance)
 			free(instance->m_pStream);
 		}
 
+		wf_cliprdr_hdrop_free_buffer(instance->m_hdrop_cache);
+		instance->m_hdrop_cache = NULL;
+		instance->m_hdrop_cache_size = 0;
+
 		free(instance);
 	}
 }
 
 static BOOL wf_create_file_obj(UINT32 *connID, wfClipboard *clipboard, IDataObject **ppDataObject)
 {
-	FORMATETC fmtetc[2];
-	STGMEDIUM stgmeds[2];
+	FORMATETC fmtetc[4];
+	STGMEDIUM stgmeds[4];
+	ULONG count = 3;
+	UINT marker_id;
 
 	if (!ppDataObject)
 		return FALSE;
@@ -1374,7 +2172,30 @@ static BOOL wf_create_file_obj(UINT32 *connID, wfClipboard *clipboard, IDataObje
 	stgmeds[1].tymed = TYMED_ISTREAM;
 	stgmeds[1].pstm = NULL;
 	stgmeds[1].pUnkForRelease = NULL;
-	*ppDataObject = (IDataObject *)CliprdrDataObject_New(*connID, fmtetc, stgmeds, 2, clipboard);
+	fmtetc[2].cfFormat = CF_HDROP;
+	fmtetc[2].dwAspect = DVASPECT_CONTENT;
+	fmtetc[2].lindex = -1;
+	fmtetc[2].ptd = NULL;
+	fmtetc[2].tymed = TYMED_HGLOBAL;
+	stgmeds[2].tymed = TYMED_HGLOBAL;
+	stgmeds[2].hGlobal = NULL;
+	stgmeds[2].pUnkForRelease = NULL;
+
+	marker_id = wf_cliprdr_remote_marker_format_id();
+	if (marker_id != 0)
+	{
+		fmtetc[3].cfFormat = (CLIPFORMAT)marker_id;
+		fmtetc[3].dwAspect = DVASPECT_CONTENT;
+		fmtetc[3].lindex = -1;
+		fmtetc[3].ptd = NULL;
+		fmtetc[3].tymed = TYMED_HGLOBAL;
+		stgmeds[3].tymed = TYMED_HGLOBAL;
+		stgmeds[3].hGlobal = NULL;
+		stgmeds[3].pUnkForRelease = NULL;
+		count = 4;
+	}
+
+	*ppDataObject = (IDataObject *)CliprdrDataObject_New(*connID, fmtetc, stgmeds, count, clipboard);
 	return (*ppDataObject) ? TRUE : FALSE;
 }
 
@@ -1842,7 +2663,7 @@ static UINT cliprdr_send_format_list(wfClipboard *clipboard, UINT32 connID)
 	if (!clipboard)
 		return ERROR_INTERNAL_ERROR;
 
-	if (!IsClipboardFormatAvailable(CF_HDROP))
+	if (!IsClipboardFormatAvailable(CF_HDROP) || is_file_descriptor_from_remote())
 	{
 		return ERROR_SUCCESS;
 	}
@@ -1852,7 +2673,7 @@ static UINT cliprdr_send_format_list(wfClipboard *clipboard, UINT32 connID)
 	/* Ignore if other app is holding clipboard */
 	if (try_open_clipboard(clipboard->hwnd))
 	{
-		if (!IsClipboardFormatAvailable(CF_HDROP))
+		if (!IsClipboardFormatAvailable(CF_HDROP) || is_file_descriptor_from_remote())
 		{
 			if (!CloseClipboard())
 				return ERROR_INTERNAL_ERROR;
@@ -2422,6 +3243,8 @@ static DWORD WINAPI cliprdr_thread_func(LPVOID arg)
 		DEBUG_CLIPRDR("error: create clipboard window failed.");
 		return 0;
 	}
+
+	wf_cliprdr_hdrop_cleanup_default_root();
 
 	while ((mcode = GetMessage(&msg, 0, 0, 0)) != 0)
 	{
@@ -4138,7 +4961,12 @@ BOOL is_set_by_instance(wfClipboard *clipboard)
 
 BOOL is_file_descriptor_from_remote()
 {
+	UINT marker_id = wf_cliprdr_remote_marker_format_id();
 	UINT fsid = 0;
+	if (marker_id != 0 && IsClipboardFormatAvailable(marker_id))
+	{
+		return TRUE;
+	}
 	if (IsClipboardFormatAvailable(CF_HDROP)) {
 		return FALSE;
 	}

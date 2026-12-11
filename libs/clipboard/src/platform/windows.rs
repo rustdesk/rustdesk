@@ -524,6 +524,37 @@ extern "C" {
     pub(crate) fn empty_cliprdr(context: *mut CliprdrClientContext, connID: UINT32) -> BOOL;
     #[cfg(test)]
     fn wf_cliprdr_file_descriptor_name_valid(name: *const WCHAR) -> BOOL;
+    #[cfg(test)]
+    fn wf_cliprdr_hdrop_join_safe_path(
+        base_dir: *const WCHAR,
+        rel_name: *const WCHAR,
+        out_path: *mut WCHAR,
+        out_cap: size_t,
+    ) -> BOOL;
+    #[cfg(test)]
+    fn wf_cliprdr_hdrop_extract_top_level(
+        rel_name: *const WCHAR,
+        out_top: *mut WCHAR,
+        out_cap: size_t,
+    ) -> BOOL;
+    #[cfg(test)]
+    fn wf_cliprdr_hdrop_accumulate_size(
+        current_total: UINT64,
+        add_size: UINT64,
+        limit: UINT64,
+        new_total: *mut UINT64,
+    ) -> BOOL;
+    #[cfg(test)]
+    fn wf_cliprdr_hdrop_build_dropfiles(
+        paths: *const *const WCHAR,
+        count: size_t,
+        out_size: *mut size_t,
+    ) -> *mut BYTE;
+    #[cfg(test)]
+    fn wf_cliprdr_hdrop_free_buffer(buf: *mut BYTE);
+    #[cfg(test)]
+    fn wf_cliprdr_hdrop_cleanup_expired_dirs(root_dir: *const WCHAR, max_age_secs: UINT64)
+        -> UINT32;
 }
 
 unsafe impl Send for CliprdrClientContext {}
@@ -1400,5 +1431,198 @@ mod tests {
             unsafe { wf_cliprdr_file_descriptor_name_valid(wide_name.as_ptr()) },
             FALSE
         );
+    }
+
+    fn to_wide(s: &str) -> Vec<WCHAR> {
+        s.encode_utf16().chain(once(0)).collect()
+    }
+
+    fn from_wide_buf(buf: &[WCHAR]) -> String {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len])
+    }
+
+    #[test]
+    fn hdrop_safe_path_rejects_traversal_and_normalizes_valid_paths() {
+        let base = to_wide("C:\\Temp\\rd_clip\\batch1");
+        let mut out = [0 as WCHAR; FILE_NAME_CODE_UNITS];
+
+        for bad in [
+            "../evil.txt",
+            "a\\..\\evil.txt",
+            "..",
+            ".",
+            "C:\\Windows\\system.ini",
+            "\\abs.txt",
+            "/abs.txt",
+            "\\\\server\\share\\file.png",
+            "photo.png:Zone.Identifier",
+            "CON.png",
+            "sub\\NUL",
+            "",
+        ] {
+            let rel = to_wide(bad);
+            let ok = unsafe {
+                wf_cliprdr_hdrop_join_safe_path(
+                    base.as_ptr(),
+                    rel.as_ptr(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            };
+            assert_eq!(ok, FALSE, "expected rejection for {bad:?}");
+        }
+
+        let valid = to_wide("folder/sub\\微信截图.png");
+        let ok = unsafe {
+            wf_cliprdr_hdrop_join_safe_path(
+                base.as_ptr(),
+                valid.as_ptr(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(ok, TRUE);
+        assert_eq!(
+            from_wide_buf(&out),
+            "C:\\Temp\\rd_clip\\batch1\\folder\\sub\\微信截图.png"
+        );
+
+        // Overlong path exceeding MAX_PATH capacity must be rejected.
+        let long_name = "a".repeat(250);
+        let rel_long = to_wide(&long_name);
+        let ok = unsafe {
+            wf_cliprdr_hdrop_join_safe_path(
+                base.as_ptr(),
+                rel_long.as_ptr(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(ok, FALSE);
+    }
+
+    #[test]
+    fn hdrop_extracts_top_level_component() {
+        let mut out = [0 as WCHAR; FILE_NAME_CODE_UNITS];
+        for (input, expected) in [
+            ("photo.png", Some("photo.png")),
+            ("docs\\report.pdf", Some("docs")),
+            ("docs/nested/a.txt", Some("docs")),
+            ("..\\escape.txt", None),
+            ("\\abs.txt", None),
+        ] {
+            let rel = to_wide(input);
+            let ok = unsafe {
+                wf_cliprdr_hdrop_extract_top_level(rel.as_ptr(), out.as_mut_ptr(), out.len())
+            };
+            match expected {
+                Some(exp) => {
+                    assert_eq!(ok, TRUE, "expected success for {input:?}");
+                    assert_eq!(from_wide_buf(&out), exp);
+                }
+                None => assert_eq!(ok, FALSE, "expected rejection for {input:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn hdrop_size_limit_rejects_overflow_and_over_limit() {
+        const LIMIT: u64 = 200 * 1024 * 1024;
+        let mut total = 0u64;
+
+        assert_eq!(
+            unsafe { wf_cliprdr_hdrop_accumulate_size(0, LIMIT, LIMIT, &mut total) },
+            TRUE
+        );
+        assert_eq!(total, LIMIT);
+
+        assert_eq!(
+            unsafe { wf_cliprdr_hdrop_accumulate_size(LIMIT, 1, LIMIT, &mut total) },
+            FALSE
+        );
+        assert_eq!(
+            unsafe { wf_cliprdr_hdrop_accumulate_size(10, u64::MAX, LIMIT, &mut total) },
+            FALSE
+        );
+        assert_eq!(
+            unsafe { wf_cliprdr_hdrop_accumulate_size(u64::MAX - 5, 10, LIMIT, &mut total) },
+            FALSE
+        );
+    }
+
+    #[test]
+    fn hdrop_builds_unicode_double_nul_dropfiles() {
+        let p1 = to_wide("C:\\Temp\\clip\\微信图片.png");
+        let p2 = to_wide("C:\\Temp\\clip\\合同文档.pdf");
+        let ptrs = [p1.as_ptr(), p2.as_ptr()];
+        let mut size: size_t = 0;
+
+        let buf = unsafe { wf_cliprdr_hdrop_build_dropfiles(ptrs.as_ptr(), ptrs.len(), &mut size) };
+        assert!(!buf.is_null());
+
+        let bytes = unsafe { std::slice::from_raw_parts(buf, size) };
+        // DROPFILES header is 20 bytes: DWORD pFiles, POINT(LONG x, LONG y), BOOL fNC, BOOL fWide
+        assert!(size > 20);
+        let p_files = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+        let f_wide = i32::from_le_bytes(bytes[16..20].try_into().unwrap());
+        assert_eq!(p_files, 20);
+        assert_eq!(f_wide, TRUE);
+
+        let payload_bytes = &bytes[p_files..];
+        assert_eq!(payload_bytes.len() % 2, 0);
+        let units: Vec<u16> = payload_bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        // Must end with double NUL (\0\0).
+        assert!(units.len() >= 2);
+        assert_eq!(&units[units.len() - 2..], &[0, 0]);
+
+        let expected: Vec<u16> = "C:\\Temp\\clip\\微信图片.png"
+            .encode_utf16()
+            .chain(once(0))
+            .chain("C:\\Temp\\clip\\合同文档.pdf".encode_utf16())
+            .chain(once(0))
+            .chain(once(0))
+            .collect();
+        assert_eq!(units, expected);
+
+        unsafe { wf_cliprdr_hdrop_free_buffer(buf) };
+    }
+
+    #[test]
+    fn hdrop_cleanup_removes_only_expired_batch_dirs() {
+        let root = std::env::temp_dir().join(format!(
+            "rustdesk_hdrop_cleanup_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let expired = root.join("old_batch");
+        let fresh = root.join("fresh_batch");
+        std::fs::create_dir_all(expired.join("nested")).unwrap();
+        std::fs::create_dir_all(&fresh).unwrap();
+        std::fs::write(expired.join("nested").join("a.txt"), b"old").unwrap();
+        std::fs::write(fresh.join("b.txt"), b"new").unwrap();
+
+        // Backdate `expired` directory modification time by 2 hours using stdlib (FILE_WRITE_ATTRIBUTES | FILE_FLAG_BACKUP_SEMANTICS).
+        use std::os::windows::fs::OpenOptionsExt;
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        let dir_handle = std::fs::OpenOptions::new()
+            .access_mode(0x0100) // FILE_WRITE_ATTRIBUTES
+            .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+            .open(&expired)
+            .unwrap();
+        dir_handle.set_modified(two_hours_ago).unwrap();
+        drop(dir_handle);
+
+        let root_w = to_wide(root.to_str().unwrap());
+        let removed = unsafe { wf_cliprdr_hdrop_cleanup_expired_dirs(root_w.as_ptr(), 3600) };
+        assert_eq!(removed, 1);
+        assert!(!expired.exists(), "expired dir should be removed");
+        assert!(fresh.exists(), "fresh dir must be preserved");
+        assert!(fresh.join("b.txt").exists(), "fresh file must be preserved");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
