@@ -315,6 +315,8 @@ pub fn session_close(session_id: SessionID) {
         crate::keyboard::release_remote_keys("map");
         session.close_event_stream(session_id);
         session.close();
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        crate::platform::linux::trim_heap_after_session();
     }
 }
 
