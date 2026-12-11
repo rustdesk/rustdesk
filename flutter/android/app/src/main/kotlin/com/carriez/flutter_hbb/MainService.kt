@@ -495,6 +495,7 @@ class MainService : Service() {
         mediaProjection = projection
         mediaProjectionCallback = callback
         _isReady = true
+        createVirtualDisplayEarly(projection)
         checkMediaPermission()
         if (restartCapture) {
             captureRestartPending = false
@@ -757,6 +758,71 @@ class MainService : Service() {
             Log.w(logTag, "createOrSetVirtualDisplay: got SecurityException", e)
             handleVirtualDisplayFailure()
         }
+    }
+
+    // Android 14+ invalidates a MediaProjection token that has not created its virtual display
+    // within 5 minutes (of uptime) of the consent. Capture only starts on the first incoming
+    // connection, which may be much later on an unattended device, so create the virtual display
+    // right away, without a surface (paused). `createOrSetVirtualDisplay` attaches the real
+    // surface later.
+    //
+    // This is limited to "Keep screen on: During service is on" on purpose. Since Android 15 QPR1
+    // the system stops a projection when the keyguard shows, unless the projection has no virtual
+    // display yet. Creating the display early gives up that exemption, so with the other settings
+    // a device that locks between the consent and the first connection would lose a projection
+    // that survives today. With "service is on" the screen stays on while the service runs, so
+    // the keyguard does not show on its own and the 5 minute timeout is what breaks the first
+    // connection.
+    //
+    // Called with the lock of `replaceMediaProjection` held.
+    private fun createVirtualDisplayEarly(mp: MediaProjection) {
+        if (!reuseVirtualDisplay || virtualDisplay != null) {
+            return
+        }
+        if (!keepsScreenOnWhileServiceIsOn()) {
+            return
+        }
+        if (SCREEN_INFO.width <= 0 || SCREEN_INFO.height <= 0 || SCREEN_INFO.dpi <= 0) {
+            Log.w(logTag, "createVirtualDisplayEarly: screen info not ready, skip")
+            return
+        }
+        try {
+            // Same arguments as in `createOrSetVirtualDisplay`, but without a surface: the
+            // display is created paused and gets its surface there.
+            val display = mp.createVirtualDisplay(
+                "RustDeskVD",
+                SCREEN_INFO.width, SCREEN_INFO.height, SCREEN_INFO.dpi, VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                null, null, null
+            )
+            if (display == null) {
+                Log.w(logTag, "createVirtualDisplayEarly: createVirtualDisplay returned null")
+            } else {
+                virtualDisplay = display
+                Log.d(logTag, "createVirtualDisplayEarly: created")
+            }
+        } catch (e: Exception) {
+            // The display is then created on the first connection, as before. If the system
+            // rejected the token it has also stopped the projection, which is handled by
+            // `handleMediaProjectionStopped`.
+            Log.w(logTag, "createVirtualDisplayEarly failed", e)
+        }
+    }
+
+    // Whether "Keep screen on" is in effect as "During service is on", i.e. what the settings page
+    // shows. The screen is kept on through the floating window, so the option counts as "Never"
+    // when the floating window is disabled or not permitted.
+    // This repeats existing logic on purpose instead of changing it. Keep in sync with
+    // `FloatingWindowService.createView` ("keep-screen-on"), `MainActivity.onStop`
+    // ("disable-floating-window"), the settings page and `androidUpdatekeepScreenOn` in
+    // flutter/lib/models/server_model.dart.
+    private fun keepsScreenOnWhileServiceIsOn(): Boolean {
+        if (FFI.getLocalOption("keep-screen-on").lowercase() != "service-on") {
+            return false
+        }
+        if (FFI.getLocalOption("disable-floating-window") == "Y") {
+            return false
+        }
+        return com.hjq.permissions.XXPermissions.isGranted(this, Manifest.permission.SYSTEM_ALERT_WINDOW)
     }
 
     private fun handleVirtualDisplayFailure(): Boolean {
