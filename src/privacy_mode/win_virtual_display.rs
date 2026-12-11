@@ -143,6 +143,78 @@ fn decode_display_name(name: &[WCHAR]) -> Result<String, std::string::FromUtf16E
     String::from_utf16(&name[..end])
 }
 
+// Plugging the virtual display in makes Windows restore the mode it saved for that set of
+// displays, which can differ from the current one, so preparation reads it before plugging in.
+static NATIVE_RESOLUTION: std::sync::Mutex<Option<Option<(usize, usize)>>> =
+    std::sync::Mutex::new(None);
+
+pub fn record_native_resolution() {
+    *NATIVE_RESOLUTION.lock().unwrap() = Some(native_resolution());
+}
+
+// Windows has no official API to set the virtual display's scale,
+// so only a primary display at 100% is matched.
+fn native_resolution() -> Option<(usize, usize)> {
+    use winapi::{
+        shared::windef::POINT,
+        um::winuser::{
+            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+            USER_DEFAULT_SCREEN_DPI,
+        },
+    };
+
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as _;
+    let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == FALSE {
+        log::warn!(
+            "Failed to get the primary display: {}",
+            Error::last_os_error()
+        );
+        return None;
+    }
+    let dpi = match monitor_dpi(monitor) {
+        Ok(dpi) => dpi,
+        Err(e) => {
+            log::warn!("Failed to get the primary display's DPI: {}", e);
+            return None;
+        }
+    };
+    let (w, h) = (
+        info.rcMonitor.right - info.rcMonitor.left,
+        info.rcMonitor.bottom - info.rcMonitor.top,
+    );
+    log::info!("Primary display: {}x{}, dpi {}", w, h, dpi);
+    (dpi == USER_DEFAULT_SCREEN_DPI as u32 && w > 0 && h > 0).then_some((w as _, h as _))
+}
+
+// Looked up at run time: Windows 7 has no shcore.dll, and a static import would stop RustDesk
+// from starting there.
+fn monitor_dpi(monitor: winapi::shared::windef::HMONITOR) -> ResultType<u32> {
+    use hbb_common::libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    use winapi::{
+        shared::{
+            minwindef::UINT,
+            windef::HMONITOR,
+            winerror::{HRESULT, S_OK},
+        },
+        um::shellscalingapi::{MDT_EFFECTIVE_DPI, MONITOR_DPI_TYPE},
+    };
+    type GetDpiForMonitor =
+        unsafe extern "system" fn(HMONITOR, MONITOR_DPI_TYPE, *mut UINT, *mut UINT) -> HRESULT;
+
+    let (mut dpi_x, mut dpi_y) = (0, 0);
+    let hr = unsafe {
+        let shcore = Library::load_with_flags("shcore.dll", LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+        let get_dpi_for_monitor = shcore.get::<GetDpiForMonitor>(b"GetDpiForMonitor\0")?;
+        get_dpi_for_monitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
+    };
+    if hr != S_OK {
+        bail!("GetDpiForMonitor failed: {:#x}", hr);
+    }
+    Ok(dpi_x)
+}
+
 pub struct PrivacyModeImpl {
     impl_key: String,
     conn_id: i32,
@@ -582,6 +654,12 @@ impl PrivacyMode for PrivacyModeImpl {
             bail!(NO_PHYSICAL_DISPLAYS);
         }
 
+        let native_resolution = NATIVE_RESOLUTION
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(native_resolution)
+            .filter(|_| self.displays.iter().any(|d| d.primary));
         let is_async_mode = self.is_async_privacy_mode();
         let mut guard = TurnOnGuard {
             privacy_mode: self,
@@ -598,12 +676,23 @@ impl PrivacyMode for PrivacyModeImpl {
         let primary_display_name = guard.set_primary_display()?;
         guard.disable_physical_displays()?;
         Self::commit_change_display(CDS_RESET)?;
-        // Explicitly set the resolution(virtual display) to 1920x1080.
-        allow_err!(crate::platform::change_resolution(
-            &primary_display_name,
-            1920,
-            1080
-        ));
+        let is_native = native_resolution.map_or(false, |(w, h)| {
+            match crate::platform::change_resolution(&primary_display_name, w, h) {
+                Ok(()) => true,
+                Err(e) => {
+                    log::warn!("Failed to match the physical resolution {}x{}: {}", w, h, e);
+                    false
+                }
+            }
+        });
+        if !is_native {
+            // Explicitly set the resolution(virtual display) to 1920x1080.
+            allow_err!(crate::platform::change_resolution(
+                &primary_display_name,
+                1920,
+                1080
+            ));
+        }
         let reg_connectivity_2 = reg_display_settings::read_reg_connectivity()?;
 
         let registry =
