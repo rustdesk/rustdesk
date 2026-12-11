@@ -153,7 +153,7 @@ pub(super) fn spawn_high_resolution_scroll_handler(stream: Connection) {
                     error,
                     "Failed to inject high-resolution uinput scroll: {err}"
                 );
-                continue;
+                break;
             }
             if let Err(err) = acknowledge_scroll_finish(&mut stream, (x, y)).await {
                 log::error!("Failed to acknowledge high-resolution scroll finish: {err}");

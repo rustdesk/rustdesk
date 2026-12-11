@@ -730,7 +730,7 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         #[cfg(target_os = "linux")]
         if input_service::wayland_use_uinput() {
             allow_err!(input_service::setup_uinput(0, 1920, 0, 1080).await);
-        } else if crate::platform::is_x11() && crate::platform::is_installed() {
+        } else if crate::platform::is_x11() && crate::is_server() {
             tokio::spawn(input_service::run_x11_scroll());
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]

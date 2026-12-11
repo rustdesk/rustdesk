@@ -29,9 +29,8 @@ pub(super) fn with_display(check: impl FnOnce(*mut xlib::Display) -> bool) -> bo
         xlib::XAddToExtensionList(xlib::XEHeadOfExtensionList(display.cast()), data);
     }
     let ready = check(display);
-    // Keep the error context alive while XCloseDisplay flushes XCloseDevice errors.
+    // XCloseDisplay can deliver pending XInput errors to the handler.
     unsafe { xlib::XCloseDisplay(display) };
-    // libXi can return MappingSuccess after a protocol error, so check the recorded error too.
     ready && !failed
 }
 
