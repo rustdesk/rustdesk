@@ -284,7 +284,20 @@ class PlatformFFI {
 
   bool get isOhosHostInputAuthorized => false;
 
+  bool get isOhosPasteboardGranted => false;
+
   Future<void> syncOhosHostPermissions({bool promptIfMissing = false}) async {}
+
+  Future<Map<String, dynamic>?> getWindowLaunchPayload() async => null;
+
+  Future<void> openSessionWindow(Map<String, dynamic> payload, String title,
+      {int? width, int? height, String? align}) async {}
+
+  Future<void> prepareSessionWindow() async {}
+
+  Future<bool> requestMicrophonePermission() async => false;
+
+  Future<void> pushOhosHostClipboard(String text) async {}
 
   Future<bool> openSystemSettings() async => false;
 
