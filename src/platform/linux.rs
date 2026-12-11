@@ -1658,13 +1658,24 @@ pub fn get_active_userid_cached() -> Option<u32> {
 fn get_cm() -> bool {
     // Runs twice a second in the service loop, so walk /proc rather than forking `ps aux`; that
     // fork is also what the `CMD_PS` audit-message workaround this replaces was for.
-    let cm = format!(
-        "{} --cm",
-        std::env::current_exe()
-            .unwrap_or_default()
-            .to_string_lossy()
-    );
-    any_process(None, "cmdline", |cmdline| cmdline.contains(&cm))
+    // Reading the cmdline of every process costs ~10 ms per pass with ~500 processes, so only
+    // processes of this binary (matched by their `exe` link) get their cmdline read.
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let cm = format!("{} --cm", exe.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        std::fs::read_link(path.join("exe")).map_or(false, |p| p == exe)
+            && std::fs::read(path.join("cmdline")).map_or(false, |cmdline| {
+                String::from_utf8_lossy(&cmdline)
+                    .replace('\0', " ")
+                    .contains(&cm)
+            })
+    })
 }
 
 pub fn is_login_wayland() -> bool {
