@@ -361,6 +361,7 @@ pub struct StubPeerConfig {
     pub salt: String,
     pub challenge: String,
     pub login_error: Option<String>,
+    pub before_login_response: Vec<Message>,
     pub after_login: Vec<Message>,
 }
 
@@ -370,6 +371,7 @@ impl Default for StubPeerConfig {
             salt: "salt".to_owned(),
             challenge: "challenge".to_owned(),
             login_error: None,
+            before_login_response: Vec::new(),
             after_login: Vec::new(),
         }
     }
@@ -423,12 +425,13 @@ async fn run_session_stub(
         challenge,
         login_error,
         after_login,
+        before_login_response,
     } = cfg;
     let (our_pk_b, our_sk_b) = box_::gen_keypair();
     let id_pk = IdPk {
         id: peer_id().to_owned(),
         pk: our_pk_b.0.to_vec().into(),
-        kx_version: 0,
+        kx_version: 1,
         ..Default::default()
     };
     let mut msg = Message::new();
@@ -454,7 +457,7 @@ async fn run_session_stub(
         &KxTranscript {
             initiator_pk: &pk.asymmetric_value,
             responder_pk: &our_pk_b.0,
-            advertised: 0,
+            advertised: 1,
             picked,
         },
     )?;
@@ -476,6 +479,10 @@ async fn run_session_stub(
     let Some(message::Union::LoginRequest(_)) = msg.union else {
         bail!("expected LoginRequest");
     };
+
+    for msg in before_login_response {
+        conn.send(&msg).await?;
+    }
 
     if let Some(err) = login_error {
         let mut resp = Message::new();

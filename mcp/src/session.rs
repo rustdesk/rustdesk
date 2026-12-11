@@ -96,14 +96,15 @@ impl Session {
         signed_id_pk: Vec<u8>,
         via_relay: bool,
     ) -> ResultType<Session> {
+        conn.set_send_timeout(READ_TIMEOUT);
         peer_handshake(&mut conn, &cfg.peer_id, &signed_id_pk, &cfg.rendezvous_key).await?;
-        let peer_info = login(&mut conn, &cfg).await?;
+        let (peer_info, permissions) = login(&mut conn, &cfg).await?;
         let state = Arc::new(Mutex::new(SessionState {
             peer_id: cfg.peer_id,
             connected: true,
             via_relay,
             peer_info: Some(peer_info),
-            permissions: HashMap::new(),
+            permissions,
             last_clipboard: None,
             last_error: None,
         }));
@@ -313,7 +314,10 @@ async fn peer_handshake(
     Ok(())
 }
 
-async fn login(conn: &mut Stream, cfg: &SessionConfig) -> ResultType<PeerInfo> {
+async fn login(
+    conn: &mut Stream,
+    cfg: &SessionConfig,
+) -> ResultType<(PeerInfo, HashMap<i32, bool>)> {
     let bytes = match timeout(READ_TIMEOUT, conn.next()).await {
         Ok(Some(Ok(bytes))) => bytes,
         Ok(Some(Err(err))) => return Err(err.into()),
@@ -343,20 +347,50 @@ async fn login(conn: &mut Stream, cfg: &SessionConfig) -> ResultType<PeerInfo> {
     });
     conn.send(&msg_out).await?;
 
-    let bytes = match timeout(READ_TIMEOUT, conn.next()).await {
-        Ok(Some(Ok(bytes))) => bytes,
-        Ok(Some(Err(err))) => return Err(err.into()),
-        Ok(None) => bail!("connection closed before login response"),
+    let result = timeout(READ_TIMEOUT, async {
+        let mut permissions: HashMap<i32, bool> = HashMap::new();
+        loop {
+            let bytes = match conn.next().await {
+                Some(Ok(bytes)) => bytes,
+                Some(Err(err)) => return Err(err.into()),
+                None => bail!("connection closed before login response"),
+            };
+            let msg = Message::parse_from_bytes(&bytes)
+                .map_err(|_| anyhow!("invalid message before login response"))?;
+            match msg.union {
+                Some(message::Union::LoginResponse(lr)) => {
+                    return match lr.union {
+                        Some(login_response::Union::PeerInfo(info)) => Ok((info, permissions)),
+                        Some(login_response::Union::Error(err)) if !err.is_empty() => {
+                            Err(login_error(&err))
+                        }
+                        _ => bail!("empty login response from peer"),
+                    };
+                }
+                Some(message::Union::TestDelay(t)) => {
+                    if !t.from_client {
+                        let mut msg_out = Message::new();
+                        msg_out.set_test_delay(t);
+                        conn.send(&msg_out).await?;
+                    }
+                }
+                Some(message::Union::Misc(misc)) => match misc.union {
+                    Some(misc::Union::PermissionInfo(info)) => {
+                        permissions.insert(info.permission.value(), info.enabled);
+                    }
+                    Some(misc::Union::CloseReason(reason)) if !reason.is_empty() => {
+                        bail!("{reason}")
+                    }
+                    _ => log::trace!("ignoring misc message before login response"),
+                },
+                _ => log::trace!("ignoring message before login response"),
+            }
+        }
+    })
+    .await;
+    match result {
+        Ok(result) => result,
         Err(_) => bail!("login response timeout"),
-    };
-    let msg = Message::parse_from_bytes(&bytes).map_err(|_| anyhow!("invalid login response"))?;
-    let Some(message::Union::LoginResponse(lr)) = msg.union else {
-        bail!("expected login response from peer");
-    };
-    match lr.union {
-        Some(login_response::Union::PeerInfo(info)) => Ok(info),
-        Some(login_response::Union::Error(err)) if !err.is_empty() => Err(login_error(&err)),
-        _ => bail!("empty login response from peer"),
     }
 }
 

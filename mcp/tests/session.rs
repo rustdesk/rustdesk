@@ -122,7 +122,7 @@ async fn wrong_password_reports_error_and_leaves_no_session() {
         .await
         .err()
         .expect("attach should fail on a wrong password");
-    assert!(err.to_string().contains("Wrong Password"), "{err}");
+    assert_eq!(err.to_string(), "wrong password (Wrong Password)");
 }
 
 #[tokio::test]
@@ -137,7 +137,7 @@ async fn two_fa_required_is_reported_not_hung() {
         .await
         .err()
         .expect("attach should fail when the peer requires 2FA");
-    assert!(err.to_string().contains("2FA"), "{err}");
+    assert_eq!(err.to_string(), "peer requires 2FA, not supported in P1");
 }
 
 #[tokio::test]
@@ -152,7 +152,43 @@ async fn no_password_access_is_reported_not_hung() {
         .await
         .err()
         .expect("attach should fail when the peer requires manual approval");
-    assert!(err.to_string().contains("No Password Access"), "{err}");
+    assert_eq!(
+        err.to_string(),
+        "peer requires manual approval (No Password Access); approve on the remote side, then reconnect"
+    );
+}
+
+#[tokio::test]
+async fn frames_before_login_response_are_handled() {
+    let stub = common::spawn_session_stub(common::StubPeerConfig {
+        before_login_response: vec![test_delay(7), permission(Permission::Keyboard, false)],
+        ..Default::default()
+    })
+    .await;
+    let session = attach(&stub, "pw").await.unwrap();
+
+    assert_eq!(
+        session
+            .state()
+            .permissions
+            .get(&(Permission::Keyboard as i32)),
+        Some(&false)
+    );
+
+    let echoed = common::wait_for(&stub.received, |msg| {
+        matches!(&msg.union, Some(message::Union::TestDelay(t)) if t.time == 7 && !t.from_client)
+    })
+    .await;
+    assert!(
+        echoed.is_some(),
+        "TestDelay sent before LoginResponse was not echoed"
+    );
+
+    let err = session
+        .send_key(KeyEvent::default())
+        .await
+        .expect_err("input must be rejected while keyboard permission is off");
+    assert!(err.to_string().contains("keyboard"), "{err}");
 }
 
 #[tokio::test]
