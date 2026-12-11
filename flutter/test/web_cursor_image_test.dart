@@ -1,8 +1,22 @@
+import 'dart:typed_data';
+
 import 'package:flutter_hbb/web/cursor_image.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
 void main() {
+  test('shrinking an X11 cursor preserves its translucent edge', () {
+    // Four adjacent pixels from the redglass watch cursor captured with XFixes.
+    final rgba = Uint8List.fromList(
+        [126, 126, 126, 126, 121, 121, 121, 131, 9, 9, 9, 246, 0, 0, 0, 254]);
+    final image = decodeWebCursor(rgba, 2, 2, premultiplied: true);
+    final cursor =
+        encodeWebCursor(resizeWebCursor(image, 1, 1), hotX: 0, hotY: 0);
+
+    expect(
+        img.decodePng(cursor.png)!.getPixel(0, 0).toList(), [86, 86, 86, 189]);
+  });
+
   test('shrinking a cursor preserves translucent edge colors', () {
     final image = img.Image(width: 6, height: 1, numChannels: 4)
       ..setPixelRgba(0, 0, 255, 255, 255, 255)

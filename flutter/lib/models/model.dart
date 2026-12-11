@@ -40,7 +40,7 @@ import 'package:vector_math/vector_math.dart' show Vector2;
 
 import '../common.dart';
 import '../utils/image.dart' as img;
-import '../web/cursor_image.dart' show resizeWebCursor;
+import '../web/cursor_image.dart' show decodeWebCursor, resizeWebCursor;
 import '../common/widgets/dialog.dart';
 import 'input_model.dart';
 import 'platform_model.dart';
@@ -3541,7 +3541,7 @@ class CursorModel with ChangeNotifier {
       _markUnavailable(generation, id);
       return;
     }
-    if (!await _updateCache(generation, image, id, hotx, hoty, width, height,
+    if (!_updateCache(generation, rgba, image, id, hotx, hoty, width, height,
         pixelRatio: pixelRatio)) {
       image.dispose();
       _markUnavailable(generation, id);
@@ -3581,8 +3581,9 @@ class CursorModel with ChangeNotifier {
         source.getBytes(), width, height, ui.PixelFormat.rgba8888);
   }
 
-  Future<bool> _updateCache(
+  bool _updateCache(
     int generation,
+    Uint8List rgba,
     ui.Image image,
     String id,
     double hotx,
@@ -3590,30 +3591,17 @@ class CursorModel with ChangeNotifier {
     int w,
     int h, {
     required double pixelRatio,
-  }) async {
-    img2.Image? webImage;
-    if (isWeb) {
-      // Use the same straight-alpha pixels for the original CSS cursor and every resize.
-      final pixels =
-          await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
-      if (pixels == null) {
-        debugPrint('Unable to read cursor $id pixels');
-        return false;
-      }
-      webImage = img2.Image.fromBytes(
-          width: w,
-          height: h,
-          bytes: pixels.buffer,
-          bytesOffset: pixels.offsetInBytes,
-          order: img2.ChannelOrder.rgba);
-    }
+  }) {
     if (generation != _generation) {
       return false;
     }
     final cache = CursorData(
       peerId: peerId,
       id: id,
-      image: webImage,
+      image: isWeb
+          ? decodeWebCursor(rgba, w, h,
+              premultiplied: parent.target?.ffiModel.isPeerLinux == true)
+          : null,
       nativeImage: isWeb ? null : image.clone(),
       pixelRatio: pixelRatio,
       scale: 1.0,

@@ -3,6 +3,29 @@ import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
 
+img.Image decodeWebCursor(Uint8List rgba, int width, int height,
+    {required bool premultiplied}) {
+  final image = img.Image.fromBytes(
+      width: width,
+      height: height,
+      bytes: rgba.buffer,
+      bytesOffset: rgba.offsetInBytes,
+      order: img.ChannelOrder.rgba);
+  if (premultiplied) {
+    // XFixes and DRM supply premultiplied channels. PNG uses straight alpha.
+    for (final pixel in image) {
+      final alpha = pixel.a;
+      final maxValue = pixel.maxChannelValue;
+      if (alpha == 0 || alpha == maxValue) continue;
+      num straight(num channel) =>
+          min(maxValue, (channel * maxValue / alpha).round());
+      pixel.setRgba(
+          straight(pixel.r), straight(pixel.g), straight(pixel.b), alpha);
+    }
+  }
+  return image;
+}
+
 img.Image resizeWebCursor(img.Image image, int width, int height) {
   if (width >= image.width && height >= image.height) {
     return img.copyResize(image,
