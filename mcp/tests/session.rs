@@ -3,8 +3,8 @@ mod common;
 use std::time::Duration;
 
 use base::message_proto::{
-    message, misc, permission_info::Permission, CaptureDisplays, ControlKey, DisplayInfo, KeyEvent,
-    Message, Misc, PeerInfo, PermissionInfo, TestDelay,
+    message, misc, permission_info::Permission, CaptureDisplays, Clipboard, ClipboardFormat,
+    ControlKey, DisplayInfo, KeyEvent, Message, Misc, PeerInfo, PermissionInfo, TestDelay,
 };
 use hbb_common::{
     base64::{engine::general_purpose::STANDARD, Engine},
@@ -434,6 +434,55 @@ async fn key_press_sends_modifier_framed_events() {
     assert_eq!(events[1].modifiers, vec![ControlKey::Control.into()]);
     assert!(!events[2].down && !events[2].press);
     assert_eq!(events[2].control_key(), ControlKey::Control);
+}
+
+#[tokio::test]
+async fn clipboard_set_sends_text_clipboard() {
+    let stub = common::spawn_session_stub(Default::default()).await;
+    let session = attach(&stub, "pw").await.unwrap();
+
+    session.set_clipboard("hello").await.unwrap();
+
+    let clipboard = common::wait_for(&stub.received, |msg| {
+        matches!(&msg.union, Some(message::Union::Clipboard(_)))
+    })
+    .await
+    .expect("the stub should have read the clipboard update");
+    let Some(message::Union::Clipboard(clipboard)) = clipboard.union else {
+        panic!("expected Clipboard, got {clipboard:?}");
+    };
+    assert!(!clipboard.compress);
+    assert_eq!(clipboard.format.value(), ClipboardFormat::Text as i32);
+    assert_eq!(clipboard.content.as_ref(), b"hello");
+}
+
+#[tokio::test]
+async fn clipboard_get_returns_latest_pushed_text() {
+    let content = hbb_common::compress::compress(b"hi");
+    let mut clipboard = Message::new();
+    clipboard.set_clipboard(Clipboard {
+        compress: true,
+        format: ClipboardFormat::Text.into(),
+        content: content.into(),
+        ..Default::default()
+    });
+    let stub = common::spawn_session_stub(common::StubPeerConfig {
+        after_login: vec![clipboard],
+        ..Default::default()
+    })
+    .await;
+    let session = attach(&stub, "pw").await.unwrap();
+
+    let state = wait_until(&session, |state| state.last_clipboard.is_some()).await;
+    assert_eq!(state.last_clipboard.as_deref(), Some("hi"));
+}
+
+#[tokio::test]
+async fn clipboard_get_without_content_is_an_error() {
+    let stub = common::spawn_session_stub(Default::default()).await;
+    let session = attach(&stub, "pw").await.unwrap();
+
+    assert!(session.state().last_clipboard.is_none());
 }
 
 #[tokio::test]

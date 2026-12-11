@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use base::message_proto::permission_info::Permission;
 use base::message_proto::DisplayInfo;
 use hbb_common::{
     anyhow::bail,
@@ -14,7 +15,10 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Mutex;
 
-use crate::{input, session::Session};
+use crate::{
+    input,
+    session::{Session, SessionConfig, SessionState},
+};
 
 const INSTRUCTIONS: &str = "RustDesk remote desktop control. Call desktop_connect(id, password) first; every other tool fails with a not-connected error until then. Coordinates are normalized 0.0-1.0 relative to the target display unless normalized=false. desktop_state reports displays, permissions and connection state; check it before acting.";
 
@@ -168,6 +172,81 @@ pub struct TypeTextArgs {
     pub text: String,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ConnectArgs {
+    #[schemars(description = "remote RustDesk ID")]
+    pub id: String,
+    #[serde(default)]
+    #[schemars(
+        description = "remote access password; empty means ask the peer for approval, which is not supported in P1"
+    )]
+    pub password: String,
+    #[serde(default)]
+    #[schemars(description = "force relay instead of a direct connection")]
+    pub relay: bool,
+    #[schemars(
+        description = "custom rendezvous server host and its public key; default is the RustDesk public server"
+    )]
+    pub rendezvous_server: Option<String>,
+    #[schemars(
+        description = "custom rendezvous server public key; default is the RustDesk public server key"
+    )]
+    pub rendezvous_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ClipboardSetArgs {
+    #[schemars(description = "text to put on the remote clipboard")]
+    pub text: String,
+}
+
+fn permission(state: &SessionState, permission: Permission) -> bool {
+    state
+        .permissions
+        .get(&(permission as i32))
+        .copied()
+        .unwrap_or(true)
+}
+
+fn state_json(state: &SessionState) -> serde_json::Value {
+    let mut value = json!({
+        "connected": state.connected,
+        "id": state.peer_id,
+        "via_relay": state.via_relay,
+    });
+    if let Some(info) = state.peer_info.as_ref() {
+        value["hostname"] = json!(info.hostname);
+        value["platform"] = json!(info.platform);
+        value["version"] = json!(info.version);
+        value["current_display"] = json!(info.current_display);
+        value["displays"] = json!(info
+            .displays
+            .iter()
+            .enumerate()
+            .map(|(index, display)| json!({
+                "index": index,
+                "name": display.name,
+                "width": display.width,
+                "height": display.height,
+                "x": display.x,
+                "y": display.y,
+                "online": display.online,
+            }))
+            .collect::<Vec<_>>());
+        value["permissions"] = json!({
+            "keyboard": permission(state, Permission::Keyboard),
+            "clipboard": permission(state, Permission::Clipboard),
+            "audio": permission(state, Permission::Audio),
+            "file": permission(state, Permission::File),
+        });
+        value["last_clipboard_received"] = json!(state.last_clipboard.is_some());
+    }
+    if let Some(err) = state.last_error.as_ref() {
+        value["last_error"] = json!(err);
+    }
+    value
+}
+
 fn display_of(session: &Session, index: Option<i32>) -> Result<(DisplayInfo, i32), CallToolResult> {
     let resolved = session
         .display_index(index)
@@ -238,8 +317,44 @@ impl McpServer {
         name = "desktop_connect",
         description = "Connect to a remote RustDesk peer; every other tool requires an open connection."
     )]
-    async fn desktop_connect(&self) -> CallToolResult {
-        CallToolResult::error(vec![ContentBlock::text("not implemented yet")])
+    async fn desktop_connect(&self, Parameters(args): Parameters<ConnectArgs>) -> CallToolResult {
+        let mut guard = self.session.lock().await;
+        if let Some(session) = guard.as_ref() {
+            let state = session.state();
+            if state.connected {
+                return tool_error(format!(
+                    "already connected to {}; call desktop_disconnect first",
+                    state.peer_id
+                ));
+            }
+        }
+        *guard = None;
+        drop(guard);
+
+        let rendezvous_server = args.rendezvous_server.unwrap_or_else(|| {
+            hbb_common::config::RENDEZVOUS_SERVERS
+                .first()
+                .copied()
+                .unwrap_or_default()
+                .to_owned()
+        });
+        let rendezvous_key = args
+            .rendezvous_key
+            .unwrap_or_else(|| hbb_common::config::RS_PUB_KEY.to_owned());
+        let cfg = SessionConfig {
+            peer_id: args.id,
+            password: args.password,
+            rendezvous_server,
+            rendezvous_key,
+            force_relay: args.relay,
+        };
+        let session = match Session::connect(cfg).await {
+            Ok(session) => session,
+            Err(err) => return tool_error(err.to_string()),
+        };
+        let value = state_json(&session.state());
+        *self.session.lock().await = Some(Arc::new(session));
+        CallToolResult::success(vec![ContentBlock::text(value.to_string())])
     }
 
     #[tool(
@@ -247,7 +362,16 @@ impl McpServer {
         description = "Close the current remote desktop session."
     )]
     async fn desktop_disconnect(&self) -> CallToolResult {
-        CallToolResult::error(vec![ContentBlock::text("not implemented yet")])
+        let session = self.session.lock().await.take();
+        let Some(session) = session else {
+            return tool_error("not connected");
+        };
+        if let Err(err) = session.close().await {
+            return tool_error(err.to_string());
+        }
+        CallToolResult::success(vec![ContentBlock::text(
+            json!({ "disconnected": true }).to_string(),
+        )])
     }
 
     #[tool(
@@ -255,7 +379,17 @@ impl McpServer {
         description = "Report connection state, displays and permissions of the remote desktop."
     )]
     async fn desktop_state(&self) -> CallToolResult {
-        CallToolResult::success(vec![ContentBlock::text("{\"connected\": false}")])
+        let mut guard = self.session.lock().await;
+        let Some(session) = guard.as_ref().cloned() else {
+            return CallToolResult::success(vec![ContentBlock::text(
+                json!({ "connected": false }).to_string(),
+            )]);
+        };
+        let state = session.state();
+        if !state.connected {
+            *guard = None;
+        }
+        CallToolResult::success(vec![ContentBlock::text(state_json(&state).to_string())])
     }
 
     #[tool(
@@ -580,8 +714,21 @@ impl McpServer {
         name = "clipboard_set",
         description = "Send text to the clipboard of the remote desktop."
     )]
-    async fn clipboard_set(&self) -> CallToolResult {
-        CallToolResult::error(vec![ContentBlock::text("not implemented yet")])
+    async fn clipboard_set(
+        &self,
+        Parameters(args): Parameters<ClipboardSetArgs>,
+    ) -> CallToolResult {
+        let session = match self.session().await {
+            Ok(session) => session,
+            Err(error) => return error,
+        };
+        let bytes = args.text.len();
+        if let Err(err) = session.set_clipboard(&args.text).await {
+            return tool_error(err.to_string());
+        }
+        CallToolResult::success(vec![ContentBlock::text(
+            json!({ "sent": true, "bytes": bytes }).to_string(),
+        )])
     }
 
     #[tool(
@@ -589,7 +736,18 @@ impl McpServer {
         description = "Read the latest text the remote peer pushed to the clipboard."
     )]
     async fn clipboard_get(&self) -> CallToolResult {
-        CallToolResult::error(vec![ContentBlock::text("not implemented yet")])
+        let session = match self.session().await {
+            Ok(session) => session,
+            Err(error) => return error,
+        };
+        match session.state().last_clipboard {
+            Some(text) => CallToolResult::success(vec![ContentBlock::text(
+                json!({ "text": text }).to_string(),
+            )]),
+            None => tool_error(
+                "no clipboard content received yet; the peer pushes clipboard changes automatically",
+            ),
+        }
     }
 }
 
@@ -640,5 +798,41 @@ mod tests {
         let info = McpServer::new().get_info();
         assert_eq!(info.server_info.name, "rustdesk-mcp");
         assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
+    }
+
+    fn text_of(result: &CallToolResult) -> String {
+        match &result.content[0] {
+            ContentBlock::Text(text) => text.text.clone(),
+            other => panic!("expected text content, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_state_reports_disconnected_without_session() {
+        let result = McpServer::new().desktop_state().await;
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(text_of(&result), "{\"connected\":false}");
+    }
+
+    #[tokio::test]
+    async fn clipboard_get_without_session_reports_not_connected() {
+        let result = McpServer::new().clipboard_get().await;
+        assert!(text_of(&result).contains("not connected: call desktop_connect first"));
+    }
+
+    #[tokio::test]
+    async fn clipboard_set_without_session_reports_not_connected() {
+        let result = McpServer::new()
+            .clipboard_set(Parameters(ClipboardSetArgs {
+                text: "hello".to_owned(),
+            }))
+            .await;
+        assert!(text_of(&result).contains("not connected: call desktop_connect first"));
+    }
+
+    #[tokio::test]
+    async fn desktop_disconnect_without_session_reports_not_connected() {
+        let result = McpServer::new().desktop_disconnect().await;
+        assert_eq!(text_of(&result), "not connected");
     }
 }
