@@ -272,8 +272,6 @@ fn do_update_clipboard_(mut to_update_data: Vec<ClipboardData>, side: ClipboardS
     if let Some(ctx) = ctx.as_mut() {
         #[cfg(target_os = "linux")]
         keep_first_image(&mut to_update_data);
-        #[cfg(target_os = "macos")]
-        drop_rgba_if_png(&mut to_update_data);
         to_update_data = append_owner_marker(to_update_data, side);
         if let Err(e) = ctx.set(&to_update_data) {
             log::debug!("Failed to set clipboard: {}", e);
@@ -298,11 +296,16 @@ fn append_owner_marker(mut data: Vec<ClipboardData>, side: ClipboardSide) -> Vec
     data
 }
 
-// A peer sends a copied image as both RGBA and PNG. arboard on Linux offers both as
-// `image/png` but serves only the first, so X11 apps may list the image twice and paste it
-// twice. Dropping the later one leaves every byte an app can read unchanged. Windows keeps
-// both: they become two distinct formats there, CF_DIBV5 and `image/png`, and many apps read
-// only the DIB.
+// A peer sends a copied image as both RGBA and PNG. arboard on Linux turns each into an
+// `image/png` entry and serves only the first. X11 lists that target twice, so apps may paste
+// the image twice. Dropping the later entry leaves every byte an app can read unchanged.
+//
+// Windows needs no filter: a format exists once on its clipboard, so the PNG only replaces the
+// `image/png` written from the RGBA, and the RGBA still provides the CF_DIBV5 that many apps
+// read alone. On macOS arboard writes two pasteboard items and some apps paste both, but
+// keeping one loses data: the pasteboard does not derive `public.png` from the RGBA's TIFF,
+// and the PNG alone has no per-item `public.tiff` and may be broken or another image, since the
+// sender reads the two separately. Writing both into one item needs arboard.
 #[cfg(target_os = "linux")]
 fn keep_first_image(data: &mut Vec<ClipboardData>) {
     let mut seen = false;
@@ -315,35 +318,6 @@ fn keep_first_image(data: &mut Vec<ClipboardData>) {
         seen |= image;
         keep
     });
-}
-
-// On macOS arboard writes the RGBA and the PNG as two pasteboard items, so apps may paste the
-// image twice. The PNG is the one to keep: macOS derives TIFF from a PNG, not PNG from a TIFF.
-// The RGBA goes only when the PNG has a readable header of the same size: the sender reads the
-// two from its pasteboard separately, so a broken PNG or one from another item must not
-// replace it.
-#[cfg(target_os = "macos")]
-fn drop_rgba_if_png(data: &mut Vec<ClipboardData>) {
-    let Some(size) = data.iter().find_map(|c| match c {
-        ClipboardData::Image(arboard::ImageData::Png(png)) => png_size(png),
-        _ => None,
-    }) else {
-        return;
-    };
-    data.retain(|c| {
-        !matches!(c, ClipboardData::Image(arboard::ImageData::Rgba(rgba))
-            if (rgba.width, rgba.height) == size)
-    });
-}
-
-#[cfg(target_os = "macos")]
-fn png_size(png: &[u8]) -> Option<(usize, usize)> {
-    if png.len() < 24 || !png.starts_with(b"\x89PNG\r\n\x1a\n") || &png[12..16] != b"IHDR" {
-        return None;
-    }
-    let width = u32::from_be_bytes(png[16..20].try_into().ok()?);
-    let height = u32::from_be_bytes(png[20..24].try_into().ok()?);
-    Some((width as usize, height as usize))
 }
 
 #[cfg(target_os = "linux")]
@@ -898,21 +872,17 @@ mod rgba_tests {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(test, target_os = "linux"))]
 mod image_tests {
-    use super::*;
+    use super::{keep_first_image, ClipboardData};
     use arboard::ImageData;
 
-    fn rgba(size: usize) -> ClipboardData {
-        ClipboardData::Image(ImageData::rgba(size, size, vec![0; size * size * 4].into()))
+    fn rgba() -> ClipboardData {
+        ClipboardData::Image(ImageData::rgba(1, 1, vec![0; 4].into()))
     }
 
-    // The signature and IHDR chunk header, which is all the filter reads.
-    fn png(size: u32) -> ClipboardData {
-        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-        bytes.extend_from_slice(&size.to_be_bytes());
-        bytes.extend_from_slice(&size.to_be_bytes());
-        ClipboardData::Image(ImageData::png(bytes.into()))
+    fn png() -> ClipboardData {
+        ClipboardData::Image(ImageData::png(b"\x89PNG".to_vec().into()))
     }
 
     fn kinds(data: &[ClipboardData]) -> Vec<&'static str> {
@@ -925,43 +895,15 @@ mod image_tests {
             .collect()
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn offers_first_image_when_peer_sends_rgba_and_png() {
-        let mut data = vec![ClipboardData::Text("a".to_owned()), rgba(2), png(2)];
+        let mut data = vec![ClipboardData::Text("a".to_owned()), rgba(), png()];
         keep_first_image(&mut data);
         assert_eq!(kinds(&data), ["other", "rgba"]);
 
-        let mut data = vec![png(2)];
+        let mut data = vec![png()];
         keep_first_image(&mut data);
         assert_eq!(kinds(&data), ["png"]);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn offers_png_when_peer_sends_rgba_and_png() {
-        let mut data = vec![ClipboardData::Text("a".to_owned()), rgba(2), png(2)];
-        drop_rgba_if_png(&mut data);
-        assert_eq!(kinds(&data), ["other", "png"]);
-
-        let mut data = vec![rgba(2)];
-        drop_rgba_if_png(&mut data);
-        assert_eq!(kinds(&data), ["rgba"]);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn keeps_rgba_when_png_is_broken_or_another_image() {
-        let mut data = vec![
-            rgba(2),
-            ClipboardData::Image(ImageData::png(Vec::new().into())),
-        ];
-        drop_rgba_if_png(&mut data);
-        assert_eq!(kinds(&data), ["rgba", "png"]);
-
-        let mut data = vec![rgba(3), png(1)];
-        drop_rgba_if_png(&mut data);
-        assert_eq!(kinds(&data), ["rgba", "png"]);
     }
 }
 
