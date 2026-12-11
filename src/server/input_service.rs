@@ -1287,10 +1287,14 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
         return;
     }
 
-    #[cfg(windows)]
-    crate::platform::windows::try_change_desktop();
     let buttons = evt.mask >> 3;
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
+    #[cfg(windows)]
+    if evt_type == MOUSE_TYPE_MOVE {
+        crate::platform::windows::try_change_desktop_for_move();
+    } else {
+        crate::platform::windows::try_change_desktop();
+    }
     let mut en = ENIGO.lock().unwrap();
     #[cfg(target_os = "macos")]
     en.set_ignore_flags(enigo_ignore_flags());

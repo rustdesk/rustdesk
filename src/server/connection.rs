@@ -291,6 +291,57 @@ enum MessageInput {
     BlockOff,
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[inline]
+fn is_pure_absolute_mouse_move(evt: &MouseEvent) -> bool {
+    (evt.mask & crate::input::MOUSE_TYPE_MASK) == crate::input::MOUSE_TYPE_MOVE
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[inline]
+fn can_coalesce_mouse_move(current: &InputMouse, next: &InputMouse) -> bool {
+    // `username` is fixed per `conn_id`; taking `next` keeps the latest cursor `argb`.
+    is_pure_absolute_mouse_move(&current.msg)
+        && is_pure_absolute_mouse_move(&next.msg)
+        && current.msg.mask == next.msg.mask
+        && current.conn_id == next.conn_id
+        && current.simulate == next.simulate
+        && current.show_cursor == next.show_cursor
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn recv_input_coalesced(
+    receiver: &std_mpsc::Receiver<MessageInput>,
+    stashed: &mut Option<MessageInput>,
+    timeout: std::time::Duration,
+) -> Result<MessageInput, std_mpsc::RecvTimeoutError> {
+    let item = match stashed.take() {
+        Some(item) => item,
+        None => receiver.recv_timeout(timeout)?,
+    };
+    let MessageInput::Mouse(mut latest) = item else {
+        return Ok(item);
+    };
+    if !is_pure_absolute_mouse_move(&latest.msg) {
+        return Ok(MessageInput::Mouse(latest));
+    }
+    loop {
+        match receiver.try_recv() {
+            Ok(MessageInput::Mouse(next)) if can_coalesce_mouse_move(&latest, &next) => {
+                latest = next;
+            }
+            Ok(other) => {
+                *stashed = Some(other);
+                break;
+            }
+            Err(std_mpsc::TryRecvError::Empty | std_mpsc::TryRecvError::Disconnected) => {
+                break;
+            }
+        }
+    }
+    Ok(MessageInput::Mouse(latest))
+}
+
 #[derive(Clone, Debug, Hash, Eq, PartialEq)]
 pub struct SessionKey {
     peer_id: String,
@@ -1345,6 +1396,7 @@ impl Connection<'_> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender) {
         let mut block_input_mode = false;
+        let mut stashed_input = None;
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             rdev::set_mouse_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
@@ -1353,7 +1405,11 @@ impl Connection<'_> {
         #[cfg(target_os = "macos")]
         reset_input_ondisconn();
         loop {
-            match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
+            match recv_input_coalesced(
+                &receiver,
+                &mut stashed_input,
+                std::time::Duration::from_millis(500),
+            ) {
                 Ok(v) => match v {
                     MessageInput::Mouse(mouse_input) => {
                         handle_mouse(
@@ -8260,5 +8316,99 @@ mod test {
         // is all three fields, and either of those is someone else's screen to lock.
         assert!(!replaced_by(&conn(3, remote, key(8, "peer")), 2, &mine));
         assert!(!replaced_by(&conn(3, remote, key(7, "other")), 2, &mine));
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn mouse_input(mask: i32, x: i32, y: i32) -> MessageInput {
+        MessageInput::Mouse(InputMouse {
+            msg: MouseEvent {
+                mask,
+                x,
+                y,
+                ..Default::default()
+            },
+            conn_id: 1,
+            username: String::new(),
+            argb: 0,
+            simulate: true,
+            show_cursor: false,
+        })
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn drain_coalesced(rx: &std_mpsc::Receiver<MessageInput>) -> Vec<MessageInput> {
+        let mut stashed = None;
+        let mut out = Vec::new();
+        while let Ok(item) =
+            recv_input_coalesced(rx, &mut stashed, std::time::Duration::from_millis(10))
+        {
+            out.push(item);
+        }
+        out
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn coalesces_burst_of_pure_mouse_moves_to_latest() {
+        let (tx, rx) = std_mpsc::channel();
+        for i in 0..1000 {
+            tx.send(mouse_input(crate::input::MOUSE_TYPE_MOVE, i, i * 2))
+                .unwrap();
+        }
+        drop(tx);
+
+        let drained = drain_coalesced(&rx);
+        assert_eq!(drained.len(), 1);
+        let MessageInput::Mouse(last) = &drained[0] else {
+            panic!("expected mouse move");
+        };
+        assert_eq!((last.msg.mask, last.msg.x, last.msg.y), (0, 999, 1998));
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn preserves_order_and_final_coords_around_clicks_keys_wheel_and_relative_moves() {
+        let left_down = (crate::input::MOUSE_BUTTON_LEFT << 3) | crate::input::MOUSE_TYPE_DOWN;
+        let left_drag = (crate::input::MOUSE_BUTTON_LEFT << 3) | crate::input::MOUSE_TYPE_MOVE;
+        let left_up = (crate::input::MOUSE_BUTTON_LEFT << 3) | crate::input::MOUSE_TYPE_UP;
+        let wheel = crate::input::MOUSE_TYPE_WHEEL;
+        let rel = crate::input::MOUSE_TYPE_MOVE_RELATIVE;
+
+        let (tx, rx) = std_mpsc::channel();
+        tx.send(mouse_input(crate::input::MOUSE_TYPE_MOVE, 10, 10))
+            .unwrap();
+        tx.send(mouse_input(crate::input::MOUSE_TYPE_MOVE, 20, 25))
+            .unwrap();
+        tx.send(mouse_input(left_down, 0, 0)).unwrap();
+        tx.send(mouse_input(left_drag, 50, 60)).unwrap();
+        tx.send(mouse_input(left_drag, 80, 90)).unwrap();
+        tx.send(mouse_input(left_up, 0, 0)).unwrap();
+        tx.send(mouse_input(wheel, 0, 1)).unwrap();
+        tx.send(mouse_input(wheel, 0, 1)).unwrap();
+        tx.send(mouse_input(rel, 5, -3)).unwrap();
+        tx.send(mouse_input(rel, 2, 4)).unwrap();
+        tx.send(MessageInput::Key((KeyEvent::new(), true))).unwrap();
+        tx.send(MessageInput::BlockOn).unwrap();
+        tx.send(mouse_input(crate::input::MOUSE_TYPE_MOVE, 100, 100))
+            .unwrap();
+        tx.send(mouse_input(crate::input::MOUSE_TYPE_MOVE, 120, 130))
+            .unwrap();
+        tx.send(MessageInput::BlockOff).unwrap();
+        drop(tx);
+
+        let drained = drain_coalesced(&rx);
+        assert_eq!(drained.len(), 12);
+        assert!(matches!(&drained[0], MessageInput::Mouse(m) if m.msg.mask == 0 && m.msg.x == 20 && m.msg.y == 25));
+        assert!(matches!(&drained[1], MessageInput::Mouse(m) if m.msg.mask == left_down));
+        assert!(matches!(&drained[2], MessageInput::Mouse(m) if m.msg.mask == left_drag && m.msg.x == 80 && m.msg.y == 90));
+        assert!(matches!(&drained[3], MessageInput::Mouse(m) if m.msg.mask == left_up));
+        assert!(matches!(&drained[4], MessageInput::Mouse(m) if m.msg.mask == wheel && m.msg.y == 1));
+        assert!(matches!(&drained[5], MessageInput::Mouse(m) if m.msg.mask == wheel && m.msg.y == 1));
+        assert!(matches!(&drained[6], MessageInput::Mouse(m) if m.msg.mask == rel && m.msg.x == 5 && m.msg.y == -3));
+        assert!(matches!(&drained[7], MessageInput::Mouse(m) if m.msg.mask == rel && m.msg.x == 2 && m.msg.y == 4));
+        assert!(matches!(&drained[8], MessageInput::Key(_)));
+        assert!(matches!(&drained[9], MessageInput::BlockOn));
+        assert!(matches!(&drained[10], MessageInput::Mouse(m) if m.msg.mask == 0 && m.msg.x == 120 && m.msg.y == 130));
+        assert!(matches!(&drained[11], MessageInput::BlockOff));
     }
 }

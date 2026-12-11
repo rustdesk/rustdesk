@@ -1050,6 +1050,30 @@ pub fn try_change_desktop() -> bool {
     return false;
 }
 
+/// Skip repeated kernel desktop queries during high-frequency pure mouse moves on the same
+/// dedicated input thread (steady state only). Clicks, scrolls, and key events still call
+/// `try_change_desktop()` unconditionally.
+pub fn try_change_desktop_for_move() {
+    use std::cell::Cell;
+    const COOLDOWN: Duration = Duration::from_millis(100);
+    thread_local! {
+        static LAST_VERIFIED: Cell<Option<Instant>> = Cell::new(None);
+    }
+    let now = Instant::now();
+    if LAST_VERIFIED.with(|last| {
+        last.get()
+            .map_or(false, |t| now.saturating_duration_since(t) < COOLDOWN)
+    }) {
+        return;
+    }
+    if !desktop_changed() {
+        LAST_VERIFIED.with(|last| last.set(Some(now)));
+        return;
+    }
+    LAST_VERIFIED.with(|last| last.set(None));
+    try_change_desktop();
+}
+
 fn share_rdp() -> BOOL {
     if get_reg("share_rdp") != "false" {
         TRUE
