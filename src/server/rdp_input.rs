@@ -3,7 +3,7 @@ use crate::uinput::service::{can_input_via_keysym, char_to_keysym, map_key};
 use dbus::{arg, blocking::SyncConnection, Path};
 use enigo::{Key, KeyboardControllable, MouseButton, MouseControllable, ScrollMode};
 use hbb_common::{log, ResultType};
-use scrap::wayland::pipewire::{get_portal, PwStreamInfo};
+use scrap::wayland::pipewire::{get_portal, PwStreamInfo, RdpSessionInfo};
 use scrap::wayland::remote_desktop_portal::OrgFreedesktopPortalRemoteDesktop as remote_desktop_portal;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -331,6 +331,13 @@ pub mod client {
         None
     }
 
+    pub(crate) fn detect_portal_scroll_mode(conn: &SyncConnection) -> Option<ScrollMode> {
+        portal_scroll_mode(
+            &std::env::var(XDG_CURRENT_DESKTOP).unwrap_or_default(),
+            || gnome_shell_version(conn),
+        )
+    }
+
     fn gnome_shell_version(conn: &SyncConnection) -> Option<String> {
         use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
         const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
@@ -425,11 +432,15 @@ pub mod client {
 
     impl RdpInputMouse {
         pub fn new(
-            conn: Arc<SyncConnection>,
-            session: Path<'static>,
+            rdp_info: &RdpSessionInfo,
             stream: PwStreamInfo,
-            resolution: (usize, usize),
+            scroll_mode: Option<ScrollMode>,
         ) -> ResultType<Self> {
+            let resolution = rdp_info
+                .resolution
+                .lock()
+                .unwrap()
+                .unwrap_or(stream.get_size());
             // https://github.com/rustdesk/rustdesk/pull/9019#issuecomment-2295252388
             // There may be a bug in Rdp input on Gnome util Ubuntu 24.04 (Gnome 46)
             //
@@ -449,13 +460,9 @@ pub mod client {
                 None
             };
             let pos = stream.get_position();
-            let scroll_mode = portal_scroll_mode(
-                &std::env::var(XDG_CURRENT_DESKTOP).unwrap_or_default(),
-                || gnome_shell_version(&conn),
-            );
             Ok(Self {
-                conn,
-                session,
+                conn: rdp_info.conn.clone(),
+                session: rdp_info.session.clone(),
                 stream,
                 resolution,
                 scale,

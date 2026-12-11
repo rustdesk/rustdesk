@@ -1,5 +1,5 @@
 #[cfg(target_os = "linux")]
-use super::rdp_input::client::{RdpInputKeyboard, RdpInputMouse};
+use super::rdp_input::client::{detect_portal_scroll_mode, RdpInputKeyboard, RdpInputMouse};
 use super::*;
 use crate::input::*;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -808,6 +808,14 @@ pub async fn setup_uinput(minx: i32, maxx: i32, miny: i32, maxy: i32) -> ResultT
 
 #[cfg(target_os = "linux")]
 pub async fn setup_rdp_input() -> ResultType<Option<ScrollMode>, Box<dyn std::error::Error>> {
+    // ShellVersion is desktop-wide. Use the current stream after the D-Bus call.
+    let conn = RDP_SESSION_INFO
+        .lock()?
+        .as_ref()
+        .ok_or("RDP session is None")?
+        .conn
+        .clone();
+    let scroll_mode = tokio::task::spawn_blocking(move || detect_portal_scroll_mode(&conn)).await?;
     let mut en = ENIGO.lock()?;
     // Same as `setup_uinput`: the caller is gated on `wayland_use_rdp_input()`.
     en.set_is_x11(false);
@@ -818,18 +826,8 @@ pub async fn setup_rdp_input() -> ResultType<Option<ScrollMode>, Box<dyn std::er
     en.set_custom_keyboard(Box::new(keyboard));
     log::info!("RdpInput keyboard created");
 
-    if let Some(stream) = rdp_info.streams.clone().into_iter().next() {
-        let resolution = rdp_info
-            .resolution
-            .lock()
-            .unwrap()
-            .unwrap_or(stream.get_size());
-        let mouse = RdpInputMouse::new(
-            rdp_info.conn.clone(),
-            rdp_info.session.clone(),
-            stream,
-            resolution,
-        )?;
+    if let Some(stream) = rdp_info.streams.first().cloned() {
+        let mouse = RdpInputMouse::new(rdp_info, stream, scroll_mode)?;
         en.set_custom_mouse(Box::new(mouse));
         log::info!("RdpInput mouse created");
         return Ok(en.scroll_mode());
