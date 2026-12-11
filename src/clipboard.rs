@@ -350,6 +350,11 @@ pub struct ClipboardContext {
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) fn should_defer_windows_non_file_to_file_clipboard() -> bool {
+    clipboard::ContextSend::is_enabled() && is_windows_local_hdrop_clipboard()
+}
+
+#[cfg(target_os = "windows")]
 fn is_windows_local_hdrop_clipboard() -> bool {
     use std::sync::OnceLock;
     use winapi::um::winuser::{IsClipboardFormatAvailable, RegisterClipboardFormatW, CF_HDROP};
@@ -376,9 +381,19 @@ fn is_windows_file_clipboard_active(side: ClipboardSide) -> bool {
     }
     #[cfg(feature = "flutter")]
     if side == ClipboardSide::Client {
-        return crate::flutter::sessions::get_sessions()
-            .iter()
-            .any(|s| s.is_default() && s.is_file_clipboard_required());
+        // Only skip reading here when every text-syncing default session also uses file
+        // clipboard; mixed sessions are filtered per destination in `send_clipboard_msg_impl`.
+        let sessions = crate::flutter::sessions::get_sessions();
+        let mut has_text_session = false;
+        for s in sessions.iter() {
+            if s.is_default() && s.is_text_clipboard_required() {
+                has_text_session = true;
+                if !s.is_file_clipboard_required() {
+                    return false;
+                }
+            }
+        }
+        return has_text_session;
     }
     let _ = side;
     true

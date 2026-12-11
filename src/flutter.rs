@@ -1498,6 +1498,13 @@ fn send_clipboard_msg_impl(msg: Message, _is_file: bool, except_session_id: Opti
             continue;
         }
         if s.is_text_clipboard_required() {
+            #[cfg(target_os = "windows")]
+            if except_session_id.is_none()
+                && s.is_file_clipboard_required()
+                && crate::clipboard::should_defer_windows_non_file_to_file_clipboard()
+            {
+                continue;
+            }
             // Check if the client supports multi clipboards
             if let Some(message::Union::MultiClipboards(multi_clipboards)) = &msg.union {
                 let version = s.ui_handler.peer_info.read().unwrap().version.clone();

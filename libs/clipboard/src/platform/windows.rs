@@ -1597,7 +1597,14 @@ mod tests {
             "rustdesk_hdrop_cleanup_test_{}",
             std::process::id()
         ));
-        let _ = std::fs::remove_dir_all(&root);
+        if let Err(err) = std::fs::remove_dir_all(&root) {
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::NotFound,
+                "failed to clean previous test dir {}: {err}",
+                root.display()
+            );
+        }
         let expired = root.join("old_batch");
         let fresh = root.join("fresh_batch");
         std::fs::create_dir_all(expired.join("nested")).unwrap();
@@ -1623,6 +1630,8 @@ mod tests {
         assert!(fresh.exists(), "fresh dir must be preserved");
         assert!(fresh.join("b.txt").exists(), "fresh file must be preserved");
 
-        let _ = std::fs::remove_dir_all(&root);
+        std::fs::remove_dir_all(&root).unwrap_or_else(|err| {
+            panic!("failed to remove test dir {}: {err}", root.display());
+        });
     }
 }
