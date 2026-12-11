@@ -770,7 +770,7 @@ pub fn is_can_input_monitoring(_prompt: bool) -> bool {
 pub fn get_error() -> String {
     #[cfg(target_os = "linux")]
     {
-        let dtype = crate::platform::linux::get_display_server();
+        let dtype = crate::platform::linux::get_display_server_cached();
         if crate::platform::linux::DISPLAY_SERVER_WAYLAND == dtype {
             return crate::server::wayland::common_get_error();
         }

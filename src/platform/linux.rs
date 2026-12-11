@@ -557,6 +557,30 @@ pub fn is_login_screen_wayland_cached() -> bool {
     *IS_LOGIN_SCREEN_WAYLAND
 }
 
+/// `get_display_server`, asked of logind at most every 30 s once it is x11 or wayland, for the
+/// home page's error check, which polls every second; each uncached call runs four `loginctl`
+/// processes. Not memoised for good, like `IS_X11`: a value read early in boot can be wrong, so
+/// anything else (no graphical session yet, "tty") is asked again after 2 s.
+pub fn get_display_server_cached() -> String {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    let cached = CACHE.lock().unwrap().clone();
+    if let Some((at, value)) = cached {
+        let ttl = if value == DISPLAY_SERVER_X11 || value == DISPLAY_SERVER_WAYLAND {
+            30
+        } else {
+            2
+        };
+        if at.elapsed() < Duration::from_secs(ttl) {
+            return value;
+        }
+    }
+    // Not under the lock: a stalled logind must not block other callers on it.
+    let value = get_display_server();
+    *CACHE.lock().unwrap() = Some((Instant::now(), value.clone()));
+    value
+}
+
 #[inline]
 fn sleep_millis(millis: u64) {
     std::thread::sleep(Duration::from_millis(millis));
