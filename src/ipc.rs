@@ -1295,8 +1295,17 @@ async fn handle(data: Data, stream: &mut Connection) {
             }
         }
         Data::WaylandScreencastRestoreToken((key, value)) => {
+            // One setting clears the choice for both portals (see scrap's `RDP_RESTORE_TOKEN_CONF_KEY`).
+            #[cfg(target_os = "linux")]
+            let rdp_key = (key == scrap::wayland::pipewire::RESTORE_TOKEN_CONF_KEY)
+                .then(|| scrap::wayland::pipewire::RDP_RESTORE_TOKEN_CONF_KEY.to_owned());
             let v = if value == "get" {
                 let opt = get_local_option(key.clone());
+                #[cfg(target_os = "linux")]
+                let opt = match &rdp_key {
+                    Some(k) if opt.is_empty() => get_local_option(k.clone()),
+                    _ => opt,
+                };
                 #[cfg(not(target_os = "linux"))]
                 {
                     Some(opt)
@@ -1315,7 +1324,6 @@ async fn handle(data: Data, stream: &mut Connection) {
                     Some(v)
                 }
             } else if value == "clear" {
-                set_local_option(key.clone(), "".to_owned());
                 // The session slot is held while a portal request waits for the user, and this ipc
                 // listener runs on one thread: wait for the slot off it, then close what the
                 // request brings back.
@@ -1326,6 +1334,12 @@ async fn handle(data: Data, stream: &mut Connection) {
                     )
                     .await
                 );
+                // Only now: a pending request's Start response saves a token when it settles.
+                set_local_option(key.clone(), "".to_owned());
+                #[cfg(target_os = "linux")]
+                if let Some(k) = &rdp_key {
+                    set_local_option(k.clone(), "".to_owned());
+                }
                 Some("".to_owned())
             } else {
                 None
