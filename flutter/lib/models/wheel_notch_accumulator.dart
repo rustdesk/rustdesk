@@ -11,6 +11,7 @@ class WheelNotchAccumulator {
 
   // In notches, so a pixel ratio change does not rescale what is pending.
   var _unsent = Offset.zero;
+  // The direction each axis last moved in.
   var _last = Offset.zero;
 
   /// Returns null for an event of at least one whole notch while no part of a
@@ -25,24 +26,37 @@ class WheelNotchAccumulator {
   /// make every turn back send two steps.
   ({int x, int y})? add(Offset delta, double notch) {
     final notches = delta / notch;
-    if (notches.dx * _last.dx < 0 || notches.dy * _last.dy < 0) {
-      _unsent = Offset.zero;
-    }
-    _last = notches;
+    _unsent = Offset(_kept(_unsent.dx, notches.dx, _last.dx),
+        _kept(_unsent.dy, notches.dy, _last.dy));
+    _last = Offset(notches.dx == 0 ? _last.dx : notches.dx,
+        notches.dy == 0 ? _last.dy : notches.dy);
     if (_unsent == Offset.zero &&
         (notches.dx.abs() >= 1 - _epsilon ||
             notches.dy.abs() >= 1 - _epsilon)) {
       return null;
     }
     _unsent += notches;
-    final x = _rounded(_unsent.dx);
-    final y = _rounded(_unsent.dy);
+    final x = _steps(_unsent.dx, notches.dx);
+    final y = _steps(_unsent.dy, notches.dy);
     _unsent = Offset(_rest(_unsent.dx - x), _rest(_unsent.dy - y));
     return (x: x, y: y);
   }
 
-  static int _rounded(double notches) =>
-      (notches + (notches < 0 ? -_epsilon : _epsilon)).round();
+  /// Drops what is pending, for the pointer entering the view: GTK drops the
+  /// first scroll event after that, so a pending half notch would cost a notch.
+  void reset() {
+    _unsent = Offset.zero;
+    _last = Offset.zero;
+  }
+
+  static double _kept(double unsent, double notches, double last) =>
+      notches * last < 0 ? 0 : unsent;
+
+  // Only the way the axis turns, so the half notch pending after a step is not
+  // sent back by an event on the other axis.
+  static int _steps(double unsent, double notches) => unsent * notches > 0
+      ? (unsent + (unsent < 0 ? -_epsilon : _epsilon)).round()
+      : 0;
 
   static double _rest(double notches) => notches.abs() < _epsilon ? 0 : notches;
 }

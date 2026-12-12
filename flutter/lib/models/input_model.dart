@@ -1463,6 +1463,7 @@ class InputModel {
     _pointerMovedAfterEnter = false;
     _pointerInsideImage = enter;
     _lastWheelTsUs = 0;
+    _wheelNotchParts.reset();
 
     // Track active model for side button events (Linux).
     if (enter) {
