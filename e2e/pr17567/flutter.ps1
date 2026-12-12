@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)] [ValidateSet('pr', 'base')] [string] $Variant, [int] $Attempts = 30)
+param([Parameter(Mandatory)] [ValidateSet('pr', 'base')] [string] $Variant, [int] $Attempts = 30, [int] $HostScale = 175)
 # #17567 e2e with a real Flutter controller on windows-2022. The build is installed as the host
 # (service, session 2). A throwaway account logs on through loopback RDP (session 1) and runs the
 # same build as the controller, connecting to 127.0.0.1. fdrive.py drives it through agent.py.
@@ -24,6 +24,21 @@ verification-method = 'use-permanent-password'
 approve-mode = 'password'
 "@, $utf8)
 }
+
+Step "host display like the reporter's: largest mode, $HostScale %"
+# The reporter's host is 3840x2160 at 175 %; start RustDesk on a scaled display as large as this VM offers.
+$ErrorActionPreference = 'Continue'
+$p = (python e2e\pr17567\disp.py state | ConvertFrom-Json) | Where-Object { $_.primary }
+Write-Output "primary before: $($p.mode) dpi $($p.dpi) modes $($p.modes -join ',')"
+$best = $p.modes | Sort-Object { $w, $h = $_ -split 'x'; [int]$w * [int]$h } -Descending | Select-Object -First 1
+python e2e\pr17567\disp.py set-mode $best
+$p = (python e2e\pr17567\disp.py state | ConvertFrom-Json) | Where-Object { $_.primary }
+$scale = [Math]::Min($HostScale, [int]$p.scale.max)
+python e2e\pr17567\disp.py set-scale $scale
+Start-Sleep 2
+$p = (python e2e\pr17567\disp.py state | ConvertFrom-Json) | Where-Object { $_.primary }
+Write-Output "primary now: $($p.mode) dpi $($p.dpi) scale $($p.scale | ConvertTo-Json -Compress)"
+$ErrorActionPreference = 'Stop'
 
 Step "install"
 $p = Start-Process -FilePath (Resolve-Path build\rustdesk.exe) -ArgumentList '--silent-install' -PassThru
@@ -99,14 +114,14 @@ New-Item -ItemType Directory -Force "$ctl\peers" | Out-Null
 [options]
 keyboard-shortcuts = '{"enabled":true,"pass_through":false,"bindings":[{"action":"privacy_mode_2","mods":["primary","alt","shift"],"key":"v"}]}'
 "@, $utf8)
-# 1 fps, as in the probe sweep where the capture restart can straddle activation.
-[IO.File]::WriteAllText("$ctl\peers\127.0.0.1.toml", @"
+# User defaults, which a new peer takes: fit the picture to the window, and the lowest frame rate
+# allowed (5 fps), where the capture restart straddles activation more often.
+[IO.File]::WriteAllText("$ctl\RustDesk_default.toml", @"
+[options]
 view_style = 'adaptive'
 image_quality = 'custom'
-custom_image_quality = [50]
-
-[options]
-custom-fps = '1'
+custom_image_quality = '50'
+custom-fps = '5'
 "@, $utf8)
 
 Step "agent in the controller session"
@@ -134,7 +149,7 @@ foreach ($d in "$sysRoot\log", "C:\Users\$user\AppData\Roaming\RustDesk\log") {
     if (Test-Path -LiteralPath $d) {
         # Only matching lines: the full logs carry the throwaway ID, and artifacts here are public.
         Get-ChildItem -LiteralPath $d -Recurse -File -Force | ForEach-Object {
-            Select-String -LiteralPath $_.FullName -Pattern 'e2e: |custom_fps|privacy|Privacy|Display .* changed|Displays changed|Error of monitor|#displays=|switch due|switch to|shortcut' |
+            Select-String -LiteralPath $_.FullName -Pattern 'e2e: |custom_fps|peer config|privacy|Privacy|Display .* changed|Displays changed|Error of monitor|#displays=|switch due|switch to|shortcut' |
                 Where-Object { $_.Line -notmatch 'handle_peer_info' } | ForEach-Object { "$($_.Filename): $($_.Line)" }
         }
     }
