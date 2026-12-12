@@ -27,6 +27,9 @@ approve-mode = 'password'
 Step "install"
 $p = Start-Process -FilePath (Resolve-Path build\rustdesk.exe) -ArgumentList '--silent-install' -PassThru
 if (-not $p.WaitForExit(240000)) { Write-Output 'silent install still running after 240 s' }
+# A self-extracting package returns once it has started the extracted installer.
+$deadline = (Get-Date).AddSeconds(240)
+while ((Get-Date) -lt $deadline -and -not (Get-Service RustDesk -ErrorAction SilentlyContinue)) { Start-Sleep 3 }
 # The release workflow ships the Amyuni driver next to rustdesk.exe; this build lacks it.
 Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
 if ((Get-FileHash usbmmidd_v2.zip -Algorithm SHA256).Hash -ne '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51') { throw 'usbmmidd_v2.zip: SHA-256 mismatch' }
