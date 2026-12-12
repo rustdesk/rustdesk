@@ -492,7 +492,9 @@ pub fn is_recently_sent_clipboards(clipboards: &[Clipboard]) -> bool {
         .matched_formats(&incoming, std::time::Instant::now());
     match matched {
         Some(formats) => {
-            log::trace!(
+            hbb_common::throttled_log!(
+                Duration::from_secs(10),
+                debug,
                 "Ignored clipboard content sent by this client, matched formats: {}",
                 formats.join(", ")
             );
