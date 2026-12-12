@@ -1,9 +1,9 @@
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 use crate::{
     keyboard::input_source::{change_input_source, get_cur_session_input_source},
     trusted_devices::authority,
 };
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use crate::platform::linux::is_x11;
 use crate::{
     client::file_trait::FileManager,
@@ -77,11 +77,11 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
         init_from_env(Env::default().filter_or(DEFAULT_FILTER_ENV, "debug"));
         crate::common::test_nat_type();
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     {
         let _ = crate::common::global_init();
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     {
         // core_main's init_log does not work for flutter since it is only applied to its load_library in main.c
         hbb_common::init_log(false, "flutter_ffi");
@@ -311,10 +311,12 @@ pub fn session_close(session_id: SessionID) {
         crate::keyboard::shortcuts::clear_session_state(&session_id);
         // `release_remote_keys` is not required for mobile platforms in common cases.
         // But we still call it to make the code more stable.
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
         crate::keyboard::release_remote_keys("map");
         session.close_event_stream(session_id);
         session.close();
+        #[cfg(target_env = "ohos")]
+        crate::flutter::ohos_cleanup_video_session(&session);
     }
 }
 
@@ -664,7 +666,7 @@ pub fn session_handle_flutter_raw_key_event(
 // As Rust is multi-threaded, enter() can be called before leave().
 // The Rust-side grab ownership state filters stale transitions.
 pub fn session_enter_or_leave(_session_id: SessionID, _enter: bool) -> SyncReturn<()> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     if let Some(session) = sessions::get_session_by_session_id(&_session_id) {
         let keyboard_mode = session.get_keyboard_mode();
         // Use the full per-window UUID (not lc.session_id which is per-connection)
@@ -990,9 +992,9 @@ pub fn session_send_selected_session_id(session_id: SessionID, sid: String) {
 }
 
 pub fn main_get_sound_inputs() -> Vec<String> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     return get_sound_inputs();
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     vec![String::from("")]
 }
 
@@ -1083,7 +1085,7 @@ pub fn main_set_option(key: String, value: String) -> hbb_common::anyhow::Result
         set_option(key, value.clone());
         #[cfg(target_os = "android")]
         crate::rendezvous_mediator::RendezvousMediator::restart();
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
         crate::common::test_rendezvous_server();
     } else {
         set_option(key, value.clone());
@@ -1183,11 +1185,11 @@ pub fn main_get_lan_peers() -> String {
 }
 
 pub fn main_get_connect_status() -> String {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     {
         serde_json::to_string(&get_connect_status()).unwrap_or("".to_string())
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     {
         let mut state = hbb_common::config::get_online_state();
         if state > 0 {
@@ -1198,7 +1200,7 @@ pub fn main_get_connect_status() -> String {
 }
 
 pub fn main_check_connect_status() {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     start_option_status_sync(); // avoid multi calls
 }
 
@@ -1311,11 +1313,11 @@ pub fn main_set_local_option(key: String, value: String) {
 // 1. For get, the value is stored in the server process.
 // 2. For clear, we need to need to return the error mmsg from the server process to flutter.
 pub fn main_handle_wayland_screencast_restore_token(_key: String, _value: String) -> String {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
     {
         return "".to_owned();
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     if _value == "get" {
         match crate::ipc::get_wayland_screencast_restore_token(_key) {
             Ok(v) => v,
@@ -1339,15 +1341,15 @@ pub fn main_handle_wayland_screencast_restore_token(_key: String, _value: String
 }
 
 pub fn main_get_input_source() -> SyncReturn<String> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let input_source = get_cur_session_input_source();
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     let input_source = "".to_owned();
     SyncReturn(input_source)
 }
 
 pub fn main_set_input_source(session_id: SessionID, value: String) {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     {
         change_input_source(session_id, value);
         if let Some(session) = sessions::get_session_by_session_id(&session_id) {
@@ -1366,11 +1368,11 @@ pub fn main_set_input_source(session_id: SessionID, value: String) {
 /// - Windows/macOS/Linux: attempts to move the cursor to (x, y)
 /// - Android/iOS: no-op, always returns `false`
 pub fn main_set_cursor_position(x: i32, y: i32) -> SyncReturn<bool> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     {
         SyncReturn(crate::set_cursor_pos(x, y))
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     {
         let _ = (x, y);
         SyncReturn(false)
@@ -1400,7 +1402,7 @@ pub fn main_clip_cursor(
     bottom: i32,
     enable: bool,
 ) -> SyncReturn<bool> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     {
         let rect = if enable {
             Some((left, top, right, bottom))
@@ -1409,7 +1411,7 @@ pub fn main_clip_cursor(
         };
         SyncReturn(crate::clip_cursor(rect))
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     {
         let _ = (left, top, right, bottom, enable);
         SyncReturn(false)
@@ -1649,13 +1651,13 @@ fn main_broadcast_message(data: &HashMap<&str, &str>) {
 
 pub fn main_change_theme(dark: String) {
     main_broadcast_message(&HashMap::from([("name", "theme"), ("dark", &dark)]));
-    #[cfg(not(any(target_os = "ios")))]
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
     send_to_cm(&crate::ipc::Data::Theme(dark));
 }
 
 pub fn main_change_language(lang: String) {
     main_broadcast_message(&HashMap::from([("name", "language"), ("lang", &lang)]));
-    #[cfg(not(any(target_os = "ios")))]
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
     send_to_cm(&crate::ipc::Data::Language(lang));
 }
 
@@ -1686,9 +1688,9 @@ pub fn main_get_main_display() -> SyncReturn<String> {
     let mut display_info = "".to_owned();
     #[cfg(not(target_os = "ios"))]
     {
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
         let is_linux_wayland = false;
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         let is_linux_wayland = !is_x11();
 
         if !is_linux_wayland {
@@ -1704,7 +1706,7 @@ pub fn main_get_main_display() -> SyncReturn<String> {
             }
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         if is_linux_wayland {
             let displays = scrap::wayland::display::get_displays();
             if let Some(display) = displays.displays.get(displays.primary) {
@@ -1799,7 +1801,7 @@ pub fn cm_close_voice_call(id: i32) {
 }
 
 pub fn set_voice_call_input_device(_is_cm: bool, _device: String) {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     if _is_cm {
         let _ = crate::ipc::set_config("voice-call-input", _device);
     } else {
@@ -1808,7 +1810,7 @@ pub fn set_voice_call_input_device(_is_cm: bool, _device: String) {
 }
 
 pub fn get_voice_call_input_device(_is_cm: bool) -> String {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     if _is_cm {
         match crate::ipc::get_config("voice-call-input") {
             Ok(Some(device)) => device,
@@ -1817,7 +1819,7 @@ pub fn get_voice_call_input_device(_is_cm: bool) -> String {
     } else {
         crate::audio_service::get_voice_call_input_device().unwrap_or_default()
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     "".to_owned()
 }
 
@@ -1902,16 +1904,16 @@ pub fn main_is_root() -> bool {
 }
 
 pub fn get_double_click_time() -> SyncReturn<i32> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     {
         return SyncReturn(crate::platform::get_double_click_time() as _);
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     SyncReturn(500i32)
 }
 
 pub fn main_start_dbus_server() {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         use crate::dbus::start_dbus_server;
         // spawn new thread to start dbus server
@@ -2002,7 +2004,7 @@ pub fn session_send_mouse(session_id: SessionID, msg: String) {
             // The server does not track mode deactivation; it simply stops receiving
             // relative move events when the client exits relative mouse mode.
             if !active {
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                 crate::keyboard::set_relative_mouse_mode_state(false);
                 return;
             }
@@ -2050,7 +2052,7 @@ pub fn session_send_mouse(session_id: SessionID, msg: String) {
             }
 
             // All validation passed - marker will be forwarded as a no-op relative move.
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
             crate::keyboard::set_relative_mouse_mode_state(true);
         }
 
@@ -2239,11 +2241,11 @@ pub fn main_check_mouse_time() {
 }
 
 pub fn main_get_mouse_time() -> f64 {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     {
         get_mouse_time()
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     {
         0.0
     }
@@ -2282,9 +2284,9 @@ pub fn cm_close_connection(conn_id: i32) {
 /// The CM window closed. On Linux that is ambiguous - a logout closes it the same way a person
 /// does - so it ends the session without the no-retry reason; elsewhere it is a plain close.
 pub fn cm_close_connection_window(conn_id: i32) {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     crate::ui_cm_interface::close_window(conn_id);
-    #[cfg(all(not(target_os = "linux"), not(target_os = "ios")))]
+    #[cfg(all(any(not(target_os = "linux"), target_env = "ohos"), not(target_os = "ios")))]
     crate::ui_cm_interface::close(conn_id);
 }
 
@@ -2320,12 +2322,16 @@ pub fn cm_elevate_portable(conn_id: i32) {
 }
 
 pub fn cm_switch_back(conn_id: i32) {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     crate::ui_cm_interface::switch_back(conn_id);
 }
 
 pub fn cm_get_config(name: String) -> String {
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(target_env = "ohos")]
+    {
+        config::Config::get_option(&name)
+    }
+    #[cfg(not(any(target_os = "ios", target_env = "ohos")))]
     {
         if let Ok(Some(v)) = crate::ipc::get_config(&name) {
             v
@@ -2392,7 +2398,7 @@ pub fn main_is_installed() -> SyncReturn<bool> {
 }
 
 pub fn main_init_input_source() -> SyncReturn<()> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     crate::keyboard::input_source::init_input_source();
     SyncReturn(())
 }
@@ -2526,7 +2532,7 @@ pub fn main_has_gpu_texture_render() -> SyncReturn<bool> {
 }
 
 pub fn cm_init() {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     crate::flutter::connection_manager::cm_init();
 }
 
@@ -2540,7 +2546,7 @@ pub fn main_start_ipc_url_server() {
 }
 
 pub fn main_test_wallpaper(_second: u64) {
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(all(not(target_env = "ohos"), any(target_os = "windows", target_os = "linux")))]
     std::thread::spawn(move || match crate::platform::WallPaperRemover::new() {
         Ok(_remover) => {
             std::thread::sleep(std::time::Duration::from_secs(_second));
@@ -2590,11 +2596,11 @@ pub fn is_disable_installation() -> SyncReturn<bool> {
 
 pub fn is_preset_password() -> bool {
     // On desktop, service owns the authoritative config; query it via IPC and return only a boolean.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     return crate::ipc::is_permanent_password_preset();
 
     // On mobile, we have no service IPC; verify against local storage.
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     return config::Config::is_using_preset_password();
 }
 
@@ -2629,11 +2635,11 @@ pub fn main_supported_privacy_mode_impls() -> SyncReturn<String> {
 }
 
 pub fn main_supported_input_source() -> SyncReturn<String> {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     {
         SyncReturn("".to_owned())
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     {
         SyncReturn(
             serde_json::to_string(&crate::keyboard::input_source::get_supported_input_source())
@@ -2676,9 +2682,9 @@ pub fn main_check_hwcodec() {
 
 // The bridge uses ordinary worker threads; desktop IPC needs a runtime at this boundary.
 pub fn main_get_trusted_devices() -> hbb_common::anyhow::Result<String> {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     return crate::trusted_devices::devices();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     hbb_common::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -2687,9 +2693,9 @@ pub fn main_get_trusted_devices() -> hbb_common::anyhow::Result<String> {
 
 pub fn main_remove_trusted_devices(json: String) -> hbb_common::anyhow::Result<()> {
     let record_ids = serde_json::from_str::<Vec<[u8; crate::trusted_devices::TOKEN_BYTES]>>(&json)?;
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     return crate::trusted_devices::remove(&record_ids);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     hbb_common::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -2701,9 +2707,9 @@ pub fn main_remove_trusted_devices(json: String) -> hbb_common::anyhow::Result<(
 
 pub fn main_renew_trusted_devices(json: String) -> hbb_common::anyhow::Result<()> {
     let record_ids = serde_json::from_str::<Vec<[u8; crate::trusted_devices::TOKEN_BYTES]>>(&json)?;
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     return crate::trusted_devices::renew(&record_ids);
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     hbb_common::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -2714,9 +2720,9 @@ pub fn main_renew_trusted_devices(json: String) -> hbb_common::anyhow::Result<()
 }
 
 pub fn main_clear_trusted_devices() -> hbb_common::anyhow::Result<()> {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     return crate::trusted_devices::clear();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     hbb_common::tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -2786,17 +2792,17 @@ pub fn main_get_common(key: String) -> String {
         }
         .to_string();
     } else if key == "has-gnome-shortcuts-inhibitor-permission" {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         return crate::platform::linux::has_gnome_shortcuts_inhibitor_permission().to_string();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
         return false.to_string();
     } else if key == "gnome-monitor-layout-mode" {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         return match crate::platform::linux::gnome_monitor_layout_mode() {
             Some(mode) => mode.as_str().to_owned(),
             None => String::new(),
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
         return String::new();
     } else if key == "permanent-password-set" {
         return ui_interface::is_permanent_password_set().to_string();
@@ -3003,7 +3009,7 @@ pub fn main_set_common(_key: String, _value: String) {
         crate::hbbs_http::downloader::cancel(&_value);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     if _key == "clear-gnome-shortcuts-inhibitor-permission" {
         std::thread::spawn(move || {
             let (success, msg) =
