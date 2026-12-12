@@ -427,9 +427,6 @@ fn test_custom_mouse_dispatch_follows_is_x11() {
         fn mouse_click(&mut self, _button: MouseButton) {}
         fn mouse_scroll_x(&mut self, _length: i32) {}
         fn mouse_scroll_y(&mut self, _length: i32) {}
-        fn scroll_mode(&self) -> Option<ScrollMode> {
-            Some(ScrollMode::HighResolution)
-        }
     }
 
     let calls = Arc::new(AtomicUsize::new(0));
@@ -452,6 +449,4 @@ fn test_custom_mouse_dispatch_follows_is_x11() {
         1,
         "custom mouse was reached on the x11 branch"
     );
-
-    assert_eq!(en.scroll_mode(), Some(ScrollMode::HighResolution));
 }

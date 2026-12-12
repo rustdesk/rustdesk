@@ -641,7 +641,7 @@ fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
     pi.displays = displays.clone();
 
     #[cfg(target_os = "linux")]
-    {
+    if !is_x11() {
         let mode = SYNC_DISPLAYS.lock().unwrap().scroll_mode;
         pi.platform_additions =
             serde_json::Value::Object(input_service::scroll_capabilities(mode)).to_string();
@@ -710,7 +710,7 @@ pub fn check_displays_changed() -> ResultType<()> {
 
 fn get_displays_msg() -> Option<Message> {
     #[cfg(target_os = "linux")]
-    {
+    if !is_x11() {
         let mode = input_service::scroll_mode();
         let mut sync = SYNC_DISPLAYS.lock().unwrap();
         if sync.scroll_mode != mode {

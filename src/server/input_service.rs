@@ -610,7 +610,6 @@ lazy_static::lazy_static! {
         Default::default();
     static ref SCROLL_SEQUENCE_OWNER: Arc<Mutex<Option<(i32, ScrollMode)>>> =
         Default::default();
-    pub(super) static ref X11_SCROLL_SESSIONS_CHANGED: tokio::sync::Notify = Default::default();
 }
 
 #[inline]
@@ -834,26 +833,6 @@ pub async fn setup_rdp_input() -> ResultType<Option<ScrollMode>, Box<dyn std::er
     }
 
     Ok(None)
-}
-
-#[cfg(target_os = "linux")]
-pub(super) async fn run_x11_scroll() {
-    loop {
-        X11_SCROLL_SESSIONS_CHANGED.notified().await;
-        let active = AUTHED_CONNS
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|conn| conn.conn_type == AuthConnType::Remote);
-        if !active {
-            ENIGO.lock().unwrap().get_custom_mouse().take();
-        } else if scroll_mode().is_none() {
-            match super::uinput::client::UInputMouse::new_scroll().await {
-                Ok(mouse) => ENIGO.lock().unwrap().set_custom_mouse(Box::new(mouse)),
-                Err(err) => log::warn!("Failed to initialize X11 high-resolution scrolling: {err}"),
-            }
-        }
-    }
 }
 
 #[cfg(target_os = "linux")]

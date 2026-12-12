@@ -2318,7 +2318,7 @@ impl Connection<'_> {
                         .into();
                     }
                     #[cfg(target_os = "linux")]
-                    {
+                    if !crate::platform::is_x11() {
                         // use rdp_input when uinput is not available in wayland. Ex: flatpak
                         let mode = if input_service::wayland_use_rdp_input() {
                             match setup_rdp_input().await {
@@ -7224,10 +7224,6 @@ mod raii {
                 sender,
                 printer,
             });
-            #[cfg(target_os = "linux")]
-            if conn_type == AuthConnType::Remote {
-                input_service::X11_SCROLL_SESSIONS_CHANGED.notify_one();
-            }
             Self::check_wake_lock();
             use std::sync::Once;
             static _ONCE: Once = Once::new();
@@ -7366,10 +7362,6 @@ mod raii {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clear_relative_mouse_active(self.0);
             AUTHED_CONNS.lock().unwrap().retain(|c| c.conn_id != self.0);
-            #[cfg(target_os = "linux")]
-            if self.1 == AuthConnType::Remote {
-                input_service::X11_SCROLL_SESSIONS_CHANGED.notify_one();
-            }
             let remote_count = AUTHED_CONNS
                 .lock()
                 .unwrap()

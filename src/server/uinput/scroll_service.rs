@@ -1,7 +1,5 @@
-use super::{
-    session::Connection, HIGH_RESOLUTION_SCROLL_DEVICE_READY_DELAY_MS, SCROLL_SERVICE_READY_KEY,
-};
-use crate::ipc::Data;
+use super::session::Connection;
+use crate::ipc::{Data, DataMouse};
 use evdev::{
     uinput::{VirtualDevice, VirtualDeviceBuilder},
     AttributeSet, BusType, EventType, InputEvent, InputId,
@@ -9,7 +7,8 @@ use evdev::{
 use hbb_common::{anyhow::anyhow, log, tokio, ResultType};
 use std::time::Duration;
 
-mod high_resolution_connection;
+const HIGH_RESOLUTION_SCROLL_DEVICE_NAME: &str = "RustDesk High Resolution Scroll Wheel";
+const HIGH_RESOLUTION_SCROLL_DEVICE_READY_DELAY_MS: u64 = 300;
 
 fn split_high_resolution_scroll(remainder: i32, delta: i32) -> (i32, i32) {
     let total = i64::from(remainder) + i64::from(delta);
@@ -86,12 +85,12 @@ fn high_resolution_scroll_events(
 }
 
 impl HighResolutionScrollDevice {
-    fn new(device_name: &str) -> ResultType<Self> {
+    fn new() -> ResultType<Self> {
         // udev needs mouse buttons and relative coordinates to classify this as a mouse.
         let keys: AttributeSet<_> = [HIGH_RESOLUTION_SCROLL_BUTTON].into_iter().collect();
         let axes: AttributeSet<_> = HIGH_RESOLUTION_SCROLL_AXES.into_iter().collect();
         let device = VirtualDeviceBuilder::new()?
-            .name(device_name)
+            .name(HIGH_RESOLUTION_SCROLL_DEVICE_NAME)
             // A USB mouse can cause libinput to disable the host's built-in touchpad.
             .input_id(InputId::new(BusType::BUS_VIRTUAL, 0, 0, 0))
             .with_keys(&keys)?
@@ -116,8 +115,7 @@ impl HighResolutionScrollDevice {
 
 pub(super) fn spawn_high_resolution_scroll_handler(stream: Connection) {
     stream.spawn(|mut stream| async move {
-        let device_name = high_resolution_connection::device_name();
-        let mut mouse = match HighResolutionScrollDevice::new(&device_name) {
+        let mut mouse = match HighResolutionScrollDevice::new() {
             Ok(mouse) => mouse,
             Err(err) => {
                 log::error!("Failed to create high-resolution uinput scroll device: {err}");
@@ -128,19 +126,17 @@ pub(super) fn spawn_high_resolution_scroll_handler(stream: Connection) {
             HIGH_RESOLUTION_SCROLL_DEVICE_READY_DELAY_MS,
         ))
         .await;
-        if let Err(err) = stream
-            .send(&Data::Config((
-                SCROLL_SERVICE_READY_KEY.to_owned(),
-                Some(device_name),
-            )))
-            .await
-        {
+        if let Err(err) = stream.send(&Data::Empty).await {
             log::error!("Failed to acknowledge high-resolution uinput scroll device: {err}");
             return;
         }
         loop {
-            let (x, y) = match high_resolution_connection::next_scroll(&mut stream).await {
-                Ok(Some(delta)) => delta,
+            let (x, y) = match stream.next().await {
+                Ok(Some(Data::Mouse(DataMouse::ScrollHighResolution(x, y)))) => (x, y),
+                Ok(Some(data)) => {
+                    log::trace!("Unexpected high-resolution uinput data: {data:?}");
+                    continue;
+                }
                 Ok(None) => break,
                 Err(err) => {
                     log::info!("High-resolution uinput ipc connection closed: {err}");
@@ -177,10 +173,9 @@ mod tests {
     #[test]
     #[ignore = "requires /dev/uinput in an isolated Linux guest"]
     fn wheel_reports_a_virtual_bus() {
-        let name = high_resolution_connection::device_name();
-        let _wheel = HighResolutionScrollDevice::new(&name).unwrap();
+        let _wheel = HighResolutionScrollDevice::new().unwrap();
         let (_, device) = evdev::enumerate()
-            .find(|(_, device)| device.name() == Some(name.as_str()))
+            .find(|(_, device)| device.name() == Some(HIGH_RESOLUTION_SCROLL_DEVICE_NAME))
             .unwrap();
         assert_eq!(device.input_id().bus_type(), BusType::BUS_VIRTUAL);
     }

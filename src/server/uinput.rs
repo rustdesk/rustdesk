@@ -13,8 +13,6 @@ use hbb_common::{
 mod layout;
 mod scroll_service;
 pub(crate) mod session;
-mod x11_error;
-mod x11_settings;
 
 pub(super) fn prepare_layout(event: &base::message_proto::KeyEvent) {
     layout::prepare_layout(event);
@@ -27,25 +25,14 @@ static IPC_POSTFIX_HIGH_RESOLUTION_SCROLL: &str = "_uinput_high_resolution_scrol
 static IPC_POSTFIX_CONTROL: &str = "_uinput_control";
 const IPC_REQUEST_TIMEOUT: u64 = 1000;
 const SCROLL_IPC_QUEUE_CAPACITY: usize = 256;
-const HIGH_RESOLUTION_SCROLL_DEVICE_READY_DELAY_MS: u64 = 300;
-const X11_SCROLL_READY_POLL_MS: u64 = 50;
-const X11_SCROLL_READY_TIMEOUT_MS: u64 = 1_500;
-const X11_SCROLL_SETTINGS_POLL_MS: u64 = 1_000;
 const SCROLL_FINISH_RESPONSE_TIMEOUT_MS: u64 = IPC_REQUEST_TIMEOUT + 500;
-const HIGH_RESOLUTION_SCROLL_DEVICE_NAME: &str = "RustDesk High Resolution Scroll";
-const SCROLL_SERVICE_READY_KEY: &str = "scroll_service_ready";
 
 pub mod client {
     use super::{layout::LayoutKey, *};
-    use hbb_common::{
-        tokio::sync::mpsc::{channel, error::TrySendError, Sender},
-        x11::{xinput2, xlib},
-    };
+    use hbb_common::tokio::sync::mpsc::{channel, error::TrySendError, Sender};
     use std::{
         collections::HashMap,
-        ffi::CStr,
         io::{Error, ErrorKind},
-        slice,
         sync::mpsc as std_mpsc,
         time::Duration,
     };
@@ -322,11 +309,6 @@ pub mod client {
         }
     }
 
-    struct RegularUInputMouse {
-        conn: Connection,
-        rt: Runtime,
-    }
-
     struct ScrollRequest {
         data: Data,
         completion: Option<std_mpsc::SyncSender<Result<(), String>>>,
@@ -367,8 +349,35 @@ pub mod client {
     }
 
     impl ScrollConnection {
-        fn is_connected(&self) -> bool {
-            !self.tx.is_closed()
+        fn scroll_mode(&self) -> Option<ScrollMode> {
+            (!self.tx.is_closed()).then_some(ScrollMode::HighResolution)
+        }
+
+        fn queue(
+            &self,
+            x: i32,
+            y: i32,
+        ) -> Result<Option<ScrollCompletion>, Box<dyn std::error::Error>> {
+            let (request, completion) = ScrollRequest::new(x, y);
+            match self.tx.try_send(request) {
+                Ok(()) => Ok(completion.map(|receiver| ScrollCompletion {
+                    receiver,
+                    task: self.task.abort_handle(),
+                })),
+                Err(err) => {
+                    let error = match err {
+                        TrySendError::Full(_) => Error::new(
+                            ErrorKind::WouldBlock,
+                            "high-resolution uinput scroll queue is full; disconnected",
+                        ),
+                        TrySendError::Closed(_) => Error::new(
+                            ErrorKind::BrokenPipe,
+                            "high-resolution uinput scroll service is closed",
+                        ),
+                    };
+                    Err(error.into())
+                }
+            }
         }
     }
 
@@ -394,9 +403,9 @@ pub mod client {
         }
     }
 
-    #[derive(Default)]
     pub struct UInputMouse {
-        regular: Option<RegularUInputMouse>,
+        conn: Connection,
+        rt: Runtime,
         high_resolution: Option<ScrollConnection>,
     }
 
@@ -405,22 +414,14 @@ pub mod client {
             let conn = ipc::connect(IPC_CONN_TIMEOUT, IPC_POSTFIX_MOUSE).await?;
             let rt = Runtime::new()?;
             Ok(Self {
-                regular: Some(RegularUInputMouse { conn, rt }),
+                conn,
+                rt,
                 high_resolution: None,
             })
         }
 
-        pub async fn new_scroll() -> ResultType<Self> {
-            let mut mouse = Self::default();
-            mouse.enable_high_resolution_scroll().await?;
-            Ok(mouse)
-        }
-
         fn send(&mut self, data: Data) -> ResultType<()> {
-            match &mut self.regular {
-                Some(regular) => regular.rt.block_on(regular.conn.send(&data)),
-                _ => bail!("regular uinput mouse service is not connected"),
-            }
+            self.rt.block_on(self.conn.send(&data))
         }
 
         pub(crate) fn queue_high_resolution_scroll(
@@ -434,80 +435,36 @@ pub mod client {
                     "high-resolution uinput scroll service is not connected",
                 )
             })?;
-            let (request, completion) = ScrollRequest::new(x, y);
-            match active.tx.try_send(request) {
-                Ok(()) => Ok(completion.map(|receiver| ScrollCompletion {
-                    receiver,
-                    task: active.task.abort_handle(),
-                })),
-                Err(err) => {
-                    self.high_resolution.take();
-                    let error = match err {
-                        TrySendError::Full(_) => Error::new(
-                            ErrorKind::WouldBlock,
-                            "high-resolution uinput scroll queue is full; disconnected",
-                        ),
-                        TrySendError::Closed(_) => Error::new(
-                            ErrorKind::BrokenPipe,
-                            "high-resolution uinput scroll service is closed",
-                        ),
-                    };
-                    Err(error.into())
-                }
+            let result = active.queue(x, y);
+            if result.is_err() {
+                self.high_resolution.take();
             }
+            result
         }
 
         pub async fn enable_high_resolution_scroll(&mut self) -> ResultType<()> {
             let mut conn =
                 ipc::connect(IPC_CONN_TIMEOUT, IPC_POSTFIX_HIGH_RESOLUTION_SCROLL).await?;
-            let device_name = match conn.next_timeout(IPC_REQUEST_TIMEOUT).await? {
-                Some(Data::Config((key, Some(name))))
-                    if key == SCROLL_SERVICE_READY_KEY
-                        && name.starts_with(&format!("{HIGH_RESOLUTION_SCROLL_DEVICE_NAME} "))
-                        && !name.contains('\0') =>
-                {
-                    name
-                }
+            match conn.next_timeout(IPC_REQUEST_TIMEOUT).await? {
+                Some(Data::Empty) => {}
                 Some(resp) => bail!(
                     "unexpected high-resolution uinput scroll response: {:?}",
                     &resp
                 ),
                 None => bail!("high-resolution uinput scroll service closed"),
             };
-            let device_name = if crate::platform::is_x11() {
-                Some(wait_for_x11_scroll_device(device_name).await?)
-            } else {
-                None
-            };
             let (tx, rx) = channel(SCROLL_IPC_QUEUE_CAPACITY);
-            let task = tokio::spawn(async move {
-                if let Some(device_name) = device_name {
-                    tokio::select! {
-                        () = forward_scroll_requests(conn, rx) => {}
-                        () = monitor_x11_scroll_device(device_name) => {}
-                    }
-                } else {
-                    forward_scroll_requests(conn, rx).await;
-                }
-            });
+            let task = tokio::spawn(forward_scroll_requests(conn, rx));
             self.high_resolution = Some(ScrollConnection { tx, task });
             Ok(())
         }
 
         pub fn send_refresh(&mut self) -> ResultType<()> {
-            let regular = match &mut self.regular {
-                Some(regular) => regular,
-                _ => bail!("regular uinput mouse service is not connected"),
-            };
-            regular
-                .rt
-                .block_on(regular.conn.send(&Data::Mouse(DataMouse::Refresh)))?;
+            self.rt
+                .block_on(self.conn.send(&Data::Mouse(DataMouse::Refresh)))?;
             // Wait for the service to confirm it recreated the device, so a
             // failed refresh is distinguishable from a good one.
-            match regular
-                .rt
-                .block_on(regular.conn.next_timeout(IPC_REQUEST_TIMEOUT))
-            {
+            match self.rt.block_on(self.conn.next_timeout(IPC_REQUEST_TIMEOUT)) {
                 Ok(Some(Data::Empty)) => Ok(()),
                 Ok(Some(resp)) => bail!("unexpected uinput mouse refresh response: {:?}", &resp),
                 Ok(None) => bail!("uinput mouse refresh failed, connection closed"),
@@ -551,8 +508,7 @@ pub mod client {
         fn scroll_mode(&self) -> Option<ScrollMode> {
             self.high_resolution
                 .as_ref()
-                .is_some_and(ScrollConnection::is_connected)
-                .then_some(ScrollMode::HighResolution)
+                .and_then(ScrollConnection::scroll_mode)
         }
     }
 
@@ -611,116 +567,6 @@ pub mod client {
         }
     }
 
-    const XI_MAJOR_VERSION: i32 = 2;
-    const XI_MINOR_VERSION: i32 = 1;
-    async fn wait_for_x11_scroll_device(device_name: String) -> ResultType<String> {
-        tokio::task::spawn_blocking(move || -> ResultType<String> {
-            let attempts = X11_SCROLL_READY_TIMEOUT_MS / X11_SCROLL_READY_POLL_MS;
-            for _ in 0..attempts {
-                if x11_scroll_device_ready(device_name.as_bytes()) {
-                    return Ok(device_name);
-                }
-                std::thread::sleep(Duration::from_millis(X11_SCROLL_READY_POLL_MS));
-            }
-            bail!("X11 scroll device '{device_name}' did not become ready with the required scroll settings and natural scrolling disabled")
-        })
-        .await?
-    }
-
-    async fn monitor_x11_scroll_device(device_name: String) {
-        loop {
-            tokio::time::sleep(Duration::from_millis(X11_SCROLL_SETTINGS_POLL_MS)).await;
-            let name = device_name.clone();
-            match tokio::task::spawn_blocking(move || x11_scroll_device_ready(name.as_bytes()))
-                .await
-            {
-                Ok(true) => continue,
-                Ok(false) => log::warn!(
-                    "X11 scroll device '{device_name}' is no longer usable; disconnecting scrolling"
-                ),
-                Err(err) => log::error!("Failed to check X11 scroll device '{device_name}': {err}"),
-            }
-            return;
-        }
-    }
-
-    fn x11_scroll_device_ready(device_name: &[u8]) -> bool {
-        x11_error::with_display(|display| unsafe {
-            x11_scroll_device_ready_on_display(display, device_name)
-        })
-    }
-
-    unsafe fn x11_scroll_device_ready_on_display(
-        display: *mut xlib::Display,
-        device_name: &[u8],
-    ) -> bool {
-        let extension_name = b"XInputExtension\0";
-        let (mut opcode, mut event, mut error) = (0, 0, 0);
-        if xlib::XQueryExtension(
-            display,
-            extension_name.as_ptr().cast(),
-            &mut opcode,
-            &mut event,
-            &mut error,
-        ) == 0
-        {
-            return false;
-        }
-        x11_error::install(display, error);
-        let (mut major, mut minor) = (XI_MAJOR_VERSION, XI_MINOR_VERSION);
-        if xinput2::XIQueryVersion(display, &mut major, &mut minor) != 0
-            || major < XI_MAJOR_VERSION
-            || (major == XI_MAJOR_VERSION && minor < XI_MINOR_VERSION)
-        {
-            return false;
-        }
-        let mut device_count = 0;
-        let devices = xinput2::XIQueryDevice(display, xinput2::XIAllDevices, &mut device_count);
-        if devices.is_null() {
-            return false;
-        }
-        // The service supplies a unique name for this connection's device.
-        let ready = device_count > 0
-            && slice::from_raw_parts(devices, device_count as usize)
-                .iter()
-                .any(|info| {
-                    !info.name.is_null()
-                        && CStr::from_ptr(info.name).to_bytes() == device_name
-                        && x11_device_supports_scroll(display, info)
-                });
-        xinput2::XIFreeDeviceInfo(devices);
-        ready
-    }
-
-    unsafe fn x11_device_supports_scroll(
-        display: *mut xlib::Display,
-        info: &xinput2::XIDeviceInfo,
-    ) -> bool {
-        if info.enabled == 0 || info.classes.is_null() {
-            return false;
-        }
-        let classes = slice::from_raw_parts(info.classes, info.num_classes.max(0) as usize);
-        let scroll_types = classes.iter().filter_map(|class| {
-            let class = *class;
-            if class.is_null() || (*class)._type != xinput2::XIScrollClass {
-                return None;
-            }
-            Some((*(class.cast::<xinput2::XIScrollClassInfo>())).scroll_type)
-        });
-        has_required_x11_scroll_axes(scroll_types)
-            && x11_settings::disable_natural_scrolling(display, info.deviceid)
-    }
-
-    fn has_required_x11_scroll_axes(scroll_types: impl IntoIterator<Item = i32>) -> bool {
-        let mut vertical = false;
-        let mut horizontal = false;
-        for scroll_type in scroll_types {
-            vertical |= scroll_type == xinput2::XIScrollTypeVertical;
-            horizontal |= scroll_type == xinput2::XIScrollTypeHorizontal;
-        }
-        vertical && horizontal
-    }
-
     pub async fn set_resolution(minx: i32, maxx: i32, miny: i32, maxy: i32) -> ResultType<()> {
         let mut conn = ipc::connect(IPC_CONN_TIMEOUT, IPC_POSTFIX_CONTROL).await?;
         conn.send(&Data::Control(ipc::DataControl::Resolution {
@@ -736,25 +582,22 @@ pub mod client {
 
     #[cfg(test)]
     mod tests {
-        use super::{ScrollConnection, ScrollRequest, UInputMouse};
-        use enigo::{MouseControllable, ScrollMode};
+        use super::{ScrollConnection, ScrollRequest};
+        use enigo::ScrollMode;
         use hbb_common::tokio::{runtime::Runtime, sync::mpsc::channel};
         use std::{sync::mpsc as std_mpsc, thread, time::Duration};
 
         #[test]
         fn advertises_high_resolution_only_while_the_wheel_is_connected() {
             let runtime = Runtime::new().unwrap();
-            let mut mouse = UInputMouse::default();
-            assert_eq!(mouse.scroll_mode(), None);
-
             let (tx, wheel_rx) = channel(super::super::SCROLL_IPC_QUEUE_CAPACITY);
             let task = runtime.spawn(std::future::pending::<()>());
-            mouse.high_resolution = Some(ScrollConnection { tx, task });
+            let wheel = ScrollConnection { tx, task };
 
-            assert_eq!(mouse.scroll_mode(), Some(ScrollMode::HighResolution));
+            assert_eq!(wheel.scroll_mode(), Some(ScrollMode::HighResolution));
 
             drop(wheel_rx);
-            assert_eq!(mouse.scroll_mode(), None);
+            assert_eq!(wheel.scroll_mode(), None);
         }
 
         #[test]
@@ -769,11 +612,8 @@ pub mod client {
                 release_rx.await.unwrap();
                 request.acknowledge(Ok(()));
             });
-            let mut mouse = UInputMouse {
-                high_resolution: Some(ScrollConnection { tx, task }),
-                ..Default::default()
-            };
-            let completion = mouse.queue_high_resolution_scroll(0, 0).unwrap().unwrap();
+            let wheel = ScrollConnection { tx, task };
+            let completion = wheel.queue(0, 0).unwrap().unwrap();
             let (result_tx, result_rx) = std_mpsc::channel();
 
             thread::spawn(move || {
