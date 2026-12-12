@@ -1,8 +1,6 @@
 use hbb_common::{anyhow::Context, bail, log, ResultType};
 use std::{
     cell::{Cell, RefCell},
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
     time::{Duration, Instant},
 };
 use x11rb::{
@@ -17,7 +15,6 @@ const X11_SETTINGS_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 
 struct X11Settings {
     connection: RustConnection,
-    screen: usize,
     selection: Atom,
     property: Atom,
 }
@@ -29,14 +26,10 @@ thread_local! {
 }
 
 pub(super) fn cache_id(id: u64, scale: f64) -> u64 {
-    // Legacy Web decoders require JS-safe integers; zero is the service's initial ID.
-    const MAX_CURSOR_ID: u64 = (1 << 53) - 1;
     if scale == 0.0 {
         return id;
     }
-    let mut hash = DefaultHasher::new();
-    (id, scale.to_bits()).hash(&mut hash);
-    hash.finish() % MAX_CURSOR_ID + 1
+    crate::cursor_cache_id((id, scale.to_bits()))
 }
 
 pub(super) fn x11_cursor_id(id: u64) -> u64 {
@@ -83,14 +76,18 @@ pub(super) fn x11_scale() -> ResultType<f64> {
         let mut state = settings.try_borrow_mut()?;
         if state.is_none() {
             let (connection, screen) = x11rb::connect(None)?;
+            let selection =
+                connection.intern_atom(false, format!("_XSETTINGS_S{screen}").as_bytes())?;
+            let property = connection.intern_atom(false, b"_XSETTINGS_SETTINGS")?;
+            let selection = selection.reply()?.atom;
+            let property = property.reply()?.atom;
             *state = Some(X11Settings {
                 connection,
-                screen,
-                selection: NONE,
-                property: NONE,
+                selection,
+                property,
             });
         }
-        let settings = state.as_mut().context("Missing XSETTINGS connection")?;
+        let settings = state.as_ref().context("Missing XSETTINGS connection")?;
         let result = read_settings(settings);
         if result.is_err() {
             *state = None;
@@ -99,17 +96,8 @@ pub(super) fn x11_scale() -> ResultType<f64> {
     })
 }
 
-fn read_settings(settings: &mut X11Settings) -> ResultType<f64> {
+fn read_settings(settings: &X11Settings) -> ResultType<f64> {
     let connection = &settings.connection;
-    if settings.selection == NONE {
-        settings.selection = connection
-            .intern_atom(true, format!("_XSETTINGS_S{}", settings.screen).as_bytes())?
-            .reply()?
-            .atom;
-    }
-    if settings.selection == NONE {
-        return Ok(0.0);
-    }
     let owner = connection
         .get_selection_owner(settings.selection)?
         .reply()?
@@ -117,16 +105,7 @@ fn read_settings(settings: &mut X11Settings) -> ResultType<f64> {
     if owner == NONE {
         return Ok(0.0);
     }
-    if settings.property == NONE {
-        settings.property = connection
-            .intern_atom(true, b"_XSETTINGS_SETTINGS")?
-            .reply()?
-            .atom;
-    }
     let property = settings.property;
-    if property == NONE {
-        return Ok(0.0);
-    }
     let reply = connection
         .get_property(false, owner, property, property, 0, u32::MAX)?
         .reply()?;

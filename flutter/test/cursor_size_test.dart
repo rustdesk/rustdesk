@@ -105,13 +105,27 @@ class _FFI extends Fake implements FFI {
   @override
   late final textureModel = TextureModel(WeakReference(this));
   @override
-  final ffiModel = _Peer();
+  final _Peer ffiModel = _Peer();
   @override
   final inputModel = _Input();
   @override
   var id = '';
   @override
   late final cursorModel = CursorModel(WeakReference(this));
+
+  void setLinuxDisplays(int firstWidth, double height) {
+    ffiModel.rect = Rect.fromLTWH(0, 0, firstWidth * 2.0, height);
+    ffiModel.pi
+      ..platform = kPeerPlatformLinux
+      ..currentDisplay = kAllDisplayValue
+      ..displays.addAll([
+        Display()..width = firstWidth,
+        _Display()
+          ..x = firstWidth.toDouble()
+          ..width = firstWidth * 2
+          ..scale = 2,
+      ]);
+  }
 }
 
 class _RoutingInput extends InputModel {
@@ -230,22 +244,9 @@ void main() {
       'passive hover resizes the native cursor across Linux displays',
       (tester) => tester.runAsync(() async {
             final canvas = _Canvas(kRemoteViewStyleOriginal)..scale = 1;
-            final ffi = _FFI(canvas);
-            (ffi.ffiModel as _Peer).rect = const Rect.fromLTWH(0, 0, 200, 160);
-            ffi.ffiModel.pi
-              ..platform = kPeerPlatformLinux
-              ..currentDisplay = kAllDisplayValue
-              ..displays.addAll([
-                Display()..width = 100,
-                _Display()
-                  ..x = 100
-                  ..width = 200
-                  ..scale = 2,
-              ]);
-            final data = await _data((32, 32));
-            final cursor = _Cursor(data, ffi);
+            final ffi = _FFI(canvas)..setLinuxDisplays(100, 160);
+            final cursor = _Cursor(await _data((32, 32)), ffi);
             addTearDown(() => _dispose(cursor));
-            addTearDown(data.releasePixels);
             addTearDown(canvas.dispose);
             await _pumpCursor(tester, cursor);
             final mouse =
@@ -274,7 +275,7 @@ void main() {
             addTearDown(canvas.dispose);
             addTearDown(cursor.disposeImages);
             await cursor
-                .updateCursorPosition({'x': '40', 'y': '24'}, 'overlay');
+                .updateCursorPosition({'x': '41', 'y': '25'}, 'overlay');
             for (final (side, density) in [(32, 0.0), (64, 2.0)]) {
               cursor.id = '$side';
               final hotspot = side ~/ 4;
@@ -288,12 +289,14 @@ void main() {
                   ChangeNotifierProvider<CursorModel>.value(value: cursor),
                 ], child: CursorPaint(id: 'overlay', zoomCursor: false.obs)),
               ));
-              final paint = tester
-                  .widget<CustomPaint>(find.byType(CustomPaint))
-                  .painter as ImagePainter;
+              final overlay = find.byType(CustomPaint);
+              final paint =
+                  tester.widget<CustomPaint>(overlay).painter as ImagePainter;
               expect(paint.image!.width * paint.scale, 32);
-              expect(Offset(paint.x + hotspot, paint.y + hotspot) * paint.scale,
-                  const Offset(20, 12));
+              final hotspotOffset =
+                  Offset(paint.x + hotspot, paint.y + hotspot) * paint.scale;
+              expect(tester.getTopLeft(overlay) + hotspotOffset,
+                  const Offset(20.5, 12.5));
               await tester.pumpWidget(ChangeNotifierProvider<CursorModel>.value(
                   value: cursor, child: floating.CursorPaint(scale: 1.5)));
               final handle = tester
@@ -326,18 +329,7 @@ void main() {
       'routed drag remembers the destination without moving the canvas',
       (tester) => tester.runAsync(() async {
             final canvas = _Canvas(kRemoteViewStyleAdaptive)..scale = 1;
-            final ffi = _FFI(canvas);
-            (ffi.ffiModel as _Peer).rect = const Rect.fromLTWH(0, 0, 800, 320);
-            ffi.ffiModel.pi
-              ..platform = kPeerPlatformLinux
-              ..currentDisplay = kAllDisplayValue
-              ..displays.addAll([
-                Display()..width = 400,
-                _Display()
-                  ..x = 400
-                  ..width = 800
-                  ..scale = 2,
-              ]);
+            final ffi = _FFI(canvas)..setLinuxDisplays(400, 320);
             final input = _RoutingInput(WeakReference(ffi));
             // Relative mode never starts; close its observer without native teardown.
             addTearDown(input.relativeMouseMode.close);
@@ -409,6 +401,7 @@ Future<CursorData> _data((int, int) size,
       await ui.instantiateImageCodec(Uint8List.fromList(img.encodePng(image)));
   final nativeImage = (await codec.getNextFrame()).image;
   codec.dispose();
+  addTearDown(nativeImage.dispose);
   return CursorData(
       peerId: 'size',
       id: '$size-$density',
@@ -473,7 +466,6 @@ Future<void> _checkSize(((int, int), double, (int, int)) scenario,
       hotspot: Offset((source.$1 - 1).toDouble(), (source.$2 - 1).toDouble()));
   final cursor = _Cursor(data, ffi);
   addTearDown(() => _dispose(cursor));
-  addTearDown(data.nativeImage.dispose);
   addTearDown(ffi.canvasModel.dispose);
   buildCursorOfCache(cursor, scenario.$2, cursor.cache);
   await _ensureRegistered(cursor);
@@ -510,10 +502,8 @@ Future<void> _checkRasterTransitions(
   const scaleAboveHalfPixel = 32.5 / 64 + delta;
   const scaleAboveOne = 64.5 / 64 + delta;
   final ffi = _FFI(_Canvas(kRemoteViewStyleAdaptive));
-  final data = await _data((64, 64));
-  final cursor = _Cursor(data, ffi);
+  final cursor = _Cursor(await _data((64, 64)), ffi);
   addTearDown(() => _dispose(cursor));
-  addTearDown(data.nativeImage.dispose);
   addTearDown(ffi.canvasModel.dispose);
   for (final (scale, expected) in [
     (scaleAboveOne, (65, 65)),
@@ -539,10 +529,8 @@ Future<void> _checkResizeLimits(
   final validScale = maxSide / sourceLongEdge;
   final ffi = _FFI(_Canvas(kRemoteViewStyleAdaptive));
   const hotspot = Offset(4, 7);
-  final data = await _data(size, hotspot: hotspot);
-  final cursor = _Cursor(data, ffi);
+  final cursor = _Cursor(await _data(size, hotspot: hotspot), ffi);
   addTearDown(() => _dispose(cursor));
-  addTearDown(data.nativeImage.dispose);
   addTearDown(ffi.canvasModel.dispose);
   expect(buildCursorOfCache(cursor, validScale * 1.25, cursor.cache),
       isNot(MouseCursor.defer));
@@ -624,10 +612,9 @@ Future<void> _checkView(WidgetTester tester, (String, bool) mode,
   final display = _Display();
   ffi.ffiModel.pi.displays.addAll([Display(), display]);
   ffi.ffiModel.pi.currentDisplay = 1;
-  final data = await _data((sourceSize, sourceSize), density: density);
-  final cursor = _Cursor(data, ffi);
+  final cursor =
+      _Cursor(await _data((sourceSize, sourceSize), density: density), ffi);
   addTearDown(() => _dispose(cursor));
-  addTearDown(data.nativeImage.dispose);
   addTearDown(canvas.dispose);
   addTearDown(tester.view.resetDevicePixelRatio);
   for (final (dpr, peer, peerScale) in _viewCases) {
@@ -643,26 +630,19 @@ Future<void> _checkView(WidgetTester tester, (String, bool) mode,
     await _ensureRegistered(cursor);
     final video = tester.widget<CustomPaint>(find.byType(CustomPaint)).painter
         as ImagePainter;
-    var expectedScale = Platform.isWindows
-        ? mode.$2 || mode.$1 == kRemoteViewStyleOriginal
-            ? video.scale * dpr
-            : 1.0
-        : mode.$2 || mode.$1 == kRemoteViewStyleOriginal
-            ? video.scale
-            : 1.0;
+    final nativeScale = Platform.isWindows ? dpr : 1.0;
+    final original = mode.$1 == kRemoteViewStyleOriginal;
+    var expectedScale = video.scale * nativeScale;
     if (density == 0 && peer == kPeerPlatformMacOS) {
-      expectedScale = mode.$1 == kRemoteViewStyleOriginal
+      expectedScale = original
           ? peerScale / (Platform.isWindows ? 1 : dpr)
-          : !mode.$2
-              ? (Platform.isWindows ? dpr : 1.0)
-              : expectedScale * peerScale;
-    } else if (density == 0 &&
-        (peer == kPeerPlatformLinux || peer == kPeerPlatformWindows) &&
-        !mode.$2 &&
-        mode.$1 != kRemoteViewStyleOriginal) {
-      expectedScale = 1.0 / peerScale / (Platform.isWindows ? 1 : dpr);
-    } else if (density > 0 && !mode.$2 && mode.$1 != kRemoteViewStyleOriginal) {
-      expectedScale = (Platform.isWindows ? dpr : 1.0) / density;
+          : mode.$2
+              ? expectedScale * peerScale
+              : nativeScale;
+    } else if (!mode.$2 && !original) {
+      expectedScale = density > 0
+          ? nativeScale / density
+          : 1.0 / peerScale / (Platform.isWindows ? 1 : dpr);
     }
     const minimumScale = kMinCursorSize / sourceSize;
     if (expectedScale != 1 && expectedScale < minimumScale) {

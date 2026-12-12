@@ -4,13 +4,7 @@ use hbb_common::{
     libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_SYSTEM32},
     log, ResultType,
 };
-use std::{
-    cell::Cell,
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
-    io, ptr,
-    sync::OnceLock,
-};
+use std::{cell::Cell, io, ptr, sync::OnceLock};
 use winapi::{
     shared::{
         minwindef::UINT,
@@ -52,18 +46,14 @@ pub(super) fn capture(info: &CURSORINFO) -> ResultType<u64> {
     let icon = super::IconInfo::new(info.hCursor)?;
     let bitmap = super::get_bitmap(icon.0.hbmMask)?;
     // Windows can keep a cursor handle while its DPI variant changes.
-    let mut hash = DefaultHasher::new();
-    (
+    let id = crate::cursor_cache_id((
         handle,
         scale.to_bits(),
         bitmap.bmWidth,
         bitmap.bmHeight,
         icon.0.xHotspot,
         icon.0.yHotspot,
-    )
-        .hash(&mut hash);
-    const MAX_CURSOR_ID: u64 = (1 << 53) - 1;
-    let id = hash.finish() % MAX_CURSOR_ID + 1;
+    ));
     CAPTURE.with(|capture| capture.set(Some(Capture { id, handle, scale })));
     Ok(id)
 }

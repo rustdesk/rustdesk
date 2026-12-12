@@ -6,11 +6,7 @@ use cocoa::{
 };
 use hbb_common::{anyhow::Context, bail};
 use objc::{class, msg_send, rc::StrongPtr, sel, sel_impl};
-use std::{
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
-    ptr, slice,
-};
+use std::{ptr, slice};
 
 const CHANNELS: usize = 4;
 const BITS_PER_SAMPLE: NSInteger = 8;
@@ -37,14 +33,6 @@ pub(super) fn scale() -> ResultType<f64> {
         }
     }
     bail!("No macOS display contains the cursor")
-}
-
-pub(super) fn cache_id(cursor: u64, scale: f64) -> u64 {
-    // Legacy Web decoders require JS-safe integers; zero is the service's initial ID.
-    const MAX_CURSOR_ID: u64 = (1 << 53) - 1;
-    let mut hash = DefaultHasher::new();
-    (cursor, scale.to_bits()).hash(&mut hash);
-    hash.finish() % MAX_CURSOR_ID + 1
 }
 
 unsafe fn bitmap(size: NSSize) -> ResultType<StrongPtr> {

@@ -106,9 +106,7 @@ MouseCursor buildCursorOfCache(
   if (cache == null) {
     return _shownCursor(cursor);
   } else {
-    // A short-edge minimum can enlarge thin artwork beyond CSS cursor limits.
-    // Keep unzoomed images unchanged and use the long edge when resizing.
-    final key = cursor.nativeKey(cache, scale, useLegacyMinimum: scale == 1.0);
+    final key = cursor.nativeKey(cache, scale);
     if (key == null) return MouseCursor.defer;
     if (!cursor.cachedKeys.contains(key)) {
       final raster = cache.webRaster;

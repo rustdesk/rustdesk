@@ -657,7 +657,8 @@ fn unsafe_get_cursor() -> ResultType<Option<u64>> {
             return Ok(None);
         }
         LATEST_SEED = seed;
-        Ok(Some(cursor::cache_id(seed.0 as u32 as u64, seed.1)))
+        let id = seed.0 as u32 as u64;
+        Ok(Some(crate::cursor_cache_id((id, seed.1.to_bits()))))
     }
 }
 

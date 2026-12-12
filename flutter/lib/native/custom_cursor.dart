@@ -11,7 +11,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show WidgetsBinding;
 
 import 'package:flutter_hbb/common.dart';
-import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 
 deleteCustomCursor(String key) =>
@@ -27,20 +26,7 @@ MouseCursor buildCursorOfCache(
     // bitmap even when the remote view scale has not changed.
     final dpr = WidgetsBinding
         .instance.platformDispatcher.views.single.devicePixelRatio;
-    // Keep Original and older peers' pixel units and scale-1 behavior.
-    // Resizing uses a long-edge minimum regardless of source density.
-    final legacyMinimum = cache.pixelRatio == 0 ||
-        cursor.parent.target?.canvasModel.viewStyle.style ==
-            kRemoteViewStyleOriginal;
-    // The minimum is logical, while Windows callers pass a physical scale.
-    final effectiveScale = !legacyMinimum && isWindows
-        ? math.max(
-            scale, kMinCursorSize * dpr / math.max(cache.width, cache.height))
-        : scale;
-    final key = cursor.nativeKey(cache, effectiveScale,
-        useLegacyMinimum: legacyMinimum,
-        rasterScale: isWindows ? 1 : (isLinux ? dpr.ceilToDouble() : dpr),
-        devicePixelRatio: dpr);
+    final key = cursor.nativeKey(cache, scale, devicePixelRatio: dpr);
     if (key == null) return MouseCursor.defer;
     if (!cursor.cachedKeys.contains(key)) {
       if (!cache.hasPixels) {
@@ -78,10 +64,7 @@ MouseCursor buildCursorOfCache(
       cursor.addKey(key);
     }
     cursor.shown(cache, key);
-    return FlutterCustomMemoryImageCursor(
-        key: key,
-        registrationToken: custom_cursor_manager.CursorManager.instance
-            .registrationTokenFor(key));
+    return _registeredCursor(key);
   }
 }
 
@@ -115,10 +98,10 @@ MouseCursor buildCursorOfCache(
 
 MouseCursor _shownCursor(CursorModel cursor) {
   final key = cursor.shownKey;
-  return key == null
-      ? MouseCursor.defer
-      : FlutterCustomMemoryImageCursor(
-          key: key,
-          registrationToken: custom_cursor_manager.CursorManager.instance
-              .registrationTokenFor(key));
+  return key == null ? MouseCursor.defer : _registeredCursor(key);
 }
+
+MouseCursor _registeredCursor(String key) => FlutterCustomMemoryImageCursor(
+    key: key,
+    registrationToken:
+        custom_cursor_manager.CursorManager.instance.registrationTokenFor(key));

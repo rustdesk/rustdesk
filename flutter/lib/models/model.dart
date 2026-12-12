@@ -2885,18 +2885,12 @@ class CanvasModel with ChangeNotifier {
   }
 }
 
-// Bound integer cache keys and raster allocation: 512 squared RGBA is 1 MiB.
-const _maxCursorRasterSize = 512;
-
-bool _validCursorRasterSize(double width, double height) =>
-    width > 0 &&
-    width <= _maxCursorRasterSize &&
-    height > 0 &&
-    height <= _maxCursorRasterSize;
-
-// Scale the host's bitmap and hotspot together. Incorrect source geometry
-// must be fixed in host capture, independently of the client's sizing policy.
+// data for cursor
 class CursorData {
+  // At most 1 MiB of RGBA, including Linux's square cursor padding: twice the largest
+  // accessibility cursor, beyond which a cursor is shown smaller rather than larger.
+  static const _maxRasterSize = 512;
+
   final String peerId;
   final String id;
   img2.Image? _image;
@@ -2908,16 +2902,23 @@ class CursorData {
   double scale;
   final double hotxOrigin;
   final double hotyOrigin;
-  double hotx;
-  double hoty;
   final int width;
   final int height;
 
   /// False for a shape not in use; only the shape in use keeps pixels, for a new raster.
   bool get hasPixels => _nativeImage != null || _image != null;
 
+  static bool _validRasterSize(double width, double height) =>
+      width > 0 && height > 0 && max(width, height) <= _maxRasterSize;
+
   int get _webWidth => max(1, (width * scale).round());
   int get _webHeight => max(1, (height * scale).round());
+
+  // CSS hotspots follow the rounded PNG dimensions.
+  double get hotx =>
+      isWeb ? hotxOrigin * _webWidth / width : hotxOrigin * scale;
+  double get hoty =>
+      isWeb ? hotyOrigin * _webHeight / height : hotyOrigin * scale;
 
   img2.Image? get webRaster {
     final image = _image;
@@ -2946,21 +2947,25 @@ class CursorData {
     required this.width,
     required this.height,
   })  : _image = image,
-        _nativeImage = nativeImage,
-        hotx = hotxOrigin * scale,
-        hoty = hotyOrigin * scale;
+        _nativeImage = nativeImage;
 
   int _doubleToInt(double v) => (v * 10e6).round().toInt();
 
   // Keep the minimum-size policy here. Native callers let the plugin rasterize
   // the original ui.Image; Web resizes when registering a CSS cursor.
-  double? _validatedScale(double scale,
-      {required bool useLegacyMinimum, required double rasterScale}) {
+  String? updateGetKey(double requestedScale,
+      {required double dpr, required bool logicalMinimum}) {
+    final rasterScale = isWindows ? 1.0 : (isLinux ? dpr.ceilToDouble() : dpr);
+    final longEdge = max(width, height);
+    // Windows callers pass physical pixels, including for the logical minimum.
+    final scale = logicalMinimum && isWindows
+        ? max(requestedScale, kMinCursorSize * dpr / longEdge)
+        : requestedScale;
     if (!scale.isFinite ||
         scale <= 0 ||
         !rasterScale.isFinite ||
         rasterScale <= 0 ||
-        rasterScale > _maxCursorRasterSize ||
+        rasterScale > _maxRasterSize ||
         width <= 0 ||
         height <= 0) {
       debugPrint(
@@ -2969,33 +2974,13 @@ class CursorData {
     }
     // Preserve unscaled legacy artwork, but never enlarge a thin cursor just
     // to make its short edge reach the visibility minimum.
-    final longEdge = max(width, height);
-    final requested = useLegacyMinimum && scale == 1.0
+    final requested = !logicalMinimum && scale == 1.0
         ? scale
         : max(scale, kMinCursorSize / longEdge);
     final maxLogicalSide =
-        (_maxCursorRasterSize / max(1.0, rasterScale)).floorToDouble();
-    return min(requested, maxLogicalSide / longEdge);
-  }
-
-  void _checkUpdateScale(double scale) {
-    this.scale = scale;
-    if (isWeb) {
-      // CSS hotspots must follow the actual rounded PNG dimensions.
-      hotx = hotxOrigin * _webWidth / width;
-      hoty = hotyOrigin * _webHeight / height;
-    } else {
-      hotx = hotxOrigin * scale;
-      hoty = hotyOrigin * scale;
-    }
-  }
-
-  String? updateGetKey(double scale,
-      {bool useLegacyMinimum = true, double rasterScale = 1}) {
-    final effectiveScale = _validatedScale(scale,
-        useLegacyMinimum: useLegacyMinimum, rasterScale: rasterScale);
-    if (effectiveScale == null) return null;
-    _checkUpdateScale(effectiveScale);
+        (_maxRasterSize / max(1.0, rasterScale)).floorToDouble();
+    final effectiveScale = min(requested, maxLogicalSide / longEdge);
+    this.scale = effectiveScale;
     return '${peerId}_${id}_${_doubleToInt(width * effectiveScale)}_${_doubleToInt(height * effectiveScale)}';
   }
 }
@@ -3522,7 +3507,8 @@ class CursorModel with ChangeNotifier {
     if (!pixelRatio.isFinite ||
         pixelRatio < 0 ||
         (pixelRatio > 0 &&
-            !_validCursorRasterSize(width / pixelRatio, height / pixelRatio))) {
+            !CursorData._validRasterSize(
+                width / pixelRatio, height / pixelRatio))) {
       debugPrint('Rejected cursor $id: invalid pixel ratio $pixelRatio');
       _markUnavailable(generation, id);
       return;
@@ -3628,11 +3614,13 @@ class CursorModel with ChangeNotifier {
   final int _keyScope = _nextKeyScope++;
 
   String? nativeKey(CursorData cache, double scale,
-      {bool useLegacyMinimum = true,
-      double rasterScale = 1,
-      double? devicePixelRatio}) {
+      {double? devicePixelRatio}) {
+    // Web, Original and older peers retain their pixel-size minimum.
+    final logicalMinimum = devicePixelRatio != null &&
+        cache.pixelRatio > 0 &&
+        parent.target?.canvasModel.viewStyle.style != kRemoteViewStyleOriginal;
     final rasterKey = cache.updateGetKey(scale,
-        useLegacyMinimum: useLegacyMinimum, rasterScale: rasterScale);
+        dpr: devicePixelRatio ?? 1.0, logicalMinimum: logicalMinimum);
     if (rasterKey == null) return null;
     final key = '${_keyScope}_$rasterKey'
         '${devicePixelRatio == null ? '' : '_$devicePixelRatio'}';
