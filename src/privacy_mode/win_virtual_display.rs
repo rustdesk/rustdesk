@@ -152,8 +152,8 @@ pub fn record_native_resolution() {
     *NATIVE_RESOLUTION.lock().unwrap() = Some(native_resolution());
 }
 
-// Windows has no official API to set the virtual display's scale,
-// so only a primary display at 100% is matched.
+// Windows has no official API to set the virtual display's scale, so only a primary display at
+// 100% is matched. One below 1920x1080 is not, to keep the remote desktop at least that large.
 fn native_resolution() -> Option<(usize, usize)> {
     use winapi::{
         shared::windef::POINT,
@@ -162,21 +162,30 @@ fn native_resolution() -> Option<(usize, usize)> {
             USER_DEFAULT_SCREEN_DPI,
         },
     };
+    const LOG_INTERVAL: Duration = Duration::from_secs(1);
 
     let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<MONITORINFO>() as _;
     let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
     if unsafe { GetMonitorInfoW(monitor, &mut info) } == FALSE {
-        log::warn!(
+        let error = Error::last_os_error();
+        hbb_common::throttled_log!(
+            LOG_INTERVAL,
+            warn,
             "Failed to get the primary display: {}",
-            Error::last_os_error()
+            error
         );
         return None;
     }
     let dpi = match monitor_dpi(monitor) {
         Ok(dpi) => dpi,
         Err(e) => {
-            log::warn!("Failed to get the primary display's DPI: {}", e);
+            hbb_common::throttled_log!(
+                LOG_INTERVAL,
+                warn,
+                "Failed to get the primary display's DPI: {}",
+                e
+            );
             return None;
         }
     };
@@ -184,7 +193,6 @@ fn native_resolution() -> Option<(usize, usize)> {
         info.rcMonitor.right - info.rcMonitor.left,
         info.rcMonitor.bottom - info.rcMonitor.top,
     );
-    const LOG_INTERVAL: Duration = Duration::from_secs(1);
     hbb_common::throttled_log!(
         LOG_INTERVAL,
         info,
@@ -193,7 +201,7 @@ fn native_resolution() -> Option<(usize, usize)> {
         h,
         dpi
     );
-    (dpi == USER_DEFAULT_SCREEN_DPI as u32 && w > 0 && h > 0).then_some((w as _, h as _))
+    (dpi == USER_DEFAULT_SCREEN_DPI as u32 && w >= 1920 && h >= 1080).then_some((w as _, h as _))
 }
 
 // Looked up at run time: Windows 7 has no shcore.dll, and a static import would stop RustDesk
