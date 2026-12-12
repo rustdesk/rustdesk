@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)] [ValidateSet('pr', 'base')] [string] $Variant, [int] $Attempts = 24)
+param([Parameter(Mandatory)] [ValidateSet('pr', 'base')] [string] $Variant, [int] $Attempts = 30)
 # #17567 e2e with a real Flutter controller on windows-2022. The build is installed as the host
 # (service, session 2). A throwaway account logs on through loopback RDP (session 1) and runs the
 # same build as the controller, connecting to 127.0.0.1. fdrive.py drives it through agent.py.

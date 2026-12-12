@@ -15,7 +15,7 @@ jobs:
   windows:
     name: windows-2022 ${{ matrix.variant }}
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:

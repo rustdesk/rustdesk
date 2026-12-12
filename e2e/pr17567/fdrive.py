@@ -14,6 +14,7 @@ import datetime
 import glob
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -194,6 +195,8 @@ def main():
 
     for i in range(1, attempts + 1):
         name = f"attempt{i:02d}"
+        # A random phase against the 1 fps capture loop.
+        time.sleep(random.uniform(0, 1.2))
         t_on = now()
         k = toggle(agent)
         on = wait_layout(lambda a: len(a) == 1 and a[0]["amyuni"] and a[0]["mode"] == "1920x1080")
@@ -205,12 +208,13 @@ def main():
         toggle(agent)
         off = wait_layout(lambda a: any(d["primary"] and not d["amyuni"] for d in a))
         r["privacy_off"] = bool(off)
-        time.sleep(3)
+        if off:
+            time.sleep(2.5)
+            r["after_off"] = measure(agent, out_dir, f"{name}-off", next(d for d in off if d["primary"]))
         r["log"] = log_lines(t_on, t_off)
-        r["switch_1920_logged"] = any("Display width: 1920" in l or "switch due to privacy mode changed" in l
-                                      for l in r["log"])
+        r["privacy_switch_logged"] = any("switch due to privacy mode changed" in l for l in r["log"])
         results.append(r)
-        print(f"--- {name}\n{json.dumps({k2: v for k2, v in r.items() if k2 != 'log'})}", flush=True)
+        print(f"--- {name} (race: {not r['privacy_switch_logged']})\n{json.dumps({k2: v for k2, v in r.items() if k2 != 'log'})}", flush=True)
         for l in r["log"]:
             print("   ", l, flush=True)
         check(r["privacy_on"], f"{name}: privacy mode 2 turned on by the controller's shortcut")
@@ -220,13 +224,16 @@ def main():
         check(r["privacy_off"], f"{name}: privacy mode 2 turned off")
         if not off:
             break
+        a = r["after_off"]
+        check(a["ok"], f"{name}: host cursor lands on the squares after privacy mode is off "
+                       f"({ {c: s.get('offset', s.get('error')) for c, s in a['squares'].items()} })")
 
     agent("quit")
     with open(os.path.join(out_dir, "summary.json"), "w") as f:
         json.dump({"variant": variant, "control": control, "results": results, "failures": failures}, f, indent=1)
-    races = [r["attempt"] for r in results if r.get("privacy_on") and not r["switch_1920_logged"]]
-    print(f"INFO attempts where no capture run logged a 1920x1080 switch (the race; the fix announces without a log line): {races}", flush=True)
-    total = 1 + 3 * len(results)
+    races = [r["attempt"] for r in results if r.get("privacy_on") and not r["privacy_switch_logged"]]
+    print(f"INFO attempts where no capture run logged a privacy mode switch (the race; the fix announces without a log line): {races}", flush=True)
+    total = 1 + sum(3 + ("after_off" in r) for r in results)
     print(f"==== {variant}: {total - len(failures)}/{total} checks passed", flush=True)
     return 1 if failures else 0
 
