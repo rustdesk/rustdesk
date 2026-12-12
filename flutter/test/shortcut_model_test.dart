@@ -174,6 +174,23 @@ void main() {
 
   tearDown(() => model.clear());
 
+  test('View Only hides virtual display controls until it is turned off', () {
+    platformFFI.setBindingForTesting(_ToolbarBinding());
+    final ffiModel = session.ffiModel;
+    ffiModel.pi
+      ..platform = kPeerPlatformWindows
+      ..version = '1.3.0';
+    ffiModel.pi.platformAdditions.addAll({
+      kPlatformAdditionsIsInstalled: true,
+      kPlatformAdditionsIddImpl: 'rustdesk_idd',
+    });
+    expect(showVirtualDisplayMenu(session), isTrue);
+    ffiModel.setViewOnly(session.id, true);
+    expect(showVirtualDisplayMenu(session), isFalse);
+    ffiModel.setViewOnly(session.id, false);
+    expect(showVirtualDisplayMenu(session), isTrue);
+  });
+
   for (final peer in [
     kPeerPlatformWindows,
     kPeerPlatformLinux,

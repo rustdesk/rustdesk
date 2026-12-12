@@ -1488,6 +1488,10 @@ bool showVirtualDisplayMenu(FFI ffi) {
   if (!ffi.ffiModel.pi.isInstalled) {
     return false;
   }
+  // Plugging or unplugging a monitor changes the host's desktop layout.
+  if (!ffi.ffiModel.keyboard || ffi.ffiModel.viewOnly) {
+    return false;
+  }
   if (ffi.ffiModel.pi.isRustDeskIdd || ffi.ffiModel.pi.isAmyuniIdd) {
     return true;
   }
