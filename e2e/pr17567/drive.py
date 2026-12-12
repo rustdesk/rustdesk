@@ -1,9 +1,10 @@
 """Runs the #17567 cases against the installed RustDesk and checks what the controller is told.
 
-Each case is one session that turns privacy mode 2 on, then off. At 1 fps the capture thread spends
-almost all of its time waiting in AcquireNextFrame, as it does on a static desktop, so activation
-switches the layout while capture is in progress rather than while the thread waits for the
-privacy lock.
+Each case is one session that turns privacy mode 2 on, then off. Activation runs on the
+connection's 1 s timer; at 1 fps the capture loop checks a pending refresh (set by the peer info
+of the plugged-in virtual display) once a second, at a phase set by the login time. Delaying the
+login by 0..950 ms sweeps that check across the activation, so some cases land it while
+activation holds the privacy lock.
 usage: drive.py <pr|base> <out dir>
 """
 import json
@@ -15,11 +16,13 @@ import disp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VIRTUAL = "1920x1080"
-CASES = [("warmup", 0)] + [(f"fps1-{i}", 1) for i in range(1, 7)] + [(f"fps30-{i}", 0) for i in range(1, 4)]
+CASES = ([("warmup", 0, 0)] + [(f"fps1-d{d:03d}", 1, d) for d in range(0, 1000, 50)]
+         + [(f"fps30-{i}", 0, 0) for i in range(1, 3)])
 
 
-def run_case(name, fps, out_dir):
-    p = subprocess.run([sys.executable, os.path.join(HERE, "probe.py"), name, out_dir, str(fps)],
+def run_case(name, fps, delay, out_dir):
+    p = subprocess.run([sys.executable, os.path.join(HERE, "probe.py"), name, out_dir, str(fps),
+                        str(delay)],
                        capture_output=True, text=True, timeout=600)
     print(p.stderr, file=sys.stderr)
     line = [l for l in p.stdout.splitlines() if l.startswith("{")][-1]
@@ -57,8 +60,8 @@ def main():
     phys = next(d for d in start if d.get("primary") and not d.get("amyuni"))["mode"]
     print("physical mode:", phys, flush=True)
 
-    for name, fps in CASES:
-        r = run_case(name, fps, out_dir)
+    for name, fps, delay in CASES:
+        r = run_case(name, fps, delay, out_dir)
         on = r.get("privacy_on")
         ok_on = isinstance(on, list) and any(p["state"] == "PrvOnSucceeded" for p in on)
         check(ok_on, f"{name}: privacy mode 2 turned on ({on})")

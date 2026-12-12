@@ -59,7 +59,7 @@ foreach ($d in "$sysRoot\log", "$env:APPDATA\RustDesk\log") {
     if (Test-Path -LiteralPath $d) {
         # Only matching lines: the full logs carry the throwaway ID, and artifacts here are public.
         Get-ChildItem -LiteralPath $d -Recurse -File -Force | ForEach-Object {
-            Select-String -LiteralPath $_.FullName -Pattern 'privacy|Privacy|virtual display|ChangeDisplaySettings|Display .* changed|Displays changed|dxgi|gdi|Error of monitor|#displays=|switch due|switch to' |
+            Select-String -LiteralPath $_.FullName -Pattern 'e2e: |privacy|Privacy|virtual display|ChangeDisplaySettings|Display .* changed|Displays changed|dxgi|gdi|Error of monitor|#displays=|switch due|switch to' |
                 ForEach-Object { "$($_.Filename): $($_.Line)" }
         }
     }

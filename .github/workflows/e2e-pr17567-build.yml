@@ -41,6 +41,18 @@ jobs:
           git diff --stat HEAD
           test -z "$(git diff --name-only FETCH_HEAD -- src)"
 
+      - name: Add turn-on timing markers (both variants)
+        # Log lines only, so the host log shows when activation holds the privacy lock and when
+        # it commits the layout. Same patch in both builds; video_service.rs is untouched.
+        shell: bash
+        run: |
+          f=src/privacy_mode/win_virtual_display.rs
+          perl -0pi -e 's/^([ \t]+)(guard\.ensure_virtual_display\(is_async_mode\)\?;)/$1log::info!("e2e: turn-on holds the privacy lock");\n$1$2/m' $f
+          perl -0pi -e 's/^([ \t]+)(Self::commit_change_display\(CDS_RESET\)\?;)/$1log::info!("e2e: commit start");\n$1$2\n$1log::info!("e2e: commit done");/m' $f
+          perl -0pi -e 's/^([ \t]+)(guard\.conn_id = conn_id;)/$1$2\n$1log::info!("e2e: turn-on sets conn id");/m' $f
+          test "$(grep -c 'log::info!("e2e: ' $f)" = 4
+          git diff -- src
+
       - name: Restore bridge files from the PR's CI run
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:

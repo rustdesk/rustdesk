@@ -111,8 +111,9 @@ def displays(pi):
 
 def main():
     case, out_dir, fps = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    login_delay = int(sys.argv[4]) / 1000 if len(sys.argv) > 4 else 0
     os.makedirs(out_dir, exist_ok=True)
-    out = {"case": case, "fps": fps, "host_before": disp.state()}
+    out = {"case": case, "fps": fps, "login_delay": login_delay, "host_before": disp.state()}
 
     def picture(name):
         if c.last is None:
@@ -138,6 +139,7 @@ def main():
             msg = c.recv(20)
             if msg.WhichOneof("union") == "hash":
                 break
+        time.sleep(login_delay)
         first = hashlib.sha256(os.environ["RD_PW"].encode() + msg.hash.salt.encode()).digest()
         c.send(pb.Message(login_request=pb.LoginRequest(
             username="127.0.0.1", password=hashlib.sha256(first + msg.hash.challenge.encode()).digest(),
