@@ -466,6 +466,7 @@ class InputModel {
   final _wheelNotchParts = WheelNotchAccumulator();
   // Flutter reads it once per window, and each window has its own isolate.
   static final _windowsWheelScrollLines = getWindowsWheelScrollLines();
+  static final _linuxGdkX11 = isLinuxGdkX11();
 
   // Wheel acceleration thresholds.
   static const int _wheelAccelFastThresholdUs = 40000; // 40ms
@@ -2045,8 +2046,10 @@ class InputModel {
   /// The scroll delta Flutter reports for one wheel notch, where its embedder
   /// fixes one. On macOS a notch is a line count with acceleration, so null.
   double? _wheelNotchDelta() {
-    // kScrollOffsetMultiplier in fl_scrolling_manager.cc.
-    if (isLinux) return 53;
+    // kScrollOffsetMultiplier in fl_scrolling_manager.cc. On Wayland, GTK 3
+    // binds wl_pointer version 5, so the compositor already sends whole notches
+    // there, in its own units (KWin: 0.7, then 1.5 a notch).
+    if (isLinux) return _linuxGdkX11 ? 53 : null;
     if (isWindows) {
       // flutter_window.cc: lines * 100 / 3 physical pixels, cut to an int.
       // Windows lets the user pick 1 to 100 lines, or a screen at a time.
