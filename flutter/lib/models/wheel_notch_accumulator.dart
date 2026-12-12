@@ -11,15 +11,24 @@ class WheelNotchAccumulator {
 
   // In notches, so a pixel ratio change does not rescale what is pending.
   var _unsent = Offset.zero;
+  var _last = Offset.zero;
 
   /// Returns null for an event of at least one whole notch while no part of a
   /// notch is pending, which the caller sends as before. Otherwise returns the
-  /// steps to send now, so that the steps sent so far are the notches scrolled
-  /// rounded at half a notch, as the kernel's hid-logitech-hidpp emulates
-  /// REL_WHEEL: a notch then needs no event it may have lost, and scrolling
-  /// back a notch always sends a step back.
+  /// steps to send now.
+  ///
+  /// As the kernel's hid-logitech-hidpp does for REL_WHEEL, a step is sent at
+  /// half a notch, and what is pending is dropped when the wheel turns back.
+  /// libinput merges the first half notch of a scroll into one event, and GTK
+  /// drops the first scroll event after the pointer enters a window: a notch
+  /// must not need that event, and the half notch it leaves pending must not
+  /// make every turn back send two steps.
   ({int x, int y})? add(Offset delta, double notch) {
     final notches = delta / notch;
+    if (notches.dx * _last.dx < 0 || notches.dy * _last.dy < 0) {
+      _unsent = Offset.zero;
+    }
+    _last = notches;
     if (_unsent == Offset.zero &&
         (notches.dx.abs() >= 1 - _epsilon ||
             notches.dy.abs() >= 1 - _epsilon)) {

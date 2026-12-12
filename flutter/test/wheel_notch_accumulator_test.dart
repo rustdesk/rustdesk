@@ -25,12 +25,13 @@ void main() {
         scroll([const Offset(0, 53), const Offset(0, -53)], 53), [null, null]);
   });
 
-  test('scrolling back a notch sends a step back after a lost event', () {
-    // GTK drops the first scroll event after the pointer enters the window.
-    const down = Offset(0, 53 * 15 / 120);
-    const up = Offset(0, -53 * 15 / 120);
-    final steps = scroll([...List.filled(7, down), ...List.filled(8, up)], 53);
-    expect(
-        steps.map((s) => s!.y), [0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0]);
+  test('turning back after a lost event sends one step', () {
+    // libinput sends the first half notch of a scroll as one event, which GTK
+    // drops when it is the first after the pointer enters the window.
+    const half = Offset(0, 53 / 2);
+    const eighth = Offset(0, 53 / 8);
+    final steps = scroll(
+        [...List.filled(4, eighth), -half, ...List.filled(4, -eighth)], 53);
+    expect(steps.map((s) => s!.y), [0, 0, 0, 1, -1, 0, 0, 0, 0]);
   });
 }
