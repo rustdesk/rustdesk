@@ -184,7 +184,15 @@ fn native_resolution() -> Option<(usize, usize)> {
         info.rcMonitor.right - info.rcMonitor.left,
         info.rcMonitor.bottom - info.rcMonitor.top,
     );
-    log::info!("Primary display: {}x{}, dpi {}", w, h, dpi);
+    const LOG_INTERVAL: Duration = Duration::from_secs(1);
+    hbb_common::throttled_log!(
+        LOG_INTERVAL,
+        info,
+        "Primary display: {}x{}, dpi {}",
+        w,
+        h,
+        dpi
+    );
     (dpi == USER_DEFAULT_SCREEN_DPI as u32 && w > 0 && h > 0).then_some((w as _, h as _))
 }
 
