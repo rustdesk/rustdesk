@@ -2956,6 +2956,22 @@ int getWindowsTargetBuildNumber() {
   return getWindowsTargetBuildNumber_();
 }
 
+/// Get the lines a wheel notch scrolls on Windows.
+///
+/// [Note]
+/// Please use this function wrapped with `Platform.isWindows`.
+int getWindowsWheelScrollLines() {
+  return getWheelScrollLines_();
+}
+
+/// Whether GTK runs on an X server (X11 or XWayland) rather than on Wayland.
+///
+/// [Note]
+/// Please use this function wrapped with `isLinux`.
+bool isLinuxGdkX11() {
+  return isGdkX11Display_();
+}
+
 /// Indicating we need to use compatible ui mode.
 ///
 /// [Conditions]

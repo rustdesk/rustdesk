@@ -1,0 +1,45 @@
+import 'package:flutter_hbb/models/wheel_notch_accumulator.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  // Steps sent for each event of a scroll, null where the event is a whole
+  // notch that the caller sends as before.
+  List<({int x, int y})?> scroll(List<Offset> deltas, double notch) {
+    final acc = WheelNotchAccumulator();
+    return [for (final d in deltas) acc.add(d, notch)];
+  }
+
+  test('eight 15/120 events of a notch send one step', () {
+    // Linux reports a notch as 53 px; Windows at 3 lines and 150 % as 100 / 1.5.
+    for (final notch in [53.0, 100 / 1.5]) {
+      final steps = scroll(List.filled(16, Offset(0, notch * 15 / 120)), notch);
+      expect(steps.map((s) => s!.y),
+          [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+          reason: 'notch $notch');
+      expect(steps.every((s) => s!.x == 0), isTrue);
+    }
+  });
+
+  test('a whole-notch event is left to the caller', () {
+    expect(
+        scroll([const Offset(0, 53), const Offset(0, -53)], 53), [null, null]);
+  });
+
+  test('a lost event costs no notch and adds no step', () {
+    // libinput sends the first half notch of a scroll as one event, which GTK
+    // drops when it is the first after the pointer enters the window.
+    const half = Offset(0, 53 / 2);
+    const eighth = Offset(0, 53 / 8);
+    final steps = scroll([
+      ...List.filled(4, eighth),
+      const Offset(53, 0),
+      -half,
+      ...List.filled(4, -eighth),
+    ], 53);
+    expect(steps.map((s) => s == null ? null : (s.x, s.y)), [
+      (0, 0), (0, 0), (0, 0), (0, 1), //
+      null, // nothing pending horizontally: sent as before
+      (0, -1), (0, 0), (0, 0), (0, 0), (0, 0),
+    ]);
+  });
+}
