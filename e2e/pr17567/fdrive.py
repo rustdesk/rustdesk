@@ -30,6 +30,8 @@ user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 TOLERANCE = 40
 VK_CONTROL, VK_MENU, VK_SHIFT, VK_V = 0x11, 0x12, 0x10, 0x56
 LOG_DIR = r"C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\log"
+# The controller window's client area in its session, below the tab bar; set once it is maximized.
+VIEW = [0, 60, 0, 0]
 
 
 class Agent:
@@ -80,13 +82,13 @@ def host_cursor():
 
 
 def find(img, colour):
-    """Centroid of the colour's pixels below the window's tab bar, or None."""
+    """Centroid of the colour's pixels inside the controller's view, or None."""
     px = img.convert("RGB").load()
     w, h = img.size
     xs = ys = n = 0
     x0, y0, x1, y1 = w, h, 0, 0
-    for y in range(60, h, 2):
-        for x in range(0, w, 2):
+    for y in range(max(0, VIEW[1]), min(h, VIEW[3]), 2):
+        for x in range(max(0, VIEW[0]), min(w, VIEW[2]), 2):
             r, g, b = px[x, y]
             hit = (r > 170 and g < 90 and b < 90) if colour == "red" else (b > 170 and r < 90 and g < 90)
             if hit:
@@ -185,7 +187,10 @@ def main():
         check(False, "controller window opened")
         return 1
     time.sleep(10)
-    agent("window", title="127.0.0.1")
+    win = agent("window", title="127.0.0.1")
+    left, top, right, bottom = win["rect"]
+    VIEW[:] = [max(0, left) + 8, max(0, top) + 60, right - 8, bottom - 8]
+    print("controller view:", VIEW, flush=True)
 
     control = measure(agent, out_dir, "control", physical)
     print("control (privacy off):", json.dumps(control), flush=True)
