@@ -39,6 +39,17 @@ while ((Get-Date) -lt $deadline -and -not (Get-NetTCPConnection -LocalPort 21118
 Get-CimInstance Win32_Process -Filter "Name='rustdesk.exe'" | ForEach-Object { "pid $($_.ProcessId) session $($_.SessionId): $($_.CommandLine)" }
 if (-not (Get-NetTCPConnection -LocalPort 21118 -State Listen -ErrorAction SilentlyContinue)) { throw 'RustDesk is not listening on 21118' }
 
+# With a second user session, the host would ask the controller which session to show; keep it on
+# the console session as with one user (share_rdp, read on each connection).
+$uninst = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+$is1 = '{54E86BC2-6C85-41F3-A9EB-1A94AC9B1F93}_is1'
+$wow = $uninst -replace 'Microsoft', 'Wow6432Node\Microsoft'
+$keys = 'HKLM:\Software\RustDesk\InstallState\RustDesk', "$uninst\$is1", "$wow\$is1", "$wow\RustDesk", "$uninst\RustDesk"
+$key = $keys | Where-Object { (Get-ItemProperty -LiteralPath $_ -ErrorAction SilentlyContinue).InstallLocation } | Select-Object -First 1
+if (-not $key) { $key = $keys[-1] }
+Set-ItemProperty -LiteralPath $key share_rdp 'false'
+Write-Output "share_rdp=false in $key"
+
 Step "second session over loopback RDP"
 $cd = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation'
 foreach ($k in 'AllowSavedCredentialsWhenNTLMOnly', 'AllowSavedCredentials') {
@@ -116,7 +127,7 @@ foreach ($d in "$sysRoot\log", "C:\Users\$user\AppData\Roaming\RustDesk\log") {
         # Only matching lines: the full logs carry the throwaway ID, and artifacts here are public.
         Get-ChildItem -LiteralPath $d -Recurse -File -Force | ForEach-Object {
             Select-String -LiteralPath $_.FullName -Pattern 'e2e: |custom_fps|privacy|Privacy|Display .* changed|Displays changed|Error of monitor|#displays=|switch due|switch to|shortcut' |
-                ForEach-Object { "$($_.Filename): $($_.Line)" }
+                Where-Object { $_.Line -notmatch 'handle_peer_info' } | ForEach-Object { "$($_.Filename): $($_.Line)" }
         }
     }
 }
