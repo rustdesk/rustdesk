@@ -204,6 +204,21 @@ fn native_resolution() -> Option<(usize, usize)> {
     (dpi == USER_DEFAULT_SCREEN_DPI as u32 && w >= 1920 && h >= 1080).then_some((w as _, h as _))
 }
 
+// The virtual display offers a fixed list of modes. A physical resolution it lacks, such as an
+// ultrawide one, gets the mode closest in area, then in width and height.
+fn closest_mode(name: &str, (w, h): (usize, usize)) -> Option<(usize, usize)> {
+    crate::platform::resolutions(name)
+        .into_iter()
+        .map(|r| (r.width as usize, r.height as usize))
+        .filter(|&(mode_w, mode_h)| mode_w >= 1920 && mode_h >= 1080)
+        .min_by_key(|&(mode_w, mode_h)| {
+            (
+                (mode_w * mode_h).abs_diff(w * h),
+                mode_w.abs_diff(w) + mode_h.abs_diff(h),
+            )
+        })
+}
+
 // Looked up at run time: Windows 7 has no shcore.dll, and a static import would stop RustDesk
 // from starting there.
 fn monitor_dpi(monitor: winapi::shared::windef::HMONITOR) -> ResultType<u32> {
@@ -692,15 +707,17 @@ impl PrivacyMode for PrivacyModeImpl {
         let primary_display_name = guard.set_primary_display()?;
         guard.disable_physical_displays()?;
         Self::commit_change_display(CDS_RESET)?;
-        let is_native = native_resolution.map_or(false, |(w, h)| {
-            match crate::platform::change_resolution(&primary_display_name, w, h) {
-                Ok(()) => true,
-                Err(e) => {
-                    log::warn!("Failed to match the physical resolution {}x{}: {}", w, h, e);
-                    false
+        let is_native = native_resolution
+            .and_then(|r| closest_mode(&primary_display_name, r))
+            .map_or(false, |(w, h)| {
+                match crate::platform::change_resolution(&primary_display_name, w, h) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log::warn!("Failed to set the virtual display to {}x{}: {}", w, h, e);
+                        false
+                    }
                 }
-            }
-        });
+            });
         if !is_native {
             // Explicitly set the resolution(virtual display) to 1920x1080.
             allow_err!(crate::platform::change_resolution(
