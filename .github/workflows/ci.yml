@@ -16,6 +16,7 @@ on:
   push:
     branches:
       - master
+      - ci-test/deps-openssl-zstd
     paths-ignore:
       - ".github/**"
       - "docs/**"
