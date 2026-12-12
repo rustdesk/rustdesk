@@ -4142,6 +4142,10 @@ pub fn start_video_thread<F, T>(
             }
         }
         log::info!("Video decoder loop exits");
+        // The decoder and its frame buffers are freed before the heap is trimmed.
+        drop(video_handler);
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        crate::platform::linux::trim_heap_after_decoder_exit();
     });
 }
 

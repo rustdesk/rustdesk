@@ -581,6 +581,57 @@ pub fn get_display_server_cached() -> String {
     value
 }
 
+/// Best-effort: hands the heap a finished video decoder freed back to the system. glibc keeps
+/// what a decoder thread freed in its arena instead of returning it, so the controlling side stays
+/// at its peak size after sessions close. Called when a decoder thread has dropped its decoder;
+/// decoders that stop together (a session's displays, sessions closed together) share one trim,
+/// run 1 s after the last of them. glibc locks each arena while trimming it.
+#[cfg(target_env = "gnu")]
+pub fn trim_heap_after_decoder_exit() {
+    use std::sync::Mutex;
+    const DELAY: Duration = Duration::from_secs(1);
+    static DEADLINE: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut deadline = DEADLINE.lock().unwrap();
+        let waiting = deadline.is_some();
+        *deadline = Some(Instant::now() + DELAY);
+        if waiting {
+            return;
+        }
+    }
+    let spawned = std::thread::Builder::new()
+        .name("heap-trim".to_owned())
+        .spawn(|| {
+            loop {
+                let wait = {
+                    let mut deadline = DEADLINE.lock().unwrap();
+                    let now = Instant::now();
+                    match *deadline {
+                        Some(at) if at > now => at - now,
+                        _ => {
+                            *deadline = None;
+                            break;
+                        }
+                    }
+                };
+                std::thread::sleep(wait);
+            }
+            // SAFETY: malloc_trim takes no pointers and is thread-safe in glibc.
+            unsafe {
+                hbb_common::libc::malloc_trim(0);
+            }
+        });
+    if let Err(e) = spawned {
+        *DEADLINE.lock().unwrap() = None;
+        hbb_common::throttled_log!(
+            Duration::from_secs(60),
+            warn,
+            "Failed to start the heap trim thread: {}",
+            e
+        );
+    }
+}
+
 #[inline]
 fn sleep_millis(millis: u64) {
     std::thread::sleep(Duration::from_millis(millis));
