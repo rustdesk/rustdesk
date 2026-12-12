@@ -206,10 +206,12 @@ fn native_resolution() -> Option<(usize, usize)> {
 
 // The virtual display offers a fixed list of modes. A physical resolution it lacks, such as an
 // ultrawide one, gets the mode closest in area, then in width and height.
-fn closest_mode(name: &str, (w, h): (usize, usize)) -> Option<(usize, usize)> {
-    crate::platform::resolutions(name)
+fn closest_mode(
+    modes: impl IntoIterator<Item = (usize, usize)>,
+    (w, h): (usize, usize),
+) -> Option<(usize, usize)> {
+    modes
         .into_iter()
-        .map(|r| (r.width as usize, r.height as usize))
         .filter(|&(mode_w, mode_h)| mode_w >= 1920 && mode_h >= 1080)
         .min_by_key(|&(mode_w, mode_h)| {
             (
@@ -708,7 +710,12 @@ impl PrivacyMode for PrivacyModeImpl {
         guard.disable_physical_displays()?;
         Self::commit_change_display(CDS_RESET)?;
         let is_native = native_resolution
-            .and_then(|r| closest_mode(&primary_display_name, r))
+            .and_then(|r| {
+                let modes = crate::platform::resolutions(&primary_display_name)
+                    .into_iter()
+                    .map(|m| (m.width as usize, m.height as usize));
+                closest_mode(modes, r)
+            })
             .map_or(false, |(w, h)| {
                 match crate::platform::change_resolution(&primary_display_name, w, h) {
                     Ok(()) => true,
@@ -857,6 +864,29 @@ pub fn restore_reg_connectivity(plug_out_monitors: bool, force: bool) {
 mod tests {
     use super::*;
     use hbb_common::tokio::sync::mpsc::{error::TryRecvError, unbounded_channel};
+
+    #[test]
+    fn closest_mode_follows_the_physical_display_from_1920x1080_up() {
+        let amyuni = [
+            (1024, 768),
+            (1360, 768),
+            (1440, 900),
+            (1600, 900),
+            (1600, 1200),
+            (1920, 1080),
+            (1920, 1200),
+            (2560, 1440),
+            (3840, 2160),
+        ];
+        for (physical, expected) in [
+            ((2560, 1440), Some((2560, 1440))),
+            ((2560, 1400), Some((2560, 1440))),
+            ((2560, 1080), Some((1920, 1200))),
+        ] {
+            assert_eq!(closest_mode(amyuni, physical), expected, "{physical:?}");
+        }
+        assert_eq!(closest_mode(amyuni[..5].to_vec(), (1920, 1080)), None);
+    }
 
     #[test]
     fn display_name_ends_at_the_first_nul() {
