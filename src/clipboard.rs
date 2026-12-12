@@ -341,6 +341,169 @@ pub fn update_clipboard(multi_clipboards: Vec<Clipboard>, side: ClipboardSide) {
     });
 }
 
+// The controlled side can send back the content it has just received: it writes the content to
+// its clipboard and reads it again whenever the owner marker is missing or unreadable. Applying
+// such a rebound takes the clipboard from the application that copied it, which breaks copy and
+// paste in applications like Excel. Decide on what was actually sent instead of on the marker,
+// which any process can rewrite. https://github.com/rustdesk/rustdesk/issues/16291
+//
+// Only Excel's clipboard content is handled. A copied Excel range carries the "XML Spreadsheet"
+// format next to HTML/Text/Rtf and rendered image formats. That XML describes the copied cells
+// completely, so when every text-like format comes back unchanged the image formats are
+// representations of the same cells and the echo can be dropped even though images are not
+// compared. Content copied in other applications is not suppressed.
+//
+// Windows only: that is where the rebound and the owner-marker failure it works around were
+// reproduced.
+#[cfg(target_os = "windows")]
+const SENT_CLIPBOARDS_MAX: usize = 4;
+// Covers a round trip plus the peer's clipboard polling, while a real copy of the same content on
+// the peer is only mistaken for an echo within this window.
+#[cfg(target_os = "windows")]
+const SENT_CLIPBOARDS_TTL: Duration = Duration::from_secs(2);
+
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+struct SentClipboards {
+    // Per-format fingerprints of each send, oldest first.
+    records: std::collections::VecDeque<(std::time::Instant, Vec<u64>)>,
+}
+
+#[cfg(target_os = "windows")]
+impl SentClipboards {
+    // Fingerprints are computed by the caller, before the lock is taken.
+    fn remember(&mut self, fingerprints: Vec<u64>, now: std::time::Instant) {
+        if fingerprints.is_empty() {
+            return;
+        }
+        self.records.push_back((now, fingerprints));
+        while self.records.len() > SENT_CLIPBOARDS_MAX {
+            self.records.pop_front();
+        }
+    }
+
+    // Returns the formats that matched when `incoming` came back from what this process sent.
+    fn matched_formats(
+        &mut self,
+        incoming: &[(u64, String)],
+        now: std::time::Instant,
+    ) -> Option<Vec<String>> {
+        self.records
+            .retain(|(sent_at, _)| now.saturating_duration_since(*sent_at) < SENT_CLIPBOARDS_TTL);
+        if incoming.is_empty() {
+            return None;
+        }
+        // Every incoming format has to match one format of the same send, but not the other way
+        // around: a write that fails partway on the peer loses formats from the echo.
+        let is_rebound = self.records.iter().any(|(_, sent)| {
+            incoming
+                .iter()
+                .all(|(fingerprint, _)| sent.contains(fingerprint))
+        });
+        is_rebound.then(|| incoming.iter().map(|(_, name)| name.clone()).collect())
+    }
+}
+
+#[cfg(target_os = "windows")]
+lazy_static::lazy_static! {
+    static ref SENT_CLIPBOARDS: Mutex<SentClipboards> = Mutex::new(SentClipboards::default());
+}
+
+#[cfg(target_os = "windows")]
+fn has_excel_xml_spreadsheet(clipboards: &[Clipboard]) -> bool {
+    use base::message_proto::ClipboardFormat as Format;
+    clipboards.iter().any(|clipboard| {
+        clipboard.format.enum_value() == Ok(Format::Special)
+            && clipboard.special_name == CLIPBOARD_FORMAT_EXCEL_XML_SPREADSHEET
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn clipboard_fingerprints(clipboards: &[Clipboard]) -> Vec<(u64, String)> {
+    clipboards
+        .iter()
+        .filter_map(clipboard_fingerprint)
+        .collect()
+}
+
+// Returns None for the formats that do not take part in the comparison: the owner marker, which is
+// stored next to the content, and image/unknown formats, whose representation does not survive the
+// write and read-back on the peer.
+#[cfg(target_os = "windows")]
+fn clipboard_fingerprint(clipboard: &Clipboard) -> Option<(u64, String)> {
+    use base::message_proto::ClipboardFormat as Format;
+    use std::hash::{Hash, Hasher};
+
+    let name = match clipboard.format.enum_value() {
+        Ok(Format::Text) => "Text".to_owned(),
+        Ok(Format::Html) => "Html".to_owned(),
+        Ok(Format::Rtf) => "Rtf".to_owned(),
+        Ok(Format::Special) if clipboard.special_name == RUSTDESK_CLIPBOARD_OWNER_FORMAT => {
+            return None
+        }
+        Ok(Format::Special) => format!("Special({})", clipboard.special_name),
+        _ => return None,
+    };
+    // `compress` is per message, not part of the content's identity.
+    let content: std::borrow::Cow<[u8]> = if clipboard.compress {
+        hbb_common::compress::decompress(&clipboard.content).into()
+    } else {
+        (&clipboard.content[..]).into()
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    clipboard.format.value().hash(&mut hasher);
+    clipboard.special_name.hash(&mut hasher);
+    content.hash(&mut hasher);
+    Some((hasher.finish(), name))
+}
+
+/// Records the clipboard content about to be sent, so it can be recognized if the peer sends it
+/// back. Only Excel content is recorded: see the comment above `SENT_CLIPBOARDS_MAX`.
+#[cfg(target_os = "windows")]
+pub fn remember_sent_clipboards(msg: &Message) {
+    let clipboards: &[Clipboard] = match &msg.union {
+        Some(message::Union::Clipboard(clipboard)) => std::slice::from_ref(clipboard),
+        Some(message::Union::MultiClipboards(multi_clipboards)) => &multi_clipboards.clipboards,
+        _ => return,
+    };
+    if !has_excel_xml_spreadsheet(clipboards) {
+        return;
+    }
+    let fingerprints = clipboard_fingerprints(clipboards)
+        .into_iter()
+        .map(|(fingerprint, _)| fingerprint)
+        .collect();
+    SENT_CLIPBOARDS
+        .lock()
+        .unwrap()
+        .remember(fingerprints, std::time::Instant::now());
+}
+
+/// Whether `clipboards` is Excel content this process sent to a peer moments ago.
+#[cfg(target_os = "windows")]
+pub fn is_recently_sent_clipboards(clipboards: &[Clipboard]) -> bool {
+    if !has_excel_xml_spreadsheet(clipboards) {
+        return false;
+    }
+    let incoming = clipboard_fingerprints(clipboards);
+    let matched = SENT_CLIPBOARDS
+        .lock()
+        .unwrap()
+        .matched_formats(&incoming, std::time::Instant::now());
+    match matched {
+        Some(formats) => {
+            hbb_common::throttled_log!(
+                Duration::from_secs(10),
+                debug,
+                "Ignored clipboard content sent by this client, matched formats: {}",
+                formats.join(", ")
+            );
+            true
+        }
+        None => false,
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 pub struct ClipboardContext {
     inner: arboard::Clipboard,
@@ -904,6 +1067,164 @@ mod image_tests {
         let mut data = vec![png()];
         keep_first_image(&mut data);
         assert_eq!(kinds(&data), ["png"]);
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod sent_clipboards_tests {
+    use super::{
+        clipboard_fingerprints, is_recently_sent_clipboards, remember_sent_clipboards,
+        SentClipboards, CLIPBOARD_FORMAT_EXCEL_XML_SPREADSHEET, RUSTDESK_CLIPBOARD_OWNER_FORMAT,
+    };
+    use base::message_proto::{Clipboard, ClipboardFormat, Message, MultiClipboards};
+    use std::time::{Duration, Instant};
+
+    fn text(content: &str, compress: bool) -> Clipboard {
+        let content = if compress {
+            hbb_common::compress::compress(content.as_bytes())
+        } else {
+            content.as_bytes().to_vec()
+        };
+        Clipboard {
+            compress,
+            content: content.into(),
+            format: ClipboardFormat::Text.into(),
+            ..Default::default()
+        }
+    }
+
+    fn html(content: &str, compress: bool) -> Clipboard {
+        let content = if compress {
+            hbb_common::compress::compress(content.as_bytes())
+        } else {
+            content.as_bytes().to_vec()
+        };
+        Clipboard {
+            compress,
+            content: content.into(),
+            format: ClipboardFormat::Html.into(),
+            ..Default::default()
+        }
+    }
+
+    fn excel_xml(content: &str) -> Clipboard {
+        Clipboard {
+            content: content.as_bytes().to_vec().into(),
+            format: ClipboardFormat::Special.into(),
+            special_name: CLIPBOARD_FORMAT_EXCEL_XML_SPREADSHEET.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn image() -> Clipboard {
+        Clipboard {
+            content: vec![0x89, b'P', b'N', b'G'].into(),
+            format: ClipboardFormat::ImagePng.into(),
+            ..Default::default()
+        }
+    }
+
+    fn owner_marker() -> Clipboard {
+        Clipboard {
+            content: vec![0b01].into(),
+            format: ClipboardFormat::Special.into(),
+            special_name: RUSTDESK_CLIPBOARD_OWNER_FORMAT.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn fingerprints(clipboards: &[Clipboard]) -> Vec<(u64, String)> {
+        clipboard_fingerprints(clipboards)
+    }
+
+    fn hashes(clipboards: &[Clipboard]) -> Vec<u64> {
+        fingerprints(clipboards)
+            .into_iter()
+            .map(|(fingerprint, _)| fingerprint)
+            .collect()
+    }
+
+    #[test]
+    fn excel_content_coming_back_with_images_is_recognized() {
+        // Long enough that the content is compressed when it is sent.
+        let cells = "Excel cell ".repeat(64);
+        let html_content = "<table><tr><td>Excel cell</td></tr></table>";
+        let xml = "<Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\"/>";
+        let mut msg = Message::new();
+        msg.set_multi_clipboards(MultiClipboards {
+            clipboards: vec![
+                text(&cells, true),
+                html(html_content, true),
+                excel_xml(xml),
+                owner_marker(),
+            ],
+            ..Default::default()
+        });
+        remember_sent_clipboards(&msg);
+        // The echo carries an image format, which is not compared: the spreadsheet formats
+        // identify the same cells, so the message is dropped as a whole.
+        assert!(is_recently_sent_clipboards(&[
+            text(&cells, false),
+            html(html_content, false),
+            excel_xml(xml),
+            image(),
+        ]));
+        // Different cells are applied even though the message still looks like Excel content.
+        assert!(!is_recently_sent_clipboards(&[
+            text("other cells", false),
+            html("<table></table>", false),
+            excel_xml("<Workbook/>"),
+            image(),
+        ]));
+    }
+
+    #[test]
+    fn content_without_the_excel_format_is_applied() {
+        let cells = "Excel cell ".repeat(64);
+        let mut msg = Message::new();
+        msg.set_multi_clipboards(MultiClipboards {
+            clipboards: vec![text(&cells, true)],
+            ..Default::default()
+        });
+        remember_sent_clipboards(&msg);
+        assert!(!is_recently_sent_clipboards(&[text(&cells, false)]));
+        assert!(!is_recently_sent_clipboards(&[text(&cells, false), image()]));
+    }
+
+    #[test]
+    fn a_late_echo_of_an_older_copy_is_recognized() {
+        let mut sent = SentClipboards::default();
+        let now = Instant::now();
+        sent.remember(hashes(&[text("first copy", false)]), now);
+        sent.remember(
+            hashes(&[text("second copy", false)]),
+            now + Duration::from_millis(500),
+        );
+        assert!(sent
+            .matched_formats(
+                &fingerprints(&[text("first copy", false)]),
+                now + Duration::from_millis(800)
+            )
+            .is_some());
+    }
+
+    #[test]
+    fn content_copied_on_the_peer_is_applied() {
+        let mut sent = SentClipboards::default();
+        let now = Instant::now();
+        sent.remember(hashes(&[text("copied here", false)]), now);
+        assert!(sent
+            .matched_formats(&fingerprints(&[text("copied there", false)]), now)
+            .is_none());
+        assert!(sent
+            .matched_formats(&fingerprints(&[owner_marker()]), now)
+            .is_none());
+        assert!(sent
+            .matched_formats(
+                &fingerprints(&[text("copied here", false)]),
+                now + Duration::from_secs(3)
+            )
+            .is_none());
     }
 }
 
