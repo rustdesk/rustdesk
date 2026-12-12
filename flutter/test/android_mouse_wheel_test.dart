@@ -28,7 +28,13 @@ void main() {
         onPointerDown: (event) {
           if (event.kind == PointerDeviceKind.touch) touches.add(event);
         },
-        child: const SizedBox.expand(),
+        child: const Stack(textDirection: TextDirection.ltr, children: [
+          Positioned.fill(
+              child: MetaData(
+                  metaData: AndroidMouseWheel,
+                  behavior: HitTestBehavior.opaque)),
+          SizedBox.expand(),
+        ]),
       ),
     ));
     await tester.sendEventToBinding(const PointerAddedEvent(
@@ -107,6 +113,62 @@ void main() {
           kind: kind,
           buttons: kPrimaryButton,
           position: start + Offset(0, y));
+
+  testWidgets('local lists retain their original notch distance',
+      (tester) async {
+    final controller = ScrollController(initialScrollOffset: 480);
+    addTearDown(controller.dispose);
+    tester.view.devicePixelRatio = 2.25;
+    tester.view.physicalSize = const Size(1800, 2250);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(AccessibilityListener(
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: Stack(children: [
+          const Positioned.fill(
+              child: MetaData(
+                  metaData: AndroidMouseWheel,
+                  behavior: HitTestBehavior.opaque)),
+          ListView.builder(
+            controller: controller,
+            itemExtent: 80,
+            itemCount: 30,
+            itemBuilder: (_, __) => const SizedBox(height: 80),
+          ),
+        ]),
+      ),
+    ));
+    await tester.sendEventToBinding(const PointerAddedEvent(
+        kind: PointerDeviceKind.mouse, position: start));
+    await tester.sendEventToBinding(hover());
+    for (final direction in [1, -1]) {
+      controller.jumpTo(480);
+      await tester.sendEventToBinding(down(milliseconds: 0).copyWith(size: 1));
+      for (final distance in [32.0, 64.0]) {
+        await tester.sendEventToBinding(move(distance * direction)
+            .copyWith(size: 1, delta: Offset(0, 32.0 * direction)));
+      }
+      await tester.sendEventToBinding(PointerUpEvent(
+          pointer: 1,
+          kind: PointerDeviceKind.unknown,
+          size: 1,
+          position: start + Offset(0, 64.0 * direction)));
+      await tester.pump();
+      expect(controller.offset, closeTo(480 - 64.0 * direction, 0.01));
+    }
+  });
+
+  test('button-held hover cancels the active wheel sequence', () {
+    final wheel = AndroidMouseWheel();
+    wheel.handle(hover());
+    wheel.handle(down());
+    wheel.handle(move(32));
+    wheel.handle(const PointerHoverEvent(
+        kind: PointerDeviceKind.mouse,
+        buttons: kBackMouseButton,
+        position: start));
+    expect(wheel.handle(move(64)), isNull);
+  });
 
   test(
       'synthetic half-steps produce one wheel tick per notch in either direction',

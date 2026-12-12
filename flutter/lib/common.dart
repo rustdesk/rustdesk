@@ -7,6 +7,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderMetaData;
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
@@ -1486,10 +1487,19 @@ class AccessibilityListener extends StatefulWidget {
 class _AccessibilityListenerState extends State<AccessibilityListener> {
   final _mouseWheel = AndroidMouseWheel();
 
+  bool _isRemoteCanvas(PointerEvent event) {
+    final result = HitTestResult();
+    GestureBinding.instance.hitTestInView(result, event.position, event.viewId);
+    return result.path.any((entry) =>
+        entry.target is RenderMetaData &&
+        (entry.target as RenderMetaData).metaData == AndroidMouseWheel);
+  }
+
   bool _handleMouseWheel(PointerEvent event) {
     final dpr = View.of(context).devicePixelRatio;
     // Captured gestures match 32-logical-pixel half-steps rounded in physical pixels.
     final ticks = _mouseWheel.handle(event,
+        allowStart: event is! PointerDownEvent || _isRemoteCanvas(event),
         logicalPixelsPerNotch:
             (AndroidMouseWheel.scrollDistance * dpr / 2).roundToDouble() *
                 2 /

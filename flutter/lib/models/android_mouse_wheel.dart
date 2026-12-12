@@ -14,10 +14,11 @@ class AndroidMouseWheel {
 
   /// Returns null for unrelated input, otherwise the number of complete notches.
   int? handle(PointerEvent event,
-      {double logicalPixelsPerNotch = scrollDistance}) {
+      {double logicalPixelsPerNotch = scrollDistance, bool allowStart = true}) {
     if ((event is PointerHoverEvent || event is PointerUpEvent) &&
         event.kind == PointerDeviceKind.mouse) {
       _mousePosition = event.buttons == 0 ? event.position : null;
+      if (_mousePosition == null) _pointer = null;
       return null;
     }
     if (event is PointerDownEvent) {
@@ -29,7 +30,9 @@ class AndroidMouseWheel {
         return null;
       }
       // Flutter can omit unchanged hovers, so wheel input may follow a stale one.
-      if (event.buttons != kPrimaryButton || event.position != _mousePosition) {
+      if (!allowStart ||
+          event.buttons != kPrimaryButton ||
+          event.position != _mousePosition) {
         return null;
       }
       _pointer = event.pointer;
