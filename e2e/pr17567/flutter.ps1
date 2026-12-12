@@ -62,6 +62,9 @@ Set-ItemProperty $cd ConcatenateDefaults_AllowSaved 1
 $tsc = 'HKCU:\Software\Microsoft\Terminal Server Client'
 New-Item -Force $tsc | Out-Null
 Set-ItemProperty $tsc AuthenticationLevelOverride 0
+# The client runs in the host's console session and would move the host's cursor to follow the
+# controller session's pointer; minimize it, keeping the controller session rendering.
+Set-ItemProperty $tsc RemoteDesktop_SuppressWhenMinimized 2 -Type DWord
 $user = 'e2ectl'
 $upw = 'Aa1!' + [guid]::NewGuid().ToString('N')
 Write-Output "::add-mask::$upw"
@@ -81,6 +84,11 @@ while ((Get-Date) -lt $deadline -and -not $session) {
 (query session 2>&1) | ForEach-Object { Write-Output $_ }
 if (-not $session) { throw "no RDP session for $user (client exited: $($client.HasExited))" }
 Write-Output "controller session: $session, host and job session: $((Get-Process -Id $PID).SessionId)"
+Add-Type -Namespace E2e -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);'
+Get-Process mstsc | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object {
+    [E2e.User32]::ShowWindow($_.MainWindowHandle, 6) | Out-Null
+    "minimized mstsc pid $($_.Id): $($_.MainWindowTitle)"
+}
 
 Step "controller config"
 $ctl = "C:\Users\$user\AppData\Roaming\RustDesk\config"

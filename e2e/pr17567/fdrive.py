@@ -31,7 +31,7 @@ TOLERANCE = 40
 VK_CONTROL, VK_MENU, VK_SHIFT, VK_V = 0x11, 0x12, 0x10, 0x56
 LOG_DIR = r"C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\log"
 # The controller window's client area in its session, below the tab bar; set once it is maximized.
-VIEW = [0, 60, 0, 0]
+VIEW = [0, 100, 0, 0]
 
 
 class Agent:
@@ -81,6 +81,18 @@ def host_cursor():
     return [pt.x, pt.y]
 
 
+def settled_cursor():
+    """The host cursor once it has not moved for a second (6 s at most)."""
+    start, seen = time.time(), []
+    while True:
+        time.sleep(0.25)
+        seen.append(host_cursor())
+        if time.time() - start >= 1.5 and len(seen) >= 4 and all(p == seen[-1] for p in seen[-4:]):
+            return seen[-1]
+        if time.time() - start > 6:
+            return seen[-1]
+
+
 def find(img, colour):
     """Centroid of the colour's pixels inside the controller's view, or None."""
     px = img.convert("RGB").load()
@@ -125,10 +137,10 @@ def measure(agent, out_dir, name, display):
             if not at:
                 res["squares"][c] = {"error": "not visible in the controller"}
                 continue
-            agent("move", x=at[0] + 1, y=at[1] + 1)
+            agent("move", x=at[0] + 3, y=at[1] + 3)
+            time.sleep(0.2)
             agent("move", x=at[0], y=at[1])
-            time.sleep(1.5)
-            got = host_cursor()
+            got = settled_cursor()
             off = [got[0] - expect[c][0], got[1] - expect[c][1]]
             res["squares"][c] = {"expected": expect[c], "host_cursor": got, "offset": off,
                                  "ok": abs(off[0]) <= TOLERANCE and abs(off[1]) <= TOLERANCE}
@@ -189,7 +201,8 @@ def main():
     time.sleep(10)
     win = agent("window", title="127.0.0.1")
     left, top, right, bottom = win["rect"]
-    VIEW[:] = [max(0, left) + 8, max(0, top) + 60, right - 8, bottom - 8]
+    # Below the session toolbar, whose close button is red.
+    VIEW[:] = [max(0, left) + 8, max(0, top) + 100, right - 8, bottom - 8]
     print("controller view:", VIEW, flush=True)
 
     control = measure(agent, out_dir, "control", physical)
