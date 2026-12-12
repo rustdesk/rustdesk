@@ -18,6 +18,7 @@ import random
 import re
 import subprocess
 import sys
+import threading
 import time
 
 from PIL import Image
@@ -26,7 +27,10 @@ import disp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
 user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+# RustDesk injects pointer moves with SendInput and this dwExtraInfo (enigo's ENIGO_INPUT_EXTRA_VALUE).
+ENIGO_EXTRA = 100
 TOLERANCE = 40
 VK_CONTROL, VK_MENU, VK_SHIFT, VK_V = 0x11, 0x12, 0x10, 0x56
 LOG_DIR = r"C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\log"
@@ -75,22 +79,66 @@ def wait_layout(pred, timeout=25):
     return None
 
 
+class MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("pt", wt.POINT), ("mouseData", wt.DWORD), ("flags", wt.DWORD), ("time", wt.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t)]
+
+
+HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wt.WPARAM, wt.LPARAM)
+user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wt.HINSTANCE, wt.DWORD]
+user32.SetWindowsHookExW.restype = ctypes.c_void_p
+user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wt.WPARAM, wt.LPARAM]
+user32.CallNextHookEx.restype = ctypes.c_ssize_t
+kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+INJECTED = {"pt": None, "n": 0}
+
+
+def watch_injected_moves():
+    """The loopback RDP client sits in this session and moves its cursor to follow the controller
+    session's pointer, so GetCursorPos is not RustDesk's doing. Record RustDesk's own moves instead."""
+    ready = threading.Event()
+
+    def run():
+        @HOOKPROC
+        def proc(code, wparam, lparam):
+            if code == 0 and wparam == 0x0200:
+                m = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                if m.dwExtraInfo == ENIGO_EXTRA:
+                    INJECTED["pt"] = [m.pt.x, m.pt.y]
+                    INJECTED["n"] += 1
+            return user32.CallNextHookEx(None, code, wparam, lparam)
+
+        run.proc = proc
+        run.hook = user32.SetWindowsHookExW(14, proc, kernel32.GetModuleHandleW(None), 0)
+        ready.set()
+        msg = wt.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+    threading.Thread(target=run, daemon=True).start()
+    ready.wait(5)
+    if not run.hook:
+        raise OSError("SetWindowsHookExW(WH_MOUSE_LL) failed")
+
+
+def settled_injected(before):
+    """RustDesk's last injected position once no new move has come for a second (6 s at most), or
+    None if none came."""
+    start, last_n, last_change = time.time(), INJECTED["n"], time.time()
+    while time.time() - start < 6:
+        time.sleep(0.2)
+        if INJECTED["n"] != last_n:
+            last_n, last_change = INJECTED["n"], time.time()
+        if last_n > before and time.time() - last_change >= 1.0:
+            break
+    return INJECTED["pt"] if INJECTED["n"] > before else None
+
+
 def host_cursor():
     pt = wt.POINT()
     user32.GetCursorPos(ctypes.byref(pt))
     return [pt.x, pt.y]
-
-
-def settled_cursor():
-    """The host cursor once it has not moved for a second (6 s at most)."""
-    start, seen = time.time(), []
-    while True:
-        time.sleep(0.25)
-        seen.append(host_cursor())
-        if time.time() - start >= 1.5 and len(seen) >= 4 and all(p == seen[-1] for p in seen[-4:]):
-            return seen[-1]
-        if time.time() - start > 6:
-            return seen[-1]
 
 
 def find_button(img):
@@ -174,15 +222,19 @@ def measure(agent, out_dir, name, display):
                 if tries > 1:
                     agent("window", title="127.0.0.1")
                     time.sleep(0.5)
-                before = host_cursor()
+                before = INJECTED["n"]
                 agent("move", x=at[0] + 3, y=at[1] + 3)
                 time.sleep(0.2)
                 agent("move", x=at[0], y=at[1])
-                got = settled_cursor()
-                if got != before:
+                got = settled_injected(before)
+                if got:
                     break
+            if not got:
+                res["squares"][c] = {"error": "no pointer move reached the host", "tries": tries}
+                continue
             off = [got[0] - expect[c][0], got[1] - expect[c][1]]
-            res["squares"][c] = {"expected": expect[c], "host_cursor": got, "offset": off, "tries": tries,
+            res["squares"][c] = {"expected": expect[c], "injected": got, "get_cursor_pos": host_cursor(),
+                                 "offset": off, "tries": tries,
                                  "ok": abs(off[0]) <= TOLERANCE and abs(off[1]) <= TOLERANCE}
         agent("move", x=10, y=10)
     finally:
@@ -222,6 +274,7 @@ def main():
         if not ok:
             failures.append(what)
 
+    watch_injected_moves()
     start = active()
     print("host at start:", json.dumps(start), flush=True)
     physical = next(d for d in start if d["primary"])
