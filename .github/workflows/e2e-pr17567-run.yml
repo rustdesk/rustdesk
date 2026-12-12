@@ -1,0 +1,61 @@
+# Throwaway: #17567 privacy mode 2 SwitchDisplay e2e on windows-2022.
+# e2e/pr17567/RUN: line 1 is the build run for pr, line 2 the one for base.
+name: Issue 17567 privacy switch display e2e
+
+on:
+  push:
+    branches: [e2e/pr17567-privacy-switch-display]
+    paths: [e2e/pr17567/RUN]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows:
+    name: windows-2022 ${{ matrix.variant }}
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, pr]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            e2e/pr17567
+            libs/base/protos
+
+      # RUN: line 1 is the build run for pr, line 2 the one for base.
+      - id: build
+        shell: bash
+        run: |
+          line=1; [ "${{ matrix.variant }}" = base ] && line=2
+          echo "run=$(sed -n "${line}p" e2e/pr17567/RUN | tr -d '\r')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: rustdesk-windows-x86_64-${{ matrix.variant }}
+          path: build
+          run-id: ${{ steps.build.outputs.run }}
+          github-token: ${{ github.token }}
+
+      - name: Python packages and protobuf for the probe
+        shell: bash
+        run: |
+          python --version
+          python -m pip install --disable-pip-version-check -q protobuf==5.29.3 grpcio-tools==1.71.0 av==15.1.0 pillow==11.3.0
+          python -m grpc_tools.protoc -I libs/base/protos --python_out e2e/pr17567 libs/base/protos/message.proto
+
+      - name: Run the cases
+        shell: powershell
+        run: .\e2e\pr17567\run.ps1 -Variant ${{ matrix.variant }}
+
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-${{ matrix.variant }}
+          path: C:\e2e-out
+          retention-days: 5
