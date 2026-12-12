@@ -1885,7 +1885,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     // The peer can send back the content it has just received from us. Applying
                     // it empties the local clipboard, which breaks copy and paste in the
                     // application that copied it. https://github.com/rustdesk/rustdesk/issues/16291
-                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    #[cfg(target_os = "windows")]
                     if clipboard_allowed
                         && crate::clipboard::is_recently_sent_clipboards(std::slice::from_ref(&cb))
                     {
@@ -1929,7 +1929,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         let lc = self.handler.lc.read().unwrap();
                         !lc.disable_clipboard.v && !lc.view_only.v
                     };
-                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    #[cfg(target_os = "windows")]
                     if clipboard_allowed
                         && crate::clipboard::is_recently_sent_clipboards(&_mcb.clipboards)
                     {
