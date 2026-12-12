@@ -12,6 +12,9 @@ on:
       publish-update-metadata:
         type: boolean
         default: false
+      build-riscv64:
+        type: boolean
+        default: false
 
 # NOTE: F-Droid builder script 'flutter/build_fdroid.sh' reads environment
 # variables from this workflow!
@@ -751,7 +754,7 @@ jobs:
           echo "output_folder=./Release" >> $GITHUB_OUTPUT
           curl -LJ -o ./usbmmidd_v2.zip https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip
           echo "629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51  usbmmidd_v2.zip" | sha256sum -c -
-          unzip usbmmidd_v2.zip
+          7z x -bd -y usbmmidd_v2.zip
           # Do not remove x64 files, because the user may run the 32bit version on a 64bit system.
           # Do not remove ./usbmmidd_v2/deviceinstaller64.exe, as x86 exe cannot install and uninstall drivers when running on x64,
           # we need the x64 exe to install and uninstall the driver.
@@ -2521,9 +2524,9 @@ jobs:
   # their sonames change between distribution releases. opus, libyuv and libsodium, whose sonames
   # are stable, come from the distribution (linux-pkg-config). Like the other Linux debs it carries
   # the drm backend and libdrmtap, off until allow-drm-capture is on.
-  # Built only when uploading (nightly, tags), as build-rustdesk-linux builds aarch64.
+  # Built for releases and when requested by a manual CI run.
   build-rustdesk-linux-riscv64:
-    if: ${{ inputs.upload-artifact }}
+    if: ${{ inputs.upload-artifact || inputs.build-riscv64 }}
     needs: [generate-bridge]
     name: build rustdesk linux riscv64
     runs-on: ubuntu-24.04
@@ -2581,9 +2584,19 @@ jobs:
           sudo apt-get install -y --no-install-recommends gcc-riscv64-linux-gnu \
             g++-riscv64-linux-gnu clang libclang-dev lld cmake ninja-build meson pkg-config \
             make libssl-dev libsodium-dev qemu-user-static
+          # The security archive can publish a newer GCC runtime on amd64 before riscv64.
+          # Request matching versions because these packages are Multi-Arch: same.
+          gcc_version=$(apt-cache policy libgcc-s1:riscv64 | awk '$1 == "Candidate:" {print $2}')
+          if [[ -z "$gcc_version" || "$gcc_version" == "(none)" ]]; then
+            echo "::error::No GCC runtime version available for riscv64"
+            exit 1
+          fi
+          echo "Installing GCC runtime version $gcc_version for amd64 and riscv64"
           # linux-libc-dev (amd64) is named so apt upgrades the runner's copy to the riscv64
           # version when new kernel headers came out after the runner image was built.
           sudo apt-get install -y --no-install-recommends linux-libc-dev \
+            gcc-14-base{,:riscv64}="$gcc_version" libgcc-s1{,:riscv64}="$gcc_version" \
+            libstdc++6{,:riscv64}="$gcc_version" libatomic1{,:riscv64}="$gcc_version" \
             libc6-dev:riscv64 libgtk-3-dev:riscv64 libxcb-randr0-dev:riscv64 \
             libxcb-shape0-dev:riscv64 libxcb-xfixes0-dev:riscv64 libxdo-dev:riscv64 \
             libxfixes-dev:riscv64 libasound2-dev:riscv64 libpulse-dev:riscv64 libva-dev:riscv64 \
