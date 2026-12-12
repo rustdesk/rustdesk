@@ -464,6 +464,8 @@ class InputModel {
   Offset lastMousePos = Offset.zero;
   int _lastWheelTsUs = 0;
   final _wheelNotchParts = WheelNotchAccumulator();
+  // Flutter reads it once per window, and each window has its own isolate.
+  static final _windowsWheelScrollLines = getWindowsWheelScrollLines();
 
   // Wheel acceleration thresholds.
   static const int _wheelAccelFastThresholdUs = 40000; // 40ms
@@ -2047,7 +2049,7 @@ class InputModel {
     if (isWindows) {
       // flutter_window.cc: lines * 100 / 3 physical pixels, cut to an int.
       // Windows lets the user pick 1 to 100 lines, or a screen at a time.
-      final lines = getWindowsWheelScrollLines();
+      final lines = _windowsWheelScrollLines;
       // The framework divides the delta by the view's pixel ratio.
       final ratio =
           ui.PlatformDispatcher.instance.implicitView?.devicePixelRatio;

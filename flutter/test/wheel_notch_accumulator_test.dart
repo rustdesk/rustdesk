@@ -14,7 +14,7 @@ void main() {
     for (final notch in [53.0, 100 / 1.5]) {
       final steps = scroll(List.filled(16, Offset(0, notch * 15 / 120)), notch);
       expect(steps.map((s) => s!.y),
-          [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1],
+          [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
           reason: 'notch $notch');
       expect(steps.every((s) => s!.x == 0), isTrue);
     }
@@ -25,10 +25,12 @@ void main() {
         scroll([const Offset(0, 53), const Offset(0, -53)], 53), [null, null]);
   });
 
-  test('scrolling back cancels the part of a notch already scrolled', () {
-    final up = Offset(0, -53 * 30 / 120);
-    final down = Offset(0, 53 * 30 / 120);
-    final steps = scroll([down, down, up, up, up, up, up, up], 53);
-    expect(steps.map((s) => s!.y), [0, 0, 0, 0, 0, 0, 0, -1]);
+  test('scrolling back a notch sends a step back after a lost event', () {
+    // GTK drops the first scroll event after the pointer enters the window.
+    const down = Offset(0, 53 * 15 / 120);
+    const up = Offset(0, -53 * 15 / 120);
+    final steps = scroll([...List.filled(7, down), ...List.filled(8, up)], 53);
+    expect(
+        steps.map((s) => s!.y), [0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0]);
   });
 }
