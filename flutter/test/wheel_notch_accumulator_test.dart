@@ -36,9 +36,9 @@ void main() {
       -half,
       ...List.filled(4, -eighth),
     ], 53);
-    expect(steps.map((s) => (s!.x, s.y)), [
+    expect(steps.map((s) => s == null ? null : (s.x, s.y)), [
       (0, 0), (0, 0), (0, 0), (0, 1), //
-      (1, 0), //
+      null, // nothing pending horizontally: sent as before
       (0, -1), (0, 0), (0, 0), (0, 0), (0, 0),
     ]);
   });
