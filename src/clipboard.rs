@@ -27,9 +27,6 @@ pub fn is_sync_clipboard_between_sessions_enabled() -> bool {
 
 // This format is used to store the flag in the clipboard.
 const RUSTDESK_CLIPBOARD_OWNER_FORMAT: &'static str = "dyn.com.rustdesk.owner";
-// Must stay in sync with WF_CLIPRDR_REMOTE_MARKER_FORMAT in libs/clipboard/src/windows/wf_cliprdr.c.
-#[cfg(target_os = "windows")]
-const RUSTDESK_CLIPRDR_REMOTE_MARKER_FORMAT: &'static str = "dyn.com.rustdesk.cliprdr.remote";
 
 // Add special format for Excel XML Spreadsheet
 const CLIPBOARD_FORMAT_EXCEL_XML_SPREADSHEET: &'static str = "XML Spreadsheet";
@@ -349,56 +346,6 @@ pub struct ClipboardContext {
     inner: arboard::Clipboard,
 }
 
-#[cfg(target_os = "windows")]
-pub(crate) fn should_defer_windows_non_file_to_file_clipboard() -> bool {
-    clipboard::ContextSend::is_enabled() && is_windows_local_hdrop_clipboard()
-}
-
-#[cfg(target_os = "windows")]
-fn is_windows_local_hdrop_clipboard() -> bool {
-    use std::sync::OnceLock;
-    use winapi::um::winuser::{IsClipboardFormatAvailable, RegisterClipboardFormatW, CF_HDROP};
-    static MARKER_ID: OnceLock<u32> = OnceLock::new();
-    unsafe {
-        if IsClipboardFormatAvailable(CF_HDROP) == 0 {
-            return false;
-        }
-        let marker_id = *MARKER_ID.get_or_init(|| {
-            let marker_name: Vec<u16> = RUSTDESK_CLIPRDR_REMOTE_MARKER_FORMAT
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            RegisterClipboardFormatW(marker_name.as_ptr())
-        });
-        marker_id == 0 || IsClipboardFormatAvailable(marker_id) == 0
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn is_windows_file_clipboard_active(side: ClipboardSide) -> bool {
-    if !clipboard::ContextSend::is_enabled() {
-        return false;
-    }
-    #[cfg(feature = "flutter")]
-    if side == ClipboardSide::Client {
-        // Only skip reading here when every text-syncing default session also uses file
-        // clipboard; mixed sessions are filtered per destination in `send_clipboard_msg_impl`.
-        let sessions = crate::flutter::sessions::get_sessions();
-        let mut has_text_session = false;
-        for s in sessions.iter() {
-            if s.is_default() && s.is_text_clipboard_required() {
-                has_text_session = true;
-                if !s.is_file_clipboard_required() {
-                    return false;
-                }
-            }
-        }
-        return has_text_session;
-    }
-    let _ = side;
-    true
-}
-
 #[cfg(not(target_os = "android"))]
 #[allow(unreachable_code)]
 impl ClipboardContext {
@@ -469,13 +416,6 @@ impl ClipboardContext {
     }
 
     pub fn get(&mut self, side: ClipboardSide, force: bool) -> ResultType<Vec<ClipboardData>> {
-        // On Windows, `wf_cliprdr` handles local CF_HDROP file copy-paste independently.
-        // Skip non-file sync when local files are on the clipboard so apps that also publish
-        // text/bitmap alongside CF_HDROP do not race with and overwrite remote file clipboards.
-        #[cfg(target_os = "windows")]
-        if !force && is_windows_file_clipboard_active(side) && is_windows_local_hdrop_clipboard() {
-            return Ok(vec![]);
-        }
         let data = self.get_formats_filter(SUPPORTED_FORMATS, side, force)?;
         // We have a separate service named `file-clipboard` to handle file copy-paste.
         // We need to read the file urls because file copy may set the other clipboard formats such as text.

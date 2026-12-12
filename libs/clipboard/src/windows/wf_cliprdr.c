@@ -65,7 +65,6 @@
 #define WF_CLIPRDR_HDROP_CHUNK_SIZE (1024u * 1024u)
 #define WF_CLIPRDR_HDROP_TOTAL_TIMEOUT_MS 30000ULL
 #define WF_CLIPRDR_HDROP_TTL_SECS 3600ULL
-/* Must stay in sync with RUSTDESK_CLIPRDR_REMOTE_MARKER_FORMAT in src/clipboard.rs. */
 static const WCHAR WF_CLIPRDR_REMOTE_MARKER_FORMAT[] = L"dyn.com.rustdesk.cliprdr.remote";
 static const WCHAR WF_CLIPRDR_HDROP_SUBDIR[] = L"RustDesk\\clip_paste";
 static const WCHAR WF_CLIPRDR_SUPERSCRIPT_DIGITS[] = L"\x00B9\x00B2\x00B3";
@@ -973,7 +972,7 @@ static HRESULT wf_cliprdr_fail_locked_file_descriptor_data(wfClipboard *clipboar
  * FileGroupDescriptorW virtual streams).
  */
 
-typedef LONG (WINAPI *fnI_RpcBindingInqLocalClientPID)(void *Binding, DWORD *Pid);
+typedef HRESULT (WINAPI *fnCoGetCallerTID)(LPDWORD lpdwTID);
 
 static UINT wf_cliprdr_remote_marker_format_id(void)
 {
@@ -1022,25 +1021,35 @@ static BOOL wf_cliprdr_is_explorer_caller(void)
 {
 	static volatile PVOID cached_fn = NULL;
 	static volatile LONG init_done = 0;
-	fnI_RpcBindingInqLocalClientPID pfn;
+	fnCoGetCallerTID pfn;
+	DWORD tid = 0;
 	DWORD pid = 0;
 
 	if (InterlockedCompareExchange(&init_done, 0, 0) == 0)
 	{
-		HMODULE hRpc = GetModuleHandleA("rpcrt4.dll");
-		if (!hRpc)
-			hRpc = LoadLibraryA("rpcrt4.dll");
-		if (hRpc)
+		HMODULE hOle = GetModuleHandleW(L"ole32.dll");
+		if (hOle)
 		{
-			FARPROC proc = GetProcAddress(hRpc, "I_RpcBindingInqLocalClientPID");
+			FARPROC proc = GetProcAddress(hOle, "CoGetCallerTID");
 			InterlockedCompareExchangePointer(&cached_fn, (PVOID)proc, NULL);
 		}
 		InterlockedExchange(&init_done, 1);
 	}
 
-	pfn = (fnI_RpcBindingInqLocalClientPID)InterlockedCompareExchangePointer(&cached_fn, NULL, NULL);
-	if (pfn && pfn(NULL, &pid) == 0 && pid != 0)
-		return wf_cliprdr_pid_is_explorer(pid);
+	/* On a COM STA thread, I_RpcBindingInqLocalClientPID returns RPC_S_NO_CALL_ACTIVE;
+	 * CoGetCallerTID returns S_FALSE (1) with the remote caller's thread ID. */
+	pfn = (fnCoGetCallerTID)InterlockedCompareExchangePointer(&cached_fn, NULL, NULL);
+	if (pfn && SUCCEEDED(pfn(&tid)) && tid != 0)
+	{
+		HANDLE hThread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, tid);
+		if (hThread)
+		{
+			pid = GetProcessIdOfThread(hThread);
+			CloseHandle(hThread);
+			if (pid != 0)
+				return wf_cliprdr_pid_is_explorer(pid);
+		}
+	}
 
 	{
 		HWND owner = GetOpenClipboardWindow();
