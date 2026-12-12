@@ -99,6 +99,8 @@ mod login_method;
 mod audio_playback;
 #[cfg(target_os = "windows")]
 mod audio_playback_recovery;
+#[cfg(target_os = "windows")]
+mod audio_output_watch;
 #[cfg(all(test, not(target_os = "linux")))]
 #[path = "client/tests/audio_state_tests.rs"]
 mod audio_state_tests;
@@ -4150,10 +4152,14 @@ pub fn start_video_thread<F, T>(
 pub fn start_audio_thread() -> MediaSender {
     let (audio_sender, audio_receiver) = mpsc::channel::<MediaData>();
     std::thread::spawn(move || {
+        #[cfg(target_os = "windows")]
+        let output_watch = audio_output_watch::OutputWatch::new()
+            .map_err(|error| log::warn!("Could not watch for Windows audio output changes: {error}"))
+            .ok();
         let mut audio_handler = AudioHandler::default();
         loop {
             #[cfg(target_os = "windows")]
-            let received = audio_handler.receive_audio(&audio_receiver);
+            let received = audio_handler.receive_audio(&audio_receiver, output_watch.as_ref());
             #[cfg(not(target_os = "windows"))]
             let received = audio_receiver.recv();
             if let Ok(data) = received {
