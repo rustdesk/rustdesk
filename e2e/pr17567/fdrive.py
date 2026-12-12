@@ -90,7 +90,7 @@ user32.SetWindowsHookExW.restype = ctypes.c_void_p
 user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wt.WPARAM, wt.LPARAM]
 user32.CallNextHookEx.restype = ctypes.c_ssize_t
 kernel32.GetModuleHandleW.restype = ctypes.c_void_p
-INJECTED = {"pt": None, "n": 0}
+INJECTED = {"pt": None, "n": 0, "t": 0.0}
 
 
 def watch_injected_moves():
@@ -106,6 +106,7 @@ def watch_injected_moves():
                 if m.dwExtraInfo == ENIGO_EXTRA:
                     INJECTED["pt"] = [m.pt.x, m.pt.y]
                     INJECTED["n"] += 1
+                    INJECTED["t"] = time.time()
             return user32.CallNextHookEx(None, code, wparam, lparam)
 
         run.proc = proc
@@ -223,10 +224,13 @@ def measure(agent, out_dir, name, display):
                     agent("window", title="127.0.0.1")
                     time.sleep(0.5)
                 before = INJECTED["n"]
+                t0 = time.time()
                 agent("move", x=at[0] + 3, y=at[1] + 3)
                 time.sleep(0.2)
-                agent("move", x=at[0], y=at[1])
+                local = agent("move", x=at[0], y=at[1])["pos"]
                 got = settled_injected(before)
+                print(f"  {c} try {tries}: controller pointer {local}, injected moves {INJECTED['n'] - before}, "
+                      f"last {INJECTED['pt']} after {INJECTED['t'] - t0:.2f} s, GetCursorPos {host_cursor()}", flush=True)
                 if got:
                     break
             if not got:

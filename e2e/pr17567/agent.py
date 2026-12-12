@@ -107,13 +107,27 @@ def rustdesk_windows():
     return sorted(found, key=lambda w: -w["area"])
 
 
+def click(x, y):
+    pos = move(x, y)
+    time.sleep(0.1)
+    send(INPUT(0, _U(mi=MOUSEINPUT(0, 0, 0, 0x0002, 0, 0))))
+    time.sleep(0.05)
+    send(INPUT(0, _U(mi=MOUSEINPUT(0, 0, 0, 0x0004, 0, 0))))
+    return pos
+
+
 def focus(hwnd):
-    # A background process may not take the foreground; a synthetic Alt press lifts that lock.
-    send(key(0x12), key(0x12, True))
     user32.ShowWindow(hwnd, 3)
     user32.BringWindowToTop(hwnd)
     user32.SetForegroundWindow(hwnd)
     time.sleep(0.3)
+    if user32.GetForegroundWindow() != hwnd:
+        # A lone Alt tap would lift the foreground lock but leaves the window in menu mode, where it
+        # gets no mouse moves; click the empty part of its tab bar instead.
+        r = wt.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        click(r.right - 400, max(r.top, 0) + 12)
+        time.sleep(0.3)
     return user32.GetForegroundWindow() == hwnd
 
 
@@ -144,14 +158,10 @@ def run(cmd, state):
     if op == "move":
         return {"pos": move(cmd["x"], cmd["y"])}
     if op == "click":
-        pos = move(cmd["x"], cmd["y"])
-        time.sleep(0.1)
-        send(INPUT(0, _U(mi=MOUSEINPUT(0, 0, 0, 0x0002, 0, 0))))
-        time.sleep(0.05)
-        send(INPUT(0, _U(mi=MOUSEINPUT(0, 0, 0, 0x0004, 0, 0))))
-        return {"pos": pos}
+        return {"pos": click(cmd["x"], cmd["y"])}
     if op == "keys":
-        fg = focus(state["hwnd"]) if state.get("hwnd") else None
+        hwnd = state.get("hwnd")
+        fg = (user32.GetForegroundWindow() == hwnd or focus(hwnd)) if hwnd else None
         mods = cmd["mods"]
         seq = [key(m) for m in mods] + [key(cmd["vk"]), key(cmd["vk"], True)] + [key(m, True) for m in reversed(mods)]
         for i in seq:
