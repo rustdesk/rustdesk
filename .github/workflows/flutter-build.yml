@@ -118,6 +118,7 @@ jobs:
         run: python res/update/generate_update_metadata.py check-key
 
   generate-sbom:
+    if: false
     needs: [validate-update-metadata-keys]
     runs-on: ubuntu-latest
 
@@ -161,6 +162,7 @@ jobs:
       use-cache: ${{ !inputs.upload-artifact }}
 
   build-RustDeskTempTopMostWindow:
+    if: false
     needs: [validate-update-metadata-keys]
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     strategy:
@@ -183,6 +185,7 @@ jobs:
       target_version: Windows10
 
   build-for-windows-flutter:
+    if: false
     name: ${{ matrix.job.target }}
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: ${{ matrix.job.os }}
@@ -640,6 +643,7 @@ jobs:
 
   # The fallback for the flutter version, we use Sciter for 32bit Windows.
   build-for-windows-sciter:
+    if: false
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     needs: [validate-update-metadata-keys]
     runs-on: ${{ matrix.job.os }}
@@ -1196,6 +1200,43 @@ jobs:
           cargo -V
           rustc -V
 
+      - name: "[throwaway #17569] Probe the libclang bindgen loads"
+        shell: bash
+        run: |
+          set -x
+          xcode-select -p
+          ls -l "$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang.dylib" || true
+          ls -l /Library/Developer/CommandLineTools/usr/lib/libclang.dylib || true
+          ls -ld /usr/local/opt/llvm* /opt/homebrew/opt/llvm* 2>/dev/null || true
+          ls -l /usr/local/opt/llvm*/lib/libclang.dylib /opt/homebrew/opt/llvm*/lib/libclang.dylib 2>/dev/null || true
+          command -v llvm-config || echo "no llvm-config on PATH"
+          echo "LIBCLANG_PATH=${LIBCLANG_PATH:-unset} LLVM_CONFIG_PATH=${LLVM_CONFIG_PATH:-unset}"
+          mkdir -p /tmp/probe/src
+          cd /tmp/probe
+          cat > Cargo.toml <<'EOF'
+          [package]
+          name = "probe"
+          version = "0.1.0"
+          edition = "2021"
+
+          [dependencies]
+          clang-sys = { version = "=1.8.1", features = ["runtime", "clang_11_0"] }
+          EOF
+          cat > src/main.rs <<'EOF'
+          fn main() {
+              clang_sys::load().expect("load libclang");
+              let lib = clang_sys::get_library().expect("library");
+              println!("clang-sys loaded: {}", lib.path().display());
+              unsafe {
+                  let v = clang_sys::clang_getClangVersion();
+                  let s = std::ffi::CStr::from_ptr(clang_sys::clang_getCString(v));
+                  println!("libclang version: {}", s.to_string_lossy());
+                  clang_sys::clang_disposeString(v);
+              }
+          }
+          EOF
+          cargo run -q
+
       - name: Build rustdesk
         run: |
           if [ "${{ matrix.job.target }}" = "aarch64-apple-darwin" ]; then
@@ -1521,6 +1562,7 @@ jobs:
           files: rustdesk-${{ env.VERSION }}-unsigned.tar.gz
 
   build-rustdesk-android:
+    if: false
     needs: [generate-bridge]
     name: build rustdesk android apk ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
@@ -2035,6 +2077,7 @@ jobs:
             signed-apk/rustdesk-${{ env.VERSION }}-universal${{ env.suffix }}.apk
 
   build-rustdesk-linux:
+    if: false
     needs: [generate-bridge]
     name: build rustdesk linux ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.on }}
