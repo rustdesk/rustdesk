@@ -148,7 +148,7 @@ def find_button(img):
     w, h = img.size
     pts = [(x, y) for y in range(max(0, VIEW[1]), min(h, VIEW[3]), 2)
            for x in range(max(0, VIEW[0]), min(w, VIEW[2]), 2)
-           if px[x, y][0] < 40 and 90 <= px[x, y][1] <= 140 and px[x, y][2] > 220]
+           if px[x, y][0] <= 12 and 101 <= px[x, y][1] <= 125 and px[x, y][2] >= 243]
     if len(pts) < 100:
         return None
     xs, ys = [p[0] for p in pts], [p[1] for p in pts]
@@ -163,7 +163,10 @@ def dismiss_dialogs(agent, out_dir, name, timeout=6):
     while time.time() < deadline:
         shot = os.path.join(out_dir, f"{name}-dialog.png")
         agent("shot", path=shot)
-        at = find_button(Image.open(shot))
+        with Image.open(shot) as img:
+            at = find_button(img)
+        # It shows the host's desktop before the marker is up; keep nothing of it in the artifacts.
+        os.remove(shot)
         if at:
             agent("click", x=at[0], y=at[1])
             closed += 1
