@@ -143,6 +143,111 @@ fn decode_display_name(name: &[WCHAR]) -> Result<String, std::string::FromUtf16E
     String::from_utf16(&name[..end])
 }
 
+// Plugging the virtual display in makes Windows restore the mode it saved for that set of
+// displays, which can differ from the current one, so preparation reads it before plugging in.
+static NATIVE_RESOLUTION: std::sync::Mutex<Option<Option<(usize, usize)>>> =
+    std::sync::Mutex::new(None);
+
+pub fn record_native_resolution() {
+    *NATIVE_RESOLUTION.lock().unwrap() = Some(native_resolution());
+}
+
+// Windows has no official API to set the virtual display's scale, so only a primary display at
+// 100% is matched. One below 1920x1080 is not, to keep the remote desktop at least that large.
+fn native_resolution() -> Option<(usize, usize)> {
+    use winapi::{
+        shared::windef::POINT,
+        um::winuser::{
+            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+            USER_DEFAULT_SCREEN_DPI,
+        },
+    };
+    const LOG_INTERVAL: Duration = Duration::from_secs(1);
+
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as _;
+    let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == FALSE {
+        let error = Error::last_os_error();
+        hbb_common::throttled_log!(
+            LOG_INTERVAL,
+            warn,
+            "Failed to get the primary display: {}",
+            error
+        );
+        return None;
+    }
+    let dpi = match monitor_dpi(monitor) {
+        Ok(dpi) => dpi,
+        Err(e) => {
+            hbb_common::throttled_log!(
+                LOG_INTERVAL,
+                warn,
+                "Failed to get the primary display's DPI: {}",
+                e
+            );
+            return None;
+        }
+    };
+    let (w, h) = (
+        info.rcMonitor.right - info.rcMonitor.left,
+        info.rcMonitor.bottom - info.rcMonitor.top,
+    );
+    hbb_common::throttled_log!(
+        LOG_INTERVAL,
+        info,
+        "Primary display: {}x{}, dpi {}",
+        w,
+        h,
+        dpi
+    );
+    (dpi == USER_DEFAULT_SCREEN_DPI as u32 && w >= 1920 && h >= 1080).then_some((w as _, h as _))
+}
+
+// The virtual display offers a fixed list of modes. A physical resolution it lacks, such as an
+// ultrawide one, gets the mode closest in area, then in width and height.
+fn closest_mode(
+    modes: impl IntoIterator<Item = (usize, usize)>,
+    (w, h): (usize, usize),
+) -> Option<(usize, usize)> {
+    modes
+        .into_iter()
+        .filter(|&(mode_w, mode_h)| mode_w >= 1920 && mode_h >= 1080)
+        .min_by_key(|&(mode_w, mode_h)| {
+            (
+                (mode_w * mode_h).abs_diff(w * h),
+                mode_w.abs_diff(w) + mode_h.abs_diff(h),
+            )
+        })
+}
+
+// Looked up at run time: Windows 7 has no shcore.dll, and a static import would stop RustDesk
+// from starting there.
+fn monitor_dpi(monitor: winapi::shared::windef::HMONITOR) -> ResultType<u32> {
+    use hbb_common::libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    use winapi::{
+        shared::{
+            minwindef::UINT,
+            windef::HMONITOR,
+            winerror::{HRESULT, S_OK},
+        },
+        um::shellscalingapi::{MDT_EFFECTIVE_DPI, MONITOR_DPI_TYPE},
+    };
+    type GetDpiForMonitor =
+        unsafe extern "system" fn(HMONITOR, MONITOR_DPI_TYPE, *mut UINT, *mut UINT) -> HRESULT;
+
+    let (mut dpi_x, mut dpi_y) = (0, 0);
+    let hr = unsafe {
+        let shcore = Library::load_with_flags("shcore.dll", LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+        let get_dpi_for_monitor = shcore.get::<GetDpiForMonitor>(b"GetDpiForMonitor\0")?;
+        get_dpi_for_monitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
+    };
+    if hr != S_OK {
+        bail!("GetDpiForMonitor failed: {:#x}", hr);
+    }
+    Ok(dpi_x)
+}
+
 pub struct PrivacyModeImpl {
     impl_key: String,
     conn_id: i32,
@@ -582,6 +687,12 @@ impl PrivacyMode for PrivacyModeImpl {
             bail!(NO_PHYSICAL_DISPLAYS);
         }
 
+        let native_resolution = NATIVE_RESOLUTION
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(native_resolution)
+            .filter(|_| self.displays.iter().any(|d| d.primary));
         let is_async_mode = self.is_async_privacy_mode();
         let mut guard = TurnOnGuard {
             privacy_mode: self,
@@ -598,12 +709,30 @@ impl PrivacyMode for PrivacyModeImpl {
         let primary_display_name = guard.set_primary_display()?;
         guard.disable_physical_displays()?;
         Self::commit_change_display(CDS_RESET)?;
-        // Explicitly set the resolution(virtual display) to 1920x1080.
-        allow_err!(crate::platform::change_resolution(
-            &primary_display_name,
-            1920,
-            1080
-        ));
+        let is_native = native_resolution
+            .and_then(|r| {
+                let modes = crate::platform::resolutions(&primary_display_name)
+                    .into_iter()
+                    .map(|m| (m.width as usize, m.height as usize));
+                closest_mode(modes, r)
+            })
+            .map_or(false, |(w, h)| {
+                match crate::platform::change_resolution(&primary_display_name, w, h) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log::warn!("Failed to set the virtual display to {}x{}: {}", w, h, e);
+                        false
+                    }
+                }
+            });
+        if !is_native {
+            // Explicitly set the resolution(virtual display) to 1920x1080.
+            allow_err!(crate::platform::change_resolution(
+                &primary_display_name,
+                1920,
+                1080
+            ));
+        }
         let reg_connectivity_2 = reg_display_settings::read_reg_connectivity()?;
 
         let registry =
@@ -735,6 +864,29 @@ pub fn restore_reg_connectivity(plug_out_monitors: bool, force: bool) {
 mod tests {
     use super::*;
     use hbb_common::tokio::sync::mpsc::{error::TryRecvError, unbounded_channel};
+
+    #[test]
+    fn closest_mode_follows_the_physical_display_from_1920x1080_up() {
+        let amyuni = [
+            (1024, 768),
+            (1360, 768),
+            (1440, 900),
+            (1600, 900),
+            (1600, 1200),
+            (1920, 1080),
+            (1920, 1200),
+            (2560, 1440),
+            (3840, 2160),
+        ];
+        for (physical, expected) in [
+            ((2560, 1440), Some((2560, 1440))),
+            ((2560, 1400), Some((2560, 1440))),
+            ((2560, 1080), Some((1920, 1200))),
+        ] {
+            assert_eq!(closest_mode(amyuni, physical), expected, "{physical:?}");
+        }
+        assert_eq!(closest_mode(amyuni[..5].to_vec(), (1920, 1080)), None);
+    }
 
     #[test]
     fn display_name_ends_at_the_first_nul() {
