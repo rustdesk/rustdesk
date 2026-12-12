@@ -93,6 +93,39 @@ def settled_cursor():
             return seen[-1]
 
 
+def find_button(img):
+    """Centre of a dialog's blue button (the controller's accent colour) in the view, or None."""
+    px = img.convert("RGB").load()
+    w, h = img.size
+    pts = [(x, y) for y in range(max(0, VIEW[1]), min(h, VIEW[3]), 2)
+           for x in range(max(0, VIEW[0]), min(w, VIEW[2]), 2)
+           if px[x, y][0] < 40 and 90 <= px[x, y][1] <= 140 and px[x, y][2] > 220]
+    if len(pts) < 100:
+        return None
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    if max(xs) - min(xs) > 200 or max(ys) - min(ys) > 80:
+        return None
+    return [(min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2]
+
+
+def dismiss_dialogs(agent, out_dir, name, timeout=6):
+    """Click OK on the controller's privacy mode message boxes; returns how many were closed."""
+    closed, deadline = 0, time.time() + timeout
+    while time.time() < deadline:
+        shot = os.path.join(out_dir, f"{name}-dialog.png")
+        agent("shot", path=shot)
+        at = find_button(Image.open(shot))
+        if at:
+            agent("click", x=at[0], y=at[1])
+            closed += 1
+            time.sleep(0.8)
+            continue
+        if closed:
+            break
+        time.sleep(0.5)
+    return closed
+
+
 def find(img, colour):
     """Centroid of the colour's pixels inside the controller's view, or None."""
     px = img.convert("RGB").load()
@@ -137,12 +170,19 @@ def measure(agent, out_dir, name, display):
             if not at:
                 res["squares"][c] = {"error": "not visible in the controller"}
                 continue
-            agent("move", x=at[0] + 3, y=at[1] + 3)
-            time.sleep(0.2)
-            agent("move", x=at[0], y=at[1])
-            got = settled_cursor()
+            for tries in range(1, 4):
+                if tries > 1:
+                    agent("window", title="127.0.0.1")
+                    time.sleep(0.5)
+                before = host_cursor()
+                agent("move", x=at[0] + 3, y=at[1] + 3)
+                time.sleep(0.2)
+                agent("move", x=at[0], y=at[1])
+                got = settled_cursor()
+                if got != before:
+                    break
             off = [got[0] - expect[c][0], got[1] - expect[c][1]]
-            res["squares"][c] = {"expected": expect[c], "host_cursor": got, "offset": off,
+            res["squares"][c] = {"expected": expect[c], "host_cursor": got, "offset": off, "tries": tries,
                                  "ok": abs(off[0]) <= TOLERANCE and abs(off[1]) <= TOLERANCE}
         agent("move", x=10, y=10)
     finally:
@@ -219,6 +259,7 @@ def main():
         k = toggle(agent)
         on = wait_layout(lambda a: len(a) == 1 and a[0]["amyuni"] and a[0]["mode"] == "1920x1080")
         r = {"attempt": i, "key_foreground": k.get("foreground"), "privacy_on": bool(on)}
+        r["dialogs_on"] = dismiss_dialogs(agent, out_dir, f"{name}-on")
         if on:
             time.sleep(2.5)
             r.update(measure(agent, out_dir, name, on[0]))
@@ -226,6 +267,7 @@ def main():
         toggle(agent)
         off = wait_layout(lambda a: any(d["primary"] and not d["amyuni"] for d in a))
         r["privacy_off"] = bool(off)
+        r["dialogs_off"] = dismiss_dialogs(agent, out_dir, f"{name}-off")
         if off:
             time.sleep(2.5)
             r["after_off"] = measure(agent, out_dir, f"{name}-off", next(d for d in off if d["primary"]))

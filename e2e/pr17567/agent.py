@@ -143,6 +143,13 @@ def run(cmd, state):
         return {"size": list(img.size)}
     if op == "move":
         return {"pos": move(cmd["x"], cmd["y"])}
+    if op == "click":
+        pos = move(cmd["x"], cmd["y"])
+        time.sleep(0.1)
+        send(INPUT(0, _U(mi=MOUSEINPUT(0, 0, 0, 0x0002, 0, 0))))
+        time.sleep(0.05)
+        send(INPUT(0, _U(mi=MOUSEINPUT(0, 0, 0, 0x0004, 0, 0))))
+        return {"pos": pos}
     if op == "keys":
         fg = focus(state["hwnd"]) if state.get("hwnd") else None
         mods = cmd["mods"]
