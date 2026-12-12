@@ -21,6 +21,7 @@ import '../common/widgets/keyboard_shortcuts/shortcut_utils.dart';
 import 'input_modifier_utils.dart';
 import 'local_flutter_shortcuts.dart';
 import 'relative_mouse_model.dart';
+import 'wheel_notch_accumulator.dart';
 import '../common.dart';
 import '../consts.dart';
 
@@ -462,6 +463,7 @@ class InputModel {
   int _pressedMouseButtons = 0;
   Offset lastMousePos = Offset.zero;
   int _lastWheelTsUs = 0;
+  final _wheelNotchParts = WheelNotchAccumulator();
 
   // Wheel acceleration thresholds.
   static const int _wheelAccelFastThresholdUs = 40000; // 40ms
@@ -1976,6 +1978,7 @@ class InputModel {
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (e is PointerScrollEvent) {
+      if (_sendWheelNotchParts(e.scrollDelta)) return;
       final rawDx = e.scrollDelta.dx;
       final rawDy = e.scrollDelta.dy;
       final dominantDelta = rawDx.abs() > rawDy.abs() ? rawDx.abs() : rawDy.abs();
@@ -2019,6 +2022,39 @@ class InputModel {
           sessionId: sessionId,
           msg: '{"type": "wheel", "x": "$dx", "y": "$dy"}');
     }
+  }
+
+  /// Sends the whole notches that partial-notch wheel events add up to.
+  /// Returns false for an event of a whole notch, left to the code above.
+  bool _sendWheelNotchParts(Offset delta) {
+    final notch = _wheelNotchDelta();
+    if (notch == null) return false;
+    final steps = _wheelNotchParts.add(delta, notch);
+    if (steps == null) return false;
+    if (steps.x != 0 || steps.y != 0) {
+      bind.sessionSendMouse(
+          sessionId: sessionId,
+          msg: '{"type": "wheel", "x": "${-steps.x}", "y": "${-steps.y}"}');
+    }
+    return true;
+  }
+
+  /// The scroll delta Flutter reports for one wheel notch, where its embedder
+  /// fixes one. On macOS a notch is a line count with acceleration, so null.
+  double? _wheelNotchDelta() {
+    // kScrollOffsetMultiplier in fl_scrolling_manager.cc.
+    if (isLinux) return 53;
+    if (isWindows) {
+      // flutter_window.cc: lines * 100 / 3 physical pixels, cut to an int.
+      // Windows lets the user pick 1 to 100 lines, or a screen at a time.
+      final lines = getWindowsWheelScrollLines();
+      // The framework divides the delta by the view's pixel ratio.
+      final ratio =
+          ui.PlatformDispatcher.instance.implicitView?.devicePixelRatio;
+      if (lines < 1 || lines > 100 || ratio == null) return null;
+      return (lines * 100 / 3).truncate() / ratio;
+    }
+    return null;
   }
 
   void refreshMousePos() => handleMouse({

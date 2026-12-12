@@ -2956,6 +2956,14 @@ int getWindowsTargetBuildNumber() {
   return getWindowsTargetBuildNumber_();
 }
 
+/// Get the lines a wheel notch scrolls on Windows.
+///
+/// [Note]
+/// Please use this function wrapped with `Platform.isWindows`.
+int getWindowsWheelScrollLines() {
+  return getWheelScrollLines_();
+}
+
 /// Indicating we need to use compatible ui mode.
 ///
 /// [Conditions]
