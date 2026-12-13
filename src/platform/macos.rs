@@ -750,11 +750,22 @@ fn get_active_user(t: &str) -> String {
 /// (#17489). Only in that state, return the user that loginwindow's session record names.
 /// `None` whenever the owner is not root, so every other state keeps the owner.
 pub(crate) fn console_user_behind_root_owner() -> Option<(String, u32)> {
-    use std::os::unix::fs::MetadataExt;
-    let owner = || std::fs::metadata("/dev/console").ok().map(|m| m.uid());
+    use std::{os::unix::fs::MetadataExt, time::Duration};
+    const LOG_INTERVAL: Duration = Duration::from_secs(600);
+    let owner = || match std::fs::metadata("/dev/console") {
+        Ok(metadata) => Some(metadata.uid()),
+        Err(err) => {
+            hbb_common::throttled_log!(
+                LOG_INTERVAL,
+                warn,
+                "Failed to read /dev/console owner: {err}"
+            );
+            None
+        }
+    };
     let (name, uid) = user_behind_root_owner(owner, console_session_user)?;
     hbb_common::throttled_log!(
-        std::time::Duration::from_secs(600),
+        LOG_INTERVAL,
         warn,
         "/dev/console is owned by root but {name} (uid {uid}) is at the console; using {name}"
     );
