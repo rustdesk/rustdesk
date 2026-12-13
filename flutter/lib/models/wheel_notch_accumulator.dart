@@ -26,7 +26,11 @@ class WheelNotchAccumulator {
   /// must not need that event, and the half notch it leaves pending must not
   /// make every turn back send two steps.
   ({int x, int y})? add(Offset delta, double notch) {
-    final notches = delta / notch;
+    // As the old path does, an event scrolls only the axis it moves most.
+    final notches = (delta.dx.abs() > delta.dy.abs()
+            ? Offset(delta.dx, 0)
+            : Offset(0, delta.dy)) /
+        notch;
     _unsent = Offset(_kept(_unsent.dx, notches.dx, _last.dx),
         _kept(_unsent.dy, notches.dy, _last.dy));
     _last = Offset(notches.dx == 0 ? _last.dx : notches.dx,

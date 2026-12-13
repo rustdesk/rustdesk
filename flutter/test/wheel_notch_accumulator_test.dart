@@ -25,6 +25,13 @@ void main() {
         scroll([const Offset(0, 53), const Offset(0, -53)], 53), [null, null]);
   });
 
+  test('an event steps only on the axis it moves most', () {
+    // A TrackPoint scrolling sideways also moves a little up or down.
+    final steps = scroll(List.filled(8, const Offset(53 / 4, 53 / 16)), 53);
+    expect(steps.fold(0, (sum, s) => sum + s!.x), 2);
+    expect(steps.every((s) => s!.y == 0), isTrue);
+  });
+
   test('a lost event costs no notch and adds no step', () {
     // libinput sends the first half notch of a scroll as one event, which GTK
     // drops when it is the first after the pointer enters the window.
