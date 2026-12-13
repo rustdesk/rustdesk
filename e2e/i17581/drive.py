@@ -1,0 +1,198 @@
+"""#17581 e2e: Explorer copy in one session, Explorer paste in the other, through a RustDesk session.
+
+The host (installed service) shows the console session, where this script runs. The controller runs
+in a loopback RDP session, driven through agent.py. Each case copies files on one side, pastes them
+into an empty folder on the other, and compares the pasted files with the sources.
+usage: drive.py <label> <out dir> <shared dir>
+env: RD_PW (the host's password), RD_EXE (the installed rustdesk.exe)
+"""
+import hashlib
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import time
+
+LABEL, OUT, SHARED = sys.argv[1], sys.argv[2], sys.argv[3]
+HERE = os.path.dirname(os.path.abspath(__file__))
+CLIP = os.path.join(HERE, "clip.ps1")
+SRC = os.path.join(SHARED, "src")
+_n = [0]
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def agent(op, timeout=90, **kw):
+    _n[0] += 1
+    n = _n[0]
+    tmp = os.path.join(SHARED, f"cmd-{n}.tmp")
+    with open(tmp, "w") as f:
+        json.dump({"op": op, **kw}, f)
+    os.replace(tmp, os.path.join(SHARED, f"cmd-{n}.json"))
+    res = os.path.join(SHARED, f"res-{n}.json")
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if os.path.exists(res):
+            with open(res) as f:
+                r = json.load(f)
+            if not r.get("ok"):
+                raise RuntimeError(f"agent {op}: {r.get('error')}")
+            return r
+        time.sleep(0.1)
+    raise TimeoutError(f"agent {op}")
+
+
+def ps(*args, detach=False, timeout=60):
+    argv = ["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", CLIP, *args]
+    if detach:
+        return subprocess.Popen(argv)
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    return (r.stdout + r.stderr).strip()
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def make_sources():
+    os.makedirs(SRC, exist_ok=True)
+    rnd = random.Random(17581)
+    files = {
+        "note.txt": b"hello from issue 17581\r\n",
+        "photo.jpg": bytes(rnd.getrandbits(8) for _ in range(300 * 1024)),
+        "archive.zip": bytes(rnd.getrandbits(8) for _ in range(6 * 1024 * 1024 + 123)),
+        "a.bin": bytes(rnd.getrandbits(8) for _ in range(70 * 1024)),
+        "b.pdf": bytes(rnd.getrandbits(8) for _ in range(1024 * 1024)),
+    }
+    for name, data in files.items():
+        with open(os.path.join(SRC, name), "wb") as f:
+            f.write(data)
+    return {name: (len(data), hashlib.sha256(data).hexdigest()) for name, data in files.items()}
+
+
+def wait_pasted(dst, names, expect, timeout=60):
+    """Waits until every name is there with its full size, or until nothing has changed for 8 s."""
+    deadline = time.time() + timeout
+    last, since = None, time.time()
+    while time.time() < deadline:
+        state = {}
+        for n in names:
+            p = os.path.join(dst, n)
+            try:
+                state[n] = os.path.getsize(p)
+            except OSError:
+                pass
+        if all(state.get(n) == expect[n][0] for n in names):
+            time.sleep(1)
+            break
+        if state != last:
+            last, since = state, time.time()
+        elif state and time.time() - since > 8:
+            break
+        time.sleep(0.5)
+    found = {}
+    for n in sorted(os.listdir(dst)) if os.path.isdir(dst) else []:
+        p = os.path.join(dst, n)
+        found[n] = {"size": os.path.getsize(p), "sha_ok": n in expect and sha(p) == expect[n][1]}
+    return found
+
+
+def case(name, direction, files, how, expect, results):
+    """direction: c2h pastes the controller's files into the host session, h2c the other way."""
+    log(f"---- {name}: {direction} {how} {files}")
+    srcs = [os.path.join(SRC, f) for f in files]
+    if direction == "c2h":
+        dst = os.path.join("C:\\e2e-dst", name)
+        os.makedirs(dst)
+        agent("kill")
+        if how == "explorer-copy":
+            agent("ps", args=[CLIP, "copy", "-Paths", srcs[0], "-Keep", "300"], detach=True)
+        else:
+            agent("ps", args=[CLIP, "setfiles", "-Paths", ",".join(srcs)], timeout=60)
+        time.sleep(4)
+        formats = ps("formats")
+        log("host clipboard formats:", formats)
+        paster = ps("paste", "-Paths", dst, "-Keep", "120", detach=True)
+        found = wait_pasted(dst, files, expect)
+        paster.kill()
+    else:
+        dst = os.path.join(SHARED, "dst", name)
+        os.makedirs(dst)
+        if how == "explorer-copy":
+            keeper = ps("copy", "-Paths", srcs[0], "-Keep", "300", detach=True)
+        else:
+            keeper = None
+            log(ps("setfiles", "-Paths", ",".join(srcs)))
+        time.sleep(4)
+        r = agent("ps", args=[CLIP, "formats"], timeout=60)
+        formats = (r["out"] + r["err"]).strip()
+        log("controller clipboard formats:", formats)
+        agent("kill")
+        agent("ps", args=[CLIP, "paste", "-Paths", dst, "-Keep", "120"], detach=True)
+        found = wait_pasted(dst, files, expect)
+        agent("kill")
+        if keeper:
+            keeper.kill()
+    ok = all(f in found and found[f]["size"] == expect[f][0] and found[f]["sha_ok"] for f in files)
+    log(f"{'PASS' if ok else 'FAIL'} {name}: expected", {f: expect[f][0] for f in files}, "found", found)
+    results.append({"case": name, "direction": direction, "how": how, "ok": ok, "formats": formats,
+                    "expected": {f: expect[f][0] for f in files}, "found": found})
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    expect = make_sources()
+    log("sources:", {k: v[0] for k, v in expect.items()})
+    agent("launch", argv=[os.environ["RD_EXE"], "--connect", "127.0.0.1", "--password", os.environ["RD_PW"]])
+    win = None
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        r = agent("window", title="127.0.0.1")
+        if r.get("found") and "127.0.0.1" in r.get("title", ""):
+            win = r
+            break
+        time.sleep(2)
+    log("remote window:", json.dumps(win or r))
+    if not win:
+        raise SystemExit("no remote window")
+    time.sleep(8)
+
+    results = []
+    cases = [
+        ("c2h-txt", "c2h", ["note.txt"], "explorer-copy"),
+        ("c2h-jpg", "c2h", ["photo.jpg"], "explorer-copy"),
+        ("c2h-zip", "c2h", ["archive.zip"], "explorer-copy"),
+        ("c2h-multi", "c2h", ["a.bin", "b.pdf", "note.txt"], "file-drop-list"),
+        ("h2c-jpg", "h2c", ["photo.jpg"], "explorer-copy"),
+        ("h2c-multi", "h2c", ["a.bin", "b.pdf", "note.txt"], "file-drop-list"),
+        ("c2h-jpg-again", "c2h", ["photo.jpg"], "explorer-copy"),
+    ]
+    for c in cases:
+        try:
+            case(*c, expect, results)
+        except Exception as e:
+            log(f"ERROR {c[0]}: {e!r}")
+            results.append({"case": c[0], "ok": False, "error": repr(e)})
+    try:
+        agent("kill")
+        agent("quit", timeout=10)
+    except Exception:
+        pass
+    with open(os.path.join(OUT, "summary.json"), "w") as f:
+        json.dump({"label": LABEL, "results": results}, f, indent=1)
+    passed = sum(1 for r in results if r["ok"])
+    print(f"==== {LABEL}: {passed}/{len(results)} cases passed:",
+          " ".join(f"{r['case']}={'ok' if r['ok'] else 'FAIL'}" for r in results))
+    shutil.rmtree("C:\\e2e-dst", ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

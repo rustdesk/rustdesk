@@ -1,0 +1,52 @@
+# Throwaway: #17581 Windows file copy and paste e2e with official releases.
+name: Issue 17581 file paste e2e
+
+on:
+  push:
+    branches: [e2e/i17581-file-paste]
+    paths: [e2e/i17581/RUN]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: ${{ matrix.os }} ${{ matrix.version }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        version: ["1.5.3", "1.5.4", "1.5.5"]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: e2e/i17581
+
+      - name: Download the release
+        shell: pwsh
+        run: |
+          $sums = @{
+            '1.5.3' = '523ba0efbf62a21739961b62c7daaffb44d3da86139c546b364fd4e1333ed249'
+            '1.5.4' = '9661a978cf138453dfffd6db3140fd5a8775a66c98bc676d247db576388673e0'
+            '1.5.5' = '24102101febd3cecd44a31b015c36221bb21bd5369a580435252b43353888cd9'
+          }
+          $v = '${{ matrix.version }}'
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/rustdesk/rustdesk/releases/download/$v/rustdesk-$v-x86_64.exe" -OutFile pkg\rustdesk.exe
+          if ((Get-FileHash pkg\rustdesk.exe -Algorithm SHA256).Hash -ne $sums[$v]) { throw "rustdesk-$v-x86_64.exe: SHA-256 mismatch" }
+
+      - name: Run the cases
+        shell: powershell
+        run: .\e2e\i17581\run.ps1 -Label "${{ matrix.os }}-${{ matrix.version }}"
+
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-i17581-${{ matrix.os }}-${{ matrix.version }}
+          path: |
+            C:\e2e-out\summary.json
+            C:\e2e-out\drive.txt
+          retention-days: 3
