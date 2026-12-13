@@ -124,7 +124,11 @@ pub extern "C" fn rustdesk_core_main() -> bool {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     match crate::core_main::core_main() {
-        Some(crate::core_main::CoreMainAction::StartUi(_)) => return true,
+        Some(crate::core_main::CoreMainAction::StartUi(_)) => {
+            #[cfg(target_os = "linux")]
+            crate::platform::linux::force_x11_gui_backend_if_headless();
+            return true;
+        }
         Some(crate::core_main::CoreMainAction::ExitFailure(err)) => {
             eprintln!("Command failed: {err}");
             log::error!("Command failed: {err}");

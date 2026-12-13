@@ -13,6 +13,49 @@ pub fn dispatch_wayland_display_probe() {
         wayland_display_probe_child_main();
     }
 }
+
+fn should_force_x11_gui_backend(
+    wayland_display: Option<&str>,
+    gdk_backend: Option<&str>,
+    display: Option<&str>,
+    has_connected_display: bool,
+) -> bool {
+    wayland_display.is_some_and(|v| !v.is_empty())
+        && matches!(gdk_backend, None | Some(""))
+        && display.is_some_and(|v| !v.is_empty())
+        && !has_connected_display
+}
+
+fn has_connected_display() -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        std::fs::read_to_string(entry.path().join("status"))
+            .map(|s| s.trim() == "connected")
+            .unwrap_or(false)
+    })
+}
+
+/// Headless Wayland on some stacks (e.g. Raspberry Pi OS with labwc and Mesa
+/// backports) exposes no EGL config for GtkGLArea, so the Flutter GUI starts
+/// as an invisible window. Run it on Xwayland there instead; an explicit
+/// `GDK_BACKEND` always wins.
+pub fn force_x11_gui_backend_if_headless() {
+    let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+    let gdk_backend = std::env::var("GDK_BACKEND").ok();
+    let display = std::env::var("DISPLAY").ok();
+    if should_force_x11_gui_backend(
+        wayland_display.as_deref(),
+        gdk_backend.as_deref(),
+        display.as_deref(),
+        has_connected_display(),
+    ) {
+        std::env::set_var("GDK_BACKEND", "x11");
+        log::info!("No connected display under Wayland, forcing x11 backend for GUI");
+    }
+}
+
 use hbb_common::{
     allow_err,
     anyhow::anyhow,
@@ -3165,6 +3208,58 @@ mod desktop {
             let greeter = session("0", "gdm", DISPLAY_SERVER_WAYLAND);
             assert_eq!(greeter.root_server_session(), Some(""));
             assert!(greeter.uses_service_environment());
+        }
+
+        #[test]
+        fn force_x11_gui_backend_only_for_headless_wayland() {
+            // The reported case: headless Wayland with Xwayland available.
+            assert!(should_force_x11_gui_backend(
+                Some("wayland-0"),
+                None,
+                Some(":0"),
+                false
+            ));
+            assert!(should_force_x11_gui_backend(
+                Some("wayland-0"),
+                Some(""),
+                Some(":0"),
+                false
+            ));
+            // A connected display keeps the native Wayland backend.
+            assert!(!should_force_x11_gui_backend(
+                Some("wayland-0"),
+                None,
+                Some(":0"),
+                true
+            ));
+            // An explicit backend choice always wins.
+            assert!(!should_force_x11_gui_backend(
+                Some("wayland-0"),
+                Some("wayland"),
+                Some(":0"),
+                false
+            ));
+            assert!(!should_force_x11_gui_backend(
+                Some("wayland-0"),
+                Some("x11"),
+                Some(":0"),
+                false
+            ));
+            // No Xwayland: x11 cannot work either, keep Wayland.
+            assert!(!should_force_x11_gui_backend(
+                Some("wayland-0"),
+                None,
+                None,
+                false
+            ));
+            // Not a Wayland session: nothing to do.
+            assert!(!should_force_x11_gui_backend(None, None, Some(":0"), false));
+            assert!(!should_force_x11_gui_backend(
+                Some(""),
+                None,
+                Some(":0"),
+                false
+            ));
         }
     }
 }
