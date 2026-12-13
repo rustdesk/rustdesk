@@ -2035,10 +2035,13 @@ class InputModel {
     if (notch == null) return false;
     final steps = _wheelNotchParts.add(delta, notch);
     if (steps == null) return false;
-    if (steps.x != 0 || steps.y != 0) {
+    // One message per step, as the old path sends: an Android peer swipes once
+    // per message, whatever its size.
+    for (var i = 0; i < steps.x.abs() + steps.y.abs(); i++) {
       bind.sessionSendMouse(
           sessionId: sessionId,
-          msg: '{"type": "wheel", "x": "${-steps.x}", "y": "${-steps.y}"}');
+          msg:
+              '{"type": "wheel", "x": "${-steps.x.sign}", "y": "${-steps.y.sign}"}');
     }
     return true;
   }

@@ -20,11 +20,12 @@ void main() {
     }
   });
 
-  test('a whole-notch event is left to the caller', () {
+  test('only a one-notch event is left to the caller', () {
     expect(
         scroll([const Offset(0, 53), const Offset(0, -53)], 53), [null, null]);
+    expect(scroll([const Offset(0, 106)], 53), [(x: 0, y: 2)]);
     // Also one notch with part of a notch pending, which stays for the events
-    // after it; more than a notch is added up then.
+    // after it.
     const eighth = Offset(0, 53 / 8);
     final steps = scroll([
       ...List.filled(3, eighth),

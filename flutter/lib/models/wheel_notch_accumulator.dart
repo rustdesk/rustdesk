@@ -14,10 +14,9 @@ class WheelNotchAccumulator {
   // The direction each axis last moved in.
   var _last = Offset.zero;
 
-  /// Returns null for an event of one notch, or of more while no part of a
-  /// notch is pending on the axis it moves, which the caller sends as one step,
-  /// as before (with its burst acceleration toward macOS peers); what is pending
-  /// stays. Otherwise returns the steps to send now.
+  /// Returns null for an event of one notch, which the caller sends as before
+  /// (with its burst acceleration toward macOS peers); what is pending stays.
+  /// Otherwise returns the steps to send now.
   ///
   /// As the kernel's hid-logitech-hidpp does for REL_WHEEL, a step is sent at
   /// half a notch, and what is pending is dropped when the wheel turns back.
@@ -35,12 +34,8 @@ class WheelNotchAccumulator {
         _kept(_unsent.dy, notches.dy, _last.dy));
     _last = Offset(notches.dx == 0 ? _last.dx : notches.dx,
         notches.dy == 0 ? _last.dy : notches.dy);
-    // With part of a notch pending, one notch still makes exactly one step.
-    if ((notches.dx.abs() + notches.dy.abs() - 1).abs() < _epsilon ||
-        ((notches.dx == 0 || _unsent.dx == 0) &&
-            (notches.dy == 0 || _unsent.dy == 0) &&
-            (notches.dx.abs() >= 1 - _epsilon ||
-                notches.dy.abs() >= 1 - _epsilon))) {
+    // One notch would make exactly one step here too.
+    if ((notches.dx.abs() + notches.dy.abs() - 1).abs() < _epsilon) {
       return null;
     }
     _unsent += notches;
