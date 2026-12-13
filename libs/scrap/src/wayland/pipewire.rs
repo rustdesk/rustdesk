@@ -68,9 +68,16 @@ impl PipewireDisplayOffsetCache {
     }
 }
 
-#[inline]
-pub fn close_session() {
-    let _ = RDP_SESSION_INFO.lock().unwrap().take();
+/// Closes the session and empties `clear_options` while the session slot is held: a request still
+/// waiting for the user has settled (its Start response saved its token), and none can start and
+/// read a token that is being cleared.
+pub fn close_session(clear_options: &[String]) {
+    let mut rdp_info = RDP_SESSION_INFO.lock().unwrap();
+    let _ = rdp_info.take();
+    for key in clear_options {
+        config::LocalConfig::set_option(key.clone(), "".to_owned());
+    }
+    drop(rdp_info);
     clear_wayland_displays_cache();
     HAS_POSITION_ATTR.store(false, Ordering::SeqCst);
 }

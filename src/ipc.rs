@@ -37,7 +37,7 @@ use crate::{
     privacy_mode::PrivacyModeState,
     rendezvous_mediator::RendezvousMediator,
     trusted_devices::authority,
-    ui_interface::{get_local_option, set_local_option},
+    ui_interface::get_local_option,
 };
 use bytes::Bytes;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1325,21 +1325,21 @@ async fn handle(data: Data, stream: &mut Connection) {
                 }
             } else if value == "clear" {
                 // The session slot is held while a portal request waits for the user, and this ipc
-                // listener runs on one thread: wait for the slot off it, then close what the
-                // request brings back.
+                // listener runs on one thread: wait for the slot off it. The tokens are cleared
+                // under the slot, after a pending request's Start response has saved its token.
                 #[cfg(target_os = "linux")]
-                allow_err!(
-                    hbb_common::tokio::task::spawn_blocking(
-                        scrap::wayland::pipewire::close_session
-                    )
-                    .await
-                );
-                // Only now: a pending request's Start response saves a token when it settles.
-                set_local_option(key.clone(), "".to_owned());
-                #[cfg(target_os = "linux")]
-                if let Some(k) = &rdp_key {
-                    set_local_option(k.clone(), "".to_owned());
+                {
+                    let clear_options: Vec<String> =
+                        std::iter::once(key.clone()).chain(rdp_key).collect();
+                    allow_err!(
+                        hbb_common::tokio::task::spawn_blocking(move || {
+                            scrap::wayland::pipewire::close_session(&clear_options)
+                        })
+                        .await
+                    );
                 }
+                #[cfg(not(target_os = "linux"))]
+                crate::ui_interface::set_local_option(key.clone(), "".to_owned());
                 Some("".to_owned())
             } else {
                 None
