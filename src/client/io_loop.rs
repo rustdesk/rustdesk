@@ -814,6 +814,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     return true;
                 }
                 if let Some(msg) = msg {
+                    #[cfg(target_os = "windows")]
                     crate::clipboard::remember_sent_clipboards(&msg);
                     allow_err!(peer.send(&msg).await);
                 }
