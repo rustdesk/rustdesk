@@ -6,6 +6,7 @@ into an empty folder on the other, and compares the pasted files with the source
 usage: drive.py <label> <out dir> <shared dir>
 env: RD_PW (the host's password), RD_EXE (the installed rustdesk.exe)
 """
+import ctypes
 import hashlib
 import json
 import os
@@ -68,6 +69,7 @@ def make_sources():
     rnd = random.Random(17581)
     files = {
         "note.txt": b"hello from issue 17581\r\n",
+        "fielddata.txt": "".join(f"{i},field{i},{rnd.randint(0, 99999)}\r\n" for i in range(300)).encode(),
         "photo.jpg": bytes(rnd.getrandbits(8) for _ in range(300 * 1024)),
         "archive.zip": bytes(rnd.getrandbits(8) for _ in range(6 * 1024 * 1024 + 123)),
         "a.bin": bytes(rnd.getrandbits(8) for _ in range(70 * 1024)),
@@ -121,9 +123,17 @@ def case(name, direction, files, paste, expect, results, copy="list"):
     (Ctrl+V in an Explorer window) or ole (paste.py reading the data object directly)."""
     log(f"---- {name}: {direction} copy={copy} paste={paste} {files}")
     srcs = [os.path.join(SRC, f) for f in files]
-    if direction == "c2h":
+    if direction == "c2h" and paste == "desktop":
+        buf = ctypes.create_unicode_buffer(260)
+        ctypes.windll.shell32.SHGetFolderPathW(0, 0x10, 0, 0, buf)  # CSIDL_DESKTOPDIRECTORY
+        dst = buf.value
+        for f in files:
+            if os.path.exists(os.path.join(dst, f)):
+                os.remove(os.path.join(dst, f))
+    elif direction == "c2h":
         dst = os.path.join("C:\\e2e-dst", name)
         os.makedirs(dst)
+    if direction == "c2h":
         agent("kill")
         if copy == "explorer":
             folder = os.path.join(SHARED, "src-" + name)
@@ -155,6 +165,9 @@ def case(name, direction, files, paste, expect, results, copy="list"):
         pasted = (r["out"] + r["err"]).strip()
     log("paste:", pasted[:3000])
     found = wait_pasted(dst, files, expect)
+    if paste == "desktop":
+        # Only the files of this case: the desktop has others.
+        found = {k: v for k, v in found.items() if k in files}
     try:
         hwnd = json.loads(pasted.splitlines()[-1]).get("hwnd")
         if hwnd:
@@ -211,11 +224,11 @@ def main():
     results = []
     cases = [
         ("c2h-ex-txt", "c2h", ["note.txt"], "explorer", "explorer"),
-        # Copied from inside a zip folder, which Explorer extracts only on demand.
-        ("c2h-zipitem", "c2h", ["inner.bin", "inner.txt"], "explorer", "explorer-zip"),
-        ("c2h-zipitem-ole", "c2h", ["inner.bin", "inner.txt"], "ole", "explorer-zip"),
-        ("c2h-ex-jpg", "c2h", ["photo.jpg"], "explorer", "explorer"),
-        ("c2h-zipitem-again", "c2h", ["inner.bin", "inner.txt"], "explorer", "explorer-zip"),
+        # As the report: Explorer's Copy on the controller, right-click Paste on the host's desktop.
+        ("c2h-desk-field", "c2h", ["fielddata.txt"], "desktop", "explorer"),
+        ("c2h-desk-jpg", "c2h", ["photo.jpg"], "desktop", "explorer"),
+        ("c2h-desk-multi", "c2h", ["a.bin", "b.pdf", "note.txt"], "desktop", "explorer"),
+        ("c2h-ex-field", "c2h", ["fielddata.txt"], "explorer", "explorer"),
     ]
     for c in cases:
         try:

@@ -3,7 +3,9 @@
 explorer: opens the folder in Explorer and presses Ctrl+V there, as a user does.
 ole: reads the clipboard's data object directly, as Explorer's copy engine does: the file group
 descriptor, then each file's FileContents stream through IStream::Read.
-usage: paste.py <explorer|ole> <folder>   (prints one JSON line)
+desktop: shows the desktop, right-clicks an empty spot and picks Paste, as the report does; the
+folder is the desktop folder the files land in.
+usage: paste.py <explorer|ole|desktop> <folder>   (prints one JSON line)
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -81,6 +83,64 @@ def click(x, y):
     time.sleep(0.1)
     send(INPUT(0, _U(mi=MOUSEINPUT(0, 0, 0, 0x0002, 0, 0))))
     send(INPUT(0, _U(mi=MOUSEINPUT(0, 0, 0, 0x0004, 0, 0))))
+
+
+def right_click(x, y):
+    left, top = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+    w, h = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
+    nx = int(round((x - left) * 65535 / max(1, w - 1)))
+    ny = int(round((y - top) * 65535 / max(1, h - 1)))
+    send(INPUT(0, _U(mi=MOUSEINPUT(nx, ny, 0, 0x0001 | 0x8000 | 0x4000, 0, 0))))
+    time.sleep(0.1)
+    send(INPUT(0, _U(mi=MOUSEINPUT(0, 0, 0, 0x0008, 0, 0))))
+    send(INPUT(0, _U(mi=MOUSEINPUT(0, 0, 0, 0x0010, 0, 0))))
+
+
+def desktop(folder):
+    user32.GetMenuItemRect.argtypes = [wt.HWND, wt.HMENU, wt.UINT, ctypes.POINTER(wt.RECT)]
+    user32.GetMenuStringW.argtypes = [wt.HMENU, wt.UINT, wt.LPWSTR, ctypes.c_int, wt.UINT]
+    user32.SendMessageW.restype = ctypes.c_void_p
+    user32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    # Win+D: every window out of the way, the desktop in front.
+    for i in (key(0x5B), key(0x44), key(0x44, True), key(0x5B, True)):
+        send(i)
+        time.sleep(0.05)
+    time.sleep(1.5)
+    sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    # Icons fill the desktop from the top left; this spot is empty and above the taskbar.
+    x, y = sw - 150, sh - 150
+    right_click(x, y)
+    time.sleep(1.5)
+    how = None
+    menu = user32.FindWindowW("#32768", None)
+    if menu:
+        hmenu = user32.SendMessageW(menu, 0x01E1, 0, 0)  # MN_GETHMENU
+        items = []
+        for i in range(user32.GetMenuItemCount(hmenu) if hmenu else 0):
+            buf = ctypes.create_unicode_buffer(128)
+            user32.GetMenuStringW(hmenu, i, buf, 128, 0x400)
+            items.append(buf.value)
+            if buf.value.replace("&", "").split("\t")[0] == "Paste":
+                r = wt.RECT()
+                if user32.GetMenuItemRect(None, hmenu, i, ctypes.byref(r)):
+                    click((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+                    how = "context menu Paste"
+                break
+        if not how:
+            send(key(0x1B), key(0x1B, True))
+            time.sleep(0.5)
+            how = f"no Paste in {items}"
+    if not how or how.startswith("no Paste"):
+        # The new context menu has no Win32 menu window: Ctrl+V on the selected desktop does the
+        # same paste.
+        click(x, y)
+        time.sleep(0.5)
+        for i in (key(0x11), key(0x56), key(0x56, True), key(0x11, True)):
+            send(i)
+            time.sleep(0.05)
+        how = (how or "no menu window") + "; Ctrl+V"
+    time.sleep(12)
+    return {"ok": True, "how": how}
 
 
 def explorer(folder):
@@ -193,7 +253,7 @@ def ole(folder):
 if __name__ == "__main__":
     mode, folder = sys.argv[1], sys.argv[2]
     try:
-        res = explorer(folder) if mode == "explorer" else ole(folder)
+        res = {"explorer": explorer, "ole": ole, "desktop": desktop}[mode](folder)
     except Exception as e:
         res = {"ok": False, "error": repr(e)}
     print(json.dumps(res))
