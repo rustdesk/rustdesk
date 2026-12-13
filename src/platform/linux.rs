@@ -13,6 +13,124 @@ pub fn dispatch_wayland_display_probe() {
         wayland_display_probe_child_main();
     }
 }
+
+fn should_force_x11_gui_backend(
+    wayland_display: Option<&str>,
+    gdk_backend: Option<&str>,
+    display: Option<&str>,
+    has_connected_display: Option<bool>,
+) -> bool {
+    wayland_display.is_some_and(|v| !v.is_empty())
+        && matches!(gdk_backend, None | Some(""))
+        && display.is_some_and(|v| !v.is_empty())
+        && has_connected_display == Some(false)
+}
+
+const DRM_SCAN_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// `Some(true)` connected, `Some(false)` disconnected, `None` anything else.
+fn status_verdict(status: &str) -> Option<bool> {
+    match status.trim() {
+        "connected" => Some(true),
+        "disconnected" => Some(false),
+        _ => None,
+    }
+}
+
+/// `None` means the DRM scan failed, so the caller keeps the native backend.
+fn has_connected_display() -> Option<bool> {
+    let entries = match std::fs::read_dir("/sys/class/drm") {
+        Ok(entries) => entries,
+        Err(e) => {
+            log::warn!("Failed to scan /sys/class/drm: {e}");
+            return None;
+        }
+    };
+    let mut seen_disconnected = false;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                hbb_common::throttled_log!(
+                    DRM_SCAN_LOG_INTERVAL,
+                    warn,
+                    "Failed to read /sys/class/drm entry: {e}"
+                );
+                return None;
+            }
+        };
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        if !name.contains('-') || name.contains("Writeback") {
+            continue; // Not a display connector; Writeback is always unknown.
+        }
+        match std::fs::read_to_string(entry.path().join("status")) {
+            Ok(status) => match status_verdict(&status) {
+                Some(true) => return Some(true),
+                Some(false) => seen_disconnected = true,
+                None => {
+                    hbb_common::throttled_log!(
+                        DRM_SCAN_LOG_INTERVAL,
+                        warn,
+                        "Unexpected status {} for {name}",
+                        status.trim()
+                    );
+                    return None;
+                }
+            },
+            Err(e) => {
+                hbb_common::throttled_log!(
+                    DRM_SCAN_LOG_INTERVAL,
+                    warn,
+                    "Failed to read status of {name}: {e}"
+                );
+                return None;
+            }
+        }
+    }
+    seen_disconnected.then_some(false)
+}
+
+/// Headless Wayland on some stacks (e.g. Raspberry Pi OS with labwc and Mesa
+/// backports) exposes no EGL config for GtkGLArea, so the Flutter GUI starts
+/// as an invisible window. Run it on Xwayland there instead; an explicit
+/// `GDK_BACKEND` always wins.
+pub fn force_x11_gui_backend_if_headless() {
+    let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+    let gdk_backend = std::env::var("GDK_BACKEND").ok();
+    let display = std::env::var("DISPLAY").ok();
+    if should_force_x11_gui_backend(
+        wayland_display.as_deref(),
+        gdk_backend.as_deref(),
+        display.as_deref(),
+        has_connected_display(),
+    ) {
+        std::env::set_var("GDK_BACKEND", "x11,wayland");
+        log::info!("No connected display under Wayland, preferring x11 backend for GUI");
+    }
+}
+
+/// Session display variables from this process environment, for forwarding to
+/// GUI children spawned as the user (e.g. `--cm`), whose startup checks and
+/// GTK setup need the same DISPLAY/WAYLAND_DISPLAY as the session.
+pub fn session_display_envs() -> Vec<(&'static str, String)> {
+    [
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "XAUTHORITY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "GDK_BACKEND",
+    ]
+    .into_iter()
+    .filter_map(|k| {
+        std::env::var(k)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(|v| (k, v))
+    })
+    .collect()
+}
+
 use hbb_common::{
     allow_err,
     anyhow::anyhow,
@@ -3165,6 +3283,41 @@ mod desktop {
             let greeter = session("0", "gdm", DISPLAY_SERVER_WAYLAND);
             assert_eq!(greeter.root_server_session(), Some(""));
             assert!(greeter.uses_service_environment());
+        }
+
+        #[test]
+        fn force_x11_gui_backend_only_for_headless_wayland() {
+            let cases = [
+                // Headless Wayland with Xwayland available.
+                (Some("wayland-0"), None, Some(":0"), Some(false), true),
+                (Some("wayland-0"), Some(""), Some(":0"), Some(false), true),
+                // A connected display keeps the native Wayland backend.
+                (Some("wayland-0"), None, Some(":0"), Some(true), false),
+                // A failed DRM scan proves nothing: keep the native backend.
+                (Some("wayland-0"), None, Some(":0"), None, false),
+                // An explicit backend choice always wins.
+                (Some("wayland-0"), Some("wayland"), Some(":0"), Some(false), false),
+                (Some("wayland-0"), Some("x11"), Some(":0"), Some(false), false),
+                // No Xwayland: x11 cannot work either, keep Wayland.
+                (Some("wayland-0"), None, None, Some(false), false),
+                // Not a Wayland session: nothing to do.
+                (None, None, Some(":0"), Some(false), false),
+                (Some(""), None, Some(":0"), Some(false), false),
+            ];
+            for (wayland, backend, display, connected, expected) in cases {
+                assert_eq!(
+                    should_force_x11_gui_backend(wayland, backend, display, connected),
+                    expected
+                );
+            }
+        }
+
+        #[test]
+        fn connector_status_verdict_cases() {
+            assert_eq!(status_verdict("connected"), Some(true));
+            assert_eq!(status_verdict("disconnected\n"), Some(false));
+            assert_eq!(status_verdict("unknown"), None);
+            assert_eq!(status_verdict(""), None);
         }
     }
 }

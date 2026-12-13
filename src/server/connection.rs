@@ -6679,7 +6679,11 @@ async fn start_ipc(
                 #[cfg(target_os = "linux")]
                 {
                     log::debug!("Start cm");
-                    res = crate::platform::run_as_user(args.clone(), None, None::<(&str, &str)>);
+                    res = crate::platform::run_as_user(
+                        args.clone(),
+                        None,
+                        crate::platform::linux::session_display_envs(),
+                    );
                 }
                 if res.is_ok() {
                     break;
