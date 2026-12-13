@@ -642,6 +642,9 @@ pub mod client {
             self.scroll_mode
         }
         fn mouse_scroll_smooth(&mut self, x: i32, y: i32) -> enigo::ResultType {
+            if self.scroll_mode != Some(ScrollMode::Smooth) {
+                return Err("smooth scrolling is not supported".into());
+            }
             let portal = get_portal(&self.conn);
             remote_desktop_portal::notify_pointer_axis(
                 &portal,

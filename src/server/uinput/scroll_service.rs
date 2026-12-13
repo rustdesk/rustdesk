@@ -122,14 +122,15 @@ pub(super) fn spawn_high_resolution_scroll_handler(stream: Connection) {
                 return;
             }
         };
-        tokio::time::sleep(Duration::from_millis(
-            HIGH_RESOLUTION_SCROLL_DEVICE_READY_DELAY_MS,
-        ))
-        .await;
         if let Err(err) = stream.send(&Data::Empty).await {
             log::error!("Failed to acknowledge high-resolution uinput scroll device: {err}");
             return;
         }
+        // Let server startup continue while udev discovers the wheel. Input stays queued.
+        tokio::time::sleep(Duration::from_millis(
+            HIGH_RESOLUTION_SCROLL_DEVICE_READY_DELAY_MS,
+        ))
+        .await;
         loop {
             let (x, y) = match stream.next().await {
                 Ok(Some(Data::Mouse(DataMouse::ScrollHighResolution(x, y)))) => (x, y),
