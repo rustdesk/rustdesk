@@ -118,6 +118,8 @@ def case(name, direction, files, how, expect, results):
         else:
             agent("ps", args=[CLIP, "setfiles", "-Paths", ",".join(srcs)], timeout=60)
         time.sleep(4)
+        r = agent("ps", args=[CLIP, "formats"], timeout=60)
+        log("controller (copy side) formats:", (r["out"] + r["err"]).strip())
         formats = ps("formats")
         log("host clipboard formats:", formats)
         paster = ps("paste", "-Paths", dst, "-Keep", "120", detach=True)
@@ -132,10 +134,10 @@ def case(name, direction, files, how, expect, results):
             keeper = None
             log(ps("setfiles", "-Paths", ",".join(srcs)))
         time.sleep(4)
+        log("host (copy side) formats:", ps("formats"))
         r = agent("ps", args=[CLIP, "formats"], timeout=60)
         formats = (r["out"] + r["err"]).strip()
         log("controller clipboard formats:", formats)
-        agent("kill")
         agent("ps", args=[CLIP, "paste", "-Paths", dst, "-Keep", "120"], detach=True)
         found = wait_pasted(dst, files, expect)
         agent("kill")
