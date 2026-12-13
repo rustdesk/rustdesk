@@ -208,6 +208,10 @@ wayland-client = "0.31"
 xkbcommon-dl = { version = "0.4", features = ["x11"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# Cargo.lock holds openssl at 0.10.78 / openssl-sys 0.9.114, the last releases that build on
+# Rust 1.75 (0.10.79+ needs 1.80). RUSTSEC-2026-0474, -0476 and -0477, fixed only in 0.10.79+,
+# do not apply: only native-tls uses this crate, and neither it nor RustDesk calls
+# X509Ref::ocsp_responders or an AES key-wrap-with-padding cipher.
 openssl = { version = "0.10", features = ["vendored"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
