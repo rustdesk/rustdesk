@@ -754,7 +754,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   // 1. Web desktop
   // 2. Mobile, copy the image to the clipboard
   if ((isDefaultConn || ffi.connType == ConnType.viewCamera) &&
-      isDesktop &&
+      (isDesktop || isOhosDesktop) &&
       bind.mainGetBuildinOption(key: kOptionHideToolbarScreenshot) != 'Y') {
     final isScreenshotSupported = bind.sessionGetCommonSync(
         sessionId: sessionId, key: 'is_screenshot_supported', param: '');
@@ -894,7 +894,7 @@ Future<List<TRadioMenu<String>>> toolbarCodec(
   final sessionId = ffi.sessionId;
   final alternativeCodecs =
       await bind.sessionAlternativeCodecs(sessionId: sessionId);
-  final groupValue = await bind.sessionGetOption(
+  final rawGroupValue = await bind.sessionGetOption(
           sessionId: sessionId, arg: kOptionCodecPreference) ??
       '';
   final List<bool> codecs = [];
@@ -917,6 +917,17 @@ Future<List<TRadioMenu<String>>> toolbarCodec(
     return _registerRadioMenuShortcuts<String>(ffi, [],
         ownedActionIds: _kToolbarCodecActionIds);
   }
+  final availableValues = <String>{
+    'auto',
+    'vp9',
+    if (codecs[0]) 'vp8',
+    if (codecs[1]) 'av1',
+    if (codecs[2]) 'h264',
+    if (codecs[3]) 'h265',
+  };
+  final groupValue = !isOhos || availableValues.contains(rawGroupValue)
+      ? rawGroupValue
+      : 'auto';
   onChanged(String? value) async {
     if (value == null) return;
     await bind.sessionPeerOption(

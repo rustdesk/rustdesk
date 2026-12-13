@@ -834,5 +834,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Omogoči vnos Unicode"),
         ("unicode-input-tip", "Zajemi besedilo Unicode, ki ga pošiljajo orodja, kot je KeePassXC Auto-Type. Zahteva vir vnosa 1."),
         ("Remote terminal access requires an active desktop session", "Za oddaljeni dostop do terminala je potrebna aktivna seja namizja"),
+        ("This device is missing the following restricted system permissions. Some controlled-side features may be limited:", ""),
+        ("Screen recording without confirmation prompts", ""),
+        ("Remote keyboard and mouse control", ""),
+        ("Please enable the permissions in System Settings → Privacy & security.", ""),
     ].iter().cloned().collect();
 }

@@ -4,7 +4,7 @@ use crate::{
     ui_session_interface::{io_loop, InvokeUiSession, Session},
 };
 use flutter_rust_bridge::StreamSink;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 use hbb_common::dlopen::{
     symbor::{Library, Symbol},
     Error as LibError,
@@ -32,9 +32,9 @@ use std::{
 /// tag "main" for [Desktop Main Page] and [Mobile (Client and Server)] (the mobile don't need multiple windows, only one global event stream is needed)
 /// tag "cm" only for [Desktop CM Page]
 pub(crate) const APP_TYPE_MAIN: &str = "main";
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(crate) const APP_TYPE_CM: &str = "cm";
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 pub(crate) const APP_TYPE_CM: &str = "main";
 
 #[cfg(target_os = "macos")]
@@ -50,6 +50,106 @@ const CORE_MAIN_EXIT_FAILURE: i32 = 1;
 
 pub type FlutterSession = Arc<Session<FlutterHandler>>;
 
+#[cfg(target_env = "ohos")]
+lazy_static::lazy_static! {
+    // Retain a registered session until its decoder completion barrier finishes,
+    // even if a concurrent session close removes its UI lookup first.
+    static ref OHOS_VIDEO_SESSIONS: std::sync::Mutex<HashMap<SessionID, FlutterSession>> = Default::default();
+}
+
+#[cfg(target_env = "ohos")]
+pub(crate) fn ohos_init_video(
+    id: SessionID, display: usize, surface_id: u64, width: i32, height: i32,
+) -> Option<c_int> {
+    let session = sessions::get_session_by_session_id(&id)?;
+    OHOS_VIDEO_SESSIONS.lock().unwrap().insert(id, session.clone());
+    let generation = scrap::ohos::direct_render::register(
+        session.ohos_session_id().as_u128(), display, surface_id, width, height,
+    );
+    session.send(Data::ResetDecoder(Some(display)));
+    log::info!("Flutter video surface registered: display={display}, surface={surface_id}, generation={generation}, size={width}x{height}");
+    Some(0)
+}
+
+#[cfg(target_env = "ohos")]
+pub(crate) fn ohos_deinit_video(id: SessionID) -> Option<c_int> {
+    let session = OHOS_VIDEO_SESSIONS.lock().unwrap().get(&id).cloned()?;
+    scrap::ohos::direct_render::unregister(session.ohos_session_id().as_u128());
+    let (done, receiver) = std::sync::mpsc::channel();
+    let sender = session.sender.read().unwrap().clone();
+    let submitted = sender.map_or(false, |sender| sender.send(Data::OhosVideoBarrier(done)).is_ok());
+    let barriers = if submitted { receiver.recv().ok() } else { None };
+    match barriers {
+        Some(Ok(barriers)) => {
+            for barrier in barriers {
+                if barrier.recv().is_err() {
+                    log::error!("Flutter video detach: decoder did not acknowledge reset");
+                    return Some(-1);
+                }
+            }
+        }
+        Some(Err(())) => {
+            log::error!("Flutter video detach: decoder reset could not be submitted");
+            return Some(-1);
+        }
+        None => {
+            // The connection loop has gone away. Its video senders disconnect;
+            // wait for those workers' decoder destructors, not just IO exit.
+            let (count, stopped) = &*session.ohos_video_lifetime;
+            let mut count = count.lock().unwrap();
+            while *count != 0 {
+                count = stopped.wait(count).unwrap();
+            }
+        }
+    }
+    OHOS_VIDEO_SESSIONS.lock().unwrap().remove(&id);
+    log::info!("Flutter video surface detached: decoder reset/exit completed");
+    Some(0)
+}
+
+#[cfg(target_env = "ohos")]
+pub(crate) fn ohos_cleanup_video_session(session: &FlutterSession) {
+    let retained = OHOS_VIDEO_SESSIONS
+        .lock()
+        .unwrap()
+        .values()
+        .any(|s| Arc::ptr_eq(s, session));
+    if !retained {
+        return;
+    }
+    // Fallback cleanup when `ohos_deinit_video` returned an error or was
+    // skipped during abnormal window teardown: unregister first so no late
+    // decoder rebuild binds the Surface, then wait for running video workers'
+    // decoder destructors before dropping the retained session entry.
+    scrap::ohos::direct_render::unregister(session.ohos_session_id().as_u128());
+    let (count, stopped) = &*session.ohos_video_lifetime;
+    let mut count = count.lock().unwrap();
+    while *count != 0 {
+        count = stopped.wait(count).unwrap();
+    }
+    OHOS_VIDEO_SESSIONS
+        .lock()
+        .unwrap()
+        .retain(|_, s| !Arc::ptr_eq(s, session));
+}
+
+#[cfg(target_env = "ohos")]
+pub(crate) fn push_ohos_event<V>(name: &str, event: &[(&str, V)])
+where
+    V: Sized + serde::Serialize + Clone,
+{
+    let mut h: HashMap<&str, serde_json::Value> =
+        event.iter().map(|(k, v)| (*k, json!(*v))).collect();
+    h.insert("name", json!(name));
+    let payload = serde_json::ser::to_string(&h).unwrap_or_default();
+    let streams = GLOBAL_EVENT_STREAM.read().unwrap();
+    for channel in [APP_TYPE_MAIN, "cm"] {
+        if let Some(s) = streams.get(channel) {
+            s.add(payload.clone());
+        }
+    }
+}
+
 lazy_static::lazy_static! {
     pub(crate) static ref CUR_SESSION_ID: RwLock<SessionID> = Default::default(); // For desktop only
     static ref GLOBAL_EVENT_STREAM: RwLock<HashMap<String, StreamSink<String>>> = Default::default(); // rust to dart event channel
@@ -60,7 +160,7 @@ lazy_static::lazy_static! {
     pub static ref TEXTURE_RGBA_RENDERER_PLUGIN: Result<Library, LibError> = load_plugin_in_app_path("texture_rgba_renderer_plugin.dll");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 lazy_static::lazy_static! {
     pub static ref TEXTURE_RGBA_RENDERER_PLUGIN: Result<Library, LibError> = Library::open("libtexture_rgba_renderer_plugin.so");
 }
@@ -112,7 +212,7 @@ fn load_plugin_in_app_path(dll_name: &str) -> Result<Library, LibError> {
 #[cfg(not(windows))]
 #[no_mangle]
 pub extern "C" fn rustdesk_core_main() -> bool {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(all(not(target_env = "ohos"), any(target_os = "linux", target_os = "macos")))]
     {
         use hbb_common::libc;
 
@@ -122,7 +222,7 @@ pub extern "C" fn rustdesk_core_main() -> bool {
             std::process::exit(1);
         }
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     match crate::core_main::core_main() {
         Some(crate::core_main::CoreMainAction::StartUi(_)) => return true,
         Some(crate::core_main::CoreMainAction::ExitFailure(err)) => {
@@ -150,7 +250,7 @@ pub extern "C" fn handle_applicationShouldOpenUntitledFile() {
 #[no_mangle]
 pub extern "C" fn rustdesk_core_main_args(args_len: *mut c_int) -> *mut *mut c_char {
     unsafe { std::ptr::write(args_len, 0) };
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     {
         match crate::core_main::core_main() {
             Some(crate::core_main::CoreMainAction::StartUi(args)) => {
@@ -163,7 +263,7 @@ pub extern "C" fn rustdesk_core_main_args(args_len: *mut c_int) -> *mut *mut c_c
         }
         return std::ptr::null_mut() as _;
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     return std::ptr::null_mut() as _;
 }
 
@@ -257,12 +357,20 @@ pub struct FlutterHandler {
     display_rgbas: Arc<RwLock<HashMap<usize, RgbaData>>>,
     peer_info: Arc<RwLock<PeerInfo>>,
     use_texture_render: Arc<AtomicBool>,
+    #[cfg(target_env = "ohos")]
+    ohos_render_id: SessionID,
+    #[cfg(target_env = "ohos")]
+    ohos_video_output: Arc<std::sync::Mutex<HashMap<usize, (bool, Option<(u64, u64)>)>>>,
 }
 
 impl Default for FlutterHandler {
     fn default() -> Self {
         Self {
             session_handlers: Default::default(),
+            #[cfg(target_env = "ohos")]
+            ohos_render_id: SessionID::new_v4(),
+            #[cfg(target_env = "ohos")]
+            ohos_video_output: Default::default(),
             display_rgbas: Default::default(),
             peer_info: Default::default(),
             use_texture_render: Arc::new(
@@ -312,7 +420,7 @@ struct DisplaySessionInfo {
 struct VideoRenderer {
     is_support_multi_ui_session: bool,
     map_display_sessions: Arc<RwLock<HashMap<usize, DisplaySessionInfo>>>,
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     on_rgba_func: Option<Symbol<'static, FlutterRgbaRendererPluginOnRgba>>,
     #[cfg(feature = "vram")]
     on_texture_func: Option<Symbol<'static, FlutterGpuTextureRendererPluginCApiSetTexture>>,
@@ -320,7 +428,7 @@ struct VideoRenderer {
 
 impl Default for VideoRenderer {
     fn default() -> Self {
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
         let on_rgba_func = match &*TEXTURE_RGBA_RENDERER_PLUGIN {
             Ok(lib) => {
                 let find_sym_res = unsafe {
@@ -364,7 +472,7 @@ impl Default for VideoRenderer {
         Self {
             map_display_sessions: Default::default(),
             is_support_multi_ui_session: false,
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
             on_rgba_func,
             #[cfg(feature = "vram")]
             on_texture_func,
@@ -476,7 +584,7 @@ impl VideoRenderer {
         }
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     pub fn on_rgba(&self, display: usize, rgba: &scrap::ImageRgb) -> bool {
         let mut write_lock = self.map_display_sessions.write().unwrap();
         let opt_info = if !self.is_support_multi_ui_session {
@@ -671,6 +779,26 @@ impl FlutterHandler {
 }
 
 impl InvokeUiSession for FlutterHandler {
+    #[cfg(target_env = "ohos")]
+    fn ohos_session_id(&self) -> SessionID {
+        // One stable render identity for the core session, independent of the
+        // ordering/lifetime of the Flutter UI session handles attached to it.
+        self.ohos_render_id
+    }
+
+    #[cfg(target_env = "ohos")]
+    fn on_ohos_video_output(&self, display: usize, surface: bool) {
+        let output = (surface, scrap::ohos::direct_render::current_surface());
+        if self.ohos_video_output.lock().unwrap().insert(display, output) == Some(output) {
+            return;
+        }
+        self.push_event(
+            "ohos_video_output",
+            &[("display", display.to_string()), ("surface", surface.to_string())],
+            &[],
+        );
+    }
+
     // On the event stream, so that it keeps its order with the cursor_id events around it.
     fn set_cursor_data(&self, cd: CursorData) {
         let colors = cd.colors.to_vec();
@@ -867,7 +995,7 @@ impl InvokeUiSession for FlutterHandler {
     fn adapt_size(&self) {}
 
     #[inline]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
         let use_texture_render = self.use_texture_render.load(Ordering::Relaxed);
         self.on_rgba_flutter_texture_render(use_texture_render, display, rgba);
@@ -877,7 +1005,7 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     #[inline]
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
         self.on_rgba_soft_render(display, rgba);
     }
@@ -910,9 +1038,9 @@ impl InvokeUiSession for FlutterHandler {
         let features = serde_json::ser::to_string(&features).unwrap_or("".to_owned());
         let resolutions = serialize_resolutions(&pi.resolutions.resolutions);
         *self.peer_info.write().unwrap() = pi.clone();
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
         let is_support_multi_ui_session = crate::common::is_support_multi_ui_session(&pi.version);
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
         let is_support_multi_ui_session = false;
         self.session_handlers
             .write()
@@ -1071,7 +1199,7 @@ impl InvokeUiSession for FlutterHandler {
         );
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     fn clipboard(&self, content: String) {
         self.push_event("clipboard", &[("content", &content)], &[]);
     }
@@ -1260,7 +1388,7 @@ impl FlutterHandler {
     }
 
     #[inline]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     fn on_rgba_flutter_texture_render(
         &self,
         use_texture_render: bool,
@@ -1472,7 +1600,7 @@ pub fn send_clipboard_msg(msg: Message, _is_file: bool) {
 }
 
 // `except_session_id` is the session the content came from, to avoid sending it back.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub fn send_clipboard_msg_to_other_sessions(msg: Message, except_session_id: u64) {
     send_clipboard_msg_impl(msg, false, Some(except_session_id));
 }
@@ -1602,6 +1730,27 @@ pub mod connection_manager {
             debug_assert!(h.get("name").is_none());
             h.insert("name", json!(name));
 
+            #[cfg(target_env = "ohos")]
+            {
+                let payload = serde_json::ser::to_string(&h).unwrap_or("".to_owned());
+                let streams = GLOBAL_EVENT_STREAM.read().unwrap();
+                let mut sent = false;
+                for channel in [super::APP_TYPE_MAIN, "cm"] {
+                    if let Some(s) = streams.get(channel) {
+                        s.add(payload.clone());
+                        sent = true;
+                    }
+                }
+                if !sent {
+                    println!(
+                        "Push event {} failed. No {} or cm event stream found.",
+                        name,
+                        super::APP_TYPE_MAIN
+                    );
+                }
+                return;
+            }
+
             if let Some(s) = GLOBAL_EVENT_STREAM.read().unwrap().get(super::APP_TYPE_CM) {
                 s.add(serde_json::ser::to_string(&h).unwrap_or("".to_owned()));
             } else {
@@ -1614,11 +1763,11 @@ pub mod connection_manager {
         }
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     fn start_listen_ipc() {
         use crate::ui_cm_interface::{start_ipc, ConnectionManager};
 
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         std::thread::spawn(crate::ipc::start_pa);
 
         let cm = ConnectionManager {
@@ -1629,14 +1778,14 @@ pub mod connection_manager {
 
     #[inline]
     pub fn cm_init() {
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
         start_listen_ipc();
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_env = "ohos"))]
     use hbb_common::tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_env = "ohos"))]
     pub fn start_channel(
         rx: UnboundedReceiver<crate::ipc::Data>,
         tx: UnboundedSender<crate::ipc::Data>,
@@ -1987,7 +2136,7 @@ pub fn try_sync_peer_option(
     _value: Option<serde_json::Value>,
 ) {
     let mut event = Vec::new();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     if key == "view-only" {
         event = vec![
             ("k", json!(key.to_string())),
@@ -2154,7 +2303,7 @@ pub mod sessions {
             }
         }
         let s = SESSIONS.write().unwrap().remove(&remove_peer_key?);
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
         update_session_count_to_server();
         s
     }
@@ -2166,7 +2315,7 @@ pub mod sessions {
     /// process alive. The orphaned `io_loop` would otherwise keep answering
     /// `TestDelay`, so the peer never hits its inactivity timeout and the
     /// session stays established with no way to close it.
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     pub fn close_all_sessions() -> usize {
         // Release held keys before draining: the release path sends through
         // `get_cur_session()`, which resolves against SESSIONS, so draining
@@ -2194,6 +2343,8 @@ pub mod sessions {
                 session.close_event_stream(session_id);
             }
             session.close();
+            #[cfg(target_env = "ohos")]
+            super::ohos_cleanup_video_session(session);
         }
         sessions.len()
     }
@@ -2256,7 +2407,7 @@ pub mod sessions {
             let mut write_lock = s.ui_handler.session_handlers.write().unwrap();
             if let Some(h) = write_lock.get_mut(&session_id) {
                 h.displays = value.iter().map(|x| *x as usize).collect::<_>();
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                 let displays_refresh = value.clone();
                 if value.len() == 1 {
                     // Switch display.
@@ -2289,7 +2440,7 @@ pub mod sessions {
                 // One more key frame (first frame) will be sent because the refresh message.
                 // 2. If this display is currently captured -> Not refresh -> Message "Refresh display" is required.
                 // Without the message, the control side cannot see the latest display image.
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                 {
                     let is_support_multi_ui_session = crate::common::is_support_multi_ui_session(
                         &s.ui_handler.peer_info.read().unwrap().version,
@@ -2317,12 +2468,12 @@ pub mod sessions {
             .write()
             .unwrap()
             .insert(session_id, Default::default());
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
         update_session_count_to_server();
     }
 
     #[inline]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     fn update_session_count_to_server() {
         crate::ipc::update_controlling_session_count(SESSIONS.read().unwrap().len()).ok();
     }
@@ -2337,11 +2488,11 @@ pub mod sessions {
         if let Some(s) = SESSIONS.read().unwrap().get(&(peer_id, conn_type)) {
             let mut h = SessionHandler::default();
             h.displays = displays.iter().map(|x| *x as usize).collect::<_>();
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
             let is_support_multi_ui_session = crate::common::is_support_multi_ui_session(
                 &s.ui_handler.peer_info.read().unwrap().version,
             );
-            #[cfg(any(target_os = "android", target_os = "ios"))]
+            #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
             let is_support_multi_ui_session = false;
             h.renderer.is_support_multi_ui_session = is_support_multi_ui_session;
             let _ = s

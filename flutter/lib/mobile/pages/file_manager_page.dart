@@ -2,15 +2,19 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
 import 'package:flutter_hbb/models/file_model.dart';
+import 'package:flutter_hbb/models/model.dart';
 import 'package:get/get.dart';
 import 'package:toggle_switch/toggle_switch.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../common.dart';
 import '../../common/widgets/dialog.dart';
 import '../../consts.dart';
 import '../../utils/android_documents.dart';
+import '../../utils/ohos_session_window.dart';
 
 class FileManagerPage extends StatefulWidget {
   FileManagerPage(
@@ -67,7 +71,8 @@ extension SelectModeExt on Rx<SelectMode> {
 }
 
 class _FileManagerPageState extends State<FileManagerPage> {
-  final model = gFFI.fileModel;
+  late final FFI _ffi;
+  FileModel get model => _ffi.fileModel;
   final selectMode = SelectMode.none.obs;
 
   var showLocal = true;
@@ -276,34 +281,64 @@ class _FileManagerPageState extends State<FileManagerPage> {
   @override
   void initState() {
     super.initState();
-    gFFI.start(widget.id,
+    _ffi = isOhosDesktop ? FFI(Uuid().v4obj()) : gFFI;
+    _ffi.start(widget.id,
         isFileTransfer: true,
         loginMethod: widget.loginMethod,
         password: widget.password,
         isSharedPassword: widget.isSharedPassword,
         forceRelay: widget.forceRelay);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      gFFI.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      if (!isOhos || (mounted && !_ffi.closed && !_ffi.ffiModel.pi.isSet.value)) {
+        _ffi.dialogManager
+            .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      }
     });
-    gFFI.ffiModel.updateEventListener(gFFI.sessionId, widget.id);
+    _ffi.ffiModel.updateEventListener(_ffi.sessionId, widget.id);
     WakelockManager.enable(_uniqueKey);
   }
 
   @override
   void dispose() {
-    model.close().whenComplete(() {
-      gFFI.close();
-      gFFI.dialogManager.dismissAll();
+    if (isOhos) {
+      final closingModel = model.close();
+      final closingSession = _ffi.close();
+      _ffi.dialogManager.dismissAll();
       WakelockManager.disable(_uniqueKey);
-    });
+      final closing = Future.wait([closingModel, closingSession]);
+      OhosSessionWindow.trackDisposal(closing.then<void>((_) {}));
+      unawaited(closing.catchError((Object e, StackTrace stack) {
+        debugPrint('Failed to close file transfer: $e\n$stack');
+        return <void>[];
+      }));
+    } else {
+      model.close().whenComplete(() {
+        _ffi.close();
+        _ffi.dialogManager.dismissAll();
+        WakelockManager.disable(_uniqueKey);
+      });
+    }
     model.jobController.clear();
     super.dispose();
   }
 
+  void _requestClose() {
+    if (_ffi.ffiModel.pi.isSet.value) {
+      clientClose(_ffi.sessionId, _ffi);
+    } else {
+      closeConnection();
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => WillPopScope(
+  Widget build(BuildContext context) {
+    final popScope = WillPopScope(
       onWillPop: () async {
+        if (isOhos && !_ffi.ffiModel.pi.isSet.value) return true;
+        if (isOhosDesktop) {
+          _requestClose();
+          return false;
+        }
         if (selectMode.value != SelectMode.none) {
           selectMode.value = SelectMode.none;
           setState(() {});
@@ -312,13 +347,45 @@ class _FileManagerPageState extends State<FileManagerPage> {
         }
         return false;
       },
-      child: Scaffold(
+      child: isOhos
+          ? Obx(() {
+              if (!_ffi.ffiModel.pi.isSet.value) {
+                return Scaffold(
+                  appBar: AppBar(
+                    leading: IconButton(
+                      tooltip: translate('Close'),
+                      icon: const Icon(Icons.close),
+                      onPressed: _requestClose,
+                    ),
+                    title: Text(translate('File Transfer')),
+                  ),
+                );
+              }
+              return _buildScaffold(context);
+            })
+          : _buildScaffold(context),
+    );
+    if (!isOhos) return popScope;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): _requestClose,
+      },
+      child: Focus(
+        autofocus: true,
+        child: popScope,
+      ),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context) => Scaffold(
         // backgroundColor: MyTheme.grayBg,
         appBar: AppBar(
           leading: Row(children: [
             IconButton(
                 icon: Icon(Icons.close),
-                onPressed: () => clientClose(gFFI.sessionId, gFFI)),
+                tooltip: isOhos ? translate('Close') : null,
+                onPressed:
+                    isOhos ? _requestClose : () => clientClose(_ffi.sessionId, _ffi)),
           ]),
           centerTitle: true,
           title: ToggleSwitch(
@@ -484,7 +551,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
                   } else if (v == "folder") {
                     final name = TextEditingController();
                     String? errorText;
-                    gFFI.dialogManager.show((setState, close, context) {
+                    _ffi.dialogManager.show((setState, close, context) {
                       name.addListener(() {
                         if (errorText != null) {
                           setState(() {
@@ -547,7 +614,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
                 selectMode: selectMode,
               ),
         bottomSheet: bottomSheet(),
-      ));
+      );
 
   Widget? bottomSheet() {
     return Obx(() {
@@ -821,7 +888,10 @@ class _FileManagerViewState extends State<FileManagerView> {
                                   enabled: false,
                                 ),
                                 if (!entries[index].isDrive &&
-                                    versionCmp(gFFI.ffiModel.pi.version,
+                                    versionCmp(
+                                            controller.rootState.target
+                                                    ?.ffiModel.pi.version ??
+                                                '',
                                             "1.3.0") >=
                                         0)
                                   PopupMenuItem(

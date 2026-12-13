@@ -834,5 +834,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "啟用 Unicode 輸入"),
         ("unicode-input-tip", "擷取 KeePassXC 自動輸入等工具傳送的 Unicode 文字。需要使用輸入來源 1。"),
         ("Remote terminal access requires an active desktop session", "若要存取遠端終端機，必須有作用中的桌面工作階段"),
+        ("This device is missing the following restricted system permissions. Some controlled-side features may be limited:", "目前裝置缺少以下受限系統權限，部分被控功能可能受限："),
+        ("Screen recording without confirmation prompts", "無彈窗錄影"),
+        ("Remote keyboard and mouse control", "遠端鍵鼠控制"),
+        ("Please enable the permissions in System Settings → Privacy & security.", "請前往 系統設定 → 隱私權與安全性 中為本應用程式開啟對應權限。"),
     ].iter().cloned().collect();
 }

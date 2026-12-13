@@ -5,6 +5,7 @@ use std::{
 };
 
 #[cfg(not(any(target_os = "ios")))]
+
 use crate::{common::API_LOG_INTERVAL, ui_interface::get_builtin_option, Connection};
 use hbb_common::{
     config::{self, Config, LocalConfig},
@@ -41,16 +42,19 @@ lazy_static::lazy_static! {
 }
 
 #[cfg(not(any(target_os = "ios")))]
+
 pub fn start() {
     let _sender = SENDER.lock().unwrap();
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios")))]
+
 pub fn signal_receiver() -> broadcast::Receiver<Vec<i32>> {
     SENDER.lock().unwrap().subscribe()
 }
 
 #[cfg(not(any(target_os = "ios")))]
+
 fn start_hbbs_sync() -> broadcast::Sender<Vec<i32>> {
     let (tx, _rx) = broadcast::channel::<Vec<i32>>(16);
     std::thread::spawn(move || start_hbbs_sync_async());
@@ -98,6 +102,7 @@ impl InfoUploaded {
 }
 
 #[cfg(not(any(target_os = "ios")))]
+
 #[tokio::main(flavor = "current_thread")]
 async fn start_hbbs_sync_async() {
     let mut interval = crate::rustdesk_interval(tokio::time::interval_at(
@@ -403,6 +408,7 @@ async fn handle_config_options(
 
 #[allow(unused)]
 #[cfg(not(any(target_os = "ios")))]
+
 pub fn is_pro() -> bool {
     PRO.lock().unwrap().clone()
 }

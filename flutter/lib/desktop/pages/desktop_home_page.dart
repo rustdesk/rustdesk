@@ -723,7 +723,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         systemError = error;
         setState(() {});
       }
-      final v = await mainGetBoolOption(kOptionStopService);
+      final v = isOhos
+          ? !gFFI.serverModel.isStart
+          : await mainGetBoolOption(kOptionStopService);
       if (v != svcStopped.value) {
         svcStopped.value = v;
         setState(() {});
@@ -765,6 +767,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         }
       }
     });
+    if (isOhos) {
+      svcStopped.value = !gFFI.serverModel.isStart;
+    }
     Get.put<RxBool>(svcStopped, tag: 'stop-service');
     rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);
 
