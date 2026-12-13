@@ -67,7 +67,13 @@ New-LocalUser -Name $user -Password (ConvertTo-SecureString $upw -AsPlainText -F
 Add-LocalGroupMember -Group Administrators -Member $user
 $account = "$env:COMPUTERNAME\$user"
 cmdkey "/generic:TERMSRV/127.0.0.2" "/user:$account" "/pass:$upw" | Out-Null
-$client = Start-Process mstsc.exe -ArgumentList '/v:127.0.0.2 /w:1600 /h:1000' -PassThru
+# RDP's own clipboard redirection (rdpclip, files included) would sync the two sessions' clipboards
+# and replace each copy before RustDesk reads it: turn it off for this session.
+$tsp = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+New-Item -Force $tsp | Out-Null
+Set-ItemProperty $tsp fDisableClip 1 -Type DWord
+[IO.File]::WriteAllText("$env:TEMP\e2e.rdp", "full address:s:127.0.0.2`r`nusername:s:$account`r`ndesktopwidth:i:1600`r`ndesktopheight:i:1000`r`nscreen mode id:i:1`r`nredirectclipboard:i:0`r`nredirectdrives:i:0`r`nprompt for credentials:i:0`r`n", $utf8)
+$client = Start-Process mstsc.exe -ArgumentList "`"$env:TEMP\e2e.rdp`"" -PassThru
 $session = $null
 $deadline = (Get-Date).AddSeconds(90)
 while ((Get-Date) -lt $deadline -and -not $session) {

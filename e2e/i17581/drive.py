@@ -149,6 +149,28 @@ def case(name, direction, files, how, expect, results):
                     "expected": {f: expect[f][0] for f in files}, "found": found})
 
 
+def text_case(name, direction, results):
+    """Plain text, the path #17582 reports: no paste step, the other side's clipboard just changes."""
+    token = f"e2e-17581-{name}-{random.randrange(10**8)}"
+    log(f"---- {name}: {direction} text")
+    if direction == "c2h":
+        agent("kill")
+        agent("ps", args=[CLIP, "settext", "-Paths", token], timeout=60)
+        read = lambda: ps("gettext")
+    else:
+        ps("settext", "-Paths", token)
+        read = lambda: (lambda r: (r["out"] + r["err"]).strip())(agent("ps", args=[CLIP, "gettext"], timeout=60))
+    got, deadline = "", time.time() + 20
+    while time.time() < deadline:
+        got = read()
+        if got == "text=" + token:
+            break
+        time.sleep(1)
+    ok = got == "text=" + token
+    log(f"{'PASS' if ok else 'FAIL'} {name}: other side has {got[:80]!r}")
+    results.append({"case": name, "direction": direction, "how": "text", "ok": ok, "found": got[:80]})
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     expect = make_sources()
@@ -177,6 +199,12 @@ def main():
         ("h2c-multi", "h2c", ["a.bin", "b.pdf", "note.txt"], "file-drop-list"),
         ("c2h-jpg-again", "c2h", ["photo.jpg"], "explorer-copy"),
     ]
+    for c in [("c2h-text", "c2h"), ("h2c-text", "h2c")]:
+        try:
+            text_case(*c, results)
+        except Exception as e:
+            log(f"ERROR {c[0]}: {e!r}")
+            results.append({"case": c[0], "ok": False, "error": repr(e)})
     for c in cases:
         try:
             case(*c, expect, results)

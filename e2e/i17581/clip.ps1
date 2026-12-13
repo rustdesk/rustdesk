@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)] [ValidateSet('copy', 'setfiles', 'paste', 'formats')] [string] $Op, [string[]] $Paths = @(), [int] $Keep = 0)
+param([Parameter(Mandatory)] [ValidateSet('copy', 'setfiles', 'paste', 'formats', 'settext', 'gettext')] [string] $Op, [string[]] $Paths = @(), [int] $Keep = 0)
 # Clipboard steps as a user does them in Explorer. Run with -STA. -Keep keeps the process, and the
 # shell objects it made, alive for that many seconds, pumping messages so that other processes can
 # call into them.
@@ -39,6 +39,8 @@ switch ($Op) {
         $sh = New-Object -ComObject Shell.Application
         $sh.NameSpace($Paths[0]).Self.InvokeVerb('paste')
     }
+    'settext' { [Windows.Forms.Clipboard]::SetText($Paths[0]) }
+    'gettext' { if ([Windows.Forms.Clipboard]::ContainsText()) { 'text=' + [Windows.Forms.Clipboard]::GetText() } else { 'no text' } }
     'formats' {
         $o = [Windows.Forms.Clipboard]::GetDataObject()
         if ($o) { $o.GetFormats($false) -join ',' } else { 'none' }
