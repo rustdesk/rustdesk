@@ -171,7 +171,6 @@ def case(name, direction, files, paste, expect, results, copy="list"):
     try:
         hwnd = json.loads(pasted.splitlines()[-1]).get("hwnd")
         if hwnd:
-            import ctypes
             ctypes.windll.user32.PostMessageW(hwnd, 0x10, 0, 0)
     except Exception:
         pass
