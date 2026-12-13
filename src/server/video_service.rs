@@ -699,6 +699,10 @@ fn run(vs: VideoService) -> ResultType<()> {
             bail!(e);
         }
     }
+    #[cfg(windows)]
+    if vs.source.is_monitor() {
+        announce_privacy_mode_display(&sp, display_idx, &c)?;
+    }
     VIDEO_QOS.lock().unwrap().store_bitrate(encoder.bitrate());
     VIDEO_QOS
         .lock()
@@ -1265,6 +1269,33 @@ fn check_privacy_mode_changed(
         bail!("SWITCH");
     }
     Ok(())
+}
+
+// Privacy mode 2 can switch to the virtual display between two runs of this service: one run
+// exits before the switch, the next starts on the new display with the new privacy id, and no
+// check sees a change. Announce the display whenever capture starts in privacy mode 2.
+#[cfg(windows)]
+fn announce_privacy_mode_display(
+    sp: &GenericService,
+    display_idx: usize,
+    ci: &CapturerInfo,
+) -> ResultType<()> {
+    if ci.privacy_mode_id == INVALID_PRIVACY_MODE_CONN_ID
+        || !is_current_privacy_mode_impl(crate::privacy_mode::PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY)
+    {
+        return Ok(());
+    }
+    crate::display_service::check_displays_changed().ok();
+    let display = display_service::get_display_info(ci.current);
+    let Some(msg_out) = make_display_changed_msg(display_idx, display, VideoSource::Monitor) else {
+        return Ok(());
+    };
+    let msg_out = Arc::new(msg_out);
+    sp.send_shared(msg_out.clone());
+    sp.snapshot(move |sps| {
+        sps.send_shared(msg_out.clone());
+        Ok(())
+    })
 }
 
 #[inline]
