@@ -735,6 +735,16 @@ jobs:
         with:
           name: ${{ matrix.job.target }}
 
+      - name: Ensure unzip is available
+        # Git Bash on the hosted Windows image no longer provides unzip, which the
+        # usbmmidd_v2 extraction below needs.
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            choco install unzip --yes --no-progress
+            echo "C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
+          fi
+
       - name: Build rustdesk
         id: build
         shell: bash
