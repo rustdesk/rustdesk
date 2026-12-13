@@ -106,17 +106,24 @@ def wait_pasted(dst, names, expect, timeout=60):
     return found
 
 
-def case(name, direction, files, paste, expect, results):
+def case(name, direction, files, paste, expect, results, copy="list"):
     """c2h pastes the controller's files into the host session, h2c the other way. The copy side
     puts a file drop list (CF_HDROP, as Explorer's Copy does) on its clipboard; paste is explorer
     (Ctrl+V in an Explorer window) or ole (paste.py reading the data object directly)."""
-    log(f"---- {name}: {direction} paste={paste} {files}")
+    log(f"---- {name}: {direction} copy={copy} paste={paste} {files}")
     srcs = [os.path.join(SRC, f) for f in files]
     if direction == "c2h":
         dst = os.path.join("C:\\e2e-dst", name)
         os.makedirs(dst)
         agent("kill")
-        agent("ps", args=[CLIP, "setfiles", "-Paths", ",".join(srcs)], timeout=60)
+        if copy == "explorer":
+            folder = os.path.join(SHARED, "src-" + name)
+            os.makedirs(folder)
+            for f in files:
+                shutil.copy(os.path.join(SRC, f), folder)
+            log("explorer copy:", agent("explorer_copy", folder=folder, timeout=60))
+        else:
+            agent("ps", args=[CLIP, "setfiles", "-Paths", ",".join(srcs)], timeout=60)
         time.sleep(4)
         r = agent("ps", args=[CLIP, "formats"], timeout=60)
         log("controller (copy side) formats:", (r["out"] + r["err"]).strip())
@@ -146,7 +153,7 @@ def case(name, direction, files, paste, expect, results):
         pass
     ok = all(f in found and found[f]["size"] == expect[f][0] and found[f]["sha_ok"] for f in files)
     log(f"{'PASS' if ok else 'FAIL'} {name}: expected", {f: expect[f][0] for f in files}, "found", found)
-    results.append({"case": name, "direction": direction, "paste": paste, "ok": ok, "formats": formats,
+    results.append({"case": name, "direction": direction, "copy": copy, "paste": paste, "ok": ok, "formats": formats,
                     "expected": {f: expect[f][0] for f in files}, "found": found, "paste_result": pasted[:3000]})
 
 
@@ -192,23 +199,26 @@ def main():
 
     results = []
     cases = [
-        ("c2h-txt-explorer", "c2h", ["note.txt"], "explorer"),
-        ("c2h-jpg-explorer", "c2h", ["photo.jpg"], "explorer"),
-        ("c2h-zip-explorer", "c2h", ["archive.zip"], "explorer"),
-        ("c2h-multi-explorer", "c2h", ["a.bin", "b.pdf", "note.txt"], "explorer"),
-        ("c2h-jpg-ole", "c2h", ["photo.jpg"], "ole"),
-        ("c2h-multi-ole", "c2h", ["a.bin", "b.pdf", "note.txt"], "ole"),
-        ("h2c-jpg-ole", "h2c", ["photo.jpg"], "ole"),
+        # As the report: Explorer's Copy on the controller, Explorer's Paste on the host.
+        ("c2h-ex-txt", "c2h", ["note.txt"], "explorer", "explorer"),
+        ("c2h-ex-jpg", "c2h", ["photo.jpg"], "explorer", "explorer"),
+        ("c2h-ex-zip", "c2h", ["archive.zip"], "explorer", "explorer"),
+        ("c2h-ex-multi", "c2h", ["a.bin", "b.pdf", "note.txt"], "explorer", "explorer"),
+        ("c2h-ex-jpg-ole", "c2h", ["photo.jpg"], "ole", "explorer"),
+        # A plain file drop list on the controller.
+        ("c2h-list-jpg", "c2h", ["photo.jpg"], "explorer", "list"),
+        ("c2h-list-multi-ole", "c2h", ["a.bin", "b.pdf", "note.txt"], "ole", "list"),
+        ("h2c-list-jpg-ole", "h2c", ["photo.jpg"], "ole", "list"),
     ]
-    for c in [("c2h-text", "c2h"), ("h2c-text", "h2c")]:
+    for c in cases:
         try:
-            text_case(*c, results)
+            case(*c[:4], expect, results, copy=c[4])
         except Exception as e:
             log(f"ERROR {c[0]}: {e!r}")
             results.append({"case": c[0], "ok": False, "error": repr(e)})
-    for c in cases:
+    for c in [("c2h-text", "c2h"), ("h2c-text", "h2c")]:
         try:
-            case(*c, expect, results)
+            text_case(*c, results)
         except Exception as e:
             log(f"ERROR {c[0]}: {e!r}")
             results.append({"case": c[0], "ok": False, "error": repr(e)})

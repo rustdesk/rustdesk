@@ -131,6 +131,24 @@ def focus(hwnd):
     return user32.GetForegroundWindow() == hwnd
 
 
+def explorer_window(name):
+    found = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def cb(hwnd, _):
+        c = ctypes.create_unicode_buffer(128)
+        t = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, c, 128)
+        user32.GetWindowTextW(hwnd, t, 256)
+        if user32.IsWindowVisible(hwnd) and c.value == "CabinetWClass" and (
+                t.value == name or t.value.startswith(name + " - ")):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return found[0] if found else None
+
+
 def run(cmd, state):
     op = cmd["op"]
     if op == "quit":
@@ -161,6 +179,33 @@ def run(cmd, state):
     if op == "run":
         r = subprocess.run(cmd["argv"], capture_output=True, text=True, timeout=cmd.get("timeout", 170))
         return {"code": r.returncode, "out": r.stdout[-8000:], "err": r.stderr[-4000:]}
+    if op == "explorer_copy":
+        # A user's copy: open the folder in Explorer, select everything, Ctrl+C.
+        subprocess.Popen(["explorer.exe", cmd["folder"]])
+        name = os.path.basename(cmd["folder"])
+        hwnd, deadline = None, time.time() + 25
+        while time.time() < deadline and not hwnd:
+            time.sleep(0.5)
+            hwnd = explorer_window(name)
+        if not hwnd:
+            return {"found": False}
+        user32.SetForegroundWindow(hwnd)
+        time.sleep(0.5)
+        r = wt.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        # The empty part of the file list, below the few files: focuses the list without opening anything.
+        click((r.left + r.right) // 2, r.bottom - 60)
+        time.sleep(0.5)
+        fg = user32.GetForegroundWindow() == hwnd
+        for mods, vk in (([0x11], 0x41), ([0x11], 0x43)):
+            seq = [key(m) for m in mods] + [key(vk), key(vk, True)] + [key(m, True) for m in reversed(mods)]
+            for i in seq:
+                send(i)
+                time.sleep(0.05)
+            time.sleep(0.5)
+        time.sleep(1)
+        user32.PostMessageW(hwnd, 0x10, 0, 0)
+        return {"found": True, "foreground": fg}
     if op == "kill":
         for p in state.pop("kept", []):
             p.kill()

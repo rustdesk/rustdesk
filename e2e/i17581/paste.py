@@ -90,9 +90,12 @@ def explorer(folder):
     win, deadline = None, time.time() + 20
     while time.time() < deadline and not win:
         time.sleep(0.5)
-        win = next((w for w in windows() if w["class"] == "CabinetWClass" and w["title"].endswith(name)), None)
+        win = next((w for w in windows() if w["class"] == "CabinetWClass"
+                    and (w["title"] == name or w["title"].startswith(name + " - "))), None)
     if not win:
-        return {"ok": False, "error": "no Explorer window", "windows": windows()[:15]}
+        # Titles of other windows can carry the RustDesk ID: list Explorer's only.
+        return {"ok": False, "error": "no Explorer window",
+                "explorer": [w["title"] for w in windows() if w["class"] == "CabinetWClass"]}
     hwnd = win["hwnd"]
     user32.ShowWindow(hwnd, 3)
     user32.SetForegroundWindow(hwnd)
@@ -107,7 +110,8 @@ def explorer(folder):
         send(i)
         time.sleep(0.05)
     time.sleep(12)
-    new = [{k: w[k] for k in ("title", "class", "rect")} for w in windows() if w["hwnd"] not in before]
+    new = [{"title": w["title"] if w["class"] in ("CabinetWClass", "OperationStatusWindow", "#32770") else "",
+            "class": w["class"], "rect": w["rect"]} for w in windows() if w["hwnd"] not in before]
     return {"ok": True, "foreground": fg, "new_windows": new, "hwnd": hwnd}
 
 
