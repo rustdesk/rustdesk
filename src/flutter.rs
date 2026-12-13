@@ -946,7 +946,11 @@ impl InvokeUiSession for FlutterHandler {
             if peer_info.platform == crate::common::PLATFORM_LINUX
                 && peer_info.displays == *displays
                 && serde_json::from_str::<serde_json::Value>(&peer_info.platform_additions)
-                    .is_ok_and(|info| info["is_wayland"] == true)
+                    .is_ok_and(|info| {
+                        info["is_wayland"] == true
+                            && (info["supports_high_resolution_scroll"].is_boolean()
+                                || info["supports_smooth_scroll"].is_boolean())
+                    })
             {
                 return;
             }
