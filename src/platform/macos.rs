@@ -746,21 +746,32 @@ fn get_active_user(t: &str) -> String {
     "".to_owned()
 }
 
-/// `/dev/console` can stay owned by root while a user is back at the console, until the next
-/// login or reboot (#17489). Only in that state, return the user that loginwindow's session
-/// record names. `None` whenever the owner is not root, so every other state keeps the owner.
+/// `/dev/console` can stay owned by root while a user is back at the console, until a reboot
+/// (#17489). Only in that state, return the user that loginwindow's session record names.
+/// `None` whenever the owner is not root, so every other state keeps the owner.
 pub(crate) fn console_user_behind_root_owner() -> Option<(String, u32)> {
     use std::os::unix::fs::MetadataExt;
-    if std::fs::metadata("/dev/console").ok()?.uid() != 0 {
-        return None;
-    }
-    let (name, uid) = console_session_user()?;
+    let owner = || std::fs::metadata("/dev/console").ok().map(|m| m.uid());
+    let (name, uid) = user_behind_root_owner(owner, console_session_user)?;
     hbb_common::throttled_log!(
         std::time::Duration::from_secs(600),
         warn,
         "/dev/console is owned by root but {name} (uid {uid}) is at the console; using {name}"
     );
     Some((name, uid))
+}
+
+/// The owner is read again after the session lookup: if the console was handed to a user in
+/// between, the session record may still name the previous one, and the new owner must win.
+fn user_behind_root_owner(
+    owner: impl Fn() -> Option<u32>,
+    session: impl FnOnce() -> Option<(String, u32)>,
+) -> Option<(String, u32)> {
+    if owner()? != 0 {
+        return None;
+    }
+    let user = session().and_then(|(name, uid)| real_console_user(name, uid))?;
+    (owner()? == 0).then_some(user)
 }
 
 fn console_session_user() -> Option<(String, u32)> {
@@ -2319,19 +2330,26 @@ mod update_tests {
 
 #[cfg(test)]
 mod console_user_tests {
-    use super::real_console_user;
+    use super::user_behind_root_owner;
 
-    #[test]
-    fn login_window_is_not_a_console_user() {
-        assert_eq!(real_console_user("loginwindow".to_owned(), 0), None);
-        assert_eq!(real_console_user(String::new(), 0), None);
+    fn alice() -> Option<(String, u32)> {
+        Some(("alice".to_owned(), 501))
     }
 
     #[test]
-    fn logged_in_user_is_the_console_user() {
-        assert_eq!(
-            real_console_user("alice".to_owned(), 501),
-            Some(("alice".to_owned(), 501))
-        );
+    fn root_owned_console_uses_the_session_user() {
+        assert_eq!(user_behind_root_owner(|| Some(0), alice), alice());
+    }
+
+    #[test]
+    fn user_owned_console_keeps_the_owner() {
+        assert_eq!(user_behind_root_owner(|| Some(501), alice), None);
+    }
+
+    #[test]
+    fn login_window_stays_root() {
+        let login_window = || Some(("loginwindow".to_owned(), 0));
+        assert_eq!(user_behind_root_owner(|| Some(0), login_window), None);
+        assert_eq!(user_behind_root_owner(|| Some(0), || None), None);
     }
 }
