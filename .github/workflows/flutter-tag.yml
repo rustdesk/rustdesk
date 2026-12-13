@@ -9,6 +9,15 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+-[0-9]+'
       - '[0-9]+.[0-9]+.[0-9]+-[0-9]+'
 
+# Fork builds need write scopes granted explicitly: the reusable workflow's
+# generate-sbom and publish-signed-update-metadata jobs request contents write.
+permissions:
+  contents: write
+  actions: write
+  id-token: write
+  checks: write
+  packages: write
+
 jobs:
   run-flutter-tag-build:
     uses: ./.github/workflows/flutter-build.yml
