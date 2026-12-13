@@ -185,6 +185,9 @@ fn console_owner_uid() -> Option<u32> {
 #[cfg(target_os = "macos")]
 #[inline]
 fn active_uid_strict() -> Option<u32> {
+    if let Some((_, uid)) = crate::platform::macos::console_user_behind_root_owner() {
+        return Some(uid);
+    }
     // Prefer the filesystem metadata over parsing external command output.
     console_owner_uid()
 }

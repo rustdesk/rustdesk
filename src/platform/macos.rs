@@ -730,6 +730,9 @@ fn unsafe_get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
 }
 
 fn get_active_user(t: &str) -> String {
+    if let Some((name, uid)) = console_user_behind_root_owner() {
+        return if t == "-n" { uid.to_string() } else { name };
+    }
     if let Ok(output) = std::process::Command::new("ls")
         .args(vec![t, "/dev/console"])
         .output()
@@ -741,6 +744,49 @@ fn get_active_user(t: &str) -> String {
         }
     }
     "".to_owned()
+}
+
+/// `/dev/console` can stay owned by root while a user is back at the console, until the next
+/// login or reboot (#17489). Only in that state, return the user that loginwindow's session
+/// record names. `None` whenever the owner is not root, so every other state keeps the owner.
+pub(crate) fn console_user_behind_root_owner() -> Option<(String, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    if std::fs::metadata("/dev/console").ok()?.uid() != 0 {
+        return None;
+    }
+    let (name, uid) = console_session_user()?;
+    hbb_common::throttled_log!(
+        std::time::Duration::from_secs(600),
+        warn,
+        "/dev/console is owned by root but {name} (uid {uid}) is at the console; using {name}"
+    );
+    Some((name, uid))
+}
+
+fn console_session_user() -> Option<(String, u32)> {
+    use core_foundation::{base::TCFType, string::CFString};
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    extern "C" {
+        fn SCDynamicStoreCopyConsoleUser(
+            store: *const c_void,
+            uid: *mut u32,
+            gid: *mut u32,
+        ) -> CFStringRef;
+    }
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: a null store makes a one-off configd read; the out-pointers are valid locals.
+    let name = unsafe { SCDynamicStoreCopyConsoleUser(std::ptr::null(), &mut uid, &mut gid) };
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: a Copy function returns a +1 reference, which the wrapper releases on drop.
+    let name = unsafe { CFString::wrap_under_create_rule(name) }.to_string();
+    real_console_user(name, uid)
+}
+
+/// The login window records itself as `loginwindow` with uid 0.
+fn real_console_user(name: String, uid: u32) -> Option<(String, u32)> {
+    (uid != 0 && !name.is_empty() && name != "loginwindow").then_some((name, uid))
 }
 
 pub fn get_active_username() -> String {
@@ -2268,5 +2314,24 @@ mod update_tests {
         }
 
         std::fs::remove_dir_all(test_dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod console_user_tests {
+    use super::real_console_user;
+
+    #[test]
+    fn login_window_is_not_a_console_user() {
+        assert_eq!(real_console_user("loginwindow".to_owned(), 0), None);
+        assert_eq!(real_console_user(String::new(), 0), None);
+    }
+
+    #[test]
+    fn logged_in_user_is_the_console_user() {
+        assert_eq!(
+            real_console_user("alice".to_owned(), 501),
+            Some(("alice".to_owned(), 501))
+        );
     }
 }
