@@ -1,3 +1,4 @@
+pub(super) use super::ipc_auth::SYSTEM_SID;
 use crate::platform::windows as platform;
 use hbb_common::{anyhow::Context, bail, config, tokio::time::sleep, ResultType};
 use parity_tokio_ipc::{ConnectionClient, SecurityAttributes};
@@ -35,7 +36,6 @@ pub(super) mod cm;
 const CLIENT_ACCESS: u32 = FILE_GENERIC_READ.0 | FILE_WRITE_DATA.0;
 const PIPE_BUSY_RETRY: Duration = Duration::from_millis(50);
 const AUTH_LOG_INTERVAL: Duration = Duration::from_secs(5);
-pub(super) const SYSTEM_SID: &str = "S-1-5-18";
 const ACCESS_ALLOWED_ACE_TYPE_U8: u8 = 0;
 
 struct LocalAllocation(*mut c_void);

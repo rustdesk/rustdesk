@@ -146,7 +146,6 @@ mod tests {
             f: Box::new(move || fs::remove_dir_all(&directory).unwrap()),
         };
         let _main = UnixListener::bind(main_path)?;
-        crate::ipc::connect(TEST_TIMEOUT_MS, "").await?;
         let mut sync = parity_tokio_ipc::Endpoint::new(sync_path.clone()).incoming()?;
 
         let _owner = tokio::net::UnixStream::connect(&sync_path).await?;

@@ -141,12 +141,15 @@ pub(crate) fn is_allowed_windows_session_scoped_peer(
         )
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+pub(super) const SYSTEM_SID: &str = "S-1-5-18";
+
+#[cfg(any(windows, test))]
 fn is_allowed_windows_main_peer_account(
     peer_sid: Option<&str>,
     expected_sid: Option<&str>,
 ) -> bool {
-    peer_sid.is_some_and(|sid| sid == super::ipc_windows::SYSTEM_SID || Some(sid) == expected_sid)
+    peer_sid.is_some_and(|sid| sid == SYSTEM_SID || Some(sid) == expected_sid)
 }
 
 #[cfg(windows)]
@@ -805,7 +808,7 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
         let peer_sid = peer_sid_result
             .as_ref()
             .and_then(|result| result.as_deref().ok());
-        let peer_is_system = peer_sid.map(|sid| sid == super::ipc_windows::SYSTEM_SID);
+        let peer_is_system = peer_sid.map(|sid| sid == SYSTEM_SID);
         let expected_sid_result = server_session_id
             .filter(|session| peer_session_id == Some(*session) && peer_is_system == Some(false))
             .map(crate::platform::windows::ipc_session_user_sid_string);
@@ -966,13 +969,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
     fn windows_main_peer_requires_the_expected_account() {
-        use super::is_allowed_windows_main_peer_account;
+        use super::{is_allowed_windows_main_peer_account, SYSTEM_SID};
 
         let expected = Some("S-1-5-21-1-2-3-1000");
         let other = Some("S-1-5-21-1-2-3-1001");
-        let system = Some(super::super::ipc_windows::SYSTEM_SID);
+        let system = Some(SYSTEM_SID);
         assert!(is_allowed_windows_main_peer_account(expected, expected));
         assert!(is_allowed_windows_main_peer_account(system, None));
         assert!(!is_allowed_windows_main_peer_account(other, expected));
