@@ -196,6 +196,14 @@ def run(cmd, state):
         # The empty part of the file list, below the few files: focuses the list without opening anything.
         click((r.left + r.right) // 2, r.bottom - 60)
         time.sleep(0.5)
+        if user32.GetForegroundWindow() != hwnd:
+            # The session's first Explorer window can open behind; activate it and click again.
+            user32.ShowWindow(hwnd, 9)
+            user32.SetForegroundWindow(hwnd)
+            time.sleep(1)
+            user32.GetWindowRect(hwnd, ctypes.byref(r))
+            click((r.left + r.right) // 2, r.bottom - 60)
+            time.sleep(0.5)
         fg = user32.GetForegroundWindow() == hwnd
         for mods, vk in (([0x11], 0x41), ([0x11], 0x43)):
             seq = [key(m) for m in mods] + [key(vk), key(vk, True)] + [key(m, True) for m in reversed(mods)]

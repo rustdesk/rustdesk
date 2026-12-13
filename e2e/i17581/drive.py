@@ -76,6 +76,15 @@ def make_sources():
     for name, data in files.items():
         with open(os.path.join(SRC, name), "wb") as f:
             f.write(data)
+    # Files inside a zip, which Explorer shows as a folder and extracts only on demand.
+    inner = {"inner.bin": bytes(rnd.getrandbits(8) for _ in range(200 * 1024 + 7)),
+             "inner.txt": b"inside a zip folder\r\n" * 40}
+    import zipfile
+    os.makedirs(os.path.join(SHARED, "zipsrc"), exist_ok=True)
+    with zipfile.ZipFile(os.path.join(SHARED, "zipsrc", "bundle.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in inner.items():
+            z.writestr(name, data)
+    files.update(inner)
     return {name: (len(data), hashlib.sha256(data).hexdigest()) for name, data in files.items()}
 
 
@@ -122,6 +131,8 @@ def case(name, direction, files, paste, expect, results, copy="list"):
             for f in files:
                 shutil.copy(os.path.join(SRC, f), folder)
             log("explorer copy:", agent("explorer_copy", folder=folder, timeout=60))
+        elif copy == "explorer-zip":
+            log("explorer copy:", agent("explorer_copy", folder=os.path.join(SHARED, "zipsrc", "bundle.zip"), timeout=60))
         else:
             agent("ps", args=[CLIP, "setfiles", "-Paths", ",".join(srcs)], timeout=60)
         time.sleep(4)
@@ -201,6 +212,10 @@ def main():
     cases = [
         # As the report: Explorer's Copy on the controller, Explorer's Paste on the host.
         ("c2h-ex-txt", "c2h", ["note.txt"], "explorer", "explorer"),
+        ("c2h-ex-txt-2", "c2h", ["note.txt"], "explorer", "explorer"),
+        # Copied from inside a zip folder.
+        ("c2h-zipitem", "c2h", ["inner.bin", "inner.txt"], "explorer", "explorer-zip"),
+        ("c2h-zipitem-ole", "c2h", ["inner.bin", "inner.txt"], "ole", "explorer-zip"),
         ("c2h-ex-jpg", "c2h", ["photo.jpg"], "explorer", "explorer"),
         ("c2h-ex-zip", "c2h", ["archive.zip"], "explorer", "explorer"),
         ("c2h-ex-multi", "c2h", ["a.bin", "b.pdf", "note.txt"], "explorer", "explorer"),
