@@ -51,7 +51,7 @@ void main() {
     ], 53);
     expect(steps.map((s) => s == null ? null : (s.x, s.y)), [
       (0, 0), (0, 0), (0, 0), (0, 1), //
-      null, // nothing pending horizontally: sent as before
+      null, // a whole notch: sent as before
       (0, -1), (0, 0), (0, 0), (0, 0), (0, 0),
     ]);
   });

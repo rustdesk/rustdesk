@@ -15,8 +15,8 @@ class WheelNotchAccumulator {
   var _last = Offset.zero;
 
   /// Returns null for an event of at least one whole notch, which the caller
-  /// sends as before (with its burst acceleration toward macOS peers), keeping
-  /// what is pending. Otherwise returns the steps to send now.
+  /// sends as one step, as before (with its burst acceleration toward macOS
+  /// peers), and what is pending stays. Otherwise returns the steps to send now.
   ///
   /// As the kernel's hid-logitech-hidpp does for REL_WHEEL, a step is sent at
   /// half a notch, and what is pending is dropped when the wheel turns back.
