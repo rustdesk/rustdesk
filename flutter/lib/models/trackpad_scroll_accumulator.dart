@@ -52,7 +52,10 @@ class TrackpadScrollAccumulator {
     return emitted;
   }
 
-  static double _truncateToInteger(double value) {
+  double _truncateToInteger(double value) {
+    if (_mode == LinuxTrackpadScrollMode.legacy) {
+      return value.truncateToDouble();
+    }
     final nearestInteger = value.roundToDouble();
     if ((value - nearestInteger).abs() <= _integerPrecisionTolerance) {
       return nearestInteger;

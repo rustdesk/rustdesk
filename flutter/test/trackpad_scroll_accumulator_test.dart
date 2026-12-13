@@ -7,9 +7,21 @@ void main() {
   const highResolutionUnitsPerPoint =
       legacyUnitsPerPoint * kHighResolutionScrollUnitsPerStep;
 
+  test('legacy scrolling carries a nearly full step to the next update', () {
+    final scroll = TrackpadScrollAccumulator();
+    var total = Offset.zero;
+    for (var i = 0; i < 5; i++) {
+      total += scroll.take(const Offset(10, -10), legacyUnitsPerPoint);
+    }
+    expect(total, const Offset(2, -2));
+    expect(scroll.take(const Offset(1, -1), legacyUnitsPerPoint),
+        const Offset(1, -1));
+  });
+
   test('high-resolution units preserve a sub-detent delta', () {
     final legacy = TrackpadScrollAccumulator();
-    final highResolution = TrackpadScrollAccumulator();
+    final highResolution = TrackpadScrollAccumulator()
+      ..mode = LinuxTrackpadScrollMode.highResolutionWheel;
 
     expect(legacy.take(const Offset(1, 0), legacyUnitsPerPoint), Offset.zero);
     expect(highResolution.take(const Offset(1, 0), highResolutionUnitsPerPoint),
@@ -17,7 +29,8 @@ void main() {
   });
 
   test('high-resolution fling stops below one wheel step per tick', () {
-    final scroll = TrackpadScrollAccumulator();
+    final scroll = TrackpadScrollAccumulator()
+      ..mode = LinuxTrackpadScrollMode.highResolutionWheel;
 
     expect(
         scroll.takeHighResolutionFling(
