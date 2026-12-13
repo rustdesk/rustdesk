@@ -23,12 +23,17 @@ void main() {
   test('a whole-notch event is left to the caller', () {
     expect(
         scroll([const Offset(0, 53), const Offset(0, -53)], 53), [null, null]);
-    // Also with part of a notch pending, which stays for the events after it.
+    // Also one notch with part of a notch pending, which stays for the events
+    // after it; more than a notch is added up then.
     const eighth = Offset(0, 53 / 8);
-    final steps =
-        scroll([...List.filled(3, eighth), const Offset(0, 53), eighth], 53);
+    final steps = scroll([
+      ...List.filled(3, eighth),
+      const Offset(0, 53),
+      eighth,
+      const Offset(0, 106),
+    ], 53);
     expect(steps.map((s) => s == null ? null : (s.x, s.y)),
-        [(0, 0), (0, 0), (0, 0), null, (0, 1)]);
+        [(0, 0), (0, 0), (0, 0), null, (0, 1), (0, 2)]);
   });
 
   test('an event steps only on the axis it moves most', () {
