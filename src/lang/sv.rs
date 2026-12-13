@@ -380,7 +380,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("wayland-requires-higher-linux-version", "Wayland kräver en högre version av linux. Försök igen eller byt OS."),
         ("xdp-portal-unavailable", "Skärminspelning med Wayland misslyckades. XDG Desktop Portal kan ha kraschat eller är otillgänglig. Försök starta om den med `systemctl --user restart xdg-desktop-portal`."),
         ("JumpLink", "JumpLink"),
-        ("Please Select the screen to be shared(Operate on the peer side).", "Välj skärm att dela"),
+        ("Please Select the screen to be shared(Operate on the peer side).", "Skärmen som ska delas väljs på fjärrdatorn."),
         ("Show RustDesk", "Visa RustDesk"),
         ("This PC", "Denna dator"),
         ("or", "eller"),
