@@ -20,7 +20,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::RawFd;
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -298,7 +298,7 @@ fn peer_cred_from_fd(fd: RawFd) -> Option<libc::ucred> {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline]
 fn current_exe_canonical_path() -> ResultType<PathBuf> {
     let current = std::env::current_exe()
@@ -307,6 +307,27 @@ fn current_exe_canonical_path() -> ResultType<PathBuf> {
         anyhow::anyhow!(
             "Failed to canonicalize current executable path '{}': {}",
             current.display(),
+            err
+        )
+        .into()
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[inline]
+fn peer_exe_canonical_path_by_pid(peer_pid: u32) -> ResultType<PathBuf> {
+    let proc_exe = PathBuf::from(format!("/proc/{peer_pid}/exe"));
+    let peer_exe = fs::read_link(&proc_exe).map_err(|err| {
+        anyhow::anyhow!(
+            "Failed to read peer executable link '{}': {}",
+            proc_exe.display(),
+            err
+        )
+    })?;
+    fs::canonicalize(&peer_exe).map_err(|err| {
+        anyhow::anyhow!(
+            "Failed to canonicalize peer executable path '{}': {}",
+            peer_exe.display(),
             err
         )
         .into()
@@ -354,7 +375,7 @@ fn peer_exe_canonical_path_by_pid(peer_pid: u32) -> ResultType<PathBuf> {
     })
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline]
 pub(crate) fn executable_paths_match(left: &Path, right: &Path) -> bool {
     #[cfg(target_os = "windows")]
@@ -375,6 +396,10 @@ pub(crate) fn executable_paths_match(left: &Path, right: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
         return paths_refer_to_same_file(left, right);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        left == right
     }
 }
 
@@ -454,23 +479,7 @@ fn portable_service_helper_is_trusted(
     peer_hash == current_hash
 }
 
-#[cfg(target_os = "linux")]
-fn ensure_peer_executable_matches_current_by_pid(peer_pid: u32, postfix: &str) -> ResultType<()> {
-    use hbb_common::anyhow::Context;
-    use std::{fs, os::unix::fs::MetadataExt};
-
-    // /proc/<pid>/exe still refers to the running file after its directory entry
-    // is replaced. Looking up the pathname from read_link() can select a different file.
-    let current = fs::metadata("/proc/self/exe").context("Failed to inspect current executable")?;
-    let peer = fs::metadata(format!("/proc/{peer_pid}/exe"))
-        .with_context(|| format!("Failed to inspect IPC peer executable for PID {peer_pid}"))?;
-    if peer.dev() != current.dev() || peer.ino() != current.ino() {
-        bail!("IPC peer (PID {peer_pid}) is running a different executable on channel '{postfix}'");
-    }
-    Ok(())
-}
-
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline]
 fn ensure_peer_executable_matches_current_by_pid(peer_pid: u32, postfix: &str) -> ResultType<()> {
     let peer_exe = peer_exe_canonical_path_by_pid(peer_pid)?;

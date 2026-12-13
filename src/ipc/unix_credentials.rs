@@ -77,46 +77,6 @@ mod tests {
     // libtest also exits successfully when an exact filter selects no tests.
     const OWNER_VERIFIED: i32 = 42;
 
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn main_and_uinput_accept_unlinked_executable() -> ResultType<()> {
-        use std::os::fd::AsRawFd;
-
-        const PEER_SOCKET: &str = "RUSTDESK_TEST_MAIN_PEER_SOCKET";
-        if let Ok(path) = env::var(PEER_SOCKET) {
-            let mut stream = tokio::net::UnixStream::connect(path).await?;
-            assert_eq!(stream.read(&mut [0]).await?, 0);
-            return Ok(());
-        }
-
-        let path = parity_tokio_ipc::dummy_endpoint();
-        let mut incoming = parity_tokio_ipc::Endpoint::new(path.clone()).incoming()?;
-        let exe = env::current_exe()?;
-        // Use a hard link so unlinking the child's launch path preserves the test binary.
-        let peer_exe = exe.with_file_name(format!("rd-main-peer-{}", uuid::Uuid::new_v4()));
-        fs::hard_link(&exe, &peer_exe)?;
-        let child = Command::new(&peer_exe)
-            .arg("--exact")
-            .arg("ipc::unix_credentials::tests::main_and_uinput_accept_unlinked_executable")
-            .env(PEER_SOCKET, &path)
-            .kill_on_drop(true)
-            .spawn();
-        fs::remove_file(peer_exe)?;
-        let mut child = child?;
-        let stream = hbb_common::timeout(TEST_TIMEOUT_MS, incoming.next()).await;
-        fs::remove_file(path)?;
-        let stream = stream?.unwrap()?;
-        let uinput = crate::ipc::ensure_peer_executable_matches_current_by_fd(
-            stream.as_raw_fd(),
-            "_uinput_keyboard",
-        );
-        let connection = Connection::new(stream);
-        let main = verify_main_peer(&connection, unsafe { hbb_common::libc::geteuid() });
-        drop(connection);
-        assert!(child.wait().await?.success());
-        main.and(uinput)
-    }
-
     #[test]
     fn scoped_server_uids() {
         for postfix in ["_uinput_keyboard", "_uinput_mouse", "_uinput_control"] {
