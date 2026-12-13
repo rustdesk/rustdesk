@@ -140,8 +140,10 @@ def explorer_window(name):
         t = ctypes.create_unicode_buffer(256)
         user32.GetClassNameW(hwnd, c, 128)
         user32.GetWindowTextW(hwnd, t, 256)
-        if user32.IsWindowVisible(hwnd) and c.value == "CabinetWClass" and (
-                t.value == name or t.value.startswith(name + " - ")):
+        # Explorer hides known extensions in titles: bundle.zip shows as bundle.
+        names = {name, os.path.splitext(name)[0]}
+        if user32.IsWindowVisible(hwnd) and c.value == "CabinetWClass" and any(
+                t.value == n or t.value.startswith(n + " - ") for n in names):
             found.append(hwnd)
         return True
 

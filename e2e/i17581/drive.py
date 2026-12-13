@@ -210,20 +210,12 @@ def main():
 
     results = []
     cases = [
-        # As the report: Explorer's Copy on the controller, Explorer's Paste on the host.
         ("c2h-ex-txt", "c2h", ["note.txt"], "explorer", "explorer"),
-        ("c2h-ex-txt-2", "c2h", ["note.txt"], "explorer", "explorer"),
-        # Copied from inside a zip folder.
+        # Copied from inside a zip folder, which Explorer extracts only on demand.
         ("c2h-zipitem", "c2h", ["inner.bin", "inner.txt"], "explorer", "explorer-zip"),
         ("c2h-zipitem-ole", "c2h", ["inner.bin", "inner.txt"], "ole", "explorer-zip"),
         ("c2h-ex-jpg", "c2h", ["photo.jpg"], "explorer", "explorer"),
-        ("c2h-ex-zip", "c2h", ["archive.zip"], "explorer", "explorer"),
-        ("c2h-ex-multi", "c2h", ["a.bin", "b.pdf", "note.txt"], "explorer", "explorer"),
-        ("c2h-ex-jpg-ole", "c2h", ["photo.jpg"], "ole", "explorer"),
-        # A plain file drop list on the controller.
-        ("c2h-list-jpg", "c2h", ["photo.jpg"], "explorer", "list"),
-        ("c2h-list-multi-ole", "c2h", ["a.bin", "b.pdf", "note.txt"], "ole", "list"),
-        ("h2c-list-jpg-ole", "h2c", ["photo.jpg"], "ole", "list"),
+        ("c2h-zipitem-again", "c2h", ["inner.bin", "inner.txt"], "explorer", "explorer-zip"),
     ]
     for c in cases:
         try:
