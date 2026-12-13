@@ -72,6 +72,10 @@ cmdkey "/generic:TERMSRV/127.0.0.2" "/user:$account" "/pass:$upw" | Out-Null
 $tsp = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
 New-Item -Force $tsp | Out-Null
 Set-ItemProperty $tsp fDisableClip 1 -Type DWord
+Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' fDisableClip 1 -Type DWord
+# mstsc /v: takes its other settings from Default.rdp.
+$docs = [Environment]::GetFolderPath('MyDocuments')
+[IO.File]::WriteAllText("$docs\Default.rdp", "redirectclipboard:i:0`r`nredirectdrives:i:0`r`n", $utf8)
 $client = Start-Process mstsc.exe -ArgumentList '/v:127.0.0.2 /w:1600 /h:1000' -PassThru
 $session = $null
 $deadline = (Get-Date).AddSeconds(90)
@@ -82,7 +86,13 @@ while ((Get-Date) -lt $deadline -and -not $session) {
     if ($e) { $session = @($e)[0].SessionId }
 }
 (query session 2>&1) | ForEach-Object { Write-Output $_ }
-Get-CimInstance Win32_Process -Filter "Name='rdpclip.exe'" | ForEach-Object { "rdpclip pid $($_.ProcessId) session $($_.SessionId)" }
+# rdpclip carries the redirection inside the session; stop it there too.
+Get-CimInstance Win32_Process -Filter "Name='rdpclip.exe'" | Where-Object { $_.SessionId -eq $session } | ForEach-Object {
+    Stop-Process -Id $_.ProcessId -Force
+    "stopped rdpclip pid $($_.ProcessId) in session $session"
+}
+Start-Sleep 2
+Get-CimInstance Win32_Process -Filter "Name='rdpclip.exe'" | ForEach-Object { "rdpclip still running: pid $($_.ProcessId) session $($_.SessionId)" }
 if (-not $session) { throw "no RDP session for $user (client exited: $($client.HasExited))" }
 Write-Output "controller session: $session, host and job session: $((Get-Process -Id $PID).SessionId)"
 Add-Type -Namespace E2e -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);'
