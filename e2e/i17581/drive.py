@@ -18,6 +18,7 @@ import time
 LABEL, OUT, SHARED = sys.argv[1], sys.argv[2], sys.argv[3]
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLIP = os.path.join(HERE, "clip.ps1")
+PASTE = os.path.join(HERE, "paste.py")
 SRC = os.path.join(SHARED, "src")
 _n = [0]
 
@@ -105,48 +106,48 @@ def wait_pasted(dst, names, expect, timeout=60):
     return found
 
 
-def case(name, direction, files, how, expect, results):
-    """direction: c2h pastes the controller's files into the host session, h2c the other way."""
-    log(f"---- {name}: {direction} {how} {files}")
+def case(name, direction, files, paste, expect, results):
+    """c2h pastes the controller's files into the host session, h2c the other way. The copy side
+    puts a file drop list (CF_HDROP, as Explorer's Copy does) on its clipboard; paste is explorer
+    (Ctrl+V in an Explorer window) or ole (paste.py reading the data object directly)."""
+    log(f"---- {name}: {direction} paste={paste} {files}")
     srcs = [os.path.join(SRC, f) for f in files]
     if direction == "c2h":
         dst = os.path.join("C:\\e2e-dst", name)
         os.makedirs(dst)
         agent("kill")
-        if how == "explorer-copy":
-            agent("ps", args=[CLIP, "copy", "-Paths", srcs[0], "-Keep", "300"], detach=True)
-        else:
-            agent("ps", args=[CLIP, "setfiles", "-Paths", ",".join(srcs)], timeout=60)
+        agent("ps", args=[CLIP, "setfiles", "-Paths", ",".join(srcs)], timeout=60)
         time.sleep(4)
         r = agent("ps", args=[CLIP, "formats"], timeout=60)
         log("controller (copy side) formats:", (r["out"] + r["err"]).strip())
         formats = ps("formats")
         log("host clipboard formats:", formats)
-        paster = ps("paste", "-Paths", dst, "-Keep", "120", detach=True)
-        found = wait_pasted(dst, files, expect)
-        paster.kill()
+        r = subprocess.run([sys.executable, PASTE, paste, dst], capture_output=True, text=True, timeout=180)
+        pasted = (r.stdout + r.stderr).strip()
     else:
         dst = os.path.join(SHARED, "dst", name)
         os.makedirs(dst)
-        if how == "explorer-copy":
-            keeper = ps("copy", "-Paths", srcs[0], "-Keep", "300", detach=True)
-        else:
-            keeper = None
-            log(ps("setfiles", "-Paths", ",".join(srcs)))
+        ps("setfiles", "-Paths", ",".join(srcs))
         time.sleep(4)
         log("host (copy side) formats:", ps("formats"))
         r = agent("ps", args=[CLIP, "formats"], timeout=60)
         formats = (r["out"] + r["err"]).strip()
         log("controller clipboard formats:", formats)
-        agent("ps", args=[CLIP, "paste", "-Paths", dst, "-Keep", "120"], detach=True)
-        found = wait_pasted(dst, files, expect)
-        agent("kill")
-        if keeper:
-            keeper.kill()
+        r = agent("run", argv=[sys.executable, PASTE, paste, dst], timeout=180)
+        pasted = (r["out"] + r["err"]).strip()
+    log("paste:", pasted[:3000])
+    found = wait_pasted(dst, files, expect)
+    try:
+        hwnd = json.loads(pasted.splitlines()[-1]).get("hwnd")
+        if hwnd:
+            import ctypes
+            ctypes.windll.user32.PostMessageW(hwnd, 0x10, 0, 0)
+    except Exception:
+        pass
     ok = all(f in found and found[f]["size"] == expect[f][0] and found[f]["sha_ok"] for f in files)
     log(f"{'PASS' if ok else 'FAIL'} {name}: expected", {f: expect[f][0] for f in files}, "found", found)
-    results.append({"case": name, "direction": direction, "how": how, "ok": ok, "formats": formats,
-                    "expected": {f: expect[f][0] for f in files}, "found": found})
+    results.append({"case": name, "direction": direction, "paste": paste, "ok": ok, "formats": formats,
+                    "expected": {f: expect[f][0] for f in files}, "found": found, "paste_result": pasted[:3000]})
 
 
 def text_case(name, direction, results):
@@ -191,13 +192,13 @@ def main():
 
     results = []
     cases = [
-        ("c2h-txt", "c2h", ["note.txt"], "explorer-copy"),
-        ("c2h-jpg", "c2h", ["photo.jpg"], "explorer-copy"),
-        ("c2h-zip", "c2h", ["archive.zip"], "explorer-copy"),
-        ("c2h-multi", "c2h", ["a.bin", "b.pdf", "note.txt"], "file-drop-list"),
-        ("h2c-jpg", "h2c", ["photo.jpg"], "explorer-copy"),
-        ("h2c-multi", "h2c", ["a.bin", "b.pdf", "note.txt"], "file-drop-list"),
-        ("c2h-jpg-again", "c2h", ["photo.jpg"], "explorer-copy"),
+        ("c2h-txt-explorer", "c2h", ["note.txt"], "explorer"),
+        ("c2h-jpg-explorer", "c2h", ["photo.jpg"], "explorer"),
+        ("c2h-zip-explorer", "c2h", ["archive.zip"], "explorer"),
+        ("c2h-multi-explorer", "c2h", ["a.bin", "b.pdf", "note.txt"], "explorer"),
+        ("c2h-jpg-ole", "c2h", ["photo.jpg"], "ole"),
+        ("c2h-multi-ole", "c2h", ["a.bin", "b.pdf", "note.txt"], "ole"),
+        ("h2c-jpg-ole", "h2c", ["photo.jpg"], "ole"),
     ]
     for c in [("c2h-text", "c2h"), ("h2c-text", "h2c")]:
         try:

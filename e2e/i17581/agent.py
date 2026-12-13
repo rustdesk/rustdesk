@@ -158,6 +158,9 @@ def run(cmd, state):
             return {"pid": state["kept"][-1].pid}
         r = subprocess.run(argv, capture_output=True, text=True, timeout=cmd.get("timeout", 60))
         return {"code": r.returncode, "out": r.stdout[-4000:], "err": r.stderr[-4000:]}
+    if op == "run":
+        r = subprocess.run(cmd["argv"], capture_output=True, text=True, timeout=cmd.get("timeout", 170))
+        return {"code": r.returncode, "out": r.stdout[-8000:], "err": r.stderr[-4000:]}
     if op == "kill":
         for p in state.pop("kept", []):
             p.kill()
