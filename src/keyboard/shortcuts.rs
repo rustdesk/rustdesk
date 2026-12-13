@@ -1272,7 +1272,16 @@ mod tests {
             if mode == "translate" && alt == Key::AltGr { continue; } // Right Option is filtered.
             #[cfg(target_os = "linux")]
             // AltGraph types text and fires no shortcut; only a layout with a plain Right Alt does.
-            if alt == Key::AltGr && !matches!(crate::platform::linux::right_alt_is_level3_shift(), Ok(false)) { continue; }
+            if alt == Key::AltGr {
+                match crate::platform::linux::right_alt_is_level3_shift() {
+                    Ok(false) => {}
+                    Ok(true) => continue,
+                    Err(e) => {
+                        eprintln!("Right Alt not tested, keyboard layout unknown: {e}");
+                        continue;
+                    }
+                }
+            }
             reload_from_raw(r#"{"enabled":true,"bindings":[{"action":"toggle_mute","mods":["alt"],"key":"m"}]}"#, "windows", false);
             reset_fired_keys();
             clear_session_state(&SID_A);

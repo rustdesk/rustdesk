@@ -59,6 +59,8 @@ mod tests {
 
     #[test]
     fn session_creation_initializes_login_method() {
+        // The trusted_devices tests rename the app, which moves the config folder: do it first.
+        crate::trusted_devices::tests::initialize_config();
         let remote_id = hbb_common::config::LocalConfig::get_remote_id();
         for method in ["", "request-approval"] {
             let session_id = uuid::Uuid::new_v4();
