@@ -91,11 +91,6 @@ extern crate serde;
 ///
 pub type ResultType = std::result::Result<(), Box<dyn std::error::Error>>;
 
-/// Number of high-resolution scroll units in one legacy wheel detent.
-pub const HIGH_RESOLUTION_SCROLL_UNITS_PER_STEP: i32 = 120;
-/// Number of fixed-point smooth-scroll units in one logical point.
-pub const SMOOTH_SCROLL_UNITS_PER_POINT: i32 = 120;
-
 /// Trackpad scroll events that an input backend can accept in addition to wheel steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScrollMode {

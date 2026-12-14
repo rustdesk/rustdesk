@@ -472,8 +472,10 @@ pub mod client {
         }
     }
 
+    const SMOOTH_SCROLL_UNITS_PER_POINT: i32 = 120;
+
     fn smooth_axis_delta(length: i32) -> f64 {
-        length as f64 / enigo::SMOOTH_SCROLL_UNITS_PER_POINT as f64
+        length as f64 / SMOOTH_SCROLL_UNITS_PER_POINT as f64
     }
 
     fn scroll_axis_options(x: i32, y: i32) -> arg::PropMap {
@@ -524,7 +526,7 @@ pub mod client {
 
         #[test]
         fn sends_smooth_motion_in_logical_points() {
-            let point = enigo::SMOOTH_SCROLL_UNITS_PER_POINT;
+            let point = super::SMOOTH_SCROLL_UNITS_PER_POINT;
 
             assert_eq!(smooth_axis_delta(point), 1.0);
             assert_eq!(smooth_axis_delta(-(point / 4)), -0.25);
