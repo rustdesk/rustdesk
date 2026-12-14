@@ -57,6 +57,24 @@ fn strip_hdmi_type(name: &str) -> Option<&str> {
     }
 }
 
+/// Extract the numeric/index tail shared by `"HDMI-<n>"` and `"HDMI-<letter>-<n>"`.
+fn hdmi_alias_index(name: &str) -> Option<&str> {
+    strip_hdmi_type(name).or_else(|| {
+        let rest = name.strip_prefix("HDMI-")?;
+        (!rest.is_empty() && !rest.contains('-')).then_some(rest)
+    })
+}
+
+/// Whether two DRM connector names can collide on the same Wayland output name
+/// (identical names across cards, or distinct HDMI types like `"HDMI-A-1"` and
+/// `"HDMI-B-1"` that both share the shortened `"HDMI-1"` alias).
+pub fn connectors_may_collide(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    a == b || hdmi_alias_index(a).is_some_and(|idx| hdmi_alias_index(b) == Some(idx))
+}
+
 /// Match rank between a Wayland `wl_output.name` and a DRM connector name:
 /// - `Some(2)`: exact match.
 /// - `Some(1)`: unambiguous HDMI alias where one side is shortened `"HDMI-<n>"`
@@ -763,7 +781,7 @@ impl Drop for WaylandSdrWhiteWatcher {
 
 #[cfg(test)]
 mod tests {
-    use super::{connector_match_rank, sanitize_sdr_white_nits};
+    use super::{connector_match_rank, connectors_may_collide, sanitize_sdr_white_nits};
 
     #[test]
     fn connector_matching_prefers_exact_and_only_aliases_hdmi() {
@@ -776,6 +794,10 @@ mod tests {
         assert_eq!(connector_match_rank("DVI-I-1", "DVI-D-1"), None);
         assert_eq!(connector_match_rank("", "DP-2"), None);
         assert_eq!(connector_match_rank("DP-2", ""), None);
+        assert!(connectors_may_collide("HDMI-A-1", "HDMI-B-1"));
+        assert!(connectors_may_collide("HDMI-A-1", "HDMI-1"));
+        assert!(!connectors_may_collide("HDMI-A-1", "HDMI-A-2"));
+        assert!(!connectors_may_collide("DVI-D-1", "DVI-I-1"));
     }
 
     #[test]

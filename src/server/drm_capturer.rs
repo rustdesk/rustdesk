@@ -860,16 +860,15 @@ async fn recv_thread(
         .as_ref()
         .filter(|c| c.supports_sdr_white())
         .and_then(|_| displays.get(wire_idx))
-        // Stay at the 203-nit default if two DRM cards share this connector name.
+        // Stay at the 203-nit default if two DRM outputs can collide on a Wayland name/alias.
         .filter(|d| {
             displays
                 .iter()
                 .filter(|other| {
-                    base::platform::linux::wayland_color::connector_match_rank(
+                    base::platform::linux::wayland_color::connectors_may_collide(
                         &other.name,
                         &d.name,
                     )
-                    .is_some()
                 })
                 .count()
                 == 1
