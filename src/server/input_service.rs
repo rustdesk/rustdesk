@@ -12,8 +12,6 @@ use base::message_proto::{
 };
 #[cfg(target_os = "macos")]
 use dispatch::Queue;
-#[cfg(target_os = "linux")]
-pub(crate) use enigo::ScrollMode;
 use enigo::{Enigo, Key, KeyboardControllable, MouseButton, MouseControllable};
 use hbb_common::{get_time, protobuf::EnumOrUnknown};
 use rdev::{self, EventType, Key as RdevKey, KeyCode, RawKey};
@@ -606,6 +604,13 @@ pub fn cursor_data_message(id: u64) -> Option<Arc<Message>> {
 
 #[cfg(target_os = "linux")]
 pub(super) const SCROLL_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(5);
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollMode {
+    HighResolution,
+    Smooth,
+}
 
 #[cfg(target_os = "linux")]
 lazy_static::lazy_static! {

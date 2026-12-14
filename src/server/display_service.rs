@@ -502,7 +502,7 @@ struct SyncDisplaysInfo {
     displays: Vec<DisplayInfo>,
     is_synced: bool,
     #[cfg(target_os = "linux")]
-    scroll_mode: Option<enigo::ScrollMode>,
+    scroll_mode: Option<input_service::ScrollMode>,
 }
 
 impl SyncDisplaysInfo {
