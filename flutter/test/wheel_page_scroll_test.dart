@@ -12,7 +12,7 @@ void main() {
     // arm64 reports 2^31 - 1 down, already the right way.
     const arm64Down = Offset(0, 2147483647);
     expect(pageScrollTurnedBack(arm64Down, false), arm64Down);
-    // 100 lines, the most Windows offers, and the largest wheel delta at 100 %.
+    // 100 lines, the most Windows Settings offers, and the largest wheel delta.
     const most = Offset(0, -32768 / 120 * 3333);
     expect(pageScrollTurnedBack(most, true), most);
   });

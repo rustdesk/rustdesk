@@ -13,8 +13,8 @@ Offset windowsWheelDelta(Offset delta) => !kIsWeb && Platform.isWindows
 /// it on as an int. One screen at a time (WHEEL_PAGESCROLL, UINT_MAX) does not
 /// fit: the x64 build makes it INT_MIN, which turns the delta around, and the
 /// arm64 build INT_MAX. A notch then measures 2^31 physical pixels, while at
-/// 100 lines, the most Windows offers, one event of at most 32768 / 120
-/// notches measures under a million.
+/// 100 lines, the most Windows Settings offers, one event of at most
+/// 32768 / 120 notches measures under a million.
 @visibleForTesting
 Offset pageScrollTurnedBack(Offset delta, bool x64) {
   // A 120th of a notch at 2^31 pixels, in logical pixels at 800 % scaling.
