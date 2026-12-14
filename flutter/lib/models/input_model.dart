@@ -450,7 +450,8 @@ class InputModel {
   static const double _trackpadAxisLockRatio = 1.6;
   int _trackpadSpeed = kDefaultTrackpadSpeed;
   double _trackpadSpeedInner = kDefaultTrackpadSpeed / 100.0;
-  final _trackpadScrollAccumulator = TrackpadScrollAccumulator();
+  var _trackpadScrollUnsent = Offset.zero;
+  TrackpadScrollAccumulator? _enhancedScroll;
 
   // Mobile relative mouse delta accumulators (for slow/fine movements).
   double _mobileDeltaRemainderX = 0.0;
@@ -513,6 +514,9 @@ class InputModel {
   double get devicePixelRatio => parent.target!.canvasModel.devicePixelRatio;
   bool get isViewCamera => parent.target!.connType == ConnType.viewCamera;
   int get trackpadSpeed => _trackpadSpeed;
+  LinuxTrackpadScrollMode get _activeTrackpadScrollMode =>
+      _enhancedScroll?.mode ?? LinuxTrackpadScrollMode.legacy;
+
   LinuxTrackpadScrollMode get _linuxTrackpadScrollMode {
     final peer = parent.target?.ffiModel.pi;
     if (peer == null || peer.platform != kPeerPlatformLinux) {
@@ -1675,7 +1679,16 @@ class InputModel {
     _interruptFling(finishScroll: true);
     if (isViewOnly) return;
     if (isViewCamera) return;
-    _trackpadScrollAccumulator.mode = _linuxTrackpadScrollMode;
+    final mode = _linuxTrackpadScrollMode;
+    if (mode != _activeTrackpadScrollMode) {
+      _trackpadScrollUnsent = Offset.zero;
+      _enhancedScroll = switch (mode) {
+        LinuxTrackpadScrollMode.legacy => null,
+        LinuxTrackpadScrollMode.highResolutionWheel =>
+          TrackpadScrollAccumulator.highResolution(_trackpadAdjustPeerLinux),
+        LinuxTrackpadScrollMode.smooth => TrackpadScrollAccumulator.smooth(),
+      };
+    }
     if (peerPlatform == kPeerPlatformAndroid) {
       handlePointerEvent('touch', kMouseEventTypePanStart, e.position);
     }
@@ -1713,12 +1726,16 @@ class InputModel {
 
     var x = delta.dx.toInt();
     var y = delta.dy.toInt();
-    var scrollMode = LinuxTrackpadScrollMode.legacy;
-    if (peerPlatform == kPeerPlatformLinux) {
-      scrollMode = _trackpadScrollAccumulator.mode;
-      final emitted = _takeLinuxTrackpadDelta(delta, scrollMode);
+    final scroll = _enhancedScroll;
+    if (scroll != null) {
+      final emitted = scroll.take(delta);
       x = emitted.dx.toInt();
       y = emitted.dy.toInt();
+    } else if (peerPlatform == kPeerPlatformLinux) {
+      _trackpadScrollUnsent += (delta * _trackpadAdjustPeerLinux);
+      x = _trackpadScrollUnsent.dx.truncate();
+      y = _trackpadScrollUnsent.dy.truncate();
+      _trackpadScrollUnsent -= Offset(x.toDouble(), y.toDouble());
     } else {
       if (x == 0 && y == 0) {
         final thr = 0.1;
@@ -1735,32 +1752,13 @@ class InputModel {
             Offset(x.toDouble(), y.toDouble()));
       } else {
         if (isViewCamera) return;
-        _sendTrackpadScroll(x, y, scrollMode);
+        _sendTrackpadScroll(x, y);
       }
     }
   }
 
-  Offset _takeLinuxTrackpadDelta(Offset delta, LinuxTrackpadScrollMode mode) {
-    final unitsPerPoint = switch (mode) {
-      LinuxTrackpadScrollMode.legacy => _trackpadAdjustPeerLinux,
-      LinuxTrackpadScrollMode.highResolutionWheel =>
-        _trackpadAdjustPeerLinux * kHighResolutionScrollUnitsPerStep,
-      LinuxTrackpadScrollMode.smooth => kSmoothScrollUnitsPerPoint.toDouble(),
-    };
-    return _trackpadScrollAccumulator.take(delta, unitsPerPoint);
-  }
-
-  Offset _takeLinuxTrackpadFlingDelta(
-          Offset delta, LinuxTrackpadScrollMode mode) =>
-      switch (mode) {
-        LinuxTrackpadScrollMode.legacy => delta * _trackpadAdjustPeerLinux,
-        LinuxTrackpadScrollMode.highResolutionWheel =>
-          _trackpadScrollAccumulator.takeHighResolutionFling(
-              delta, _trackpadAdjustPeerLinux),
-        LinuxTrackpadScrollMode.smooth => _takeLinuxTrackpadDelta(delta, mode),
-      };
-
-  void _sendTrackpadScroll(int x, int y, LinuxTrackpadScrollMode scrollMode) {
+  void _sendTrackpadScroll(int x, int y) {
+    final scrollMode = _activeTrackpadScrollMode;
     final eventType = switch (scrollMode) {
       LinuxTrackpadScrollMode.legacy => 'trackpad',
       LinuxTrackpadScrollMode.highResolutionWheel => 'trackpad_high_resolution',
@@ -1794,7 +1792,7 @@ class InputModel {
   }
 
   void _interruptEnhancedTrackpadScroll() {
-    if (_trackpadScrollAccumulator.mode != LinuxTrackpadScrollMode.legacy) {
+    if (_enhancedScroll != null) {
       _interruptFling(finishScroll: true);
       _trackpadLastDelta = Offset.zero;
     }
@@ -1843,12 +1841,14 @@ class InputModel {
       // Try set delta (x,y) and delay.
       var dx = x.toInt();
       var dy = y.toInt();
-      var scrollMode = LinuxTrackpadScrollMode.legacy;
-      if (parent.target?.ffiModel.pi.platform == kPeerPlatformLinux) {
-        scrollMode = _trackpadScrollAccumulator.mode;
-        final emitted = _takeLinuxTrackpadFlingDelta(Offset(x, y), scrollMode);
+      final scroll = _enhancedScroll;
+      if (scroll != null) {
+        final emitted = scroll.takeHighResolutionFling(Offset(x, y));
         dx = emitted.dx.toInt();
         dy = emitted.dy.toInt();
+      } else if (parent.target?.ffiModel.pi.platform == kPeerPlatformLinux) {
+        dx = (x * _trackpadAdjustPeerLinux).toInt();
+        dy = (y * _trackpadAdjustPeerLinux).toInt();
       }
 
       var delay = _flingBaseDelay;
@@ -1859,7 +1859,7 @@ class InputModel {
         return;
       }
 
-      _sendTrackpadScroll(dx, dy, scrollMode);
+      _sendTrackpadScroll(dx, dy);
       _scheduleFling(x, y, delay);
     });
   }
@@ -1902,7 +1902,7 @@ class InputModel {
       minFlingValue *= _trackpadAdjustMacToWin;
     }
     if (shouldStartTrackpadFling(
-        scrollMode: _trackpadScrollAccumulator.mode,
+        scrollMode: _activeTrackpadScrollMode,
         isViewOnly: isViewOnly,
         delta: _trackpadLastDelta,
         minimumDelta: minFlingValue,

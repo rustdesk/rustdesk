@@ -26,24 +26,31 @@ bool shouldStartTrackpadFling({
 
 class TrackpadScrollAccumulator {
   static const _integerPrecisionTolerance = 1e-9;
-  var _mode = LinuxTrackpadScrollMode.legacy;
+  final LinuxTrackpadScrollMode mode;
+  final double _unitsPerPoint;
   Offset _remainder = Offset.zero;
 
-  LinuxTrackpadScrollMode get mode => _mode;
-  set mode(LinuxTrackpadScrollMode value) {
-    if (_mode == value) return;
-    _mode = value;
-    _remainder = Offset.zero;
+  TrackpadScrollAccumulator.highResolution(double stepsPerPoint)
+      : mode = LinuxTrackpadScrollMode.highResolutionWheel,
+        _unitsPerPoint = stepsPerPoint * kHighResolutionScrollUnitsPerStep;
+
+  TrackpadScrollAccumulator.smooth()
+      : mode = LinuxTrackpadScrollMode.smooth,
+        _unitsPerPoint = kSmoothScrollUnitsPerPoint.toDouble();
+
+  Offset takeHighResolutionFling(Offset delta) {
+    final units = delta * _unitsPerPoint;
+    if (units.dx.abs() < kHighResolutionScrollUnitsPerStep &&
+        units.dy.abs() < kHighResolutionScrollUnitsPerStep) {
+      return Offset.zero;
+    }
+    return _accumulate(units);
   }
 
-  Offset takeHighResolutionFling(Offset delta, double stepsPerPoint) {
-    final steps = delta * stepsPerPoint;
-    if (steps.dx.abs() < 1 && steps.dy.abs() < 1) return Offset.zero;
-    return take(delta, stepsPerPoint * kHighResolutionScrollUnitsPerStep);
-  }
+  Offset take(Offset delta) => _accumulate(delta * _unitsPerPoint);
 
-  Offset take(Offset delta, double unitsPerPoint) {
-    final scaled = _remainder + delta * unitsPerPoint;
+  Offset _accumulate(Offset units) {
+    final scaled = _remainder + units;
     final emitted = Offset(
       _truncateToInteger(scaled.dx),
       _truncateToInteger(scaled.dy),
@@ -52,10 +59,7 @@ class TrackpadScrollAccumulator {
     return emitted;
   }
 
-  double _truncateToInteger(double value) {
-    if (_mode == LinuxTrackpadScrollMode.legacy) {
-      return value.truncateToDouble();
-    }
+  static double _truncateToInteger(double value) {
     final nearestInteger = value.roundToDouble();
     if ((value - nearestInteger).abs() <= _integerPrecisionTolerance) {
       return nearestInteger;
