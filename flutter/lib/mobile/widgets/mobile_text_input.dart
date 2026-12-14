@@ -7,6 +7,20 @@ import 'package:flutter/widgets.dart';
 import '../utils/mobile_ime_input.dart';
 import '../utils/mobile_floating_cursor.dart';
 
+// Android predicts ordinary words. Keep arrows, Tab and Escape available
+// for candidate selection, but let the remote editor handle these keys.
+bool isMobileEditingCommand(LogicalKeyboardKey key) =>
+    const [
+      LogicalKeyboardKey.home,
+      LogicalKeyboardKey.end,
+      LogicalKeyboardKey.pageUp,
+      LogicalKeyboardKey.pageDown,
+      LogicalKeyboardKey.delete,
+      LogicalKeyboardKey.insert,
+    ].contains(key) ||
+    (key.keyId >= LogicalKeyboardKey.f1.keyId &&
+        key.keyId <= LogicalKeyboardKey.f12.keyId);
+
 class MobileTextInputController extends ChangeNotifier {
   void resetContext() => notifyListeners();
 }
@@ -244,13 +258,16 @@ class _MobileTextInputState extends State<MobileTextInput>
           : KeyEventResult.skipRemainingHandlers;
     }
     final keyboard = HardwareKeyboard.instance;
-    final shortcut = _ime.forwardComposing &&
+    final forwardDuringComposition = _ime.forwardComposing &&
         (modifier ||
             keyboard.isShiftPressed ||
             keyboard.isControlPressed ||
             keyboard.isMetaPressed ||
-            keyboard.isAltPressed);
-    if ((!_ime.composing || shortcut) && remote != null && event is! KeyUpEvent) {
+            keyboard.isAltPressed ||
+            isMobileEditingCommand(event.logicalKey));
+    if ((!_ime.composing || forwardDuringComposition) &&
+        remote != null &&
+        event is! KeyUpEvent) {
       final result = remote(event);
       if (result == KeyEventResult.handled) {
         _commandKeys.add(event.physicalKey);
