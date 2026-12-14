@@ -315,27 +315,6 @@ pub mod client {
     }
 
     impl ScrollRequest {
-        fn new(x: i32, y: i32) -> (Self, Option<std_mpsc::Receiver<Result<(), String>>>) {
-            let data = Data::Mouse(DataMouse::ScrollHighResolution(x, y));
-            if x != 0 || y != 0 {
-                return (
-                    Self {
-                        data,
-                        completion: None,
-                    },
-                    None,
-                );
-            }
-            let (sender, receiver) = std_mpsc::sync_channel(1);
-            (
-                Self {
-                    data,
-                    completion: Some(sender),
-                },
-                Some(receiver),
-            )
-        }
-
         fn acknowledge(self, result: Result<(), String>) {
             if let Some(completion) = self.completion {
                 let _ = completion.send(result);
@@ -358,26 +337,27 @@ pub mod client {
             x: i32,
             y: i32,
         ) -> Result<Option<ScrollCompletion>, Box<dyn std::error::Error>> {
-            let (request, completion) = ScrollRequest::new(x, y);
-            match self.tx.try_send(request) {
-                Ok(()) => Ok(completion.map(|receiver| ScrollCompletion {
-                    receiver,
-                    task: self.task.abort_handle(),
-                })),
-                Err(err) => {
-                    let error = match err {
-                        TrySendError::Full(_) => Error::new(
-                            ErrorKind::WouldBlock,
-                            "high-resolution uinput scroll queue is full; disconnected",
-                        ),
-                        TrySendError::Closed(_) => Error::new(
-                            ErrorKind::BrokenPipe,
-                            "high-resolution uinput scroll service is closed",
-                        ),
-                    };
-                    Err(error.into())
-                }
-            }
+            let (completion, receiver) = (x == 0 && y == 0)
+                .then(|| std_mpsc::sync_channel(1))
+                .unzip();
+            let request = ScrollRequest {
+                data: Data::Mouse(DataMouse::ScrollHighResolution(x, y)),
+                completion,
+            };
+            self.tx.try_send(request).map_err(|err| match err {
+                TrySendError::Full(_) => Error::new(
+                    ErrorKind::WouldBlock,
+                    "high-resolution uinput scroll queue is full; disconnected",
+                ),
+                TrySendError::Closed(_) => Error::new(
+                    ErrorKind::BrokenPipe,
+                    "high-resolution uinput scroll service is closed",
+                ),
+            })?;
+            Ok(receiver.map(|receiver| ScrollCompletion {
+                receiver,
+                task: self.task.abort_handle(),
+            }))
         }
     }
 
@@ -445,14 +425,7 @@ pub mod client {
         pub async fn enable_high_resolution_scroll(&mut self) -> ResultType<()> {
             let mut conn =
                 ipc::connect(IPC_CONN_TIMEOUT, IPC_POSTFIX_HIGH_RESOLUTION_SCROLL).await?;
-            match conn.next_timeout(IPC_REQUEST_TIMEOUT).await? {
-                Some(Data::Empty) => {}
-                Some(resp) => bail!(
-                    "unexpected high-resolution uinput scroll response: {:?}",
-                    &resp
-                ),
-                None => bail!("high-resolution uinput scroll service closed"),
-            };
+            receive_scroll_ack(&mut conn).await?;
             let (tx, rx) = channel(SCROLL_IPC_QUEUE_CAPACITY);
             let task = tokio::spawn(forward_scroll_requests(conn, rx));
             self.high_resolution = Some(ScrollConnection { tx, task });
@@ -536,34 +509,24 @@ pub mod client {
         mut rx: hbb_common::tokio::sync::mpsc::Receiver<ScrollRequest>,
     ) {
         while let Some(request) = rx.recv().await {
-            let needs_ack = request.completion.is_some();
-            let mut result = conn
-                .send(&request.data)
-                .await
-                .map_err(|err| err.to_string());
-            if result.is_ok() && needs_ack {
+            let mut result = conn.send(&request.data).await;
+            if result.is_ok() && request.completion.is_some() {
                 result = receive_scroll_ack(&mut conn).await;
             }
-            request.acknowledge(result.clone());
             if let Err(err) = result {
                 log::error!("Failed to send high-resolution uinput scroll: {err}");
+                request.acknowledge(Err(err.to_string()));
                 return;
             }
+            request.acknowledge(Ok(()));
         }
     }
 
-    async fn receive_scroll_ack(conn: &mut Connection) -> Result<(), String> {
-        match conn.next_timeout(IPC_REQUEST_TIMEOUT).await {
-            Ok(Some(Data::Empty)) => Ok(()),
-            Ok(Some(response)) => Err(format!(
-                "unexpected high-resolution uinput scroll acknowledgement: {response:?}"
-            )),
-            Ok(None) => {
-                Err("high-resolution uinput scroll service closed before acknowledgement".into())
-            }
-            Err(err) => Err(format!(
-                "high-resolution uinput scroll acknowledgement timed out: {err}"
-            )),
+    async fn receive_scroll_ack(conn: &mut Connection) -> ResultType<()> {
+        match conn.next_timeout(IPC_REQUEST_TIMEOUT).await? {
+            Some(Data::Empty) => Ok(()),
+            Some(response) => bail!("unexpected high-resolution scroll reply: {response:?}"),
+            None => bail!("high-resolution scroll service closed before acknowledgement"),
         }
     }
 
