@@ -5,12 +5,15 @@ void main() {
   test('a notch at one screen at a time keeps its direction', () {
     // One notch down at 150 %: x64 reports 2^31 physical pixels up.
     const x64Down = Offset(0, -2147483648 / 1.5);
-    expect(pageScrollTurnedBack(x64Down, 1.5, true), -x64Down);
+    expect(pageScrollTurnedBack(x64Down, true), -x64Down);
+    // A 120th of a notch right at 800 %, reported left.
+    const x64Right = Offset(-2147483648 / 120 / 8, 0);
+    expect(pageScrollTurnedBack(x64Right, true), -x64Right);
     // arm64 reports 2^31 - 1 down, already the right way.
     const arm64Down = Offset(0, 2147483647);
-    expect(pageScrollTurnedBack(arm64Down, 1, false), arm64Down);
-    // 100 lines, the most Windows offers, with the largest wheel delta.
-    const most = Offset(0, -273 * 3333.0);
-    expect(pageScrollTurnedBack(most, 1, true), most);
+    expect(pageScrollTurnedBack(arm64Down, false), arm64Down);
+    // 100 lines, the most Windows offers, and the largest wheel delta at 100 %.
+    const most = Offset(0, -32768 / 120 * 3333);
+    expect(pageScrollTurnedBack(most, true), most);
   });
 }
