@@ -20,7 +20,6 @@ use super::drm_reader::{
 pub struct RenderConverter {
     lib: &'static DrmtapLib,
     ctx: *mut drmtap_ctx,
-    sdr_white_err_logged: bool,
 }
 
 impl RenderConverter {
@@ -58,11 +57,7 @@ impl RenderConverter {
                 "drm: opened unprivileged render-node convert context (auto-selected)"
             ),
         }
-        Some(RenderConverter {
-            lib,
-            ctx,
-            sdr_white_err_logged: false,
-        })
+        Some(RenderConverter { lib, ctx })
     }
 
     /// Returns context-owned linear pixels valid ONLY until the next `convert()`; row stride is `len / height`.
@@ -282,15 +277,14 @@ impl RenderConverter {
         // SAFETY: self.ctx is a live render context owned by this converter.
         let rc = unsafe { f(self.ctx, nits) };
         if rc < 0 {
-            if !self.sdr_white_err_logged {
-                self.sdr_white_err_logged = true;
-                log::warn!("drmtap_set_sdr_white({nits}) failed: errno {}", -rc);
-            } else {
-                log::debug!("drmtap_set_sdr_white({nits}) failed: errno {}", -rc);
-            }
+            hbb_common::throttled_log!(
+                std::time::Duration::from_secs(30),
+                warn,
+                "drmtap_set_sdr_white({nits}) failed: errno {}",
+                -rc
+            );
             return false;
         }
-        self.sdr_white_err_logged = false;
         true
     }
 }
@@ -310,8 +304,10 @@ impl Drop for RenderConverter {
 mod tests {
     use super::RenderConverter;
     use crate::drmtap_dl::{drmtap_ctx, drmtap_dmabuf_desc, drmtap_frame_info, DrmtapLib};
-    use std::os::raw::c_int;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::{
+        os::raw::c_int,
+        sync::atomic::{AtomicU32, Ordering},
+    };
 
     static LAST_NITS: AtomicU32 = AtomicU32::new(u32::MAX);
 
@@ -348,7 +344,6 @@ mod tests {
         let mut conv_old = RenderConverter {
             lib: absent,
             ctx: std::ptr::null_mut(),
-            sdr_white_err_logged: false,
         };
         assert!(!conv_old.supports_sdr_white());
         assert!(!conv_old.set_sdr_white(177));
@@ -364,7 +359,6 @@ mod tests {
         let mut conv = RenderConverter {
             lib: with_setter,
             ctx: std::ptr::null_mut(),
-            sdr_white_err_logged: false,
         };
         assert!(conv.supports_sdr_white());
         assert!(conv.set_sdr_white(177));

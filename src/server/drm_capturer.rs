@@ -860,6 +860,20 @@ async fn recv_thread(
         .as_ref()
         .filter(|c| c.supports_sdr_white())
         .and_then(|_| displays.get(wire_idx))
+        // Stay at the 203-nit default if two DRM cards share this connector name.
+        .filter(|d| {
+            displays
+                .iter()
+                .filter(|other| {
+                    base::platform::linux::wayland_color::connector_match_rank(
+                        &other.name,
+                        &d.name,
+                    )
+                    .is_some()
+                })
+                .count()
+                == 1
+        })
         .and_then(|d| base::platform::linux::wayland_color::WaylandSdrWhiteWatcher::connect(&d.name));
     sync_sdr_white(&mut sdr_white_watcher, &mut converter, &mut sdr_white_logged);
     let need_cpu = converter.is_none();

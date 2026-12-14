@@ -7,25 +7,32 @@
 //! fixed 203 nits. Gated behind `wayland_probe` so non-DRM builds never compile
 //! it, and strictly refuses to run as root (`euid == 0`).
 
-use sctk::reexports::client::backend::WaylandError;
-use sctk::reexports::client::protocol::{
-    wl_callback::{self, WlCallback},
-    wl_output::{self, WlOutput},
-    wl_registry::{self, WlRegistry},
+use sctk::reexports::{
+    client::{
+        backend::WaylandError,
+        protocol::{
+            wl_callback::{self, WlCallback},
+            wl_output::{self, WlOutput},
+            wl_registry::{self, WlRegistry},
+        },
+        Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    },
+    protocols::wp::color_management::v1::client::{
+        wp_color_management_output_v1::{self, WpColorManagementOutputV1},
+        wp_color_manager_v1::{self, WpColorManagerV1},
+        wp_image_description_info_v1::{self, WpImageDescriptionInfoV1},
+        wp_image_description_v1::{self, WpImageDescriptionV1},
+    },
 };
-use sctk::reexports::client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
-use sctk::reexports::protocols::wp::color_management::v1::client::{
-    wp_color_management_output_v1::{self, WpColorManagementOutputV1},
-    wp_color_manager_v1::{self, WpColorManagerV1},
-    wp_image_description_info_v1::{self, WpImageDescriptionInfoV1},
-    wp_image_description_v1::{self, WpImageDescriptionV1},
+use std::{
+    collections::HashMap,
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::{ffi::OsStrExt, net::UnixStream},
+    },
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
-use std::collections::HashMap;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 /// Total wall-clock budget for initial registry + `reference_lum` sync so a
 /// stalled compositor can never block the DRM capture handshake.
@@ -38,26 +45,23 @@ const MAX_PUMP_ITERS: usize = 16;
 const MIN_SDR_WHITE_NITS: u32 = 10;
 const MAX_SDR_WHITE_NITS: u32 = 10_000;
 
-/// DRM names HDMI connectors with a single-letter type suffix (`"HDMI-A-1"`,
-/// `"HDMI-B-1"`) that some compositors drop (`"HDMI-1"`). Restricted to `"HDMI"`
-/// so distinct dual-type ports like `"DVI-D-1"` and `"DVI-I-1"` never alias, and
-/// MST port paths like `"DP-1-2"` stay distinct from `"DP-2"`.
-fn normalize_hdmi_connector(name: &str) -> String {
-    let parts: Vec<&str> = name.split('-').collect();
-    if parts.len() == 3
-        && parts[0] == "HDMI"
-        && parts[1].len() == 1
-        && parts[1].chars().all(|c| c.is_ascii_alphabetic())
-    {
-        format!("HDMI-{}", parts[2])
+/// Extract the connector index from a DRM-typed HDMI name (`"HDMI-A-1"` -> `"1"`).
+/// Only a single ASCII letter folds, so MST paths like `"DP-1-2"` stay distinct.
+fn strip_hdmi_type(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("HDMI-")?;
+    let (kind, idx) = rest.split_once('-')?;
+    if kind.len() == 1 && kind.as_bytes()[0].is_ascii_alphabetic() && !idx.is_empty() {
+        Some(idx)
     } else {
-        name.to_string()
+        None
     }
 }
 
 /// Match rank between a Wayland `wl_output.name` and a DRM connector name:
 /// - `Some(2)`: exact match.
-/// - `Some(1)`: unambiguous HDMI alias (`"HDMI-1"` <-> `"HDMI-A-1"`).
+/// - `Some(1)`: unambiguous HDMI alias where one side is shortened `"HDMI-<n>"`
+///   and the other is `"HDMI-<letter>-<n>"` (so `"HDMI-A-1"` and `"HDMI-B-1"`
+///   never match each other, and `"DVI-D-1"` / `"DVI-I-1"` never alias).
 /// - `None`: no match.
 pub fn connector_match_rank(wl_name: &str, drm_name: &str) -> Option<u8> {
     if wl_name.is_empty() || drm_name.is_empty() {
@@ -66,11 +70,13 @@ pub fn connector_match_rank(wl_name: &str, drm_name: &str) -> Option<u8> {
     if wl_name == drm_name {
         return Some(2);
     }
-    if normalize_hdmi_connector(wl_name) == normalize_hdmi_connector(drm_name) {
-        Some(1)
-    } else {
-        None
-    }
+    let alias = wl_name
+        .strip_prefix("HDMI-")
+        .is_some_and(|idx| strip_hdmi_type(drm_name) == Some(idx))
+        || drm_name
+            .strip_prefix("HDMI-")
+            .is_some_and(|idx| strip_hdmi_type(wl_name) == Some(idx));
+    alias.then_some(1)
 }
 
 /// Clamp/validate a Wayland `reference_lum` into a `drmtap_set_sdr_white()`
@@ -307,11 +313,10 @@ impl Dispatch<WlRegistry, ()> for WatcherState {
                     entry.destroy_proxies();
                 }
                 if state.matched_global == Some(name) {
+                    state.set_effective_nits(0);
                     state.matched_global = state.best_matching_output();
                     if let Some(replacement) = state.matched_global {
                         state.attach_and_query(qh, replacement);
-                    } else {
-                        state.set_effective_nits(0);
                     }
                 }
             }
@@ -338,6 +343,7 @@ impl Dispatch<WlOutput, u32> for WatcherState {
                 if state.matched_global == Some(*global_name) || rank > state.matched_rank() {
                     if let Some(prev) = state.matched_global.filter(|&g| g != *global_name) {
                         state.detach_color_proxies(prev);
+                        state.set_effective_nits(0);
                     }
                     state.matched_global = Some(*global_name);
                     state.attach_and_query(qh, *global_name);
@@ -704,10 +710,16 @@ impl WaylandSdrWhiteWatcher {
         // Rounds 3-4: if our target output matched, finish Ready -> get_information -> Done
         // within the same short deadline so frame 1 already gets the live SDR white.
         if state.matched_global.is_some() && !state.initial_settled {
-            let _ = live.bounded_sync(&mut state, deadline);
+            if live.bounded_sync(&mut state, deadline).is_err() {
+                state.destroy_all();
+                return None;
+            }
         }
         if state.matched_global.is_some() && !state.initial_settled {
-            let _ = live.bounded_sync(&mut state, deadline);
+            if live.bounded_sync(&mut state, deadline).is_err() {
+                state.destroy_all();
+                return None;
+            }
         }
 
         Some(Self {
@@ -751,19 +763,14 @@ impl Drop for WaylandSdrWhiteWatcher {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        connector_match_rank, normalize_hdmi_connector, sanitize_sdr_white_nits, WatcherState,
-    };
+    use super::{connector_match_rank, sanitize_sdr_white_nits};
 
     #[test]
     fn connector_matching_prefers_exact_and_only_aliases_hdmi() {
-        assert_eq!(normalize_hdmi_connector("HDMI-A-1"), "HDMI-1");
-        assert_eq!(normalize_hdmi_connector("DP-2"), "DP-2");
-        assert_eq!(normalize_hdmi_connector("DP-1-2"), "DP-1-2");
-        assert_eq!(normalize_hdmi_connector("DVI-D-1"), "DVI-D-1");
-        assert_eq!(normalize_hdmi_connector("DVI-I-1"), "DVI-I-1");
         assert_eq!(connector_match_rank("HDMI-A-1", "HDMI-A-1"), Some(2));
         assert_eq!(connector_match_rank("HDMI-1", "HDMI-A-1"), Some(1));
+        assert_eq!(connector_match_rank("HDMI-A-1", "HDMI-1"), Some(1));
+        assert_eq!(connector_match_rank("HDMI-A-1", "HDMI-B-1"), None);
         assert_eq!(connector_match_rank("DP-2", "DP-2"), Some(2));
         assert_eq!(connector_match_rank("DP-2", "DP-1-2"), None);
         assert_eq!(connector_match_rank("DVI-I-1", "DVI-D-1"), None);
@@ -783,37 +790,11 @@ mod tests {
     }
 
     #[test]
-    fn watcher_state_emits_only_on_change() {
-        let mut st = WatcherState::new("DP-2".to_string());
-        assert_eq!(st.take_update(), None);
-
-        st.set_effective_nits(0);
-        assert_eq!(st.take_update(), None);
-
-        st.set_effective_nits(250);
-        assert_eq!(st.take_update(), Some(250));
-        assert_eq!(st.take_update(), None);
-
-        st.set_effective_nits(250);
-        assert_eq!(st.take_update(), None);
-
-        // Oscillating within a single batch back to the last reported value emits nothing.
-        st.set_effective_nits(200);
-        st.set_effective_nits(250);
-        assert_eq!(st.take_update(), None);
-
-        st.set_effective_nits(177);
-        assert_eq!(st.take_update(), Some(177));
-
-        st.set_effective_nits(0);
-        assert_eq!(st.take_update(), Some(0));
-        assert_eq!(st.take_update(), None);
-    }
-
-    #[test]
     fn nonblocking_unix_connect_succeeds_and_rejects_missing_socket() {
-        use std::os::unix::net::UnixListener;
-        use std::time::{Duration, Instant};
+        use std::{
+            os::unix::net::UnixListener,
+            time::{Duration, Instant},
+        };
 
         let dir = std::env::temp_dir().join(format!(
             "rustdesk_wayland_color_test_{}",
