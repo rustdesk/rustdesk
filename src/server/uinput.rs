@@ -1,5 +1,6 @@
+use super::input_service::ScrollMode;
 use crate::ipc::{self, new_listener, Connection, Data, DataKeyboard, DataMouse};
-use enigo::{Key, KeyboardControllable, MouseButton, MouseControllable, ScrollMode};
+use enigo::{Key, KeyboardControllable, MouseButton, MouseControllable};
 use evdev::{
     uinput::{VirtualDevice, VirtualDeviceBuilder},
     AttributeSet, EventType, InputEvent,
@@ -404,6 +405,12 @@ pub mod client {
             self.rt.block_on(self.conn.send(&data))
         }
 
+        pub(crate) fn scroll_mode(&self) -> Option<ScrollMode> {
+            self.high_resolution
+                .as_ref()
+                .and_then(ScrollConnection::scroll_mode)
+        }
+
         pub(crate) fn queue_high_resolution_scroll(
             &mut self,
             x: i32,
@@ -478,11 +485,6 @@ pub mod client {
         fn mouse_scroll_y(&mut self, length: i32) {
             allow_err!(self.send(Data::Mouse(DataMouse::ScrollY(length))));
         }
-        fn scroll_mode(&self) -> Option<ScrollMode> {
-            self.high_resolution
-                .as_ref()
-                .and_then(ScrollConnection::scroll_mode)
-        }
     }
 
     fn wait_for_scroll_completion(
@@ -545,8 +547,7 @@ pub mod client {
 
     #[cfg(test)]
     mod tests {
-        use super::{ScrollConnection, ScrollRequest};
-        use enigo::ScrollMode;
+        use super::{ScrollConnection, ScrollMode, ScrollRequest};
         use hbb_common::tokio::{runtime::Runtime, sync::mpsc::channel};
         use std::{sync::mpsc as std_mpsc, thread, time::Duration};
 

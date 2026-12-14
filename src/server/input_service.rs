@@ -1,6 +1,9 @@
-#[cfg(target_os = "linux")]
-use super::rdp_input::client::{detect_portal_scroll_mode, RdpInputKeyboard, RdpInputMouse};
 use super::*;
+#[cfg(target_os = "linux")]
+use super::{
+    rdp_input::client::{detect_portal_scroll_mode, RdpInputKeyboard, RdpInputMouse},
+    uinput::client::{ScrollCompletion, UInputMouse},
+};
 use crate::input::*;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::whiteboard;
@@ -10,7 +13,7 @@ use base::message_proto::{
 #[cfg(target_os = "macos")]
 use dispatch::Queue;
 #[cfg(target_os = "linux")]
-use enigo::ScrollMode;
+pub(crate) use enigo::ScrollMode;
 use enigo::{Enigo, Key, KeyboardControllable, MouseButton, MouseControllable};
 use hbb_common::{get_time, protobuf::EnumOrUnknown};
 use rdev::{self, EventType, Key as RdevKey, KeyCode, RawKey};
@@ -608,8 +611,7 @@ pub(super) const SCROLL_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(5);
 lazy_static::lazy_static! {
     static ref WAYLAND_CLIPBOARD_INPUT_RECORDS: Arc<Mutex<Vec<(Instant, String)>>> =
         Default::default();
-    static ref SCROLL_SEQUENCE_OWNER: Arc<Mutex<Option<(i32, ScrollMode)>>> =
-        Default::default();
+    static ref SCROLL_SEQUENCE_OWNER: Mutex<Option<(i32, ScrollMode)>> = Default::default();
 }
 
 #[inline]
@@ -829,7 +831,7 @@ pub async fn setup_rdp_input() -> ResultType<Option<ScrollMode>, Box<dyn std::er
         let mouse = RdpInputMouse::new(rdp_info, stream, scroll_mode)?;
         en.set_custom_mouse(Box::new(mouse));
         log::info!("RdpInput mouse created");
-        return Ok(en.scroll_mode());
+        return Ok(scroll_mode);
     }
 
     Ok(None)
@@ -837,7 +839,12 @@ pub async fn setup_rdp_input() -> ResultType<Option<ScrollMode>, Box<dyn std::er
 
 #[cfg(target_os = "linux")]
 pub(super) fn scroll_mode() -> Option<ScrollMode> {
-    ENIGO.lock().unwrap().scroll_mode()
+    let mut en = ENIGO.lock().unwrap();
+    let mouse = en.get_custom_mouse().as_ref()?.as_any();
+    if let Some(wheel) = mouse.downcast_ref::<UInputMouse>() {
+        return wheel.scroll_mode();
+    }
+    mouse.downcast_ref::<RdpInputMouse>()?.scroll_mode()
 }
 
 #[cfg(target_os = "linux")]
@@ -1540,9 +1547,9 @@ fn dispatch_inverted_scroll<T>(
     x: i32,
     y: i32,
     dispatch: impl FnOnce(i32, i32) -> Result<T, Box<dyn std::error::Error>>,
-) -> Option<Result<T, Box<dyn std::error::Error>>> {
-    let (x, y) = inverted_scroll_delta(x, y)?;
-    Some(dispatch(x, y))
+) -> Result<T, Box<dyn std::error::Error>> {
+    let (x, y) = inverted_scroll_delta(x, y).ok_or("scroll delta overflow")?;
+    dispatch(x, y)
 }
 
 #[cfg(target_os = "linux")]
@@ -1550,23 +1557,23 @@ fn inject_scroll_sequence(
     kind: ScrollMode,
     x: i32,
     y: i32,
-) -> Result<Option<super::uinput::client::ScrollCompletion>, Box<dyn std::error::Error>> {
+) -> Result<Option<ScrollCompletion>, Box<dyn std::error::Error>> {
     let mut en = ENIGO.lock().unwrap();
+    let mouse = en
+        .get_custom_mouse()
+        .as_mut()
+        .ok_or("Wayland mouse is not configured")?
+        .as_mut_any();
     match kind {
-        ScrollMode::HighResolution => {
-            let mouse = en
-                .get_custom_mouse()
-                .as_mut()
-                .and_then(|mouse| {
-                    mouse
-                        .as_mut_any()
-                        .downcast_mut::<super::uinput::client::UInputMouse>()
-                })
-                .ok_or("high-resolution uinput scroll is not configured")?;
-            mouse.queue_high_resolution_scroll(x, y)
-        }
+        ScrollMode::HighResolution => mouse
+            .downcast_mut::<UInputMouse>()
+            .ok_or("high-resolution uinput scroll is not configured")?
+            .queue_high_resolution_scroll(x, y),
         ScrollMode::Smooth => {
-            en.mouse_scroll_smooth(x, y)?;
+            mouse
+                .downcast_ref::<RdpInputMouse>()
+                .ok_or("smooth scroll mouse is not configured")?
+                .mouse_scroll_smooth(x, y)?;
             Ok(None)
         }
     }
@@ -1577,28 +1584,17 @@ fn handle_scroll_sequence(evt: &MouseEvent, conn: i32, kind: ScrollMode) {
     let is_finish = evt.x == 0 && evt.y == 0;
     // Serialize scroll backends while allowing unrelated input during a finish acknowledgement.
     let mut owner = SCROLL_SEQUENCE_OWNER.lock().unwrap();
-    if is_finish && *owner != Some((conn, kind)) {
-        return;
-    }
-    if !is_finish && *owner != Some((conn, kind)) {
+    if *owner != Some((conn, kind)) {
+        if is_finish {
+            return;
+        }
         if let Some((_, active_kind)) = *owner {
             finish_scroll_sequence(active_kind);
         }
         *owner = Some((conn, kind));
     }
     match dispatch_inverted_scroll(evt.x, evt.y, |x, y| inject_scroll_sequence(kind, x, y)) {
-        None => {
-            finish_scroll_sequence(kind);
-            *owner = None;
-            hbb_common::throttled_log!(
-                SCROLL_ERROR_LOG_INTERVAL,
-                error,
-                "Rejected overflowing {kind:?} scroll delta ({}, {})",
-                evt.x,
-                evt.y
-            );
-        }
-        Some(Err(err)) => {
+        Err(err) => {
             finish_scroll_sequence(kind);
             *owner = None;
             hbb_common::throttled_log!(
@@ -1607,11 +1603,11 @@ fn handle_scroll_sequence(evt: &MouseEvent, conn: i32, kind: ScrollMode) {
                 "Failed to inject {kind:?} scroll: {err}"
             );
         }
-        Some(Ok(completion)) if is_finish => {
+        Ok(completion) if is_finish => {
             wait_for_scroll_completion(completion, kind);
             *owner = None;
         }
-        Some(Ok(_)) => {}
+        Ok(_) => {}
     }
 }
 
@@ -1628,10 +1624,7 @@ fn finish_scroll_sequence(kind: ScrollMode) {
 }
 
 #[cfg(target_os = "linux")]
-fn wait_for_scroll_completion(
-    completion: Option<super::uinput::client::ScrollCompletion>,
-    kind: ScrollMode,
-) {
+fn wait_for_scroll_completion(completion: Option<ScrollCompletion>, kind: ScrollMode) {
     if let Some(completion) = completion {
         if let Err(err) = completion.wait() {
             hbb_common::throttled_log!(
@@ -1663,7 +1656,7 @@ mod high_resolution_scroll_tests {
             Ok(())
         });
 
-        assert!(matches!(result, Some(Ok(()))));
+        result.unwrap();
         assert_eq!(dispatched, Some((0, 0)));
     }
 }

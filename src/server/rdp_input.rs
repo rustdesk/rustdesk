@@ -1,7 +1,7 @@
-use super::input_service::set_clipboard_for_paste_sync;
+use super::input_service::{set_clipboard_for_paste_sync, ScrollMode};
 use crate::uinput::service::{can_input_via_keysym, char_to_keysym, map_key};
 use dbus::{arg, blocking::SyncConnection, Path};
-use enigo::{Key, KeyboardControllable, MouseButton, MouseControllable, ScrollMode};
+use enigo::{Key, KeyboardControllable, MouseButton, MouseControllable};
 use hbb_common::{log, ResultType};
 use scrap::wayland::pipewire::{get_portal, PwStreamInfo, RdpSessionInfo};
 use scrap::wayland::remote_desktop_portal::OrgFreedesktopPortalRemoteDesktop as remote_desktop_portal;
@@ -470,6 +470,25 @@ pub mod client {
                 scroll_mode,
             })
         }
+
+        pub(crate) fn scroll_mode(&self) -> Option<ScrollMode> {
+            self.scroll_mode
+        }
+
+        pub(crate) fn mouse_scroll_smooth(&self, x: i32, y: i32) -> enigo::ResultType {
+            if self.scroll_mode != Some(ScrollMode::Smooth) {
+                return Err("smooth scrolling is not supported".into());
+            }
+            let portal = get_portal(&self.conn);
+            remote_desktop_portal::notify_pointer_axis(
+                &portal,
+                &self.session,
+                scroll_axis_options(x, y),
+                smooth_axis_delta(x),
+                smooth_axis_delta(y),
+            )?;
+            Ok(())
+        }
     }
 
     const SMOOTH_SCROLL_UNITS_PER_POINT: i32 = 120;
@@ -639,23 +658,6 @@ pub mod client {
                 0, // vertical
                 portal_scroll_steps(&self.conn, length),
             );
-        }
-        fn scroll_mode(&self) -> Option<ScrollMode> {
-            self.scroll_mode
-        }
-        fn mouse_scroll_smooth(&mut self, x: i32, y: i32) -> enigo::ResultType {
-            if self.scroll_mode != Some(ScrollMode::Smooth) {
-                return Err("smooth scrolling is not supported".into());
-            }
-            let portal = get_portal(&self.conn);
-            remote_desktop_portal::notify_pointer_axis(
-                &portal,
-                &self.session,
-                scroll_axis_options(x, y),
-                smooth_axis_delta(x),
-                smooth_axis_delta(y),
-            )?;
-            Ok(())
         }
     }
 
