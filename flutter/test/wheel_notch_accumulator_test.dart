@@ -20,9 +20,11 @@ void main() {
     }
   });
 
-  test('only a one-notch event is left to the caller', () {
+  test('only a one-notch event, or one of far more, is left to the caller', () {
     expect(
         scroll([const Offset(0, 53), const Offset(0, -53)], 53), [null, null]);
+    // Windows at three lines, after Flutter read a screen at a time: 2^31 px.
+    expect(scroll([const Offset(0, -2147483648)], 100), [null]);
     expect(scroll([const Offset(0, 106)], 53), [(x: 0, y: 2)]);
     // Also one notch with part of a notch pending, which stays for the events
     // after it.
