@@ -8,7 +8,7 @@ import 'dart:ui' show Offset;
 class WheelNotchAccumulator {
   // Absorbs floating-point error, so the parts of a notch add up to a notch.
   static const double _epsilon = 1e-6;
-  // No wheel turns this far in one event.
+  // Bounds the messages one event sends.
   static const double _maxNotches = 10;
 
   // In notches, so a pixel ratio change does not rescale what is pending.
@@ -18,9 +18,9 @@ class WheelNotchAccumulator {
 
   /// Returns null for an event of one notch, which the caller sends as before
   /// (with its burst acceleration toward macOS peers); what is pending stays.
-  /// So it does for an event of more than [_maxNotches], whose notch size is
-  /// wrong: Flutter on Windows keeps the lines per notch it read when the
-  /// window was made, and a screen at a time makes its delta 2^31 pixels.
+  /// So it does for an event of more than [_maxNotches], as Flutter on Windows
+  /// sends when lines per notch change after the window was made: it keeps the
+  /// lines it read then, and a screen at a time overflows its int multiplier.
   /// Otherwise returns the steps to send now.
   ///
   /// As the kernel's hid-logitech-hidpp does for REL_WHEEL, a step is sent at
@@ -35,7 +35,6 @@ class WheelNotchAccumulator {
             ? Offset(delta.dx, 0)
             : Offset(0, delta.dy)) /
         notch;
-    if (notches.dx.abs() + notches.dy.abs() > _maxNotches) return null;
     _unsent = Offset(_kept(_unsent.dx, notches.dx, _last.dx),
         _kept(_unsent.dy, notches.dy, _last.dy));
     _last = Offset(notches.dx == 0 ? _last.dx : notches.dx,
@@ -44,6 +43,7 @@ class WheelNotchAccumulator {
     if ((notches.dx.abs() + notches.dy.abs() - 1).abs() < _epsilon) {
       return null;
     }
+    if (notches.dx.abs() + notches.dy.abs() > _maxNotches) return null;
     _unsent += notches;
     final x = _steps(_unsent.dx, notches.dx);
     final y = _steps(_unsent.dy, notches.dy);
