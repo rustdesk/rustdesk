@@ -525,6 +525,11 @@ class InputModel {
       setPointerInsideImage: (inside) => _pointerInsideImage = inside,
     );
     _relativeMouse.onDisabled = () => onRelativeMouseModeDisabled?.call();
+    // Flutter reads lines per notch when it makes the window: read them now too,
+    // or a change before the first scroll leaves the two apart.
+    if (isWindows && kWindowType == WindowType.RemoteDesktop) {
+      _windowsWheelScrollLines;
+    }
 
     // Sync relative mouse mode state to global state for UI components (e.g., tab bar hint).
     _relativeMouseModeDisposer = ever(relativeMouseMode, (bool value) {
