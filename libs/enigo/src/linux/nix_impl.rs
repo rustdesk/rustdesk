@@ -1,5 +1,5 @@
 use super::xdo::EnigoXdo;
-use crate::{Key, KeyboardControllable, MouseButton, MouseControllable, ResultType, ScrollMode};
+use crate::{Key, KeyboardControllable, MouseButton, MouseControllable, ResultType};
 use std::io::Read;
 use tfc::{traits::*, Context as TFC_Context, Key as TFC_Key};
 
@@ -215,17 +215,6 @@ impl MouseControllable for Enigo {
             if let Some(mouse) = &mut self.custom_mouse {
                 mouse.mouse_scroll_y(length)
             }
-        }
-    }
-    fn scroll_mode(&self) -> Option<ScrollMode> {
-        self.custom_mouse
-            .as_ref()
-            .and_then(|mouse| mouse.scroll_mode())
-    }
-    fn mouse_scroll_smooth(&mut self, x: i32, y: i32) -> crate::ResultType {
-        match &mut self.custom_mouse {
-            Some(mouse) => mouse.mouse_scroll_smooth(x, y),
-            None => Err("smooth scroll mouse is not configured".into()),
         }
     }
 }
