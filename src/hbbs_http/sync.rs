@@ -414,7 +414,10 @@ pub fn is_pro() -> bool {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn register_switch_grant(switch_uuid: String) {
     tokio::spawn(async move {
-        let api_server = crate::ui_interface::get_api_server();
+        let api_server = crate::common::get_api_server(
+            Config::get_option("api-server"),
+            Config::get_option("custom-rendezvous-server"),
+        );
         if api_server.is_empty() || crate::is_public(&api_server) {
             return;
         }
