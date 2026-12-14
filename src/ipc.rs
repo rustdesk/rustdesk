@@ -565,6 +565,10 @@ pub enum Data {
         need_cpu: bool,
         #[serde(default)]
         no_packet: bool,
+        /// Initial SDR diffuse white in nits (`0` = 203-nit default, `10..=10000`) for
+        /// CPU-fallback HDR -> SDR tone-mapping on the service's `DrmReader`.
+        #[serde(default)]
+        sdr_white: u32,
     },
     /// Service -> client: the enumerated DRM displays (sent once, before frames).
     #[cfg(all(target_os = "linux", feature = "drm"))]

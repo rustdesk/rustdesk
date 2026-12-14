@@ -754,24 +754,52 @@ impl TraitCapturer for IpcDrmCapturer {
     }
 }
 
-fn sync_sdr_white(
-    watcher: &mut Option<base::platform::linux::wayland_color::WaylandSdrWhiteWatcher>,
+fn unique_connector_name(displays: &[DrmDisplayInfo], idx: usize) -> Option<&str> {
+    let name = displays.get(idx)?.name.as_str();
+    let matches = displays
+        .iter()
+        .filter(|other| {
+            base::platform::linux::wayland_color::connectors_may_collide(&other.name, name)
+        })
+        .count();
+    (matches == 1).then_some(name)
+}
+
+fn apply_local_sdr_white(
     converter: &mut Option<RenderConverter>,
+    nits: u32,
     logged_initial: &mut bool,
 ) {
-    if let (Some(w), Some(conv)) = (watcher.as_mut(), converter.as_mut()) {
-        if let Some(nits) = w.poll_update() {
-            if conv.set_sdr_white(nits) {
-                let effective = if nits == 0 { 203 } else { nits };
-                if !*logged_initial {
-                    *logged_initial = true;
-                    log::info!("drm: HDR SDR reference white set to {effective} nits");
-                } else {
-                    log::trace!("drm: HDR SDR reference white updated to {effective} nits");
-                }
+    if let Some(conv) = converter.as_mut() {
+        if conv.set_sdr_white(nits) {
+            let effective = if nits == 0 { 203 } else { nits };
+            if !*logged_initial {
+                *logged_initial = true;
+                log::info!("drm: HDR SDR reference white set to {effective} nits");
+            } else {
+                log::trace!("drm: HDR SDR reference white updated to {effective} nits");
             }
         }
     }
+}
+
+async fn sync_sdr_white(
+    watcher: &mut Option<base::platform::linux::wayland_color::WaylandSdrWhiteWatcher>,
+    converter: &mut Option<RenderConverter>,
+    conn: &crate::ipc::DrmConn,
+    service_sdr_white: bool,
+    logged_initial: &mut bool,
+) -> ResultType<()> {
+    let Some(nits) = watcher.as_mut().and_then(|w| w.poll_update()) else {
+        return Ok(());
+    };
+    apply_local_sdr_white(converter, nits, logged_initial);
+    // Only send 3-byte control updates when the service advertised support (prevents phantom
+    // frame credits on older producers that count every reverse byte as one ack).
+    if service_sdr_white {
+        conn.send_sdr_white(nits).await?;
+    }
+    Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -856,25 +884,20 @@ async fn recv_thread(
         RenderConverter::open_render(Some(render_node.as_str()))
     };
     let mut sdr_white_logged = false;
-    let mut sdr_white_watcher = converter
-        .as_ref()
-        .filter(|c| c.supports_sdr_white())
-        .and_then(|_| displays.get(wire_idx))
-        // Stay at the 203-nit default if two DRM outputs can collide on a Wayland name/alias.
-        .filter(|d| {
-            displays
-                .iter()
-                .filter(|other| {
-                    base::platform::linux::wayland_color::connectors_may_collide(
-                        &other.name,
-                        &d.name,
-                    )
-                })
-                .count()
-                == 1
-        })
-        .and_then(|d| base::platform::linux::wayland_color::WaylandSdrWhiteWatcher::connect(&d.name));
-    sync_sdr_white(&mut sdr_white_watcher, &mut converter, &mut sdr_white_logged);
+    let service_sdr_white = displays.get(wire_idx).is_some_and(|d| d.sdr_white_ctrl);
+    let can_use_sdr_white =
+        converter.as_ref().is_some_and(|c| c.supports_sdr_white()) || service_sdr_white;
+    let mut sdr_white_watcher = can_use_sdr_white
+        .then(|| unique_connector_name(&displays, wire_idx))
+        .flatten()
+        .and_then(base::platform::linux::wayland_color::WaylandSdrWhiteWatcher::connect);
+    let initial_sdr_white = sdr_white_watcher
+        .as_mut()
+        .and_then(|w| w.poll_update())
+        .unwrap_or(0);
+    if initial_sdr_white != 0 {
+        apply_local_sdr_white(&mut converter, initial_sdr_white, &mut sdr_white_logged);
+    }
     let need_cpu = converter.is_none();
     if need_cpu {
         log::info!(
@@ -896,6 +919,7 @@ async fn recv_thread(
                 display: wire_idx as i32,
                 need_cpu,
                 no_packet: drm_no_packet(&our_key),
+                sdr_white: initial_sdr_white,
             },
             None,
         )
@@ -929,7 +953,17 @@ async fn recv_thread(
         let (msg, recv_fd) = match conn.recv_msg_timeout2(200).await {
             None => {
                 // Keep Wayland events drained while the scanout is idle.
-                sync_sdr_white(&mut sdr_white_watcher, &mut converter, &mut sdr_white_logged);
+                if let Err(err) = sync_sdr_white(
+                    &mut sdr_white_watcher,
+                    &mut converter,
+                    &conn,
+                    service_sdr_white,
+                    &mut sdr_white_logged,
+                )
+                .await
+                {
+                    break format!("sdr white: {err}");
+                }
                 continue;
             }
             Some(Ok(pair)) => pair,
@@ -950,7 +984,17 @@ async fn recv_thread(
                         cursor_epoch,
                     );
                 }
-                sync_sdr_white(&mut sdr_white_watcher, &mut converter, &mut sdr_white_logged);
+                if let Err(err) = sync_sdr_white(
+                    &mut sdr_white_watcher,
+                    &mut converter,
+                    &conn,
+                    service_sdr_white,
+                    &mut sdr_white_logged,
+                )
+                .await
+                {
+                    break format!("sdr white: {err}");
+                }
                 let conv = match converter.as_mut() {
                     Some(c) => c,
                     None => break "no DRM render node; cannot convert dma-buf frame".to_owned(),
@@ -1067,7 +1111,19 @@ async fn recv_thread(
                     }
                     Ok(Err(err)) => break format!("frame body: {err}"),
                 }
-                // Ack this CPU frame too (flow control; see the dma-buf arm above).
+                // Ack this CPU frame too (flow control; see the dma-buf arm above), and keep
+                // the service's DrmReader SDR white up to date for the next CPU frame.
+                if let Err(err) = sync_sdr_white(
+                    &mut sdr_white_watcher,
+                    &mut converter,
+                    &conn,
+                    service_sdr_white,
+                    &mut sdr_white_logged,
+                )
+                .await
+                {
+                    break format!("sdr white: {err}");
+                }
                 if let Err(err) = conn.send_frame_ack(shared.demand_fps.load(Ordering::Relaxed)).await {
                     break format!("frame ack: {err}");
                 }
@@ -1143,6 +1199,29 @@ async fn recv_thread(
                         ),
                         _ => format!("hotplug removed display {display} from the list"),
                     };
+                }
+                if let Some(fresh_name) = unique_connector_name(&list, display.max(0) as usize) {
+                    if let Some(w) = sdr_white_watcher.as_mut() {
+                        w.set_target_connector(fresh_name);
+                    } else if can_use_sdr_white {
+                        sdr_white_watcher =
+                            base::platform::linux::wayland_color::WaylandSdrWhiteWatcher::connect(
+                                fresh_name,
+                            );
+                    }
+                } else if let Some(w) = sdr_white_watcher.as_mut() {
+                    w.set_target_connector("");
+                }
+                if let Err(err) = sync_sdr_white(
+                    &mut sdr_white_watcher,
+                    &mut converter,
+                    &conn,
+                    service_sdr_white,
+                    &mut sdr_white_logged,
+                )
+                .await
+                {
+                    break format!("sdr white: {err}");
                 }
                 swap_available_displays(list);
                 scrap::wayland::display::clear_wayland_displays_cache();
@@ -3327,6 +3406,7 @@ mod drm_capturer_tests {
             device: String::new(),
             plane_transposed: false,
             primary_rotation: None,
+            sdr_white_ctrl: false,
         }
     }
 

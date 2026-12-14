@@ -259,5 +259,6 @@ jobs:
       shell: bash
       run: |
         cargo test --locked --target=${{ matrix.job.target }} --lib --features drm,drm-wake
+        cargo test --locked --target=${{ matrix.job.target }} -p base --features wayland_probe
         cargo test --locked --target=${{ matrix.job.target }} -p scrap --features drm
         cargo test --locked --target=${{ matrix.job.target }} -p clipboard --features unix-file-copy-paste
