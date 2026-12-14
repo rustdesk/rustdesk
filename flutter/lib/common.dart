@@ -1311,42 +1311,6 @@ void msgBox(SessionID sessionId, String type, String title, String text,
   );
 }
 
-void msgBoxRestarted(
-    SessionID sessionId,
-    String type,
-    String title,
-    String text,
-    OverlayDialogManager dialogManager,
-    ReconnectHandle reconnect) {
-  const reconnectTimeout = 5;
-  dialogManager.dismissAll();
-  final enabled = true.obs;
-  doReconnect() {
-    if (enabled.isFalse) return;
-    enabled.value = false;
-    reconnect(dialogManager, sessionId, false);
-  }
-
-  dialogManager.show(
-    (setState, close, context) => CustomAlertDialog(
-      title: null,
-      content: SelectionArea(child: msgboxContent(type, title, text)),
-      actions: [
-        dialogButton('Close', onPressed: closeConnection, isOutline: true),
-        Obx(() => _CountDownButton(
-              text: 'Reconnect',
-              second: reconnectTimeout,
-              submitOnTimeout: true,
-              onPressed: enabled.isTrue ? doReconnect : null,
-            )),
-      ],
-      onSubmit: doReconnect,
-      onCancel: closeConnection,
-    ),
-    tag: '$sessionId-$type',
-  );
-}
-
 Color? _msgboxColor(String type) {
   if (type == "input-password" || type == "custom-os-password") {
     return Color(0xFFAD448E);

@@ -296,6 +296,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("wayland-drm-tip", "For unattended access on Wayland, try DRM screen capture, or use X11 if it does not work."),
         ("login-wayland-drm-tip", "To access the Wayland login screen, try DRM screen capture or switch it to X11."),
         ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type. Requires input source 1."),
-        ("remote-device-restarted-tip", "The remote device has restarted and is available again."),
+        ("remote-restart-timeout-tip", "The remote device did not come back online within 30 minutes. Check that it is powered on, has internet access, and that the HdmtiDesk service is installed and running."),
+        ("remote-restart-not-installed-tip", "HdmtiDesk is not installed on this computer (portable version). After the restart it will only accept connections again if someone opens it manually."),
     ].iter().cloned().collect();
 }

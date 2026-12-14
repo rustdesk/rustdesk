@@ -835,8 +835,12 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("unicode-input-tip", "KeePassXC Auto-Type 같은 도구가 보내는 Unicode 텍스트를 캡처합니다. 입력 소스 1이 필요합니다."),
         ("Remote terminal access requires an active desktop session", "터미널에 원격으로 접속하려면 활성 데스크톱 세션이 필요합니다"),
         ("Keep remote access when switching Windows users or signing out", ""),
-        ("Waiting for the remote device to come back online", ""),
-        ("Remote device restarted", ""),
-        ("remote-device-restarted-tip", ""),
+        ("Restarting the remote computer", ""),
+        ("Waiting for the remote computer to start", ""),
+        ("Reestablishing connection", ""),
+        ("Reconnected after restart", ""),
+        ("Preparing restart", ""),
+        ("remote-restart-timeout-tip", ""),
+        ("remote-restart-not-installed-tip", ""),
     ].iter().cloned().collect();
 }

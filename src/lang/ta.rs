@@ -835,8 +835,12 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("unicode-input-tip", "KeePassXC Auto-Type போன்ற கருவிகள் அனுப்பும் Unicode உரையைப் பிடிக்கவும். உள்ளீட்டு மூலம் 1 தேவை."),
         ("Remote terminal access requires an active desktop session", "முனையத்தைத் தொலைவிலிருந்து அணுக, செயலில் உள்ள டெஸ்க்டாப் அமர்வு தேவை"),
         ("Keep remote access when switching Windows users or signing out", ""),
-        ("Waiting for the remote device to come back online", ""),
-        ("Remote device restarted", ""),
-        ("remote-device-restarted-tip", ""),
+        ("Restarting the remote computer", ""),
+        ("Waiting for the remote computer to start", ""),
+        ("Reestablishing connection", ""),
+        ("Reconnected after restart", ""),
+        ("Preparing restart", ""),
+        ("remote-restart-timeout-tip", ""),
+        ("remote-restart-not-installed-tip", ""),
     ].iter().cloned().collect();
 }

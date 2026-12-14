@@ -835,8 +835,12 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("unicode-input-tip", "Unicode ტექსტის მიღება, რომელსაც აგზავნიან ისეთი ხელსაწყოები, როგორიცაა KeePassXC Auto-Type. საჭიროა შეყვანის წყარო 1."),
         ("Remote terminal access requires an active desktop session", "ტერმინალზე დისტანციური წვდომისთვის საჭიროა სამუშაო მაგიდის აქტიური სესია"),
         ("Keep remote access when switching Windows users or signing out", ""),
-        ("Waiting for the remote device to come back online", ""),
-        ("Remote device restarted", ""),
-        ("remote-device-restarted-tip", ""),
+        ("Restarting the remote computer", ""),
+        ("Waiting for the remote computer to start", ""),
+        ("Reestablishing connection", ""),
+        ("Reconnected after restart", ""),
+        ("Preparing restart", ""),
+        ("remote-restart-timeout-tip", ""),
+        ("remote-restart-not-installed-tip", ""),
     ].iter().cloned().collect();
 }

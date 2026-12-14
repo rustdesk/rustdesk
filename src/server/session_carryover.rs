@@ -19,8 +19,9 @@ const ENC_VERSION: &str = "00";
 const MAX_AGE_SECS: u64 = 30;
 const MAX_LEN: usize = 64 * 1024;
 const RESTART_FILE_NAME: &str = "session_carryover_restart";
-const RESTART_MAX_AGE_SECS: u64 = 15 * 60;
-// The peer reconnects only after it sees the device online again, then waits for the countdown.
+// Long enough for a reboot that installs Windows updates.
+const RESTART_MAX_AGE_SECS: u64 = 30 * 60;
+// The peer reconnects as soon as it sees the device online again.
 const RESTART_LOGIN_GRACE: Duration = Duration::from_secs(120);
 
 pub(super) struct CarriedSession {
@@ -89,6 +90,15 @@ pub(crate) fn save() {
 
 pub(crate) fn save_for_restart() {
     write(RESTART_FILE_NAME);
+}
+
+pub(crate) fn discard_restart() {
+    let path = Config::path(RESTART_FILE_NAME);
+    if path.exists() {
+        if let Err(e) = std::fs::remove_file(&path) {
+            log::error!("Failed to remove session carryover file: {}", e);
+        }
+    }
 }
 
 fn write(file_name: &str) {

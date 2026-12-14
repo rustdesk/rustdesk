@@ -1433,7 +1433,7 @@ impl<T: InvokeUiSession> Session<T> {
         self.msgbox(
             "restarting-wait",
             "Restarting remote device",
-            "Waiting for the remote device to come back online",
+            "Restarting the remote computer",
             "",
         );
         let session = self.clone();
@@ -1981,21 +1981,51 @@ impl<T: InvokeUiSession> Session<T> {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum RestartWaitStep {
+    KeepWaiting,
+    WentOffline,
+    BackOnline,
+}
+
+// The rendezvous server reports a peer offline only ~30s after its last registration, so a
+// reboot faster than that is never seen offline.
+const RESTART_ASSUME_REBOOTED_AFTER: TokioDuration = TokioDuration::from_secs(90);
+
+fn restart_wait_step(online: bool, seen_offline: bool, elapsed: TokioDuration) -> RestartWaitStep {
+    match (online, seen_offline) {
+        (false, false) => RestartWaitStep::WentOffline,
+        (false, true) => RestartWaitStep::KeepWaiting,
+        (true, true) => RestartWaitStep::BackOnline,
+        (true, false) if elapsed >= RESTART_ASSUME_REBOOTED_AFTER => RestartWaitStep::BackOnline,
+        (true, false) => RestartWaitStep::KeepWaiting,
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn wait_peer_back_online<T: InvokeUiSession>(session: Session<T>) {
-    const POLL_INTERVAL_SECS: f32 = 3.;
-    const MAX_WAIT: TokioDuration = TokioDuration::from_secs(15 * 60);
+    const MAX_WAIT: TokioDuration = TokioDuration::from_secs(30 * 60);
     const MAX_QUERY_FAILURES: u32 = 10;
-    // The rendezvous server reports a peer offline only ~30s after its last registration, so a
-    // reboot faster than that is never seen offline.
-    const ASSUME_RESTARTED_AFTER: TokioDuration = TokioDuration::from_secs(90);
+    const FIRST_POLL_SECS: f32 = 2.;
+    const MAX_POLL_SECS: f32 = 10.;
     let id = session.get_id();
     let started = Instant::now();
     let mut seen_offline = false;
     let mut failures = 0;
-    while started.elapsed() < MAX_WAIT && failures < MAX_QUERY_FAILURES {
+    let mut poll_secs = FIRST_POLL_SECS;
+    loop {
         // Only this thread still holds the session once its window is closed.
         if Arc::strong_count(&session.lc) <= 1 {
+            return;
+        }
+        if started.elapsed() >= MAX_WAIT {
+            log::info!("Restarted remote device did not come back online in time");
+            session.msgbox(
+                "error",
+                "Connection Error",
+                "remote-restart-timeout-tip",
+                "",
+            );
             return;
         }
         let mut online = None;
@@ -2003,28 +2033,43 @@ async fn wait_peer_back_online<T: InvokeUiSession>(session: Session<T>) {
             online = Some(onlines.contains(&id));
         })
         .await;
-        match online {
-            None => failures += 1,
-            Some(false) => seen_offline = true,
-            Some(true) if seen_offline || started.elapsed() >= ASSUME_RESTARTED_AFTER => {
-                log::info!("Restarted remote device is online again");
+        let Some(online) = online else {
+            failures += 1;
+            if failures >= MAX_QUERY_FAILURES {
+                // No online status from the ID server (e.g. a direct IP connection), so let the
+                // connection attempts themselves find out when the device is back.
+                log::info!("No online status for the restarted remote device, reconnecting");
+                break;
+            }
+            hbb_common::sleep(poll_secs).await;
+            continue;
+        };
+        match restart_wait_step(online, seen_offline, started.elapsed()) {
+            RestartWaitStep::KeepWaiting => {}
+            RestartWaitStep::WentOffline => {
+                seen_offline = true;
                 session.msgbox(
-                    "restarted-success",
-                    "Remote device restarted",
-                    "remote-device-restarted-tip",
+                    "restarting-wait",
+                    "Restarting remote device",
+                    "Waiting for the remote computer to start",
                     "",
                 );
-                return;
             }
-            Some(true) => {}
+            RestartWaitStep::BackOnline => {
+                log::info!("Restarted remote device is online again, reconnecting");
+                break;
+            }
         }
-        hbb_common::sleep(POLL_INTERVAL_SECS).await;
+        hbb_common::sleep(poll_secs).await;
+        poll_secs = (poll_secs * 1.5).min(MAX_POLL_SECS);
     }
-    log::info!("Stop waiting for the restarted remote device, fall back to reconnecting");
+    // Restart the grace window so attempts that land while the service is still starting are
+    // retried by the restart flow instead of ending in a connection error.
+    session.lc.write().unwrap().mark_restarting_remote_device();
     session.msgbox(
-        "restarting-show",
+        "restarting-reconnect",
         "Restarting remote device",
-        "Connection in progress. Please wait.",
+        "Reestablishing connection",
         "",
     );
 }
@@ -2171,4 +2216,24 @@ async fn start_one_port_forward<T: InvokeUiSession>(
 async fn send_note(url: String, id: String, sid: u64, note: String) {
     let body = serde_json::json!({ "id": id, "session_id": sid, "note": note });
     allow_err!(crate::post_request(url, body.to_string(), "").await);
+}
+
+#[cfg(test)]
+mod restart_wait_tests {
+    use super::*;
+
+    #[test]
+    fn reconnects_only_after_the_device_went_offline_and_came_back() {
+        let t = TokioDuration::from_secs(10);
+        assert_eq!(restart_wait_step(true, false, t), RestartWaitStep::KeepWaiting);
+        assert_eq!(restart_wait_step(false, false, t), RestartWaitStep::WentOffline);
+        assert_eq!(restart_wait_step(false, true, t), RestartWaitStep::KeepWaiting);
+        assert_eq!(restart_wait_step(true, true, t), RestartWaitStep::BackOnline);
+    }
+
+    #[test]
+    fn a_reboot_too_fast_to_be_seen_offline_still_reconnects() {
+        let t = RESTART_ASSUME_REBOOTED_AFTER;
+        assert_eq!(restart_wait_step(true, false, t), RestartWaitStep::BackOnline);
+    }
 }

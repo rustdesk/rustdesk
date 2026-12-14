@@ -1422,8 +1422,18 @@ void showRestartRemoteDevice(PeerInfo pi, String id, SessionID sessionId,
                   child: Text(translate("Restart remote device"))
                       .paddingOnly(left: 10)),
             ]),
-            content: Text(
-                "${translate('Are you sure you want to restart')} \n${pi.username}@${pi.hostname}($id) ?"),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                    "${translate('Are you sure you want to restart')} \n${pi.username}@${pi.hostname}($id) ?"),
+                if (!pi.isInstalled)
+                  Text(translate('remote-restart-not-installed-tip'),
+                          style: const TextStyle(color: Colors.redAccent))
+                      .paddingOnly(top: 12),
+              ],
+            ),
             actions: [
               dialogButton(
                 "Cancel",
@@ -1440,7 +1450,10 @@ void showRestartRemoteDevice(PeerInfo pi, String id, SessionID sessionId,
             onCancel: close,
             onSubmit: () => close(true),
           ));
-  if (res == true) bind.sessionRestartRemoteDevice(sessionId: sessionId);
+  if (res == true) {
+    dialogManager.showLoading(translate('Preparing restart'));
+    bind.sessionRestartRemoteDevice(sessionId: sessionId);
+  }
 }
 
 showSetOSPassword(

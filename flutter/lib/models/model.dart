@@ -120,6 +120,7 @@ class FfiModel with ChangeNotifier {
   late VirtualMouseMode virtualMouseMode;
   Timer? _timer;
   Timer? _restartReconnectDelayTimer;
+  bool _recoveringFromRestart = false;
   var _reconnects = 1;
   DateTime? _offlineReconnectStartTime;
   bool _androidDocumentPickerActive = false;
@@ -954,6 +955,7 @@ class FfiModel with ChangeNotifier {
       _restartReconnectDelayTimer = null;
       reconnect(dialogManager, sessionId, false);
     } else if (type == 'restarting-wait') {
+      _recoveringFromRestart = true;
       _restartReconnectDelayTimer?.cancel();
       _restartReconnectDelayTimer = null;
       parent.target?.inputModel.setRelativeMouseMode(false);
@@ -961,8 +963,15 @@ class FfiModel with ChangeNotifier {
       clearPermissions();
       dialogManager.dismissAll();
       dialogManager.showLoading(translate(text), onCancel: closeConnection);
-    } else if (type == 'restarted-success') {
-      msgBoxRestarted(sessionId, type, title, text, dialogManager, reconnect);
+    } else if (type == 'restarting-reconnect') {
+      _recoveringFromRestart = true;
+      _restartReconnectDelayTimer?.cancel();
+      _restartReconnectDelayTimer = null;
+      _cancelPendingMonitorRestore();
+      bind.sessionReconnect(sessionId: sessionId, forceRelay: false);
+      clearPermissions();
+      dialogManager.dismissAll();
+      dialogManager.showLoading(translate(text), onCancel: closeConnection);
     } else if (type == 'wait-remote-accept-nook') {
       showWaitAcceptDialog(sessionId, type, title, text, dialogManager);
     } else if (type == 'on-uac' || type == 'on-foreground-elevated') {
@@ -1355,6 +1364,10 @@ class FfiModel with ChangeNotifier {
   /// Handle the peer info event based on [evt].
   handlePeerInfo(Map<String, dynamic> evt, String peerId, bool isCache) async {
     parent.target?.chatModel.voiceCallStatus.value = VoiceCallStatus.notStarted;
+    if (!isCache && _recoveringFromRestart) {
+      _recoveringFromRestart = false;
+      showToast(translate('Reconnected after restart'));
+    }
 
     _queryAuditGuid(peerId);
 

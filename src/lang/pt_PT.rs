@@ -835,8 +835,12 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("unicode-input-tip", "Captura texto Unicode enviado por ferramentas como o KeePassXC Auto-Type. Requer a fonte de entrada 1."),
         ("Remote terminal access requires an active desktop session", "O acesso remoto ao terminal requer uma sessão ativa do ambiente de trabalho"),
         ("Keep remote access when switching Windows users or signing out", "Manter o acesso remoto ao mudar de utilizador do Windows ou terminar a sessão"),
-        ("Waiting for the remote device to come back online", "A aguardar que o computador remoto volte a ficar online"),
-        ("Remote device restarted", "Computador remoto reiniciado"),
-        ("remote-device-restarted-tip", "O computador remoto foi reiniciado e está novamente disponível."),
+        ("Restarting the remote computer", "A reiniciar o computador remoto..."),
+        ("Waiting for the remote computer to start", "A aguardar que o computador remoto inicie..."),
+        ("Reestablishing connection", "A restabelecer a ligação..."),
+        ("Reconnected after restart", "Ligado novamente após o reinício"),
+        ("Preparing restart", "A preparar o reinício..."),
+        ("remote-restart-timeout-tip", "O computador remoto não voltou a ficar online em 30 minutos. Verifique se ligou, se tem internet e se o serviço do HdmtiDesk está instalado e em execução."),
+        ("remote-restart-not-installed-tip", "O HdmtiDesk não está instalado neste computador (versão portátil). Depois de reiniciar, só volta a aceitar ligações se alguém abrir o programa manualmente."),
     ].iter().cloned().collect();
 }

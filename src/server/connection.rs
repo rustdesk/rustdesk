@@ -4158,7 +4158,11 @@ impl Connection<'_> {
                             #[cfg(any(target_os = "linux", target_os = "windows"))]
                             match system_shutdown::force_reboot() {
                                 Ok(_) => log::info!("Restart by the peer"),
-                                Err(e) => log::error!("Failed to restart: {}", e),
+                                Err(e) => {
+                                    log::error!("Failed to restart: {}", e);
+                                    #[cfg(windows)]
+                                    super::session_carryover::discard_restart();
+                                }
                             }
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             match system_shutdown::reboot() {
