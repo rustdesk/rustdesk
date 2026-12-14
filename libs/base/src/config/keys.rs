@@ -16,6 +16,7 @@ pub const OPTION_ENABLE_REMOTE_PRINTER: &str = "enable-remote-printer";
 pub const OPTION_DISABLE_CLIPBOARD: &str = "disable_clipboard";
 pub const OPTION_LOCK_AFTER_SESSION_END: &str = "lock_after_session_end";
 pub const OPTION_PRIVACY_MODE: &str = "privacy_mode";
+pub const OPTION_REG_RECOVERY: &str = "reg_recovery";
 pub const OPTION_TOUCH_MODE: &str = "touch-mode";
 pub const OPTION_SYNC_INIT_CLIPBOARD: &str = "sync-init-clipboard";
 pub const OPTION_THEME: &str = "theme";
@@ -23,6 +24,8 @@ pub const OPTION_REMOTE_MENUBAR_DRAG_LEFT: &str = "remote-menubar-drag-left";
 pub const OPTION_REMOTE_MENUBAR_DRAG_RIGHT: &str = "remote-menubar-drag-right";
 pub const OPTION_HIDE_AB_TAGS_PANEL: &str = "hideAbTagsPanel";
 pub const OPTION_ENABLE_CONFIRM_CLOSING_TABS: &str = "enable-confirm-closing-tabs";
+pub const OPTION_ALLOW_CLOSE_OTHER_CONNECTIONS_ON_REMOTE_DESKTOP_WINDOW_CLOSE: &str =
+    "allow-close-other-connections-on-remote-desktop-window-close";
 pub const OPTION_ENABLE_OPEN_NEW_CONNECTIONS_IN_TABS: &str = "enable-open-new-connections-in-tabs";
 pub const OPTION_TEXTURE_RENDER: &str = "use-texture-render";
 // Internal health record written by the texture-render watchdog/probe;
@@ -75,6 +78,7 @@ pub const OPTION_VERIFICATION_METHOD: &str = "verification-method";
 pub const OPTION_TEMPORARY_PASSWORD_LENGTH: &str = "temporary-password-length";
 pub const OPTION_CUSTOM_RENDEZVOUS_SERVER: &str = "custom-rendezvous-server";
 pub const OPTION_API_SERVER: &str = "api-server";
+pub const OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS: &str = "api-idle-heartbeat-interval-seconds";
 pub const OPTION_KEY: &str = "key";
 pub const OPTION_PRESET_ADDRESS_BOOK_NAME: &str = "preset-address-book-name";
 pub const OPTION_PRESET_ADDRESS_BOOK_TAG: &str = "preset-address-book-tag";
@@ -89,6 +93,7 @@ pub const OPTION_ENABLE_ANDROID_SOFTWARE_ENCODING_HALF_SCALE: &str =
     "enable-android-software-encoding-half-scale";
 pub const OPTION_ENABLE_TRUSTED_DEVICES: &str = "enable-trusted-devices";
 pub const OPTION_TRUSTED_DEVICE_EXPIRATION: &str = "trusted-device-expiration-days";
+pub const OPTION_ALLOW_DRM_CAPTURE: &str = "allow-drm-capture";
 pub const OPTION_AV1_TEST: &str = "av1-test";
 /// Maximum number of files allowed during a single file transfer request.
 ///
@@ -123,6 +128,23 @@ pub const OPTION_HIDE_PROXY_SETTINGS: &str = "hide-proxy-settings";
 pub const OPTION_HIDE_REMOTE_PRINTER_SETTINGS: &str = "hide-remote-printer-settings";
 pub const OPTION_HIDE_WEBSOCKET_SETTINGS: &str = "hide-websocket-settings";
 pub const OPTION_HIDE_STOP_SERVICE: &str = "hide-stop-service";
+pub const OPTION_HIDE_ACCOUNT_PASSWORD_LOGIN: &str = "hide-account-password-login";
+// Menu entries for outgoing connections on the controlling side.
+pub const OPTION_HIDE_VIEW_CAMERA_MENU: &str = "hide-view-camera-menu";
+pub const OPTION_HIDE_TERMINAL_MENU: &str = "hide-terminal-menu";
+pub const OPTION_HIDE_TCP_TUNNELING_MENU: &str = "hide-tcp-tunneling-menu";
+pub const OPTION_HIDE_TOOLBAR_OS_PASSWORD: &str = "hide-toolbar-os-password";
+pub const OPTION_HIDE_TOOLBAR_SEND_CLIPBOARD_KEYSTROKES: &str =
+    "hide-toolbar-send-clipboard-keystrokes";
+pub const OPTION_HIDE_TOOLBAR_VIEW_CAMERA: &str = "hide-toolbar-view-camera";
+pub const OPTION_HIDE_TOOLBAR_TERMINAL: &str = "hide-toolbar-terminal";
+pub const OPTION_HIDE_TOOLBAR_TCP_TUNNELING: &str = "hide-toolbar-tcp-tunneling";
+pub const OPTION_HIDE_TOOLBAR_SWITCH_SIDES: &str = "hide-toolbar-switch-sides";
+pub const OPTION_HIDE_TOOLBAR_SCREENSHOT: &str = "hide-toolbar-screenshot";
+pub const OPTION_HIDE_TOOLBAR_VOICE_CALL: &str = "hide-toolbar-voice-call";
+pub const OPTION_HIDE_TOOLBAR_DISPLAY_SETTINGS: &str = "hide-toolbar-display-settings";
+pub const OPTION_HIDE_TOOLBAR_KEYBOARD_SETTINGS: &str = "hide-toolbar-keyboard-settings";
+pub const OPTION_QUIT_BUTTON_TEXT: &str = "quit-button-text";
 pub const OPTION_ALLOW_COMMAND_LINE_SETTINGS_WHEN_SETTINGS_DISABLED: &str =
     "allow-command-line-settings-when-settings-disabled";
 
@@ -159,6 +181,7 @@ pub const OPTION_FLUTTER_CURRENT_AB_NAME: &str = "current-ab-name";
 pub const OPTION_ALLOW_REMOTE_CM_MODIFICATION: &str = "allow-remote-cm-modification";
 pub const OPTION_ALLOW_SYNC_CLIPBOARD_BETWEEN_SESSIONS: &str =
     "allow-sync-clipboard-between-sessions";
+pub const OPTION_ALLOW_UNICODE_INPUT: &str = "allow-unicode-input";
 
 pub const OPTION_PRINTER_INCOMING_JOB_ACTION: &str = "printer-incomming-job-action";
 pub const OPTION_PRINTER_ALLOW_AUTO_PRINT: &str = "allow-printer-auto-print";
@@ -184,6 +207,8 @@ pub const OPTION_DISABLE_GROUP_PANEL: &str = "disable-group-panel";
 pub const OPTION_DISABLE_DISCOVERY_PANEL: &str = "disable-discovery-panel";
 pub const OPTION_PRE_ELEVATE_SERVICE: &str = "pre-elevate-service";
 
+pub const IPC_PRESERVED_KEYS: &[&str] = &[OPTION_REG_RECOVERY];
+
 // DEFAULT_DISPLAY_SETTINGS, OVERWRITE_DISPLAY_SETTINGS
 pub const KEYS_DISPLAY_SETTINGS: &[&str] = &[
     OPTION_VIEW_ONLY,
@@ -207,6 +232,7 @@ pub const KEYS_DISPLAY_SETTINGS: &[&str] = &[
     OPTION_USE_ALL_MY_DISPLAYS_FOR_THE_REMOTE_SESSION,
     OPTION_VIEW_STYLE,
     OPTION_TERMINAL_PERSISTENT,
+    OPTION_KEYBOARD_MODE,
     OPTION_SCROLL_STYLE,
     OPTION_EDGE_SCROLL_EDGE_THICKNESS,
     OPTION_IMAGE_QUALITY,
@@ -221,6 +247,7 @@ pub const KEYS_LOCAL_SETTINGS: &[&str] = &[
     OPTION_THEME,
     OPTION_LANGUAGE,
     OPTION_ENABLE_CONFIRM_CLOSING_TABS,
+    OPTION_ALLOW_CLOSE_OTHER_CONNECTIONS_ON_REMOTE_DESKTOP_WINDOW_CLOSE,
     OPTION_ENABLE_OPEN_NEW_CONNECTIONS_IN_TABS,
     OPTION_TEXTURE_RENDER,
     OPTION_ALLOW_D3D_RENDER,
@@ -310,6 +337,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_PROXY_PASSWORD,
     OPTION_CUSTOM_RENDEZVOUS_SERVER,
     OPTION_API_SERVER,
+    OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS,
     OPTION_KEY,
     OPTION_ALLOW_WEBSOCKET,
     OPTION_WEBSOCKET_PORT,
@@ -333,6 +361,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ALLOW_AUTO_UPDATE,
     OPTION_ALLOW_KCP_CC,
     OPTION_ALLOW_WEBRTC_CC,
+    OPTION_ALLOW_DRM_CAPTURE,
 ];
 
 // BUILDIN_SETTINGS
@@ -351,6 +380,20 @@ pub const KEYS_BUILDIN_SETTINGS: &[&str] = &[
     OPTION_HIDE_REMOTE_PRINTER_SETTINGS,
     OPTION_HIDE_WEBSOCKET_SETTINGS,
     OPTION_HIDE_STOP_SERVICE,
+    OPTION_HIDE_ACCOUNT_PASSWORD_LOGIN,
+    OPTION_HIDE_VIEW_CAMERA_MENU,
+    OPTION_HIDE_TERMINAL_MENU,
+    OPTION_HIDE_TCP_TUNNELING_MENU,
+    OPTION_HIDE_TOOLBAR_OS_PASSWORD,
+    OPTION_HIDE_TOOLBAR_SEND_CLIPBOARD_KEYSTROKES,
+    OPTION_HIDE_TOOLBAR_VIEW_CAMERA,
+    OPTION_HIDE_TOOLBAR_TERMINAL,
+    OPTION_HIDE_TOOLBAR_TCP_TUNNELING,
+    OPTION_HIDE_TOOLBAR_SWITCH_SIDES,
+    OPTION_HIDE_TOOLBAR_SCREENSHOT,
+    OPTION_HIDE_TOOLBAR_VOICE_CALL,
+    OPTION_HIDE_TOOLBAR_DISPLAY_SETTINGS,
+    OPTION_HIDE_TOOLBAR_KEYBOARD_SETTINGS,
     OPTION_HIDE_USERNAME_ON_CARD,
     OPTION_HIDE_HELP_CARDS,
     OPTION_DEFAULT_CONNECT_PASSWORD,
@@ -373,6 +416,7 @@ pub const KEYS_BUILDIN_SETTINGS: &[&str] = &[
     OPTION_ENABLE_PERM_CHANGE_IN_ACCEPT_WINDOW,
     OPTION_HIDE_ELEVATE_BUTTON_IN_ACCEPT_WINDOW,
     OPTION_ALLOW_COMMAND_LINE_SETTINGS_WHEN_SETTINGS_DISABLED,
+    OPTION_QUIT_BUTTON_TEXT,
 ];
 
 #[cfg(test)]

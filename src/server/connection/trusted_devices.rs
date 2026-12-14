@@ -6,7 +6,7 @@ use crate::trusted_devices::{
 };
 use base::message_proto::LoginResponse;
 
-impl Connection {
+impl Connection<'_> {
     pub(super) async fn begin_trusted_device(&mut self) -> bool {
         if self.conn_audit_primary_auth != ConnAuditPrimaryAuth::PermanentPassword
             || (!self.stream.is_secured() && !crate::common::is_direct_ip_access(&self.lr.username))
@@ -36,7 +36,7 @@ impl Connection {
             }
             Ok(None) => true,
             Err(error) => {
-                self.send_login_error(error).await;
+                self.send_login_error_before_close(error).await;
                 false
             }
         }
@@ -54,7 +54,7 @@ impl Connection {
                     return true;
                 }
                 self.trusted_device = None;
-                self.send_login_error(error).await;
+                self.send_login_error_before_close(error).await;
                 self.on_close("Trusted-device authentication failed", false)
                     .await;
                 return false;
@@ -91,7 +91,7 @@ impl Connection {
                     host::log_unavailable(&error);
                     return true;
                 }
-                self.send_login_error(error).await;
+                self.send_login_error_before_close(error).await;
                 self.on_close("Trusted-device enrollment failed", false)
                     .await;
                 false

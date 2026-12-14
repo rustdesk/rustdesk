@@ -758,6 +758,26 @@ impl<T: InvokeUiSession> Remote<T> {
         match data {
             Data::Close => {
                 self.send_close_reason(peer, "").await;
+                if peer.is_webrtc() {
+                    // Reconnect starts the next round without waiting for this one, and that
+                    // round reuses this peer's file clipboard channel. Give it up before the
+                    // wait, or this round's cleanup removes the channel the next one is using.
+                    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+                    clipboard::remove_channel_by_conn_id(self.client_conn_id);
+                    // The next round also loads the saved transfer jobs as soon as it logs in.
+                    // The wait discards what arrives, so the jobs no longer change after this.
+                    let _ = self.sync_jobs_status_to_local().await;
+                    // Makes the save on exit a no-op, so it cannot write these jobs over what a
+                    // newer round saved in the meantime.
+                    self.is_connected = false;
+                    // Dropping the stream can discard the queued reason, and then the controlled
+                    // side keeps this session for a password-free reconnect. It closes once it
+                    // has read the reason.
+                    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                        while let Some(Ok(_)) = peer.next().await {}
+                    })
+                    .await;
+                }
                 return false;
             }
             Data::Login((os_username, os_password, password, remember)) => {
@@ -1699,6 +1719,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::VideoFrame(vf)) => {
                     if !self.first_frame {
                         self.first_frame = true;
+                        log::info!("Received first video frame");
                         self.handler.close_success();
                         self.handler.adapt_size();
                         self.send_toggle_virtual_display_msg(peer).await;
@@ -2354,6 +2375,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                     Some(misc::Union::CloseReason(c)) => {
+                        log::info!("Received CloseReason from the controlled side: {c:?}");
                         self.sent_close_reason = true; // The controlled end will close, no need to send close reason
                         self.handler.msgbox("error", "Connection Error", &c, "");
                         return false;

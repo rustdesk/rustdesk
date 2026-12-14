@@ -60,7 +60,7 @@ pub const SHMEM_ARG_PREFIX: &str = "--portable-service-shmem-name=";
 const SHMEM_PARENT_DIR: &str = "portable_service_shmem";
 const SHMEM_NAME_MAX_LEN: usize = 64;
 const MAX_NACK: usize = 3;
-const PORTABLE_SERVICE_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const PORTABLE_SERVICE_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_DXGI_FAIL_TIME: usize = 5;
 
 #[inline]
@@ -438,12 +438,35 @@ pub mod server {
     use base::message_proto::PointerDeviceEvent;
 
     use crate::display_service;
+    use parity_tokio_ipc::ConnectionClient;
 
     use super::*;
 
     lazy_static::lazy_static! {
         static ref EXIT: Arc<Mutex<bool>> = Default::default();
         static ref FORCE_EXIT_ARMED: AtomicBool = AtomicBool::new(false);
+    }
+
+    pub(super) async fn connect_to_main(
+        path: &str,
+        shmem_name: &str,
+    ) -> ResultType<(ipc::ConnectionTmpl<ConnectionClient>, SharedMemory)> {
+        const CONNECT_TIMEOUT_MS: u64 = 1_000;
+        let mut stream = ipc::portable::connect(CONNECT_TIMEOUT_MS, path, shmem_name).await?;
+        let shmem = SharedMemory::open_existing(shmem_name)?;
+        let shmem = authenticate_shmem(&mut stream, shmem).await?;
+        Ok((stream, shmem))
+    }
+
+    pub(super) async fn authenticate_shmem(
+        stream: &mut ipc::ConnectionTmpl<ConnectionClient>,
+        shmem: SharedMemory,
+    ) -> ResultType<SharedMemory> {
+        validate_runtime_shmem_layout(&shmem)?;
+        let token = read_ipc_token_from_shmem(&shmem)
+            .ok_or_else(|| anyhow!("Missing portable service IPC token in shared memory"))?;
+        ipc::portable_service_ipc_handshake_as_client(stream, &token).await?;
+        Ok(shmem)
     }
 
     pub fn run_portable_service() {
@@ -462,26 +485,23 @@ pub mod server {
                 return;
             }
         };
-        let shmem = match SharedMemory::open_existing(&shmem_name) {
-            Ok(shmem) => Arc::new(shmem),
-            Err(e) => {
-                log::error!("Failed to open existing shared memory: {:?}", e);
-                return;
+        let (authenticated, ready) = std::sync::mpsc::channel();
+        let name = shmem_name.clone();
+        let ipc_thread =
+            match std::thread::Builder::new().spawn(move || run_ipc_client(&name, authenticated)) {
+                Ok(thread) => thread,
+                Err(err) => {
+                    log::error!("Failed to start portable service IPC: {err}");
+                    return;
+                }
+            };
+        let Ok(shmem) = ready.recv() else {
+            if ipc_thread.join().is_err() {
+                log::error!("Portable service IPC thread panicked during startup");
             }
-        };
-        if let Err(e) = validate_runtime_shmem_layout(shmem.as_ref()) {
-            log::error!("{}", e);
             return;
-        }
-        let ipc_token = match read_ipc_token_from_shmem(shmem.as_ref()) {
-            Some(token) => token,
-            None => {
-                log::error!(
-                    "Missing portable service ipc token in shared memory, aborting startup"
-                );
-                return;
-            }
         };
+        let shmem = Arc::new(shmem);
         let shmem1 = shmem.clone();
         let shmem2 = shmem.clone();
         let mut threads = vec![];
@@ -491,9 +511,7 @@ pub mod server {
         threads.push(std::thread::spawn(|| {
             run_capture(shmem2);
         }));
-        threads.push(std::thread::spawn(move || {
-            run_ipc_client(ipc_token);
-        }));
+        threads.push(ipc_thread);
         // Detached shutdown watchdog:
         // - gives graceful shutdown/cleanup a short window
         // - force-exits the process if workers are still stuck
@@ -725,18 +743,18 @@ pub mod server {
     }
 
     #[tokio::main(flavor = "current_thread")]
-    async fn run_ipc_client(ipc_token: String) {
+    async fn run_ipc_client(
+        shmem_name: &str,
+        authenticated: std::sync::mpsc::Sender<SharedMemory>,
+    ) {
         use DataPortableService::*;
 
         let postfix = IPC_SUFFIX;
 
-        match ipc::connect(1000, postfix).await {
-            Ok(mut stream) => {
-                if let Err(err) =
-                    ipc::portable_service_ipc_handshake_as_client(&mut stream, &ipc_token).await
-                {
-                    log::error!("portable service ipc handshake failed: {}", err);
-                    *EXIT.lock().unwrap() = true;
+        match connect_to_main(&hbb_common::config::Config::ipc_path(postfix), shmem_name).await {
+            Ok((mut stream, shmem)) => {
+                if authenticated.send(shmem).is_err() {
+                    log::error!("Portable service stopped during IPC startup");
                     return;
                 }
                 let mut timer =
@@ -814,7 +832,7 @@ pub mod server {
                 }
             }
             Err(e) => {
-                log::error!("Failed to connect portable service ipc: {:?}", e);
+                log::error!("Failed to start portable service IPC: {e:#}");
             }
         }
 
@@ -837,7 +855,7 @@ pub mod client {
         static ref SHMEM: Arc<Mutex<Option<SharedMemory>>> = Default::default();
         static ref SHMEM_RUNTIME_NAME: Arc<Mutex<Option<String>>> = Default::default();
         static ref IPC_RUNTIME_TOKEN: Arc<Mutex<Option<String>>> = Default::default();
-        static ref SENDER : Mutex<mpsc::UnboundedSender<ipc::Data>> = Mutex::new(client::start_ipc_server());
+        static ref SENDER: Mutex<Option<mpsc::UnboundedSender<Data>>> = Default::default();
         static ref QUICK_SUPPORT: Arc<Mutex<bool>> = Default::default();
     }
 
@@ -850,16 +868,6 @@ pub mod client {
         let app_exe = format!("{}.exe", crate::get_app_name().to_lowercase());
         !crate::platform::get_pids_of_process_with_first_arg(&app_exe, "--portable-service")
             .is_empty()
-    }
-
-    #[inline]
-    fn next_portable_service_shmem_name() -> String {
-        format!(
-            "{}_{}_{:08x}",
-            crate::portable_service::SHMEM_NAME,
-            std::process::id(),
-            hbb_common::rand::random::<u32>()
-        )
     }
 
     #[inline]
@@ -1034,7 +1042,7 @@ pub mod client {
             }
             let shmem_size =
                 utils::align(ADDR_CAPTURE_FRAME + max_pixel * 4, align).max(MIN_RUNTIME_SHMEM_LEN);
-            let shmem_name = next_portable_service_shmem_name();
+            let shmem_name = ipc::portable::new_shmem_name()?;
             if !is_valid_portable_service_shmem_name(&shmem_name) {
                 bail!("Generated invalid portable service shared memory name");
             }
@@ -1068,14 +1076,15 @@ pub mod client {
                 );
             };
             drop(shmem_lock);
+            if let Err(err) = ensure_ipc_server() {
+                clear_runtime_shmem_state();
+                return Err(err);
+            }
             set_runtime_ipc_token(ipc_token.clone());
             let portable_service_arg = format!(
                 "--portable-service {}",
                 crate::portable_service::portable_service_shmem_arg(&shmem_name)
             );
-            {
-                let _sender = SENDER.lock().unwrap();
-            }
             match para {
                 StartPara::Direct => {
                     match crate::platform::run_background(
@@ -1094,9 +1103,7 @@ pub mod client {
                     }
                 }
                 StartPara::Logon(username, password) => {
-                    #[allow(unused_mut)]
-                    let mut exe = std::env::current_exe()?.to_string_lossy().to_string();
-                    #[cfg(feature = "flutter")]
+                    let exe = std::env::current_exe()?.to_string_lossy().to_string();
                     {
                         if let Some(dir) = Path::new(&exe).parent() {
                             if let Err(err) = set_path_permission(
@@ -1106,53 +1113,6 @@ pub mod client {
                                 clear_runtime_shmem_state();
                                 bail!("Failed to set permission of {:?}: {}", dir, err);
                             }
-                        }
-                    }
-                    #[cfg(not(feature = "flutter"))]
-                    if let Some((dir, dst)) =
-                        crate::platform::windows::portable_service_logon_helper_paths()
-                    {
-                        let cleanup_helper_artifacts = || {
-                            if Path::new(&exe) != dst {
-                                std::fs::remove_file(&dst).ok();
-                            }
-                            std::fs::remove_dir(&dir).ok();
-                        };
-                        let mut use_logon_helper_exe = false;
-                        if let Err(err) = std::fs::create_dir_all(&dir) {
-                            log::warn!(
-                                "Failed to create portable service logon helper dir {:?}: {}",
-                                dir,
-                                err
-                            );
-                        } else if let Err(err) = std::fs::copy(&exe, &dst) {
-                            log::warn!(
-                                "Failed to copy portable service logon helper binary from '{}' to {:?}: {}",
-                                exe,
-                                dst,
-                                err
-                            );
-                            cleanup_helper_artifacts();
-                        } else if !dst.exists() {
-                            log::warn!(
-                                "Portable service logon helper binary missing after copy: {:?}",
-                                dst
-                            );
-                            cleanup_helper_artifacts();
-                        } else if let Err(err) =
-                            set_path_permission(&dir, FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0)
-                        {
-                            log::warn!(
-                                "Failed to set portable service logon helper path permission for {:?}: {}",
-                                dir,
-                                err
-                            );
-                            cleanup_helper_artifacts();
-                        } else {
-                            use_logon_helper_exe = true;
-                        }
-                        if use_logon_helper_exe {
-                            exe = dst.to_string_lossy().to_string();
                         }
                     }
                     if let Err(e) = crate::platform::windows::create_process_with_logon(
@@ -1318,22 +1278,44 @@ pub mod client {
         fn set_output_texture(&mut self, _texture: bool) {}
     }
 
-    pub(super) fn start_ipc_server() -> mpsc::UnboundedSender<Data> {
+    fn ensure_ipc_server() -> ResultType<()> {
+        let mut sender = SENDER.lock().unwrap();
+        if sender.as_ref().is_some_and(|tx| !tx.is_closed()) {
+            return Ok(());
+        }
+        *sender = Some(start_ipc_server(IPC_SUFFIX)?);
+        Ok(())
+    }
+
+    pub(super) fn start_ipc_server(postfix: &str) -> ResultType<mpsc::UnboundedSender<Data>> {
         let (tx, rx) = mpsc::unbounded_channel::<Data>();
-        std::thread::spawn(move || start_ipc_server_async(rx));
-        tx
+        let (ready, result) = std::sync::mpsc::channel();
+        let postfix = postfix.to_owned();
+        std::thread::Builder::new().spawn(move || {
+            if let Err(err) = start_ipc_server_async(rx, &postfix, ready) {
+                log::error!("Portable service IPC listener stopped: {err}");
+            }
+        })?;
+        result
+            .recv()
+            .context("Portable service IPC listener stopped during startup")??;
+        Ok(tx)
     }
 
     #[tokio::main(flavor = "current_thread")]
-    async fn start_ipc_server_async(rx: mpsc::UnboundedReceiver<Data>) {
+    async fn start_ipc_server_async(
+        rx: mpsc::UnboundedReceiver<Data>,
+        postfix: &str,
+        ready: std::sync::mpsc::Sender<ResultType<()>>,
+    ) -> ResultType<()> {
         use DataPortableService::*;
         let rx = Arc::new(tokio::sync::Mutex::new(rx));
-        let postfix = IPC_SUFFIX;
         let quick_support = QUICK_SUPPORT.lock().unwrap().clone();
 
         match new_listener(postfix).await {
-            Ok(mut incoming) => loop {
-                {
+            Ok(mut incoming) => {
+                ready.send(Ok(()))?;
+                loop {
                     tokio::select! {
                         Some(result) = incoming.next() => {
                             match result {
@@ -1346,9 +1328,11 @@ pub mod client {
                                     }
                                     let mut consumed_token: Option<String> = None;
                                     let mut consumed_token_shmem_name: Option<String> = None;
+                                    let pending_launch = IPC_RUNTIME_TOKEN.lock().unwrap().is_some();
                                     let handshake_result =
                                         ipc::portable_service_ipc_handshake_as_server(
                                             &mut stream,
+                                            pending_launch,
                                             |token| {
                                                 let (matched, matched_shmem_name) =
                                                     consume_runtime_ipc_token_if_match(token);
@@ -1379,9 +1363,9 @@ pub mod client {
                                     }
                                     log::info!("Got portable service ipc connection");
                                     let rx_clone = rx.clone();
+                                    let postfix = postfix.to_owned();
                                     tokio::spawn(async move {
                                         let mut stream = stream;
-                                        let postfix = postfix.to_owned();
                                         let mut timer = crate::rustdesk_interval(tokio::time::interval(Duration::from_secs(1)));
                                         let mut nack = 0;
                                         let mut rx = rx_clone.lock().await;
@@ -1451,9 +1435,10 @@ pub mod client {
                         }
                     }
                 }
-            },
+            }
             Err(err) => {
-                log::error!("Failed to start portable service ipc server: {}", err);
+                ready.send(Err(err))?;
+                Ok(())
             }
         }
     }
@@ -1461,6 +1446,8 @@ pub mod client {
     fn ipc_send(data: Data) -> ResultType<()> {
         let sender = SENDER.lock().unwrap();
         sender
+            .as_ref()
+            .context("Portable service IPC listener is unavailable")?
             .send(data)
             .map_err(|e| anyhow!("ipc send error:{:?}", e))
     }
@@ -1595,6 +1582,97 @@ pub struct FrameInfo {
 #[cfg(test)]
 mod tests {
     use super::{is_valid_capture_frame_length, ADDR_CAPTURE_FRAME};
+
+    #[hbb_common::tokio::test(start_paused = true)]
+    async fn portable_token_wait_allows_mapping_setup_only_for_a_pending_launch() {
+        use super::{ipc, Duration};
+        use hbb_common::tokio;
+
+        const MAPPING_OPEN_DELAY: Duration = Duration::from_secs(4);
+        let token = ipc::generate_one_time_ipc_token().unwrap();
+        for pending_launch in [false, true] {
+            let (main, helper) = tokio::io::duplex(1024);
+            let mut main = ipc::ConnectionTmpl::new(main);
+            let mut helper = ipc::ConnectionTmpl::new(helper);
+            let delayed_helper = async {
+                tokio::time::sleep(MAPPING_OPEN_DELAY).await;
+                ipc::portable_service_ipc_handshake_as_client(&mut helper, &token).await
+            };
+            let (main, helper) = tokio::join!(
+                ipc::portable_service_ipc_handshake_as_server(
+                    &mut main,
+                    pending_launch,
+                    |candidate| { ipc::constant_time_ipc_token_eq(&token, candidate) }
+                ),
+                delayed_helper,
+            );
+            assert_eq!(main.is_ok(), pending_launch, "{main:?}");
+            assert_eq!(helper.is_ok(), pending_launch, "{helper:?}");
+        }
+    }
+
+    #[hbb_common::tokio::test]
+    async fn portable_helper_rejects_a_stale_launch_before_opening_shared_memory() {
+        let name = format!(
+            "{}_{}_0000000000000000_00000000",
+            super::SHMEM_NAME,
+            std::process::id()
+        );
+        let path = parity_tokio_ipc::dummy_endpoint();
+        let error = super::server::connect_to_main(&path, &name)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("creation time"), "{error:#}");
+    }
+
+    #[hbb_common::tokio::test]
+    async fn portable_helper_releases_shared_memory_to_workers_only_after_token_acceptance() {
+        use super::{ipc, server::authenticate_shmem, Connection, SharedMemory};
+        use hbb_common::tokio;
+        let name = ipc::portable::new_shmem_name().unwrap();
+        let token = ipc::generate_one_time_ipc_token().unwrap();
+        let path = parity_tokio_ipc::dummy_endpoint();
+        let mut incoming = parity_tokio_ipc::Endpoint::new(path.clone())
+            .incoming()
+            .unwrap();
+        for accept in [false, true] {
+            let mapping = SharedMemory {
+                inner: shared_memory::ShmemConf::new()
+                    .size(super::MIN_RUNTIME_SHMEM_LEN)
+                    .create()
+                    .unwrap(),
+            };
+            super::write_ipc_token_to_shmem(&mapping, &token).unwrap();
+            let mut helper = ipc::portable::connect(1_000, &path, &name).await.unwrap();
+            let main = async {
+                let mut stream = Connection::new(incoming.next().await.unwrap().unwrap());
+                ipc::portable_service_ipc_handshake_as_server(&mut stream, true, |candidate| {
+                    accept && ipc::constant_time_ipc_token_eq(&token, candidate)
+                })
+                .await
+            };
+            let (helper, main) =
+                tokio::time::timeout(super::PORTABLE_SERVICE_STARTUP_TIMEOUT, async {
+                    tokio::join!(authenticate_shmem(&mut helper, mapping), main)
+                })
+                .await
+                .expect("portable helper handshake timed out");
+            assert_eq!(main.is_ok(), accept, "{main:?}");
+            assert_eq!(helper.is_ok(), accept, "{:?}", helper.err());
+        }
+    }
+
+    #[hbb_common::tokio::test]
+    async fn portable_ipc_listener_reports_bind_failure() {
+        let postfix = format!("_test_portable_ready_{}", uuid::Uuid::new_v4());
+        let _listener = super::new_listener(&postfix).await.unwrap();
+        let err = super::client::start_ipc_server(&postfix).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
 
     #[test]
     fn test_is_valid_capture_frame_length_rejects_out_of_bounds_length() {

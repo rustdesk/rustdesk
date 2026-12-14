@@ -52,11 +52,11 @@ pub fn start_cpu_performance_monitor() {
     // https://learn.microsoft.com/en-us/windows/win32/api/pdh/nf-pdh-pdhcollectquerydataex
     // Why value lower than taskManager:
     // https://aaron-margosis.medium.com/task-managers-cpu-numbers-are-all-but-meaningless-2d165b421e43
-    // Therefore we should compare with Precess Explorer rather than taskManager
+    // Therefore we should compare with Process Explorer rather than taskManager
 
     let f = || unsafe {
         // load avg or cpu usage, test with prime95.
-        // Prefer cpu usage because we can get accurate value from Precess Explorer.
+        // Prefer cpu usage because we can get accurate value from Process Explorer.
         // const COUNTER_PATH: &'static str = "\\System\\Processor Queue Length\0";
         const COUNTER_PATH: &'static str = "\\Processor(_total)\\% Processor Time\0";
         const SAMPLE_INTERVAL: DWORD = 2; // 2 second

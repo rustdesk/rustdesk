@@ -255,6 +255,10 @@ pub fn get_builtin_option(key: &str) -> String {
 
 #[inline]
 pub fn set_local_option(key: String, value: String) {
+    #[cfg(windows)]
+    if key == keys::OPTION_ALLOW_UNICODE_INPUT {
+        crate::keyboard::client::set_unicode_input_enabled(value == "Y");
+    }
     LocalConfig::set_option(key.clone(), value);
 }
 
@@ -747,7 +751,9 @@ pub fn is_can_screen_recording(_prompt: bool) -> bool {
 pub fn is_installed_daemon(_prompt: bool) -> bool {
     #[cfg(target_os = "macos")]
     return crate::platform::macos::is_installed_daemon(_prompt);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return crate::platform::windows::is_installed_daemon();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     return true;
 }
 

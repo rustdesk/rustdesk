@@ -28,6 +28,9 @@ env:
   SCITER_ARMV7_CMAKE_VERSION: "3.29.7"
   SCITER_NASM_DEBVERSION: "2.15.05-1"
   LLVM_VERSION: "15.0.6"
+  # The builds below hold pub packages to flutter/pubspec.lock (`flutter pub get --enforce-lockfile`),
+  # the 3.44 ones through .github/patches/flutter_3.44_pubspec.lock.diff. A Flutter release whose SDK
+  # pins other package versions fails that check until the lock or the diff is regenerated with it.
   FLUTTER_VERSION: "3.24.5"
   ANDROID_FLUTTER_VERSION: "3.24.5"
   # Windows arm64 only: the first stable Flutter to ship a native arm64 Windows Dart SDK +
@@ -40,6 +43,16 @@ env:
   # (https://github.com/rustdesk/rustdesk/issues/16817, https://github.com/flutter/flutter/issues/153157).
   # x86_64 stays on FLUTTER_VERSION: 3.44's FlutterMacOS needs macOS 10.15 there, and it targets 10.14.
   FLUTTER_MACOS_ARM_VERSION: "3.44.9"
+  # linux riscv64: the same 3.44 release as the arm64 builds and the 3.44 bridge. Flutter publishes
+  # no riscv64 engine; rustdesk-org/flutter-engine builds one per engine version (meta-flutter's
+  # riscv64 build, on a GitHub-hosted runner, with provenance attestation). A new
+  # FLUTTER_RISCV64_VERSION needs a run of its rustdesk-engine-riscv64 workflow first.
+  FLUTTER_RISCV64_VERSION: "3.44.9"
+  # From flutter_infra_release/releases/releases_linux.json; a new FLUTTER_RISCV64_VERSION needs it.
+  FLUTTER_RISCV64_SHA256: "a9120fa4a01048bdef438ddc3a2d4b7389662ea98a95db86eeaf10382bc4efcb"
+  # bin/internal/engine.version of FLUTTER_RISCV64_VERSION.
+  FLUTTER_RISCV64_ENGINE: "5a2a6a42cce67f965cf540fcecf616faca624aa1"
+  FLUTTER_RISCV64_ENGINE_SHA256: "a305a700a3edc91511beae6d8e7f48b7bde43ae36dcfc43aadf302ea8b1b7b18"
   # for arm64 linux because official Dart SDK does not work
   FLUTTER_ELINUX_VERSION: "3.16.9"
   TAG_NAME: "${{ inputs.upload-tag }}"
@@ -53,7 +66,7 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_CMAKE_VERSION: "4.3.0"
   ARMV7_VCPKG_COMMIT_ID: "6f29f12e82a8293156836ad81cc9bf5af41fe836" # 2025.01.13, got "/opt/artifacts/vcpkg/vcpkg: No such file or directory" with latest version
-  VERSION: "1.5.3"
+  VERSION: "1.5.5"
   NDK_VERSION: "r28c"
   #signing keys env variable checks
   ANDROID_SIGNING_KEY: "${{ secrets.ANDROID_SIGNING_KEY }}"
@@ -62,6 +75,11 @@ env:
   PUBLISH_UPDATE_METADATA: "${{ inputs.publish-update-metadata }}"
   SIGN_BASE_URL: "${{ secrets.SIGN_BASE_URL }}-2"
 
+# Builds that publish (upload-artifact: nightly and tags) neither restore nor save a cache: the
+# vcpkg binary, run-vcpkg, run-on-arch image and bridge caches are skipped there, and so is exporting
+# the cache token to the build steps. Other workflow runs can write those caches, so a published
+# binary must not be built from one. CI runs keep them. There is no rust-cache here: its ~2 GB
+# entries rarely hit within the repository's 10 GB cache limit and evicted everything else.
 jobs:
   validate-update-metadata-keys:
     runs-on: ubuntu-22.04
@@ -109,10 +127,18 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install Syft
-        uses: anchore/sbom-action/download-syft@v0
+        run: |
+          # Not anchore/sbom-action/download-syft: it runs install.sh from syft's `main` branch.
+          # Unpacked outside the checkout, which `syft dir:.` scans.
+          curl -fsSL -o "$RUNNER_TEMP/syft.tar.gz" https://github.com/anchore/syft/releases/download/v1.42.3/syft_1.42.3_linux_amd64.tar.gz
+          echo "0d6be741479eddd2c8644a288990c04f3df0d609bbc1599a005532a9dff63509  $RUNNER_TEMP/syft.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/syft"
+          tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP/syft" syft
+          echo "$RUNNER_TEMP/syft" >> "$GITHUB_PATH"
 
       - name: Generate SBOM
         run: |
@@ -131,6 +157,8 @@ jobs:
   generate-bridge:
     needs: [validate-update-metadata-keys]
     uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: ${{ !inputs.upload-artifact }}
 
   build-RustDeskTempTopMostWindow:
     needs: [validate-update-metadata-keys]
@@ -184,6 +212,7 @@ jobs:
             }
     steps:
       - name: Export GitHub Actions cache environment variables
+        if: ${{ !inputs.upload-artifact }}
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
         with:
           script: |
@@ -193,6 +222,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Restore bridge files
@@ -262,6 +292,8 @@ jobs:
           flutter doctor -v
           flutter precache --windows
           Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          # The `main` release is re-uploaded in place: a new engine needs its hash here.
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
           Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
           mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
 
@@ -281,10 +313,15 @@ jobs:
         # arm64 is on Flutter 3.44 (as is macOS arm64); apply its source/pubspec deltas on the fly
         # (shared with the macOS arm64 build and the 3.44 bridge job) so the committed sources
         # stay on Flutter 3.24.5.
-        # `flutter build` then runs `pub get`, regenerating pubspec.lock for the bumped deps.
+        # The script also patches pubspec.lock for the bumped deps.
         if: ${{ matrix.job.arch == 'aarch64' }}
         shell: bash
         run: bash .github/patches/apply_flutter_3.44_source_patches.sh
+
+      - name: Get Flutter packages (lockfile enforced)
+        # `flutter pub get`, not `flutter packages pub get`: that one only forwards to `dart pub`.
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
@@ -293,19 +330,23 @@ jobs:
           targets: ${{ matrix.job.target }}
           components: "rustfmt"
 
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-        with:
-          prefix-key: ${{ matrix.job.os }}
-
       - name: Setup vcpkg with Github Actions binary cache
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: C:\vcpkg
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
+          doNotCache: ${{ inputs.upload-artifact }}
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        if: ${{ !inputs.upload-artifact }}
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: ${{ matrix.job.target }}
 
       - name: Install vcpkg dependencies
         env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
           VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.job.vcpkg-triplet }}
         run: |
           if ! $VCPKG_ROOT/vcpkg \
@@ -324,6 +365,12 @@ jobs:
           head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
         shell: bash
 
+      - name: Save vcpkg binary cache
+        if: ${{ !inputs.upload-artifact && github.ref == 'refs/heads/master' }}
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: ${{ matrix.job.target }}
+
       - name: Set SODIUM_LIB_DIR (arm64)
         # libsodium-sys ships no arm64 Windows prebuilt lib; point it at the vcpkg-built one
         # (only for arm64 — leaving it unset lets x64 use the crate's bundled lib).
@@ -340,6 +387,7 @@ jobs:
 
           # Download usbmmidd_v2.zip and extract it to ./rustdesk
           Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+          if ((Get-FileHash usbmmidd_v2.zip -Algorithm SHA256).Hash -ne '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51') { throw 'usbmmidd_v2.zip: SHA-256 mismatch' }
           Expand-Archive usbmmidd_v2.zip -DestinationPath .
           Remove-Item -Path usbmmidd_v2\Win32 -Recurse
           Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
@@ -349,12 +397,12 @@ jobs:
           try {
             Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.4.zip -OutFile rustdesk_printer_driver_v4-1.4.zip
             Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/printer_driver_adapter.zip -OutFile printer_driver_adapter.zip
-            Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/sha256sums -OutFile sha256sums
 
-            # Check and move the files
-            $checksum_driver = (Select-String -Path .\sha256sums -Pattern '^([a-fA-F0-9]{64}) \*rustdesk_printer_driver_v4-1.4\.zip$').Matches.Groups[1].Value
+            # Check and move the files. The hashes live here, not in a sha256sums file from the
+            # same release, so replacing the release assets cannot also replace what they are checked against.
+            $checksum_driver = 'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5'
             $downloadsum_driver = Get-FileHash -Path rustdesk_printer_driver_v4-1.4.zip -Algorithm SHA256
-            $checksum_adapter = (Select-String -Path .\sha256sums -Pattern '^([a-fA-F0-9]{64}) \*printer_driver_adapter\.zip$').Matches.Groups[1].Value
+            $checksum_adapter = 'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781'
             $downloadsum_adapter = Get-FileHash -Path printer_driver_adapter.zip -Algorithm SHA256
             if ($checksum_driver -eq $downloadsum_driver.Hash -and $checksum_adapter -eq $downloadsum_adapter.Hash) {
                 Write-Output "rustdesk_printer_driver_v4-1.4, checksums match, extract the file."
@@ -364,9 +412,12 @@ jobs:
                 Expand-Archive printer_driver_adapter.zip -DestinationPath .
                 mv -Force .\printer_driver_adapter.dll ./rustdesk
             } elseif ($checksum_driver -ne $downloadsum_driver.Hash) {
-                Write-Output "rustdesk_printer_driver_v4-1.4, checksums do not match, ignore the file."
+                # `exit`, not `throw` or Write-Error: the catch below would swallow those and build without the driver.
+                Write-Output "::error::rustdesk_printer_driver_v4-1.4.zip: SHA-256 mismatch"
+                exit 1
             } else {
-                Write-Output "printer_driver_adapter.dll, checksums do not match, ignore the file."
+                Write-Output "::error::printer_driver_adapter.zip: SHA-256 mismatch"
+                exit 1
             }
           } catch {
               Write-Host "Ingore the printer driver error."
@@ -417,7 +468,7 @@ jobs:
         if: env.UPLOAD_ARTIFACT == 'true' && env.SIGN_BASE_URL != '-2'
         shell: bash
         run: |
-          pip3 install requests argparse
+          pip3 install --only-binary=:all: --require-hashes -r .github/requirements/sign-files.txt
           BASE_URL=${{ env.SIGN_BASE_URL }} SECRET_KEY=${{ secrets.SIGN_SECRET_KEY }} python3 res/job.py sign_files ./rustdesk/
 
       - name: Verify Windows Flutter version
@@ -601,6 +652,7 @@ jobs:
           # - { target: aarch64-pc-windows-msvc, os: windows-2022 }
     steps:
       - name: Export GitHub Actions cache environment variables
+        if: ${{ !inputs.upload-artifact }}
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
         with:
           script: |
@@ -610,6 +662,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install LLVM and Clang
@@ -633,19 +686,23 @@ jobs:
             --profile minimal --no-self-update --force-non-host
           rustup default nightly-2023-10-13-${{ matrix.job.target }} --force-non-host
 
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-        with:
-          prefix-key: ${{ matrix.job.os }}-sciter
-
       - name: Setup vcpkg with Github Actions binary cache
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: C:\vcpkg
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
+          doNotCache: ${{ inputs.upload-artifact }}
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        if: ${{ !inputs.upload-artifact }}
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: ${{ matrix.job.target }}
 
       - name: Install vcpkg dependencies
         env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
           VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.job.vcpkg-triplet }}
         run: |
           if ! $VCPKG_ROOT/vcpkg \
@@ -664,6 +721,12 @@ jobs:
           head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
         shell: bash
 
+      - name: Save vcpkg binary cache
+        if: ${{ !inputs.upload-artifact && github.ref == 'refs/heads/master' }}
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: ${{ matrix.job.target }}
+
       - name: Build rustdesk
         id: build
         shell: bash
@@ -675,9 +738,11 @@ jobs:
           cargo build --locked --features inline,vram,hwcodec --release --bins
           mkdir -p ./Release
           mv ./target/release/rustdesk.exe ./Release/rustdesk.exe
-          curl -LJ -o ./Release/sciter.dll https://github.com/c-smile/sciter-sdk/raw/master/bin.win/x32/sciter.dll
+          curl -LJ -o ./Release/sciter.dll https://github.com/c-smile/sciter-sdk/raw/f33df075d9eb2f8d252cb88f1b2c8096e56197ed/bin.win/x32/sciter.dll
+          echo "285f3e6a051a7c61845cd7e4d2120781b6bdf411239f70a85c65b38a52d38f28  ./Release/sciter.dll" | sha256sum -c -
           echo "output_folder=./Release" >> $GITHUB_OUTPUT
           curl -LJ -o ./usbmmidd_v2.zip https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip
+          echo "629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51  usbmmidd_v2.zip" | sha256sum -c -
           unzip usbmmidd_v2.zip
           # Do not remove x64 files, because the user may run the 32bit version on a 64bit system.
           # Do not remove ./usbmmidd_v2/deviceinstaller64.exe, as x86 exe cannot install and uninstall drivers when running on x64,
@@ -712,7 +777,7 @@ jobs:
         if: env.UPLOAD_ARTIFACT == 'true' && env.SIGN_BASE_URL != '-2'
         shell: bash
         run: |
-          pip3 install requests argparse
+          pip3 install --only-binary=:all: --require-hashes -r .github/requirements/sign-files.txt
           BASE_URL=${{ env.SIGN_BASE_URL }} SECRET_KEY=${{ secrets.SIGN_SECRET_KEY }} python3 res/job.py sign_files ./Release/
 
       - name: Verify Windows Sciter version
@@ -809,6 +874,7 @@ jobs:
             }
     steps:
       - name: Export GitHub Actions cache environment variables
+        if: ${{ !inputs.upload-artifact }}
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
         with:
           script: |
@@ -821,6 +887,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install flutter
@@ -840,7 +907,7 @@ jobs:
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
+          doNotCache: ${{ inputs.upload-artifact }}
 
       - name: Install vcpkg dependencies
         run: |
@@ -867,11 +934,6 @@ jobs:
           targets: ${{ matrix.job.target }}
           components: "rustfmt"
 
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-        with:
-          prefix-key: rustdesk-lib-cache-ios
-          key: ${{ matrix.job.target }}
-
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -888,6 +950,10 @@ jobs:
         with:
           name: liblibrustdesk.a
           path: target/aarch64-apple-ios/release/liblibrustdesk.a
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
 
       - name: Build rustdesk
         shell: bash
@@ -924,7 +990,7 @@ jobs:
         job:
           - {
               target: x86_64-apple-darwin,
-              os: macos-15-intel, #macos-latest or macos-14 use M1 now, https://docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners/about-github-hosted-runners#:~:text=14%20GB-,macos%2Dlatest%20or%20macos%2D14,-The%20macos%2Dlatestlabel
+              os: macos-26-intel, #macos-latest or macos-14 use M1 now, https://docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners/about-github-hosted-runners#:~:text=14%20GB-,macos%2Dlatest%20or%20macos%2D14,-The%20macos%2Dlatestlabel
               extra-build-args: "",
               extra-cargo-features: "",
               arch: x86_64,
@@ -932,7 +998,7 @@ jobs:
             }
           - {
               target: aarch64-apple-darwin,
-              os: macos-15,
+              os: macos-26,
               # extra-build-args: "--disable-flutter-texture-render", # disable this for mac, because we see a lot of users reporting flickering both on arm and x64, and we can not confirm if texture rendering has better performance if htere is no vram, https://github.com/rustdesk/rustdesk/issues/6296
               extra-build-args: "--screencapturekit",
               extra-cargo-features: ",screencapturekit",
@@ -941,6 +1007,7 @@ jobs:
             }
     steps:
       - name: Export GitHub Actions cache environment variables
+        if: ${{ !inputs.upload-artifact }}
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
         with:
           script: |
@@ -950,6 +1017,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Import the codesign cert
@@ -959,6 +1027,7 @@ jobs:
           p12-file-base64: ${{ secrets.MACOS_P12_BASE64 }}
           p12-password: ${{ secrets.MACOS_P12_PASSWORD }}
           keychain: rustdesk
+          keychain-password: ${{ secrets.MACOS_P12_PASSWORD }}
 
       - name: Check sign and import sign key
         if: env.MACOS_P12_BASE64 != null
@@ -981,6 +1050,7 @@ jobs:
         run: |
           pushd /tmp
           wget https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.22.0/apple-codesign-0.22.0-macos-universal.tar.gz
+          echo "7031ee75ca2a55c558071701078517c05d959e012dd87833ac6b4a23c5ff52b9  apple-codesign-0.22.0-macos-universal.tar.gz" | shasum -a 256 -c -
           tar -zxvf apple-codesign-0.22.0-macos-universal.tar.gz
           mv apple-codesign-0.22.0-macos-universal/rcodesign /usr/local/bin
           popd
@@ -1002,6 +1072,7 @@ jobs:
           # NASM 3.x is a complete rewrite with incompatible CLI options and removed features.
           # aom and other multimedia libraries require NASM 2.x for x86/x86_64 assembly.
           wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
           unzip nasm-2.16.03-macosx.zip
           sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
           nasm --version
@@ -1044,16 +1115,16 @@ jobs:
           export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
           bash .github/patches/apply_flutter_3.44_source_patches.sh
 
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
           toolchain: ${{ env.MAC_RUST_VERSION }}
           targets: ${{ matrix.job.target }}
           components: "rustfmt"
-
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-        with:
-          prefix-key: ${{ matrix.job.os }}
 
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -1072,9 +1143,18 @@ jobs:
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
+          doNotCache: ${{ inputs.upload-artifact }}
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        if: ${{ !inputs.upload-artifact }}
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: ${{ matrix.job.target }}
 
       - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
         run: |
           if ! $VCPKG_ROOT/vcpkg \
             install \
@@ -1089,6 +1169,12 @@ jobs:
             exit 1
           fi
           head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
+
+      - name: Save vcpkg binary cache
+        if: ${{ !inputs.upload-artifact && github.ref == 'refs/heads/master' }}
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: ${{ matrix.job.target }}
 
       - name: Show version information (Rust, cargo, Clang)
         shell: bash
@@ -1466,6 +1552,7 @@ jobs:
           swap-storage: false
 
       - name: Export GitHub Actions cache environment variables
+        if: ${{ !inputs.upload-artifact }}
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
         with:
           script: |
@@ -1509,7 +1596,22 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
+
+      - name: Check JNI natives are in ffi.FFI
+        # Custom clients rename com.carriez.flutter_hbb; only ffi.FFI keeps its name.
+        shell: bash
+        run: |
+          bad=0
+          grep -rnE --include='*.rs' 'fn Java_' src libs | grep -v 'fn Java_ffi_FFI_' && bad=1
+          grep -rl --include='*.kt' 'external fun' flutter/android \
+            | grep -vx 'flutter/android/app/src/main/kotlin/ffi.kt' && bad=1
+          grep -rn --include='*.rs' 'com/carriez' src libs && bad=1
+          if [ "$bad" = 1 ]; then
+            echo "::error::Declare Android natives in ffi.FFI, export them as Java_ffi_FFI_*, and do not look up app classes by name (see AGENTS.md)"
+            exit 1
+          fi
 
       - name: Install flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
@@ -1524,6 +1626,10 @@ jobs:
             git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
           fi
 
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
       - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
         id: setup-ndk
         with:
@@ -1535,9 +1641,18 @@ jobs:
         with:
           vcpkgDirectory: /opt/artifacts/vcpkg
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
+          doNotCache: ${{ inputs.upload-artifact }}
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        if: ${{ !inputs.upload-artifact }}
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: ${{ matrix.job.target }}
 
       - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
         run: |
           case ${{ matrix.job.target }} in
             aarch64-linux-android)
@@ -1565,6 +1680,12 @@ jobs:
           fi
         shell: bash
 
+      - name: Save vcpkg binary cache
+        if: ${{ !inputs.upload-artifact && github.ref == 'refs/heads/master' }}
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: ${{ matrix.job.target }}
+
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -1576,11 +1697,6 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           components: "rustfmt"
-
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-        with:
-          prefix-key: rustdesk-lib-cache-android # TODO: drop '-android' part after caches are invalidated
-          key: ${{ matrix.job.target }}
 
       - name: Build rustdesk lib
         env:
@@ -1739,6 +1855,7 @@ jobs:
           swap-storage: false
 
       - name: Export GitHub Actions cache environment variables
+        if: ${{ !inputs.upload-artifact }}
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
         with:
           script: |
@@ -1782,6 +1899,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install flutter
@@ -1796,6 +1914,10 @@ jobs:
           if [[ "3.24.5" == ${{env.ANDROID_FLUTTER_VERSION}} ]]; then
             git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
           fi
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
 
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -1929,6 +2051,7 @@ jobs:
             }
     steps:
       - name: Export GitHub Actions cache environment variables
+        if: ${{ !inputs.upload-artifact }}
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
         with:
           script: |
@@ -1949,6 +2072,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Set Swap Space
@@ -2001,10 +2125,19 @@ jobs:
         with:
           vcpkgDirectory: /opt/artifacts/vcpkg
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
+          doNotCache: ${{ inputs.upload-artifact }}
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        if: ${{ !inputs.upload-artifact && (matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true') }}
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: ${{ matrix.job.target }}
 
       - name: Install vcpkg dependencies
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true'
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
         run: |
           sudo apt install -y libva-dev && apt show libva-dev
           if ! $VCPKG_ROOT/vcpkg \
@@ -2023,12 +2156,35 @@ jobs:
           head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
         shell: bash
 
+      - name: Save vcpkg binary cache
+        if: ${{ !inputs.upload-artifact && github.ref == 'refs/heads/master' && (matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true') }}
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: ${{ matrix.job.target }}
+
       - name: Restore bridge files
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: bridge-artifact
           path: ./
+
+      # The container's meson is too old to build libdrmtap, so build it here from the pin in
+      # build.py and hand the .so to the container below via DRMTAP_PREBUILT_DIR.
+      - name: Build libdrmtap
+        if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true'
+        run: |
+          sudo apt-get install -y meson ninja-build pkg-config \
+            libdrm-dev libegl1-mesa-dev libgles2-mesa-dev
+          python3 - <<'PY'
+          import importlib.util, sys
+          spec = importlib.util.spec_from_file_location("b", "build.py")
+          b = importlib.util.module_from_spec(spec)
+          sys.argv = ["build.py"]
+          spec.loader.exec_module(b)
+          print(f"::notice::built {b.build_libdrmtap_so()}")
+          PY
+        shell: bash
 
       - uses: rustdesk-org/run-on-arch-action@d3fcfbb632b84cf7f6bc772bfaaa2c2f4f8789a8 # no release tag; commit 2026-05-26
         name: Build rustdesk
@@ -2037,7 +2193,7 @@ jobs:
         with:
           arch: ${{ matrix.job.arch }}
           distro: ${{ matrix.job.distro }}
-          githubToken: ${{ github.token }}
+          githubToken: ${{ !inputs.upload-artifact && github.token || '' }}
           setup: |
             ls -l "${PWD}"
             ls -l /opt/artifacts/vcpkg/installed
@@ -2092,6 +2248,12 @@ jobs:
             pushd /opt
             # do not use rustup, because memory overflow in qemu
             wget -O rust.tar.gz https://static.rust-lang.org/dist/rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }}.tar.gz
+            # From static.rust-lang.org/dist/channel-rust-<version>.toml; a new Rust version or target needs its line.
+            case rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }} in
+              rust-1.75.0-x86_64-unknown-linux-gnu) RUST_SHA256=473978b6f8ff216389f9e89315211c6b683cf95a966196e7914b46e8cf0d74f6 ;;
+              rust-1.75.0-aarch64-unknown-linux-gnu) RUST_SHA256=30828cd904fcfb47f1ac43627c7033c903889ea4aca538f53dcafbb3744a9a73 ;;
+            esac
+            echo "${RUST_SHA256:?no pinned SHA-256 for this Rust tarball}  rust.tar.gz" | sha256sum -c - || exit 1
             tar -zxvf rust.tar.gz > /dev/null && rm rust.tar.gz
             cd rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }} && ./install.sh
             rm -rf rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }}
@@ -2105,13 +2267,15 @@ jobs:
             # start build
             pushd /workspace
             export VCPKG_ROOT=/opt/artifacts/vcpkg
+            # use the .so built on the runner; build.py checks it is the pinned checkout
+            export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
             if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
               export JOBS="--jobs 3"
             else
               export JOBS=""
             fi
             echo $JOBS
-            cargo build --locked --lib $JOBS --features hwcodec,flutter,unix-file-copy-paste --release
+            cargo build --locked --lib $JOBS --features hwcodec,flutter,unix-file-copy-paste,drm,drm-wake --release
             rm -rf target/release/deps target/release/build
             rm -rf ~/.cargo
 
@@ -2132,14 +2296,22 @@ jobs:
             popd
             pushd /opt
             wget https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz
+            # From flutter_infra_release/releases/releases_linux.json; a new FLUTTER_VERSION needs its line.
+            case ${{ env.FLUTTER_VERSION }} in
+              3.24.5) FLUTTER_SHA256=a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae ;;
+            esac
+            echo "${FLUTTER_SHA256:?no pinned SHA-256 for this Flutter tarball}  flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz" | sha256sum -c - || exit 1
             tar xf flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz
             case ${{ matrix.job.arch }} in
               aarch64)
-                # clone repo and reset to flutter ${{ env.FLUTTER_VERSION }}
+                # clone repo and reset to flutter ${{ env.FLUTTER_VERSION }}, by commit because a tag can be moved
+                case ${{ env.FLUTTER_VERSION }} in
+                  3.24.5) ELINUX_COMMIT=ac5e8387cdeadece7ed747d99da24d02adb354a6 ;;
+                esac
                 git clone https://github.com/sony/flutter-elinux.git || true
                 pushd flutter-elinux
                   git fetch
-                  git reset --hard ${{ env.FLUTTER_VERSION }}
+                  git reset --hard "${ELINUX_COMMIT:?no pinned flutter-elinux commit for this FLUTTER_VERSION}" || exit 1
                   bin/flutter-elinux doctor -v
                   bin/flutter-elinux precache --linux
                 popd
@@ -2168,10 +2340,41 @@ jobs:
             pushd /workspace
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=${{ matrix.job.deb_arch }}
+            pushd flutter
+            case ${{ matrix.job.arch }} in
+              aarch64)
+                flutter-elinux pub get --enforce-lockfile || exit 1
+              ;;
+              x86_64)
+                flutter pub get --enforce-lockfile || exit 1
+              ;;
+            esac
+            popd
             python3 ./build.py --flutter --skip-cargo
+            if [[ "${{ matrix.job.arch }}" == "x86_64" && "${{ inputs.upload-artifact }}" == "false" ]]; then
+              pushd /workspace/flutter
+              flutter test --no-pub --timeout 60s || exit 1
+              popd
+            fi
             for name in rustdesk*??.deb; do
               mv "$name" "${name%%.deb}-${{ matrix.job.arch }}.deb"
             done
+
+            # The rpm must carry libdrmtap, and must not inherit its glibc requirement: the spec
+            # excludes /usr/lib/rustdesk from auto-requires, so hosts whose glibc is older than the
+            # runner's still install it. Everything else here is built against this container's
+            # glibc 2.27 (the x86_64 Flutter engine needs 2.18), so on x86_64 any 2.28+ requirement
+            # can only have come from libdrmtap; the aarch64 flutter-elinux engine is not measured.
+            check_rpm_drm() {
+              if ! rpm -qlp "$1" | grep -qx /usr/lib/rustdesk/libdrmtap.so.0; then
+                echo "::error::$1 has no /usr/lib/rustdesk/libdrmtap.so.0"
+                exit 1
+              fi
+              if [[ "${{ matrix.job.arch }}" == "x86_64" ]] && rpm -qpR "$1" | grep -E 'GLIBC_2\.(2[89]|[3-9][0-9])'; then
+                echo "::error::$1 requires a newer glibc than its build container; libdrmtap's requirements leaked in"
+                exit 1
+              fi
+            }
 
             # rpm package
             echo -e "start packaging fedora package"
@@ -2184,6 +2387,7 @@ jobs:
             HBB=`pwd` rpmbuild ./res/rpm-flutter.spec -bb
             pushd ~/rpmbuild/RPMS/${{ matrix.job.arch }}
             for name in rustdesk*??.rpm; do
+                check_rpm_drm "$name"
                 mv "$name" /workspace/"${name%%.rpm}.rpm"
             done
 
@@ -2198,8 +2402,40 @@ jobs:
             HBB=`pwd` rpmbuild ./res/rpm-flutter-suse.spec -bb
             pushd ~/rpmbuild/RPMS/${{ matrix.job.arch }}
             for name in rustdesk*??.rpm; do
+                check_rpm_drm "$name"
                 mv "$name" /workspace/"${name%%.rpm}-suse.rpm"
             done
+
+      # build.py can exit 0 on some inner failures, so check the artifact rather than the status:
+      # the deb must carry libdrmtap and a binary that dlopens it.
+      - name: Check the deb carries libdrmtap
+        if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true'
+        run: |
+          set -euo pipefail
+          # Resolve by glob, not from env.VERSION: build.py names the deb from Cargo.toml, so a
+          # hardcoded name fails with a bare exit 1 the first time those two drift.
+          shopt -s nullglob
+          debs=(rustdesk-*-${{ matrix.job.arch }}.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected one rustdesk-*-${{ matrix.job.arch }}.deb, found ${#debs[@]}: ${debs[*]-none}"
+            exit 1
+          fi
+          deb="${debs[0]}"
+          contents="$(dpkg -c "$deb")"
+          if [[ ! "$contents" =~ usr/lib/rustdesk/libdrmtap\.so\.0\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::$deb has no versioned libdrmtap.so.0.x.y"
+            exit 1
+          fi
+          if [[ "$contents" != *"usr/lib/rustdesk/libdrmtap.so.0 ->"* ]]; then
+            echo "::error::$deb has no libdrmtap.so.0 soname symlink"
+            exit 1
+          fi
+          rm -rf /tmp/deb && dpkg-deb -R "$deb" /tmp/deb
+          if ! grep -qF /usr/lib/rustdesk/libdrmtap.so.0 /tmp/deb/usr/share/rustdesk/lib/librustdesk.so; then
+            echo "::error::$deb was not built with the drm feature"
+            exit 1
+          fi
+        shell: bash
 
       - name: Publish debian/rpm package
         if: env.UPLOAD_ARTIFACT == 'true'
@@ -2211,9 +2447,11 @@ jobs:
             rustdesk-*.deb
             rustdesk-*.rpm
 
+      # x86_64 also uploads on a PR (upload-artifact false), where it is the only way to get at the
+      # deb that was just built.
       - name: Upload deb
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' || matrix.job.arch == 'x86_64'
         with:
           name: rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.deb
           path: rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.deb
@@ -2237,6 +2475,26 @@ jobs:
           scripts: |
             cd res && HBB=`pwd`/.. FLUTTER=1 makepkg -f
 
+      # PKGBUILD skips libdrmtap when it finds none, so check the package like the deb and the rpms.
+      - name: Check the archlinux package carries libdrmtap
+        if: matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          pkgs=(res/rustdesk-${{ env.VERSION }}*.zst)
+          if [ "${#pkgs[@]}" -eq 0 ]; then
+            echo "::error::no archlinux package was built"
+            exit 1
+          fi
+          for pkg in "${pkgs[@]}"; do
+            contents="$(tar --zstd -tf "$pkg")"
+            if ! grep -qx 'usr/lib/rustdesk/libdrmtap.so.0' <<<"$contents"; then
+              echo "::error::$pkg has no /usr/lib/rustdesk/libdrmtap.so.0"
+              exit 1
+            fi
+          done
+        shell: bash
+
       - name: Publish archlinux package
         if: matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true'
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
@@ -2246,311 +2504,284 @@ jobs:
           files: |
             res/rustdesk-${{ env.VERSION }}*.zst
 
-  # Same build as build-rustdesk-linux x86_64 -- same vcpkg/ffmpeg, same ubuntu18.04 container, same
-  # rust and flutter -- only with the drm feature on, so it ships as the separate
-  # rustdesk-unattended-wayland deb. libdrmtap is built on the runner because bionic's meson is too
-  # old for it. A separate job rather than a matrix entry of build-rustdesk-linux: appimage and
-  # flatpak need that job, and a failure here must not skip them.
-  build-rustdesk-linux-drm:
+  # Cross-built on x86_64 against Ubuntu 24.04's riscv64 ports archive, with Flutter 3.44 (the
+  # Windows/macOS arm64 source patches, lock diff and bridge) and rustdesk-org's riscv64 engine.
+  # vcpkg has no riscv64 support here, so libvpx and libaom are built from the sources and versions
+  # of the res/vcpkg overlay ports and linked statically, as vcpkg links them on x86_64 and aarch64:
+  # their sonames change between distribution releases. opus, libyuv and libsodium, whose sonames
+  # are stable, come from the distribution (linux-pkg-config). Like the other Linux debs it carries
+  # the drm backend and libdrmtap, off until allow-drm-capture is on.
+  # Built only when uploading (nightly, tags), as build-rustdesk-linux builds aarch64.
+  build-rustdesk-linux-riscv64:
+    if: ${{ inputs.upload-artifact }}
     needs: [generate-bridge]
-    name: build rustdesk linux drm x86_64
-    runs-on: ubuntu-22.04
+    name: build rustdesk linux riscv64
+    runs-on: ubuntu-24.04
+    env:
+      BUILD_ARGS: "--flutter --unix-file-copy-paste"
+      TARGET: riscv64gc-unknown-linux-gnu
+      FLUTTER_ROOT: /opt/flutter
+      # Static libvpx and libaom; keep in step with res/vcpkg/libvpx and res/vcpkg/aom.
+      CODECS_PREFIX: /opt/riscv64-codecs
+      LIBVPX_VERSION: "1.15.2"
+      LIBVPX_SHA512: "824fe8719e4115ec359ae0642f5e1cea051d458f09eb8c24d60858cf082f66e411215e23228173ab154044bafbdfbb2d93b589bb726f55b233939b91f928aae0"
+      AOM_COMMIT: "03087864cf4bea6abb0d28f95cf7843511413d8f" # 3.14.1
     steps:
-      - name: Export GitHub Actions cache environment variables
-        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
-        with:
-          script: |
-            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
-
       - name: Maximize build space
-        run: |
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /usr/share/dotnet
-          sudo apt-get update -y
-          sudo apt-get install -y nasm
-          sudo apt-get install -y qemu-user-static
+        run: sudo rm -rf /opt/ghc /usr/local/lib/android /usr/share/dotnet
 
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
-
-      - name: Set Swap Space
-        uses: pierotofy/set-swap-space@49819abfb41bd9b44fb781159c033dba90353a7c # v1.0
-        with:
-          swap-size-gb: 12
-
-      - name: Free Space
-        run: |
-          df -h
-          free -m
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
           toolchain: ${{ env.RUST_VERSION }}
-          targets: x86_64-unknown-linux-gnu
-          components: "rustfmt"
-
-      - name: Save Rust toolchain version
-        run: |
-          RUST_TOOLCHAIN_VERSION=$(cargo --version | awk '{print $2}')
-          echo "RUST_TOOLCHAIN_VERSION=$RUST_TOOLCHAIN_VERSION" >> $GITHUB_ENV
-
-      - name: Disable rust bridge build
-        run: |
-          # only build cdylib
-          sed -i  "s/\[\"cdylib\", \"staticlib\", \"rlib\"\]/\[\"cdylib\"\]/g" Cargo.toml
+          targets: riscv64gc-unknown-linux-gnu
 
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: bridge-artifact
+          name: bridge-artifact-flutter-3.44
           path: ./
 
-      - name: Setup vcpkg with Github Actions binary cache
-        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
-        with:
-          vcpkgDirectory: /opt/artifacts/vcpkg
-          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
-
-      - name: Install vcpkg dependencies
-        run: |
-          sudo apt install -y libva-dev && apt show libva-dev
-          if ! $VCPKG_ROOT/vcpkg \
-            install \
-            --triplet x64-linux \
-            --x-install-root="$VCPKG_ROOT/installed"; then
-            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
-              echo "$_1:"
-              echo "======"
-              cat "$_1"
-              echo "======"
-              echo ""
-            done
-            exit 1
-          fi
-          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-x64-linux-rel-out.log" || true
+      - name: Install cross toolchain and riscv64 libraries
         shell: bash
-
-      # The container's meson is too old to build libdrmtap, so build it here from the pin in
-      # build.py and hand the .so to the container below via DRMTAP_PREBUILT_DIR.
-      - name: Build libdrmtap
         run: |
-          sudo apt-get install -y meson ninja-build pkg-config \
-            libdrm-dev libegl1-mesa-dev libgles2-mesa-dev
-          python3 - <<'PY'
+          set -euo pipefail
+          sudo sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources
+          # Multi-Arch: same packages such as linux-libc-dev need one version for amd64 and riscv64.
+          # The runner's Azure mirror can lag ports.ubuntu.com by hours, so take amd64 from the
+          # archive that ports is published with.
+          sudo sed -i 's|^URIs: .*|URIs: https://archive.ubuntu.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources
+          sudo tee /etc/apt/sources.list.d/ports-riscv64.sources > /dev/null <<'EOF'
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports
+          Suites: noble noble-updates noble-security
+          Components: main restricted universe multiverse
+          Architectures: riscv64
+          EOF
+          sudo dpkg --add-architecture riscv64
+          sudo apt-get update -y
+          # qemu-user-static satisfies libglib2.0-dev:riscv64's `python3 | qemu-user-static`,
+          # which would otherwise replace the host's python3 with the riscv64 one.
+          sudo apt-get install -y --no-install-recommends gcc-riscv64-linux-gnu \
+            g++-riscv64-linux-gnu clang libclang-dev lld cmake ninja-build meson pkg-config \
+            make libssl-dev libsodium-dev qemu-user-static
+          # linux-libc-dev (amd64) is named so apt upgrades the runner's copy to the riscv64
+          # version when new kernel headers came out after the runner image was built.
+          sudo apt-get install -y --no-install-recommends linux-libc-dev \
+            libc6-dev:riscv64 libgtk-3-dev:riscv64 libxcb-randr0-dev:riscv64 \
+            libxcb-shape0-dev:riscv64 libxcb-xfixes0-dev:riscv64 libxdo-dev:riscv64 \
+            libxfixes-dev:riscv64 libasound2-dev:riscv64 libpulse-dev:riscv64 libva-dev:riscv64 \
+            libgstreamer1.0-dev:riscv64 libgstreamer-plugins-base1.0-dev:riscv64 \
+            libayatana-appindicator3-dev:riscv64 libpam0g-dev:riscv64 libssl-dev:riscv64 \
+            libopus-dev:riscv64 libyuv-dev:riscv64 \
+            libsodium-dev:riscv64 libdrm-dev:riscv64 libegl-dev:riscv64 libgles-dev:riscv64 \
+            libseccomp-dev:riscv64 libcap-dev:riscv64
+          # libyuv-dev ships no pkg-config file.
+          sudo tee /usr/lib/riscv64-linux-gnu/pkgconfig/libyuv.pc > /dev/null <<'EOF'
+          prefix=/usr
+          libdir=${prefix}/lib/riscv64-linux-gnu
+          includedir=${prefix}/include
+          Name: libyuv
+          Description: YUV conversion and scaling
+          Version: 0.0
+          Libs: -L${libdir} -lyuv
+          Cflags: -I${includedir}
+          EOF
+
+      # Neither has riscv64 assembly at these versions, so both are the portable C build.
+      - name: Build static libvpx and libaom
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p "$CODECS_PREFIX" && sudo chown "$(id -u):$(id -g)" "$CODECS_PREFIX"
+          mkdir -p /tmp/codecs && cd /tmp/codecs
+          # The archive vcpkg_from_github fetches for the libvpx port, with the port's SHA-512.
+          curl -fsSL -o libvpx.tar.gz "https://github.com/webmproject/libvpx/archive/v${LIBVPX_VERSION}.tar.gz"
+          echo "$LIBVPX_SHA512  libvpx.tar.gz" | sha512sum -c -
+          mkdir libvpx && tar -xzf libvpx.tar.gz -C libvpx --strip-components=1
+          mkdir vpx-build && pushd vpx-build
+          CROSS=riscv64-linux-gnu- ../libvpx/configure --target=generic-gnu --prefix="$CODECS_PREFIX" \
+            --enable-static --disable-shared --enable-pic --disable-examples --disable-tools \
+            --disable-docs --disable-unit-tests
+          make -j"$(nproc)" && make install
+          popd
+          # The aom port takes this commit from aomedia.googlesource.com; fetch it by sha.
+          mkdir aom && pushd aom
+          git init -q && git remote add origin https://aomedia.googlesource.com/aom
+          git fetch -q --depth 1 origin "$AOM_COMMIT" && git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$AOM_COMMIT"
+          popd
+          cmake -S aom -B aom-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=riscv64 \
+            -DCMAKE_C_COMPILER=riscv64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=riscv64-linux-gnu-g++ \
+            -DCMAKE_INSTALL_PREFIX="$CODECS_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
+            -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DAOM_TARGET_CPU=generic \
+            -DENABLE_DOCS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_TESTDATA=OFF -DENABLE_TESTS=OFF \
+            -DENABLE_TOOLS=OFF
+          cmake --build aom-build && cmake --install aom-build
+          ls -l "$CODECS_PREFIX/lib" "$CODECS_PREFIX/lib/pkgconfig"
+          rm -rf /tmp/codecs
+
+      # Cross-built here rather than by build.py, which builds for the host. build.py takes it
+      # through DRMTAP_PREBUILT_DIR without the unpinned opt-in, since it is the pinned checkout.
+      - name: Build libdrmtap
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r repo sha < <(python3 - <<'PY'
           import importlib.util, sys
           spec = importlib.util.spec_from_file_location("b", "build.py")
           b = importlib.util.module_from_spec(spec)
           sys.argv = ["build.py"]
           spec.loader.exec_module(b)
-          print(f"::notice::built {b.build_libdrmtap_so()}")
+          print(b.LIBDRMTAP_REPO_PINNED, b.LIBDRMTAP_SHA_PINNED)
           PY
+          )
+          mkdir -p third_party/libdrmtap && cd third_party/libdrmtap
+          git init -q && git remote add origin "$repo"
+          git fetch -q --depth 1 origin "$sha" && git checkout -q FETCH_HEAD
+          cat > riscv64.cross <<'EOF'
+          [binaries]
+          c = 'riscv64-linux-gnu-gcc'
+          cpp = 'riscv64-linux-gnu-g++'
+          ar = 'riscv64-linux-gnu-ar'
+          strip = 'riscv64-linux-gnu-strip'
+          pkg-config = 'pkg-config'
+          [properties]
+          pkg_config_libdir = '/usr/lib/riscv64-linux-gnu/pkgconfig:/usr/share/pkgconfig'
+          [host_machine]
+          system = 'linux'
+          cpu_family = 'riscv64'
+          cpu = 'riscv64'
+          endian = 'little'
+          EOF
+          meson setup build-pkg --buildtype=release -Dhelper=disabled --cross-file riscv64.cross
+          meson compile -C build-pkg drmtap:shared_library
+
+      - name: Install Flutter and the riscv64 engine
         shell: bash
-
-      - uses: rustdesk-org/run-on-arch-action@d3fcfbb632b84cf7f6bc772bfaaa2c2f4f8789a8 # no release tag; commit 2026-05-26
-        name: Build rustdesk
-        id: vcpkg
-        with:
-          arch: x86_64
-          distro: ubuntu18.04
-          githubToken: ${{ github.token }}
-          setup: |
-            ls -l "${PWD}"
-            ls -l /opt/artifacts/vcpkg/installed
-          dockerRunArgs: |
-            --volume "${PWD}:/workspace"
-            --volume "/opt/artifacts:/opt/artifacts"
-          shell: /bin/bash
-          install: |
-            apt-get update -y
-            echo -e "installing deps"
-            apt-get install -y \
-               build-essential \
-               clang \
-               cmake \
-               curl \
-               gcc \
-               git \
-               g++ \
-               libayatana-appindicator3-dev \
-               libasound2-dev \
-               libclang-10-dev \
-               libgstreamer1.0-dev \
-               libgstreamer-plugins-base1.0-dev \
-               libgtk-3-dev \
-               libpulse-dev \
-               libva-dev \
-               libxcb-randr0-dev \
-               libxcb-shape0-dev \
-               libxcb-xfixes0-dev \
-               libxdo-dev \
-               libxfixes-dev \
-               llvm-10-dev \
-               nasm \
-               ninja-build \
-               pkg-config \
-               tree \
-               python3 \
-               rpm \
-               unzip \
-               wget \
-               xz-utils \
-               libssl-dev
-            # we have libopus compiled by us.
-            apt-get remove -y libopus-dev || true
-            # output devs
-            ls -l ./
-            tree -L 3 /opt/artifacts/vcpkg/installed
-          run: |
-            # disable git safe.directory
-            git config --global --add safe.directory "*"
-            # rust
-            pushd /opt
-            # do not use rustup, because memory overflow in qemu
-            wget -O rust.tar.gz https://static.rust-lang.org/dist/rust-${{env.RUST_TOOLCHAIN_VERSION}}-x86_64-unknown-linux-gnu.tar.gz
-            tar -zxvf rust.tar.gz > /dev/null && rm rust.tar.gz
-            cd rust-${{env.RUST_TOOLCHAIN_VERSION}}-x86_64-unknown-linux-gnu && ./install.sh
-            rm -rf rust-${{env.RUST_TOOLCHAIN_VERSION}}-x86_64-unknown-linux-gnu
-            # edit config
-            mkdir -p ~/.cargo/
-            echo """
-              [source.crates-io]
-              registry = 'https://github.com/rust-lang/crates.io-index'
-            """ > ~/.cargo/config
-            cat ~/.cargo/config
-            # start build
-            pushd /workspace
-            export VCPKG_ROOT=/opt/artifacts/vcpkg
-            # use the .so built on the runner; build.py checks it is the pinned checkout
-            export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
-            # ask build.py for the features so this line and the packaging line cannot drift
-            FEATURES=$(python3 ./build.py --flutter --drm --hwcodec --unix-file-copy-paste --print-features)
-            # an empty or error-shaped value would silently build a stock binary
-            for want in drm drm-wake; do
-              case ",$FEATURES," in
-                *",$want,"*) ;;
-                *) echo "::error::build.py returned no '$want' feature: $FEATURES"; exit 1 ;;
-              esac
-            done
-            # Run the drm-gated unit tests HERE, because nowhere else does. The ordinary linux CI
-            # runs the suite, but `drm` is opt-in, so every test behind that feature -- the cursor
-            # rotation and hotspot ones especially -- has no continuous coverage at all otherwise.
-            # Debug rather than --release: these are pure logic tests and the release build is
-            # already the slow part of this job.
-            # A MINIMAL feature set, not the production $FEATURES: these are pure logic tests of
-            # the drm paths, and pulling hwcodec in makes the test binary fail to link at all
-            # (undefined reference to fcntl64 in this container), so the tests never run.
-            #
-            # Two packages, because `cargo test --lib` at the root builds the ROOT package only:
-            # the provenance tests live in libs/scrap and would never be selected from here. The
-            # ordinary linux CI runs --workspace but without the drm feature, so these are not
-            # covered there either.
-            #
-            # awk sums the counts rather than bc, which this container does not install.
-            #
-            # A cargo test FILTER that matches nothing exits 0, so a rename would turn this into a
-            # green no-op. Assert each command actually ran something.
-            run_drm_tests() {
-              local desc="$1"; shift
-              local out
-              out=$("$@" 2>&1) || { echo "$out"; echo "::error::drm tests failed: $desc"; exit 1; }
-              local ran
-              ran=$(echo "$out" | awk '/^running [0-9]+ tests?$/ { n += $2 } END { print n+0 }')
-              echo "$desc ran $ran tests"
-              if [ "$ran" -lt 1 ]; then
-                echo "::error::$desc selected no tests; it was renamed or removed"
-                exit 1
-              fi
-            }
-            run_drm_tests "rustdesk drm_capturer_tests" \
-              cargo test --locked --lib --features drm drm_capturer_tests
-            run_drm_tests "rustdesk ipc::test" \
-              cargo test --locked --lib --features drm ipc::test
-            run_drm_tests "rustdesk cursor_pos_tests" \
-              cargo test --locked --lib --features drm cursor_pos_tests
-            run_drm_tests "rustdesk peer_abs_sample_tests" \
-              cargo test --locked --lib --features drm peer_abs_sample_tests
-            run_drm_tests "rustdesk input_map_tests" \
-              cargo test --locked --lib --features drm input_map_tests
-            run_drm_tests "rustdesk drm_pacing_tests" \
-              cargo test --locked --lib --features drm drm_pacing_tests
-            run_drm_tests "scrap hotspot_provenance_tests" \
-              cargo test --locked -p scrap --features drm hotspot_provenance_tests
-            run_drm_tests "scrap hotspot_guess_tests" \
-              cargo test --locked -p scrap --features drm hotspot_guess_tests
-            run_drm_tests "scrap crtc_refresh_tests" \
-              cargo test --locked -p scrap --features drm crtc_refresh_tests
-            run_drm_tests "scrap plane_rotation_tests" \
-              cargo test --locked -p scrap --features drm plane_rotation_tests
-            run_drm_tests "scrap drmtap_dl::tests" \
-              cargo test --locked -p scrap --features drm drmtap_dl::tests
-            # Opt-in like drm, and this container already builds with it.
-            run_drm_tests "clipboard unix-file-copy-paste" \
-              cargo test --locked -p clipboard --features unix-file-copy-paste
-            cargo build --locked --lib --features "$FEATURES" --release
-            rm -rf target/release/deps target/release/build
-            rm -rf ~/.cargo
-
-            # Setup Flutter
-            # disable git safe.directory
-            git config --global --add safe.directory "*"
-            export PATH=/opt/flutter/bin:$PATH
-            pushd /opt
-            wget https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz
-            tar xf flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz
-            flutter doctor -v
-
-            if [[ "3.24.5" == ${{ env.FLUTTER_VERSION }} ]]; then
-              pushd /opt/flutter
-              git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
-              popd
-            fi
-
-            # build flutter
-            pushd /workspace
-            export CARGO_INCREMENTAL=0
-            export DEB_ARCH=amd64
-            python3 ./build.py --flutter --drm --hwcodec --unix-file-copy-paste --skip-cargo
-            for name in rustdesk*??.deb; do
-              mv "$name" "${name%%.deb}-x86_64.deb"
-            done
-
-      # build.py can exit 0 on some inner failures, so check the artifact rather than the status.
-      # The package name is the informed consent for consent-free capture, so a stock binary must
-      # never ship under it: assert the bundled library AND the dlopen path in the binary.
-      - name: Check the deb is a drm build
         run: |
           set -euo pipefail
-          # Resolve by glob, not from env.VERSION: build.py names the deb from Cargo.toml, so a
-          # hardcoded name fails with a bare exit 1 the first time those two drift.
-          shopt -s nullglob
-          debs=(rustdesk-unattended-wayland-*-x86_64.deb)
-          if [ "${#debs[@]}" -ne 1 ]; then
-            echo "::error::expected one rustdesk-unattended-wayland-*-x86_64.deb, found ${#debs[@]}: ${debs[*]-none}"
-            exit 1
-          fi
-          deb="${debs[0]}"
-          echo "DRM_DEB=$deb" >> "$GITHUB_ENV"
-          contents="$(dpkg -c "$deb")"
-          if [[ ! "$contents" =~ usr/lib/rustdesk/libdrmtap\.so\.0\.[0-9]+\.[0-9]+ ]]; then
-            echo "::error::$deb has no versioned libdrmtap.so.0.x.y"
-            exit 1
-          fi
-          if [[ "$contents" != *"usr/lib/rustdesk/libdrmtap.so.0 ->"* ]]; then
-            echo "::error::$deb has no libdrmtap.so.0 soname symlink"
-            exit 1
-          fi
-          rm -rf /tmp/deb && dpkg-deb -R "$deb" /tmp/deb
-          if ! grep -qF /usr/lib/rustdesk/libdrmtap.so.0 /tmp/deb/usr/share/rustdesk/lib/librustdesk.so; then
-            echo "::error::$deb was not built with the drm feature"
-            exit 1
-          fi
+          sudo mkdir -p "$FLUTTER_ROOT" && sudo chown "$(id -u):$(id -g)" "$FLUTTER_ROOT"
+          curl -fsSL -o /tmp/flutter.tar.xz "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_RISCV64_VERSION}-stable.tar.xz"
+          echo "$FLUTTER_RISCV64_SHA256  /tmp/flutter.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/flutter.tar.xz -C "$FLUTTER_ROOT" --strip-components=1
+          rm /tmp/flutter.tar.xz
+          git config --global --add safe.directory '*'
+          test "$(cat "$FLUTTER_ROOT/bin/internal/engine.version")" = "$FLUTTER_RISCV64_ENGINE"
+          export PATH="$FLUTTER_ROOT/bin:$PATH"
+          flutter config --no-analytics --enable-riscv64
+          flutter precache --linux
+          tag="linux-engine-sdk-release-riscv64-$FLUTTER_RISCV64_ENGINE"
+          curl -fsSL -o /tmp/engine.tar.gz "https://github.com/rustdesk-org/flutter-engine/releases/download/$tag/$tag.tar.gz"
+          echo "$FLUTTER_RISCV64_ENGINE_SHA256  /tmp/engine.tar.gz" | sha256sum -c -
+          mkdir /tmp/engine && tar -xzf /tmp/engine.tar.gz -C /tmp/engine --wildcards \
+            '*/engine-sdk/lib/libflutter_linux_gtk.so' '*/engine-sdk/clang_x64/bin/gen_snapshot'
+          sdk=$(dirname "$(find /tmp/engine -type d -name clang_x64)")
+          # The tool only downloads the host's linux-x64 artifacts; these directories are ours.
+          cache="$FLUTTER_ROOT/bin/cache/artifacts/engine"
+          for d in linux-riscv64 linux-riscv64-release; do
+            mkdir -p "$cache/$d"
+            cp "$sdk/lib/libflutter_linux_gtk.so" "$cache/$d/"
+            cp "$sdk/clang_x64/bin/gen_snapshot" "$cache/$d/gen_snapshot"
+            cp "$sdk/clang_x64/bin/gen_snapshot" "$cache/$d/gen_snapshot_riscv64"
+            cp -r "$cache/linux-x64-release/flutter_linux" "$cache/$d/"
+            cp "$cache/linux-x64/icudtl.dat" "$cache/$d/"
+          done
+          rm -rf /tmp/engine /tmp/engine.tar.gz
+
+      - name: Build rustdesk library
         shell: bash
+        run: |
+          set -euo pipefail
+          sed -i "s/\[\"cdylib\", \"staticlib\", \"rlib\"\]/\[\"cdylib\"\]/g" Cargo.toml
+          export CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER=riscv64-linux-gnu-gcc
+          export CC_riscv64gc_unknown_linux_gnu=riscv64-linux-gnu-gcc
+          export CXX_riscv64gc_unknown_linux_gnu=riscv64-linux-gnu-g++
+          export AR_riscv64gc_unknown_linux_gnu=riscv64-linux-gnu-ar
+          export PKG_CONFIG_ALLOW_CROSS=1
+          export PKG_CONFIG_LIBDIR_riscv64gc_unknown_linux_gnu=$CODECS_PREFIX/lib/pkgconfig:/usr/lib/riscv64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+          # Link the static libvpx and libaom from CODECS_PREFIX (pkg-config's --static).
+          export VPX_STATIC=1 AOM_STATIC=1
+          export BINDGEN_EXTRA_CLANG_ARGS_riscv64gc_unknown_linux_gnu="--target=riscv64-linux-gnu -I/usr/include/riscv64-linux-gnu"
+          # libsodium-sys's configure does not know the riscv64gc triple; pkg-config is target-scoped.
+          export SODIUM_USE_PKG_CONFIG=1
+          # mozjpeg-sys enables SIMD on riscv64 without having any riscv64 SIMD code, and then
+          # leaves out jsimd_none.c; compile that fallback and link it in.
+          cargo build --locked --release --target "$TARGET" -p mozjpeg-sys
+          mzv=$(grep -A1 '^name = "mozjpeg-sys"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          mzsrc=$(ls -d ~/.cargo/registry/src/*/mozjpeg-sys-"$mzv" | head -1)
+          mzout=$(ls -d target/"$TARGET"/release/build/mozjpeg-sys-*/out | head -1)
+          riscv64-linux-gnu-gcc -O2 -fPIC -c "$mzsrc/vendor/jsimd_none.c" \
+            -I"$mzout/include" -I"$mzsrc/vendor" -o "$PWD/target/jsimd_none.o"
+          export CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=$PWD/target/jsimd_none.o"
+          FEATURES=$(python3 ./build.py $BUILD_ARGS --print-features),linux-pkg-config
+          cargo build --locked --lib --release --target "$TARGET" --features "$FEATURES"
+          mkdir -p target/release
+          cp "target/$TARGET/release/liblibrustdesk.so" target/release/
+
+      - name: Build flutter and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/patches/apply_flutter_3.44_source_patches.sh
+          (cd flutter && "$FLUTTER_ROOT/bin/flutter" pub get --enforce-lockfile)
+          sed -i "s|flutter build linux --release|flutter build linux --release --target-platform linux-riscv64 --target-sysroot /|" build.py
+          sed -i "s|x64/release|riscv64/release|g" build.py
+          export PATH="$FLUTTER_ROOT/bin:$PATH"
+          export PKG_CONFIG_LIBDIR=/usr/lib/riscv64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+          export DEB_ARCH=riscv64
+          export DRMTAP_PREBUILT_DIR="$PWD/third_party/libdrmtap/build-pkg"
+          python3 ./build.py $BUILD_ARGS --skip-cargo
+          for name in rustdesk*??.deb; do
+            mv "$name" "${name%%.deb}-riscv64.deb"
+          done
+
+      - name: Check the deb
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          debs=(rustdesk-*-riscv64.deb)
+          [ "${#debs[@]}" -eq 1 ] || { echo "::error::expected one riscv64 deb, found: ${debs[*]-none}"; exit 1; }
+          deb="${debs[0]}"
+          echo "DEB=$deb" >> "$GITHUB_ENV"
+          [ "$(dpkg-deb -f "$deb" Architecture)" = riscv64 ]
+          rm -rf /tmp/deb && dpkg-deb -R "$deb" /tmp/deb
+          for f in rustdesk lib/librustdesk.so lib/libflutter_linux_gtk.so lib/libapp.so; do
+            [ -f "/tmp/deb/usr/share/rustdesk/$f" ] || { echo "::error::$deb has no $f"; exit 1; }
+          done
+          # Every ELF in the package, Flutter engine and plugins included, must be riscv64.
+          # Tab-separated so the test sees file's description, never the path.
+          elfs=$(find /tmp/deb/usr -type f -exec file -F $'\t' {} + | awk -F '\t' '$2 ~ /^ *ELF/')
+          echo "$elfs"
+          bad=$(awk -F '\t' '$2 !~ /RISC-V/' <<< "$elfs")
+          if [ -n "$bad" ]; then
+            echo "::error::$deb carries non-riscv64 ELF files:"
+            echo "$bad"
+            exit 1
+          fi
+          # The deb must carry libdrmtap and a binary that dlopens it, as build-rustdesk-linux checks.
+          contents=$(dpkg -c "$deb")
+          grep -qE 'usr/lib/rustdesk/libdrmtap\.so\.0\.[0-9]+\.[0-9]+' <<< "$contents" ||
+            { echo "::error::$deb has no versioned libdrmtap.so.0.x.y"; exit 1; }
+          grep -qF 'usr/lib/rustdesk/libdrmtap.so.0 ->' <<< "$contents" ||
+            { echo "::error::$deb has no libdrmtap.so.0 soname symlink"; exit 1; }
+          grep -qF /usr/lib/rustdesk/libdrmtap.so.0 /tmp/deb/usr/share/rustdesk/lib/librustdesk.so ||
+            { echo "::error::$deb was not built with the drm feature"; exit 1; }
+          # libvpx and libaom are linked in, so nothing may need their distribution sonames.
+          needed=$(riscv64-linux-gnu-readelf -d /tmp/deb/usr/share/rustdesk/lib/librustdesk.so | grep NEEDED)
+          echo "$needed"
+          if grep -E 'lib(vpx|aom)\.so' <<< "$needed"; then
+            echo "::error::$deb links libvpx or libaom dynamically"
+            exit 1
+          fi
 
       - name: Publish debian package
         if: env.UPLOAD_ARTIFACT == 'true'
@@ -2559,16 +2790,14 @@ jobs:
           prerelease: true
           tag_name: ${{ env.TAG_NAME }}
           files: |
-            ${{ env.DRM_DEB }}
+            ${{ env.DEB }}
 
-      # No UPLOAD_ARTIFACT gate: on a PR this is the only way to get at the deb that was just built.
-      # always(), because a deb that failed the check above is the one most worth downloading.
       - name: Upload deb
-        if: always() && env.DRM_DEB != ''
+        if: always() && env.DEB != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ${{ env.DRM_DEB }}
-          path: ${{ env.DRM_DEB }}
+          name: ${{ env.DEB }}
+          path: ${{ env.DEB }}
 
   build-rustdesk-linux-sciter:
     if: ${{ inputs.upload-artifact }}
@@ -2602,6 +2831,7 @@ jobs:
             }
     steps:
       - name: Export GitHub Actions cache environment variables
+        if: ${{ !inputs.upload-artifact }}
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
         with:
           script: |
@@ -2611,6 +2841,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Modify vcpkg.json for armv7
@@ -2650,7 +2881,7 @@ jobs:
         with:
           arch: ${{ matrix.job.arch }}
           distro: ${{ matrix.job.distro }}
-          githubToken: ${{ github.token }}
+          githubToken: ${{ !inputs.upload-artifact && github.token || '' }}
           setup: |
             ls -l "${PWD}"
           dockerRunArgs: |
@@ -2698,6 +2929,11 @@ jobs:
               apt-get install -y gcc-8 g++-8
               # bootstrap CMake amd add it to PATH
               git clone --depth 1 https://github.com/kitware/cmake -b "v${{ env.SCITER_ARMV7_CMAKE_VERSION }}" /tmp/cmake
+              # The commit the tag points to, because a tag can be moved.
+              case ${{ env.SCITER_ARMV7_CMAKE_VERSION }} in
+                3.29.7) CMAKE_COMMIT=928571f3c25637ed7d38fb100b3966ce1e2ab51f ;;
+              esac
+              [ "$(git -C /tmp/cmake rev-parse HEAD)" = "${CMAKE_COMMIT:?no pinned CMake commit for this version}" ] || exit 1
               pushd /tmp/cmake
               ./bootstrap --generator='Unix Makefiles' "--prefix=/opt/cmake-${{ env.SCITER_ARMV7_CMAKE_VERSION }}-linux-armhf"
               make -j1 install
@@ -2726,6 +2962,12 @@ jobs:
             pushd /opt
             # do not use rustup, because memory overflow in qemu
             wget --output-document rust.tar.gz https://static.rust-lang.org/dist/rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }}.tar.gz
+            # From static.rust-lang.org/dist/channel-rust-<version>.toml; a new Rust version or target needs its line.
+            case rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }} in
+              rust-1.75.0-x86_64-unknown-linux-gnu) RUST_SHA256=473978b6f8ff216389f9e89315211c6b683cf95a966196e7914b46e8cf0d74f6 ;;
+              rust-1.75.0-armv7-unknown-linux-gnueabihf) RUST_SHA256=bd876a75f72040d96be2fb882770b16b482ac0ab15d7e3ad24e6d25b7c74bcf7 ;;
+            esac
+            echo "${RUST_SHA256:?no pinned SHA-256 for this Rust tarball}  rust.tar.gz" | sha256sum -c - || exit 1
             tar -zxvf rust.tar.gz > /dev/null && rm rust.tar.gz
             pushd rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }}
             ./install.sh
@@ -2734,6 +2976,12 @@ jobs:
             popd
             # install newer nasm for aom
             wget --output-document nasm.deb "http://ftp.us.debian.org/debian/pool/main/n/nasm/nasm_${{ env.SCITER_NASM_DEBVERSION }}_${{ matrix.job.deb_arch }}.deb"
+            # From the Debian bullseye Packages index; this is plain http, so the hash is the only check.
+            case nasm_${{ env.SCITER_NASM_DEBVERSION }}_${{ matrix.job.deb_arch }} in
+              nasm_2.15.05-1_amd64) NASM_SHA256=c860caec653b865d5b83359452d97b11f1b3ba5b18b07cac554cf72550b3bfc9 ;;
+              nasm_2.15.05-1_armhf) NASM_SHA256=b75ac48595c6029e043f72c32024a1d7c5d18a54b57aca2e61a2114c7019a8a6 ;;
+            esac
+            echo "${NASM_SHA256:?no pinned SHA-256 for this nasm package}  nasm.deb" | sha256sum -c - || exit 1
             dpkg -i nasm.deb
             rm -f nasm.deb
           run: |
@@ -2785,7 +3033,12 @@ jobs:
             # make debian package
             mkdir -p ./Release
             mv ./target/release/rustdesk ./Release/rustdesk
-            wget -O ./Release/libsciter-gtk.so https://github.com/c-smile/sciter-sdk/raw/master/bin.lnx/${{ matrix.job.sciter_arch }}/libsciter-gtk.so
+            wget -O ./Release/libsciter-gtk.so https://github.com/c-smile/sciter-sdk/raw/f33df075d9eb2f8d252cb88f1b2c8096e56197ed/bin.lnx/${{ matrix.job.sciter_arch }}/libsciter-gtk.so
+            case ${{ matrix.job.sciter_arch }} in
+              x64) SCITER_SHA256=a1682fbf55e004f1862d6ace31b5220121d20906bdbf308d0a9237b451e4db86 ;;
+              arm32) SCITER_SHA256=e68092ef9182ab42c69f0954de5709ccc9266a2e73af47dc1eeab3a5114fe435 ;;
+            esac
+            echo "${SCITER_SHA256:?no pinned SHA-256 for this sciter_arch}  ./Release/libsciter-gtk.so" | sha256sum -c - || exit 1
             export DEB_ARCH=${{ matrix.job.deb_arch }}
             ./build.py --package ./Release
 
@@ -2828,6 +3081,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Download Binary
@@ -2850,7 +3104,7 @@ jobs:
           # set-up appimage-builder
           # https://github.com/AppImage/AppImageKit/issues/1395
           sudo pip3 install "setuptools_scm<10"
-          sudo pip3 install git+https://github.com/rustdesk-org/appimage-builder.git
+          sudo pip3 install git+https://github.com/rustdesk-org/appimage-builder.git@4ea36c95c6f3e29ff3c35807c1651ba353302f21
           # run appimage-builder
           pushd appimage
           ./build-apprun.sh ${{ matrix.job.arch }}
@@ -2904,6 +3158,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Download Binary
@@ -2922,7 +3177,7 @@ jobs:
         with:
           arch: ${{ matrix.job.arch }}
           distro: ${{ matrix.job.distro }}
-          githubToken: ${{ github.token }}
+          githubToken: ${{ !inputs.upload-artifact && github.token || '' }}
           setup: |
             ls -l "${PWD}"
           dockerRunArgs: |
@@ -2939,7 +3194,8 @@ jobs:
             flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
             # package
             pushd flatpak
-            git clone https://github.com/flathub/shared-modules.git --depth=1
+            git clone https://github.com/flathub/shared-modules.git
+            git -C shared-modules checkout 34add58f536223b780a3c9f077980cdaa51fc81f || exit 1
             flatpak-builder --user --install-deps-from=flathub -y --force-clean --repo=repo ./build ./rustdesk.json
             flatpak build-bundle ./repo rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.flatpak com.rustdesk.RustDesk
 
@@ -2966,6 +3222,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Prepare env
@@ -2996,6 +3253,10 @@ jobs:
             bash .github/patches/apply_flutter_3.44_web_patches.sh
           fi
 
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
       # https://rustdesk.com/docs/en/dev/build/web/
       - name: Build web
         shell: bash
@@ -3013,6 +3274,8 @@ jobs:
 
           pushd flutter/web
           wget https://github.com/rustdesk/doc.rustdesk.com/releases/download/console/web_deps.tar.gz
+          # The `console` release is re-uploaded in place: new web deps need their hash here.
+          echo "b66011c4fc066b90c46ba0c78884fe5d1a7e5a7fad3dce401300ad893de63818  web_deps.tar.gz" | sha256sum -c -
           tar xzf web_deps.tar.gz
           popd
 

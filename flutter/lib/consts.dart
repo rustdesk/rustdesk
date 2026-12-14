@@ -83,12 +83,14 @@ const String kWindowEventGetCachedSessionData = "get_cached_session_data";
 const String kWindowEventOpenMonitorSession = "open_monitor_session";
 
 const String kOptionViewStyle = "view_style";
+const String kOptionKeyboardMode = "keyboard_mode";
 const String kOptionScrollStyle = "scroll_style";
 const String kOptionEdgeScrollEdgeThickness = "edge-scroll-edge-thickness";
 const String kOptionImageQuality = "image_quality";
 const String kOptionOpenNewConnInTabs = "enable-open-new-connections-in-tabs";
 const String kOptionTextureRender = "use-texture-render";
 const String kOptionD3DRender = "allow-d3d-render";
+const String kOptionAllowUnicodeInput = "allow-unicode-input";
 const String kOptionOpenInTabs = "allow-open-in-tabs";
 const String kOptionOpenInWindows = "allow-open-in-windows";
 const String kOptionForceAlwaysRelay = "force-always-relay";
@@ -105,6 +107,7 @@ const String kOptionAutoDisconnectTimeout = "auto-disconnect-timeout";
 const String kOptionEnableHwcodec = "enable-hwcodec";
 const String kOptionAllowAutoRecordIncoming = "allow-auto-record-incoming";
 const String kOptionAllowAutoRecordOutgoing = "allow-auto-record-outgoing";
+const String kOptionAllowDrmCapture = "allow-drm-capture";
 const String kOptionHideRecordingButton = "hide-recording-button";
 const String kOptionVideoSaveDirectory = "video-save-directory";
 const String kOptionAccessMode = "access-mode";
@@ -160,6 +163,9 @@ const String kOptionRemoteMenubarFraction = "remote-menubar-frac";
 const String kOptionAllowMultiEdgeToolbarDock =
     "allow-multi-edge-toolbar-dock";
 const String kOptionHideAbTagsPanel = "hideAbTagsPanel";
+const String kOptionAbTagsPanelWidth = "ab-tags-panel-width";
+const String kOptionAccessibleDevicesPanelWidth =
+    "accessible-devices-panel-width";
 const String kOptionRemoteMenubarState = "remoteMenubarState";
 const String kOptionPeerSorting = "peer-sorting";
 const String kOptionPeerTabIndex = "peer-tab-index";
@@ -205,6 +211,25 @@ const String kOptionHideServerSetting = "hide-server-settings";
 const String kOptionHideProxySetting = "hide-proxy-settings";
 const String kOptionHideWebSocketSetting = "hide-websocket-settings";
 const String kOptionHideStopService = "hide-stop-service";
+const String kOptionHideAccountPasswordLogin = "hide-account-password-login";
+// Menu entries for outgoing connections on the controlling side.
+const String kOptionHideViewCameraMenu = "hide-view-camera-menu";
+const String kOptionHideTerminalMenu = "hide-terminal-menu";
+const String kOptionHideTcpTunnelingMenu = "hide-tcp-tunneling-menu";
+const String kOptionHideToolbarOsPassword = "hide-toolbar-os-password";
+const String kOptionHideToolbarSendClipboardKeystrokes =
+    "hide-toolbar-send-clipboard-keystrokes";
+const String kOptionHideToolbarViewCamera = "hide-toolbar-view-camera";
+const String kOptionHideToolbarTerminal = "hide-toolbar-terminal";
+const String kOptionHideToolbarTcpTunneling = "hide-toolbar-tcp-tunneling";
+const String kOptionHideToolbarSwitchSides = "hide-toolbar-switch-sides";
+const String kOptionHideToolbarScreenshot = "hide-toolbar-screenshot";
+const String kOptionHideToolbarVoiceCall = "hide-toolbar-voice-call";
+const String kOptionHideToolbarDisplaySettings =
+    "hide-toolbar-display-settings";
+const String kOptionHideToolbarKeyboardSettings =
+    "hide-toolbar-keyboard-settings";
+const String kOptionQuitButtonText = "quit-button-text";
 const String kOptionHideRemotePrinterSetting = "hide-remote-printer-settings";
 const String kOptionHideGeneralSetting = "hide-general-settings";
 const String kOptionHideSecuritySetting = "hide-security-settings";

@@ -532,7 +532,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Open in new window", "在新的窗口中打开"),
         ("Show displays as individual windows", "在单个窗口中打开显示器"),
         ("Use all my displays for the remote session", "将我的所有显示器用于远程会话"),
-        ("selinux_tip", "SELinux 处于启用状态，RustDesk 可能无法作为被控正常运行。"),
         ("Change view", "更改视图"),
         ("Big tiles", "大磁贴"),
         ("Small tiles", "小磁贴"),
@@ -826,5 +825,14 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("install-directory-not-empty-tip", "所选文件夹不为空。安装可能删除现有数据。建议选择其他文件夹。"),
         ("Request approval", "请求批准"),
         ("Forever", "永久"),
+        ("username-login-disabled-oidc-unavailable", "用户名和密码登录已禁用，且没有可用的 OIDC 登录方式。"),
+        ("Use DRM screen capture", "使用 DRM 捕获屏幕"),
+        ("drm-capture-tip", "通过 RustDesk 服务直接从显卡捕获屏幕，不再弹出 Wayland 的屏幕共享确认，登录界面也可以使用。并非所有设备都支持；如果连接时仍然要求确认屏幕共享，请关闭此选项或改用 X11。更改此选项会断开当前会话。"),
+        ("wayland-drm-tip", "如需在 Wayland 上无人值守访问，请尝试 DRM 捕获屏幕；如果不起作用，请使用 X11。"),
+        ("login-wayland-drm-tip", "如需访问 Wayland 登录界面，请尝试 DRM 捕获屏幕，或将其切换到 X11。"),
+        ("Keyboard mode", "键盘模式"),
+        ("Enable Unicode input", "启用 Unicode 输入"),
+        ("unicode-input-tip", "捕获 KeePassXC 自动输入等工具发送的 Unicode 文本。需要使用输入源 1。"),
+        ("Remote terminal access requires an active desktop session", "访问远程终端需要一个活动的桌面会话"),
     ].iter().cloned().collect();
 }

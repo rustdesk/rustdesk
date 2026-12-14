@@ -339,8 +339,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: cddc2e64f8fefce4f80db87b20bcda2dd019bed6
-      resolved-ref: cddc2e64f8fefce4f80db87b20bcda2dd019bed6
+      ref: 27d0a46fcff13153b46e0777fe92ff03a5834286
+      resolved-ref: 27d0a46fcff13153b46e0777fe92ff03a5834286
       url: "https://github.com/rustdesk-org/rustdesk_desktop_multi_window"
     source: git
     version: "0.1.0"

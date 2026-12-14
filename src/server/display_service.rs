@@ -385,6 +385,7 @@ fn refresh_wayland_uinput_rect_if_changed() {
     }
     #[cfg(not(feature = "drm"))]
     let _ = live_changed;
+    let drm_capture = crate::platform::linux::drm_capture_enabled();
     // The remap corrects for per-display origin shifts; the uinput ABS range corrects for
     // the overall bounding box. Only enable the remap once the range matches the live
     // layout, otherwise moves would be remapped into a range the device is not yet using.
@@ -392,7 +393,7 @@ fn refresh_wayland_uinput_rect_if_changed() {
     // The check, the apply, what they record and the flag below run on the uinput apply thread,
     // in turn with the other paths; this loop waits for its answer.
     #[cfg(feature = "drm")]
-    if run_uinput_apply(move |rt| {
+    if drm_capture && run_uinput_apply(move |rt| {
         let mut range_ok = WAYLAND_UINPUT_RECT.lock().unwrap().rect == Some(rect);
         // The device already runs a range that fits this layout: the DRM calibration may measure.
         if range_ok {
@@ -445,8 +446,7 @@ fn refresh_wayland_uinput_rect_if_changed() {
             "Failed to check the uinput range: the uinput apply thread is gone"
         );
     }
-    #[cfg(not(feature = "drm"))]
-    {
+    if !drm_capture {
         let mut range_ok = WAYLAND_UINPUT_RECT.lock().unwrap().rect == Some(rect);
         if !range_ok {
             let (minx, maxx, miny, maxy) = rect;
@@ -716,6 +716,9 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
             Ok(())
         })?;
 
+        #[cfg(windows)]
+        crate::privacy_mode::check_privacy_mode();
+
         if let Some(msg_out) = check_get_displays_changed_msg() {
             sp.send(msg_out);
             log::info!("Displays changed");
@@ -826,7 +829,8 @@ pub(super) fn check_update_displays(all: &Vec<Display>) {
 fn wayland_has_compositor() -> bool {
     #[cfg(feature = "drm")]
     {
-        !crate::platform::linux::is_login_screen_wayland_cached()
+        !crate::platform::linux::drm_capture_enabled()
+            || !crate::platform::linux::is_login_screen_wayland_cached()
     }
     #[cfg(not(feature = "drm"))]
     {
@@ -889,6 +893,38 @@ pub fn is_inited_msg() -> Option<Message> {
         return super::wayland::is_inited();
     }
     None
+}
+
+/// `update_get_sync_displays_on_login` for a login that owes the peer `is_inited_msg`'s message;
+/// `send_msg` delivers it, at once or, on Wayland with a restore token saved, only if the refresh
+/// is still waiting for the capture after `is_inited_msg_delay_ms`.
+pub async fn update_get_sync_displays_on_login_with_msg(
+    send_msg: impl std::future::Future<Output = ()>,
+) -> ResultType<(Vec<DisplayInfo>, usize)> {
+    #[cfg(target_os = "linux")]
+    let delay_ms = super::wayland::is_inited_msg_delay_ms();
+    #[cfg(not(target_os = "linux"))]
+    let delay_ms = 0;
+    late_unless_done(update_get_sync_displays_on_login(), delay_ms, send_msg).await
+}
+
+async fn late_unless_done<T>(
+    work: impl std::future::Future<Output = T>,
+    delay_ms: u64,
+    late: impl std::future::Future<Output = ()>,
+) -> T {
+    if delay_ms == 0 {
+        late.await;
+        return work.await;
+    }
+    tokio::pin!(work);
+    match timeout(delay_ms, &mut work).await {
+        Ok(res) => res,
+        Err(_) => {
+            late.await;
+            work.await
+        }
+    }
 }
 
 // Return the primary index with the refreshed list so login cannot mix display snapshots.
@@ -1023,6 +1059,47 @@ pub fn try_get_displays_(add_amyuni_headless: bool) -> ResultType<Vec<Display>> 
         }
     }
     Ok(displays)
+}
+
+#[cfg(test)]
+mod login_msg_tests {
+    use super::late_unless_done;
+    use hbb_common::tokio;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // The restore token case: the capture comes up without anyone selecting a screen, so the peer
+    // is not told to go and select one.
+    #[tokio::test]
+    async fn the_message_is_dropped_when_the_work_ends_within_the_delay() {
+        let sent = AtomicBool::new(false);
+        let res = late_unless_done(async { 7 }, 60_000, async {
+            sent.store(true, Ordering::SeqCst);
+        })
+        .await;
+        assert_eq!(res, 7);
+        assert!(!sent.load(Ordering::SeqCst));
+    }
+
+    // The portal turned the token down and waits at its picker: the peer still gets the message.
+    #[tokio::test]
+    async fn the_message_goes_out_when_the_work_outlasts_the_delay() {
+        let (answer, picker) = tokio::sync::oneshot::channel::<()>();
+        let sent = AtomicBool::new(false);
+        let res = late_unless_done(
+            async {
+                picker.await.ok();
+                7
+            },
+            10,
+            async {
+                sent.store(true, Ordering::SeqCst);
+                answer.send(()).ok();
+            },
+        )
+        .await;
+        assert_eq!(res, 7);
+        assert!(sent.load(Ordering::SeqCst));
+    }
 }
 
 #[cfg(all(test, target_os = "linux", feature = "drm"))]

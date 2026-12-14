@@ -1,0 +1,36 @@
+name: Save the vcpkg binary cache
+description: >-
+  Saves what vcpkg-cache-restore set up, but only when this run built a package that was not in
+  the cache, so an unchanged run does not store another copy.
+inputs:
+  name:
+    description: The same name that was given to vcpkg-cache-restore.
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: built
+      shell: bash
+      run: |
+        dir="$(cygpath -m "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")/vcpkg-bincache"
+        if [ -n "$(find "$dir" -name '*.zip' -newer "$dir/.restored" -print -quit)" ]; then
+          echo "any=true" >> "$GITHUB_OUTPUT"
+          # Drop the zips no installed package uses (an older compiler, vcpkg commit or port
+          # version), or every later entry carries them along and the entry only grows.
+          status="$VCPKG_ROOT/installed/vcpkg/status"
+          if [ -s "$status" ]; then
+            keep="$(sed -n 's/^Abi: //p' "$status" | tr -d '\r')"
+            removed=0
+            while read -r z; do
+              grep -qxF "$(basename "$z" .zip)" <<<"$keep" || { rm -f "$z"; removed=$((removed + 1)); }
+            done < <(find "$dir" -name '*.zip')
+            echo "Kept $(find "$dir" -name '*.zip' | wc -l | tr -d ' ') package zip(s), removed $removed."
+          else
+            echo "::warning::$status not found: saving every zip, so the entry keeps the old packages."
+          fi
+        fi
+    - if: steps.built.outputs.any == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vcpkg-bincache
+        key: vcpkg-bin-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}

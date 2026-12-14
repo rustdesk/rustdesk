@@ -4,6 +4,11 @@ name: Build flutter-rust-bridge
 
 on:
   workflow_call:
+    inputs:
+      # false for builds that publish: see the note above `jobs:` in flutter-build.yml.
+      use-cache:
+        type: boolean
+        default: true
 
 env:
   CARGO_EXPAND_VERSION: "1.0.95"
@@ -18,6 +23,8 @@ jobs:
       matrix:
         job:
           # Default bridge for every platform still on Flutter 3.24.5 (generated with 3.22.3).
+          # Changing its flutter-version needs .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          # regenerated (see "Install flutter rust bridge deps").
           - {
               target: x86_64-unknown-linux-gnu,
               os: ubuntu-22.04,
@@ -25,18 +32,21 @@ jobs:
               flutter-version: "3.22.3",
               artifact-name: "bridge-artifact",
             }
-          # Dedicated bridge for the Windows and macOS arm64 builds (Flutter 3.44); runs in parallel.
+          # Dedicated bridge for the Flutter 3.44 builds (Windows/macOS arm64, Linux riscv64); runs in parallel.
+          # Its lock comes from .github/patches/flutter_3.44_pubspec.lock.diff (see the header of
+          # apply_flutter_3.44_source_patches.sh before changing flutter-version).
           - {
               target: x86_64-unknown-linux-gnu,
               os: ubuntu-22.04,
               extra-build-args: "",
-              flutter-version: "3.44.8",
+              flutter-version: "3.44.9",
               artifact-name: "bridge-artifact-flutter-3.44",
             }
     steps:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install prerequisites
@@ -66,11 +76,15 @@ jobs:
           components: "rustfmt"
 
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        if: ${{ inputs.use-cache }}
         with:
           prefix-key: bridge-${{ matrix.job.os }}
+          # As in ci.yml: PRs restore master's entry instead of each saving its own.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Cache Bridge
         id: cache-bridge
+        if: ${{ inputs.use-cache }}
         uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c # v3
         with:
           path: /tmp/flutter_rust_bridge
@@ -81,7 +95,7 @@ jobs:
         with:
           channel: "stable"
           flutter-version: ${{ matrix.job.flutter-version }}
-          cache: true
+          cache: ${{ inputs.use-cache }}
 
       - name: Install flutter rust bridge deps
         shell: bash
@@ -91,12 +105,17 @@ jobs:
           if [[ "${{ matrix.job.flutter-version }}" == "3.22.3" ]]; then
             # Default Flutter 3.22.3: extended_text 14 needs a newer Dart, so downgrade for resolution.
             sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+            # The entries Flutter 3.22.3 with that downgrade resolves differently (mostly packages its
+            # SDK pins), as a diff against flutter/pubspec.lock so every other package keeps following
+            # it. To regenerate, with Flutter 3.22.3 on PATH: run the sed above and `flutter pub get`
+            # in flutter/, then save `git diff flutter/pubspec.lock` to it.
+            git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
           else
-            # Flutter 3.44 bridge for Windows/macOS arm64: match those builds' source/pubspec state so
+            # Flutter 3.44 bridge (Windows/macOS arm64, Linux riscv64): match those builds' source/pubspec state so
             # the generated *.freezed.dart compiles against the same Flutter/freezed they resolve.
             bash .github/patches/apply_flutter_3.44_source_patches.sh
           fi
-          pushd flutter && flutter pub get && popd
+          pushd flutter && flutter pub get --enforce-lockfile && popd
 
       - name: Run flutter rust bridge
         run: |

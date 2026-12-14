@@ -27,6 +27,12 @@ void host_channel_call_handler(FlMethodChannel* channel, FlMethodCall* method_ca
 GtkWidget *find_gl_area(GtkWidget *widget);
 void try_set_transparent(GtkWindow* window, GdkScreen* screen, FlView* view);
 
+// Added in Flutter 3.27. Declared weak so that this builds with Flutter 3.24,
+// where it is NULL.
+extern "C" void fl_view_set_background_color(FlView* view,
+                                             const GdkRGBA* color)
+    __attribute__((weak));
+
 extern bool gIsConnectionManager;
 
 // --- Side mouse button support (back/forward) ---
@@ -328,6 +334,14 @@ void try_set_transparent(GtkWindow* window, GdkScreen* screen, FlView* view)
   gl_area = find_gl_area(GTK_WIDGET(view));
   if (gl_area != NULL) {
     gtk_gl_area_set_has_alpha(GTK_GL_AREA(gl_area), TRUE);
+  }
+
+  // Flutter >= 3.27 sets up its GtkGLArea for transparency itself (newer
+  // versions do not use one), but fills the view with an opaque black
+  // background unless a transparent background color is set.
+  if (fl_view_set_background_color != NULL) {
+    const GdkRGBA transparent = {0.0, 0.0, 0.0, 0.0};
+    fl_view_set_background_color(view, &transparent);
   }
 
   if (screen != NULL) {

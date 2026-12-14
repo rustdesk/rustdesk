@@ -914,7 +914,7 @@ class InputModel {
           // PhysicalKeyboardKey#e14a9(usbHidUsage: "0x00070028", debugName: "Enter")
           // https://github.com/flutter/flutter/issues/157771
           // We cannot use the debugName to determine the key is correct or not, because it's null in release mode.
-          // The normal `usbHidUsage` for keyboard shoud be between [0x00000010, 0x000c029f]
+          // The normal `usbHidUsage` for keyboard should be between [0x00000010, 0x000c029f]
           // https://github.com/flutter/flutter/blob/c051b69e2a2224300e20d93dbd15f4b91e8844d1/packages/flutter/lib/src/services/keyboard_key.g.dart#L5332 - 5600
           final isNormalHsbHidUsage = (e.physicalKey.usbHidUsage >> 20) == 0;
           isMobileAndMapMode = isNormalHsbHidUsage &&

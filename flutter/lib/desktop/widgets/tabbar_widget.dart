@@ -387,7 +387,10 @@ class _DesktopTabState extends State<DesktopTab>
   @override
   void onWindowMinimize() {
     stateGlobal.setMinimized(true);
-    stateGlobal.setMaximized(false);
+    // GTK preserves maximization and may restore without a maximize event.
+    if (!isLinux) {
+      stateGlobal.setMaximized(false);
+    }
     super.onWindowMinimize();
   }
 
@@ -1401,31 +1404,32 @@ class _TabDropDownButtonState extends State<_TabDropDownButton> {
                     Expanded(
                       child: InkWell(child: Text(label)),
                     ),
-                    Obx(
-                      () {
-                        if (tabInfo?.onTabCloseButton != null &&
-                            menuHover.value) {
-                          return InkWell(
-                              onTap: () {
-                                tabInfo?.onTabCloseButton?.call();
-                                if (Navigator.of(context).canPop()) {
-                                  Navigator.of(context).pop();
-                                }
-                              },
-                              child: MouseRegion(
-                                  cursor: SystemMouseCursors.click,
-                                  onHover: (event) =>
-                                      setState(() => btnHover.value = true),
-                                  onExit: (event) =>
-                                      setState(() => btnHover.value = false),
-                                  child: Icon(Icons.close,
-                                      color:
-                                          btnHover.value ? Colors.red : null)));
-                        } else {
-                          return Offstage();
-                        }
-                      },
-                    ),
+                    if (tabInfo?.onTabCloseButton != null)
+                      Obx(
+                        () {
+                          if (menuHover.value) {
+                            return InkWell(
+                                onTap: () {
+                                  tabInfo?.onTabCloseButton?.call();
+                                  if (Navigator.of(context).canPop()) {
+                                    Navigator.of(context).pop();
+                                  }
+                                },
+                                child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    onHover: (event) =>
+                                        setState(() => btnHover.value = true),
+                                    onExit: (event) =>
+                                        setState(() => btnHover.value = false),
+                                    child: Icon(Icons.close,
+                                        color: btnHover.value
+                                            ? Colors.red
+                                            : null)));
+                          } else {
+                            return Offstage();
+                          }
+                        },
+                      ),
                   ],
                 ),
               ),

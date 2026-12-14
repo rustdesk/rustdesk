@@ -151,7 +151,7 @@ class _PeersViewState extends State<_PeersView>
   @override
   void onWindowRestore() {
     // Window restore (on MacOS and Linux) also triggers `onWindowFocus()`.
-    // But on Windows, it triggers `onWindowBlur()`, mybe it's a bug of the window manager.
+    // But on Windows, it triggers `onWindowBlur()`, maybe it's a bug of the window manager.
     if (!isWindows) return;
     _queryCount = 0;
     _isActive = true;
@@ -180,7 +180,7 @@ class _PeersViewState extends State<_PeersView>
   @override
   Widget build(BuildContext context) {
     // We should avoid too many rebuilds. MacOS(m1, 14.6.1) on Flutter 3.19.6.
-    // Continious rebuilds of `ChangeNotifierProvider` will cause memory leak.
+    // Continuous rebuilds of `ChangeNotifierProvider` will cause memory leak.
     // Simple demo can reproduce this issue.
     return ChangeNotifierProvider<Peers>.value(
       value: widget.peers,
@@ -261,7 +261,7 @@ class _PeersViewState extends State<_PeersView>
             }
 
             // We should avoid too many rebuilds. Win10(Some machines) on Flutter 3.19.6.
-            // Continious rebuilds of `ListView.builder` will cause memory leak.
+            // Continuous rebuilds of `ListView.builder` will cause memory leak.
             // Simple demo can reproduce this issue.
             final Widget child = Obx(() => stateGlobal.isPortrait.isTrue
                 ? ListView.builder(

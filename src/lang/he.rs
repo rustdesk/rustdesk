@@ -532,7 +532,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Open in new window", "פתח בחלון חדש"),
         ("Show displays as individual windows", "הצג מסכים כחלונות נפרדים"),
         ("Use all my displays for the remote session", "השתמש בכל המסכים שלי עבור ההפעלה המרוחקת"),
-        ("selinux_tip", "SELinux מופעל במכשיר שלך, מה שעלול למנוע מ-RustDesk לפעול כראוי כצד הנשלט."),
         ("Change view", "שנה תצוגה"),
         ("Big tiles", "אריחים גדולים"),
         ("Small tiles", "אריחים קטנים"),
@@ -826,5 +825,14 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("install-directory-not-empty-tip", "התיקייה שנבחרה אינה ריקה. ההתקנה עלולה למחוק נתונים קיימים. מומלץ לבחור תיקייה אחרת."),
         ("Request approval", "בקש אישור"),
         ("Forever", "לתמיד"),
+        ("username-login-disabled-oidc-unavailable", "כניסה באמצעות שם משתמש וסיסמה מושבתת, ואין שיטות כניסה זמינות באמצעות OIDC."),
+        ("Use DRM screen capture", "שימוש בלכידת מסך באמצעות DRM"),
+        ("drm-capture-tip", "לוכד את המסך ישירות מכרטיס המסך דרך שירות RustDesk, ללא בקשת שיתוף המסך של Wayland, גם במסך ההתחברות. ייתכן שלא יעבוד בכל מכשיר; אם חיבורים עדיין מבקשים לשתף את המסך, כבה אפשרות זו או השתמש ב-X11. שינוי ההגדרה מנתק את ההפעלות הנוכחיות."),
+        ("wayland-drm-tip", "לגישה ללא ליווי ב-Wayland, נסה לכידת מסך באמצעות DRM, או השתמש ב-X11 אם זה לא עובד."),
+        ("login-wayland-drm-tip", "לגישה למסך ההתחברות של Wayland, נסה לכידת מסך באמצעות DRM או העבר אותו ל-X11."),
+        ("Keyboard mode", "מצב מקלדת"),
+        ("Enable Unicode input", "אפשר קלט Unicode"),
+        ("unicode-input-tip", "לכידת טקסט Unicode שנשלח מכלים כגון KeePassXC Auto-Type. נדרש מקור קלט 1."),
+        ("Remote terminal access requires an active desktop session", "כדי לגשת למסוף מרחוק נדרשת הפעלת שולחן עבודה פעילה"),
     ].iter().cloned().collect();
 }

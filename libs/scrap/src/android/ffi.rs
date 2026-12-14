@@ -261,7 +261,7 @@ pub fn clear_codec_info() {
     *MEDIA_CODEC_INFOS.write().unwrap() = None;
 }
 
-// another way to fix "reference table overflow" error caused by new_string and call_main_service_pointer_input frequently calld
+// another way to fix "reference table overflow" error caused by new_string and call_main_service_pointer_input frequently called
 // is below, but here I change kind from string to int for performance
 /*
         env.with_local_frame(10, || {
@@ -430,7 +430,7 @@ pub fn call_main_service_set_by_name(
 }
 
 // Difference between MainService, MainActivity, JNI_OnLoad:
-//  jvm is the same, ctx is differen and ctx of JNI_OnLoad is null.
+//  jvm is the same, ctx is different and ctx of JNI_OnLoad is null.
 //  cpal: all three works
 //  Service(GetByName, ...): only ctx from MainService works, so use 2 init context functions
 // On app start: JNI_OnLoad or MainActivity init context
