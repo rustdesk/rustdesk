@@ -42,4 +42,13 @@ void main() {
     terminal.textInput('a');
     expect(output, ['a', 'a']);
   });
+
+  test('keeps two identical pastes with unbracketed paste mode', () {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    final terminal = _terminal(output);
+    // xterm sends an unbracketed paste through textInput.
+    terminal.paste('ls');
+    terminal.paste('ls');
+    expect(output, ['ls', 'ls']);
+  });
 }

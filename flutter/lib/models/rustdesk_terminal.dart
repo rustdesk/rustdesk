@@ -149,4 +149,14 @@ class RustDeskTerminal extends Terminal {
     }
     super.textInput(text);
   }
+
+  /// Paste is not a commit, so it must reach the shell every time: xterm routes
+  /// a paste through [textInput] when bracketed paste is off, and two identical
+  /// pastes can follow each other inside the commit window.
+  @override
+  void paste(String text) {
+    _lastCommit = null;
+    _lastCommitAt = null;
+    super.paste(text);
+  }
 }
