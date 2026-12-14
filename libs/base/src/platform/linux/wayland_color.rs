@@ -311,7 +311,8 @@ struct SharedControl {
 
 pub struct WaylandSdrWhiteWatcher {
     ctrl: Arc<(Mutex<SharedControl>, Condvar)>,
-    rx: mpsc::Receiver<u32>,
+    rx: mpsc::Receiver<(u64, u32)>,
+    target_gen: u64,
     last_reported: u32,
     pending: Option<u32>,
     _worker: Option<JoinHandle<()>>,
@@ -335,7 +336,7 @@ impl WaylandSdrWhiteWatcher {
             }),
             Condvar::new(),
         ));
-        let (tx, rx) = mpsc::channel::<u32>();
+        let (tx, rx) = mpsc::channel::<(u64, u32)>();
         let (init_tx, init_rx) = mpsc::sync_channel::<bool>(1);
         let worker_ctrl = ctrl.clone();
 
@@ -366,14 +367,14 @@ impl WaylandSdrWhiteWatcher {
                                 let _ = init_tx.try_send(false);
                             }
                             if last_sent != Some(0) {
-                                let _ = tx.send(0);
+                                let _ = tx.send((seen_gen, 0));
                             }
                             break;
                         }
                         ProbeResult::Value(nits) => {
                             if last_sent != Some(nits) {
                                 last_sent = Some(nits);
-                                if tx.send(nits).is_err() {
+                                if tx.send((seen_gen, nits)).is_err() {
                                     break;
                                 }
                             }
@@ -385,7 +386,7 @@ impl WaylandSdrWhiteWatcher {
                         ProbeResult::Error => {
                             if last_sent != Some(0) {
                                 last_sent = Some(0);
-                                if tx.send(0).is_err() {
+                                if tx.send((seen_gen, 0)).is_err() {
                                     break;
                                 }
                             }
@@ -424,6 +425,7 @@ impl WaylandSdrWhiteWatcher {
         let mut watcher = Self {
             ctrl,
             rx,
+            target_gen: 0,
             last_reported: 0,
             pending: None,
             _worker: Some(worker),
@@ -433,8 +435,10 @@ impl WaylandSdrWhiteWatcher {
     }
 
     fn drain_channel(&mut self) {
-        while let Ok(nits) = self.rx.try_recv() {
-            self.pending = Some(nits);
+        while let Ok((gen, nits)) = self.rx.try_recv() {
+            if gen == self.target_gen {
+                self.pending = Some(nits);
+            }
         }
     }
 
@@ -448,6 +452,7 @@ impl WaylandSdrWhiteWatcher {
         }
         guard.target = connector_name.to_string();
         guard.target_gen = guard.target_gen.wrapping_add(1);
+        self.target_gen = guard.target_gen;
         drop(guard);
         self.pending = Some(0);
         cv.notify_one();
