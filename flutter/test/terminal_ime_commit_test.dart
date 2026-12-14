@@ -65,6 +65,24 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  testWidgets('keeps the same word committed again after the window expires',
+      (tester) async {
+    _platform(TargetPlatform.linux);
+    final (output, _) = await _mount(tester);
+    _commit(tester, '你好');
+    await tester.pump();
+    // The latch reads DateTime.now(), which the fake test clock does not
+    // advance, so wait for real time here.
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+    // No key event in between, so only the window can tell these apart.
+    _commit(tester, '你好');
+    await tester.pump();
+    expect(output, ['你好', '你好']);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   testWidgets('keeps the same word typed again after a key press',
       (tester) async {
     _platform(TargetPlatform.linux);
