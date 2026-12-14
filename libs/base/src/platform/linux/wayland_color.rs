@@ -1,9 +1,5 @@
 //! Per-output SDR diffuse white (`reference_lum`) watcher via Wayland
 //! `wp_color_manager_v1` for DRM HDR -> SDR tone-mapping.
-//!
-//! Uses a one-shot `sctk` probe on a single side thread per capture session (at
-//! startup and every 2 s) so a stalled compositor can never block DRM capture
-//! and no persistent Wayland state machine is needed.
 
 use sctk::{
     delegate_output, delegate_registry,
@@ -24,17 +20,27 @@ use sctk::{
     registry_handlers,
 };
 use std::{
-    os::unix::net::UnixStream,
-    path::PathBuf,
-    sync::{mpsc, Arc, Condvar, Mutex},
-    thread::JoinHandle,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Condvar, Mutex,
+    },
     time::Duration,
 };
 
-const INITIAL_WAIT: Duration = Duration::from_millis(150);
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const MIN_SDR_WHITE_NITS: u32 = 10;
 const MAX_SDR_WHITE_NITS: u32 = 10_000;
+
+/// Cap active one-shot Wayland probes to one process-wide so a wedged compositor
+/// can leave at most one blocked thread rather than accumulating one per session.
+static PROBE_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct ProbeBusyGuard;
+impl Drop for ProbeBusyGuard {
+    fn drop(&mut self) {
+        PROBE_BUSY.store(false, Ordering::Release);
+    }
+}
 
 fn strip_hdmi_type(name: &str) -> Option<&str> {
     let rest = name.strip_prefix("HDMI-")?;
@@ -75,8 +81,7 @@ pub fn connector_match_rank(wl_name: &str, drm_name: &str) -> Option<u8> {
     alias.then_some(1)
 }
 
-/// Select the unique highest-priority output matching `target`.
-/// Ties at the top rank return `None` so ambiguous topologies stay at 203 nits.
+/// Select the unique highest-priority output matching `target`; ties return `None`.
 pub fn select_matching_output<'a>(
     target: &str,
     outputs: impl IntoIterator<Item = (usize, &'a str)>,
@@ -100,9 +105,8 @@ pub fn select_matching_output<'a>(
 }
 
 /// Normalize `reference_lum` for `drmtap_set_sdr_white()`: `0` stays `0` (203-nit
-/// default), while non-zero values clamp to `10..=10_000`. KWin computes
-/// `5 + (max - 5) * brightness * dimming`, so 5..9 nits at low brightness/dimming
-/// must clamp to 10 rather than resetting to 203 (which crushes the stream near black).
+/// default), while non-zero values clamp to `10..=10_000` (KWin sends `5..=9` nits
+/// at low brightness/dimming, which must clamp to 10 rather than resetting to 203).
 pub fn sanitize_sdr_white_nits(reference_lum: u32) -> u32 {
     if reference_lum == 0 {
         0
@@ -121,18 +125,14 @@ struct ProbeState {
 }
 
 impl OutputHandler for ProbeState {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
+    fn output_state(&mut self) -> &mut OutputState { &mut self.output_state }
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
 }
 
 impl ProvidesRegistryState for ProbeState {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
-    }
+    fn registry(&mut self) -> &mut RegistryState { &mut self.registry_state }
     registry_handlers![OutputState];
 }
 
@@ -140,38 +140,15 @@ delegate_output!(ProbeState);
 delegate_registry!(ProbeState);
 
 impl Dispatch<WpColorManagerV1, ()> for ProbeState {
-    fn event(
-        _: &mut Self,
-        _: &WpColorManagerV1,
-        _: wp_color_manager_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
+    fn event(_: &mut Self, _: &WpColorManagerV1, _: wp_color_manager_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
 impl Dispatch<WpColorManagementOutputV1, ()> for ProbeState {
-    fn event(
-        _: &mut Self,
-        _: &WpColorManagementOutputV1,
-        _: wp_color_management_output_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
+    fn event(_: &mut Self, _: &WpColorManagementOutputV1, _: wp_color_management_output_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
 impl Dispatch<WpImageDescriptionV1, ()> for ProbeState {
-    fn event(
-        s: &mut Self,
-        _: &WpImageDescriptionV1,
-        e: wp_image_description_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
+    fn event(s: &mut Self, _: &WpImageDescriptionV1, e: wp_image_description_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match e {
             wp_image_description_v1::Event::Failed { .. } => s.failed = true,
             _ => s.ready = true,
@@ -180,18 +157,9 @@ impl Dispatch<WpImageDescriptionV1, ()> for ProbeState {
 }
 
 impl Dispatch<WpImageDescriptionInfoV1, ()> for ProbeState {
-    fn event(
-        s: &mut Self,
-        _: &WpImageDescriptionInfoV1,
-        e: wp_image_description_info_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
+    fn event(s: &mut Self, _: &WpImageDescriptionInfoV1, e: wp_image_description_info_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match e {
-            wp_image_description_info_v1::Event::Luminances { reference_lum, .. } => {
-                s.ref_lum = Some(reference_lum);
-            }
+            wp_image_description_info_v1::Event::Luminances { reference_lum, .. } => s.ref_lum = Some(reference_lum),
             wp_image_description_info_v1::Event::Done => s.done = true,
             wp_image_description_info_v1::Event::IccFile { icc, .. } => drop(icc),
             _ => {}
@@ -199,41 +167,21 @@ impl Dispatch<WpImageDescriptionInfoV1, ()> for ProbeState {
     }
 }
 
-fn wayland_socket_path() -> Option<PathBuf> {
-    // Skip when WAYLAND_SOCKET is set so we never consume an inherited process fd.
-    if std::env::var_os("WAYLAND_SOCKET").is_some_and(|v| !v.is_empty()) {
-        return None;
-    }
-    let display = std::env::var_os("WAYLAND_DISPLAY").filter(|v| !v.is_empty())?;
-    let display_path = PathBuf::from(&display);
-    if display_path.is_absolute() {
-        Some(display_path)
-    } else {
-        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty())?;
-        Some(PathBuf::from(runtime_dir).join(display_path))
-    }
-}
-
 enum ProbeResult {
-    /// Compositor advertised `wp_color_manager_v1`; value is sanitized nits (`0` = default 203).
     Value(u32),
-    /// Compositor does not advertise `wp_color_manager_v1` (no need to keep polling).
     Unsupported,
-    /// Transient connect/protocol failure; reset to `0` and retry on the next tick.
     Error,
 }
 
 fn probe_once(target_connector: &str) -> ProbeResult {
-    if target_connector.is_empty() {
-        return ProbeResult::Value(0);
-    }
-    let Some(path) = wayland_socket_path() else {
-        return ProbeResult::Unsupported;
-    };
-    let Ok(stream) = UnixStream::connect(&path) else {
+    if PROBE_BUSY
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
         return ProbeResult::Error;
-    };
-    let Ok(conn) = Connection::from_socket(stream) else {
+    }
+    let _busy = ProbeBusyGuard;
+    let Ok(conn) = Connection::connect_to_env() else {
         return ProbeResult::Error;
     };
     let Ok((globals, mut queue)) = registry_queue_init::<ProbeState>(&conn) else {
@@ -258,11 +206,7 @@ fn probe_once(target_connector: &str) -> ProbeResult {
         .output_state
         .outputs()
         .map(|o| {
-            let name = st
-                .output_state
-                .info(&o)
-                .and_then(|i| i.name)
-                .unwrap_or_default();
+            let name = st.output_state.info(&o).and_then(|i| i.name).unwrap_or_default();
             (o, name)
         })
         .collect();
@@ -303,165 +247,72 @@ fn probe_once(target_connector: &str) -> ProbeResult {
     ProbeResult::Value(nits)
 }
 
-struct SharedControl {
-    target: String,
-    target_gen: u64,
-    stop: bool,
-}
-
 pub struct WaylandSdrWhiteWatcher {
-    ctrl: Arc<(Mutex<SharedControl>, Condvar)>,
-    rx: mpsc::Receiver<(u64, u32)>,
-    target_gen: u64,
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    rx: mpsc::Receiver<u32>,
     last_reported: u32,
-    pending: Option<u32>,
-    _worker: Option<JoinHandle<()>>,
 }
 
 impl WaylandSdrWhiteWatcher {
-    /// Start a side-thread watcher for `connector_name` and wait up to 150 ms for the first
-    /// reading. Returns `None` as root, without a Wayland display socket, or if the compositor
-    /// does not advertise `wp_color_manager_v1`.
+    /// Start a non-blocking side-thread watcher for `connector_name`.
+    /// Returns `None` as root or when no Wayland display environment is set.
     pub fn connect(connector_name: &str) -> Option<Self> {
         if connector_name.is_empty() || unsafe { libc::geteuid() } == 0 {
             return None;
         }
-        wayland_socket_path()?;
-
-        let ctrl = Arc::new((
-            Mutex::new(SharedControl {
-                target: connector_name.to_string(),
-                target_gen: 0,
-                stop: false,
-            }),
-            Condvar::new(),
-        ));
-        let (tx, rx) = mpsc::channel::<(u64, u32)>();
-        let (init_tx, init_rx) = mpsc::sync_channel::<bool>(1);
-        let worker_ctrl = ctrl.clone();
-
-        let worker = std::thread::Builder::new()
+        if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
+            return None;
+        }
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let (tx, rx) = mpsc::channel::<u32>();
+        let worker_stop = stop.clone();
+        let target = connector_name.to_string();
+        std::thread::Builder::new()
             .name("drm-sdr-white".into())
             .spawn(move || {
                 let mut last_sent: Option<u32> = None;
-                let mut prev_gen: u64 = 0;
-                let mut first = true;
                 loop {
-                    let (target, seen_gen) = {
-                        let guard = worker_ctrl
-                            .0
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner());
-                        if guard.stop {
-                            break;
-                        }
-                        (guard.target.clone(), guard.target_gen)
-                    };
-                    if seen_gen != prev_gen {
-                        prev_gen = seen_gen;
-                        last_sent = None;
-                    }
                     match probe_once(&target) {
                         ProbeResult::Unsupported => {
-                            if first {
-                                let _ = init_tx.try_send(false);
-                            }
                             if last_sent != Some(0) {
-                                let _ = tx.send((seen_gen, 0));
+                                let _ = tx.send(0);
                             }
                             break;
                         }
-                        ProbeResult::Value(nits) => {
-                            if last_sent != Some(nits) {
-                                last_sent = Some(nits);
-                                if tx.send((seen_gen, nits)).is_err() {
-                                    break;
-                                }
-                            }
-                            if first {
-                                first = false;
-                                let _ = init_tx.try_send(true);
+                        ProbeResult::Value(nits) if last_sent != Some(nits) => {
+                            last_sent = Some(nits);
+                            if tx.send(nits).is_err() {
+                                break;
                             }
                         }
-                        ProbeResult::Error => {
-                            if last_sent != Some(0) {
-                                last_sent = Some(0);
-                                if tx.send((seen_gen, 0)).is_err() {
-                                    break;
-                                }
-                            }
-                            if first {
-                                first = false;
-                                let _ = init_tx.try_send(true);
-                            }
-                        }
+                        // Keep the last value on transient error (e.g. compositor restart).
+                        ProbeResult::Value(_) | ProbeResult::Error => {}
                     }
-                    let guard = worker_ctrl
-                        .0
-                        .lock()
+                    let guard = worker_stop.0.lock().unwrap_or_else(|p| p.into_inner());
+                    let (guard, _) = worker_stop
+                        .1
+                        .wait_timeout_while(guard, POLL_INTERVAL, |stopped| !*stopped)
                         .unwrap_or_else(|p| p.into_inner());
-                    if guard.stop {
+                    if *guard {
                         break;
                     }
-                    if guard.target_gen != seen_gen {
-                        continue;
-                    }
-                    let _ = worker_ctrl
-                        .1
-                        .wait_timeout_while(guard, POLL_INTERVAL, |s| {
-                            !s.stop && s.target_gen == seen_gen
-                        });
                 }
             })
             .ok()?;
-
-        // Wait briefly for the first reading; a stalled compositor only stalls the side thread.
-        if matches!(init_rx.recv_timeout(INITIAL_WAIT), Ok(false)) {
-            let (lock, cv) = &*ctrl;
-            lock.lock().unwrap_or_else(|p| p.into_inner()).stop = true;
-            cv.notify_one();
-            return None;
-        }
-        let mut watcher = Self {
-            ctrl,
+        Some(Self {
+            stop,
             rx,
-            target_gen: 0,
             last_reported: 0,
-            pending: None,
-            _worker: Some(worker),
-        };
-        watcher.drain_channel();
-        Some(watcher)
-    }
-
-    fn drain_channel(&mut self) {
-        while let Ok((gen, nits)) = self.rx.try_recv() {
-            if gen == self.target_gen {
-                self.pending = Some(nits);
-            }
-        }
-    }
-
-    /// Update the watched connector name (e.g. if a CRTC's connector changed mid-stream).
-    /// Passing an empty string resets the white level to the 203-nit default.
-    pub fn set_target_connector(&mut self, connector_name: &str) {
-        let (lock, cv) = &*self.ctrl;
-        let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.target == connector_name {
-            return;
-        }
-        guard.target = connector_name.to_string();
-        guard.target_gen = guard.target_gen.wrapping_add(1);
-        self.target_gen = guard.target_gen;
-        drop(guard);
-        self.pending = Some(0);
-        cv.notify_one();
+        })
     }
 
     /// Non-blocking check for updated `reference_lum`; returns `Some(nits)` only on change.
     pub fn poll_update(&mut self) -> Option<u32> {
-        self.drain_channel();
-        let next = self.pending.take()?;
+        let mut latest = None;
+        while let Ok(nits) = self.rx.try_recv() {
+            latest = Some(nits);
+        }
+        let next = latest?;
         if next != self.last_reported {
             self.last_reported = next;
             Some(next)
@@ -473,9 +324,8 @@ impl WaylandSdrWhiteWatcher {
 
 impl Drop for WaylandSdrWhiteWatcher {
     fn drop(&mut self) {
-        let (lock, cv) = &*self.ctrl;
-        lock.lock().unwrap_or_else(|p| p.into_inner()).stop = true;
-        cv.notify_one();
+        *self.stop.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.stop.1.notify_one();
     }
 }
 
@@ -498,26 +348,11 @@ mod tests {
         assert!(connectors_may_collide("HDMI-A-1", "HDMI-1"));
         assert!(!connectors_may_collide("HDMI-A-1", "HDMI-A-2"));
 
-        assert_eq!(
-            select_matching_output("HDMI-A-1", [(0, "HDMI-1"), (1, "HDMI-A-1")]),
-            Some(1)
-        );
-        assert_eq!(
-            select_matching_output("DP-1", [(0, "DP-1"), (1, "DP-1")]),
-            None
-        );
-        assert_eq!(
-            select_matching_output("HDMI-1", [(0, "HDMI-A-1"), (1, "HDMI-B-1")]),
-            None
-        );
-        assert_eq!(
-            select_matching_output("HDMI-A-1", [(0, "HDMI-1"), (1, "HDMI-1")]),
-            None
-        );
-        assert_eq!(
-            select_matching_output("HDMI-A-1", [(0, "DP-1"), (1, "HDMI-1")]),
-            Some(1)
-        );
+        assert_eq!(select_matching_output("HDMI-A-1", [(0, "HDMI-1"), (1, "HDMI-A-1")]), Some(1));
+        assert_eq!(select_matching_output("DP-1", [(0, "DP-1"), (1, "DP-1")]), None);
+        assert_eq!(select_matching_output("HDMI-1", [(0, "HDMI-A-1"), (1, "HDMI-B-1")]), None);
+        assert_eq!(select_matching_output("HDMI-A-1", [(0, "HDMI-1"), (1, "HDMI-1")]), None);
+        assert_eq!(select_matching_output("HDMI-A-1", [(0, "DP-1"), (1, "HDMI-1")]), Some(1));
     }
 
     #[test]

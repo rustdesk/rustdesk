@@ -765,11 +765,13 @@ fn unique_connector_name(displays: &[DrmDisplayInfo], idx: usize) -> Option<&str
     (matches == 1).then_some(name)
 }
 
-fn apply_local_sdr_white(
+async fn apply_sdr_white(
     converter: &mut Option<RenderConverter>,
+    conn: &crate::ipc::DrmConn,
+    service_sdr_white: bool,
     nits: u32,
     logged_initial: &mut bool,
-) {
+) -> ResultType<()> {
     if let Some(conv) = converter.as_mut() {
         if conv.set_sdr_white(nits) {
             let effective = if nits == 0 { 203 } else { nits };
@@ -781,6 +783,10 @@ fn apply_local_sdr_white(
             }
         }
     }
+    if service_sdr_white {
+        conn.send_sdr_white(nits).await?;
+    }
+    Ok(())
 }
 
 async fn sync_sdr_white(
@@ -793,13 +799,7 @@ async fn sync_sdr_white(
     let Some(nits) = watcher.as_mut().and_then(|w| w.poll_update()) else {
         return Ok(());
     };
-    apply_local_sdr_white(converter, nits, logged_initial);
-    // Only send 3-byte control updates when the service advertised support (prevents phantom
-    // frame credits on older producers that count every reverse byte as one ack).
-    if service_sdr_white {
-        conn.send_sdr_white(nits).await?;
-    }
-    Ok(())
+    apply_sdr_white(converter, conn, service_sdr_white, nits, logged_initial).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -887,17 +887,11 @@ async fn recv_thread(
     let service_sdr_white = displays.get(wire_idx).is_some_and(|d| d.sdr_white_ctrl);
     let can_use_sdr_white =
         converter.as_ref().is_some_and(|c| c.supports_sdr_white()) || service_sdr_white;
+    let mut watched_connector = unique_connector_name(&displays, wire_idx).map(str::to_owned);
     let mut sdr_white_watcher = can_use_sdr_white
-        .then(|| unique_connector_name(&displays, wire_idx))
+        .then(|| watched_connector.as_deref())
         .flatten()
         .and_then(base::platform::linux::wayland_color::WaylandSdrWhiteWatcher::connect);
-    let initial_sdr_white = sdr_white_watcher
-        .as_mut()
-        .and_then(|w| w.poll_update())
-        .unwrap_or(0);
-    if initial_sdr_white != 0 {
-        apply_local_sdr_white(&mut converter, initial_sdr_white, &mut sdr_white_logged);
-    }
     let need_cpu = converter.is_none();
     if need_cpu {
         log::info!(
@@ -919,7 +913,6 @@ async fn recv_thread(
                 display: wire_idx as i32,
                 need_cpu,
                 no_packet: drm_no_packet(&our_key),
-                sdr_white: initial_sdr_white,
             },
             None,
         )
@@ -1200,28 +1193,29 @@ async fn recv_thread(
                         _ => format!("hotplug removed display {display} from the list"),
                     };
                 }
-                if let Some(fresh_name) = unique_connector_name(&list, display.max(0) as usize) {
-                    if let Some(w) = sdr_white_watcher.as_mut() {
-                        w.set_target_connector(fresh_name);
-                    } else if can_use_sdr_white {
-                        sdr_white_watcher =
-                            base::platform::linux::wayland_color::WaylandSdrWhiteWatcher::connect(
-                                fresh_name,
-                            );
+                let fresh_connector =
+                    unique_connector_name(&list, display.max(0) as usize).map(str::to_owned);
+                if fresh_connector != watched_connector {
+                    watched_connector = fresh_connector;
+                    sdr_white_watcher = can_use_sdr_white
+                        .then(|| watched_connector.as_deref())
+                        .flatten()
+                        .and_then(
+                            base::platform::linux::wayland_color::WaylandSdrWhiteWatcher::connect,
+                        );
+                    if can_use_sdr_white {
+                        if let Err(err) = apply_sdr_white(
+                            &mut converter,
+                            &conn,
+                            service_sdr_white,
+                            0,
+                            &mut sdr_white_logged,
+                        )
+                        .await
+                        {
+                            break format!("sdr white: {err}");
+                        }
                     }
-                } else if let Some(w) = sdr_white_watcher.as_mut() {
-                    w.set_target_connector("");
-                }
-                if let Err(err) = sync_sdr_white(
-                    &mut sdr_white_watcher,
-                    &mut converter,
-                    &conn,
-                    service_sdr_white,
-                    &mut sdr_white_logged,
-                )
-                .await
-                {
-                    break format!("sdr white: {err}");
                 }
                 swap_available_displays(list);
                 scrap::wayland::display::clear_wayland_displays_cache();

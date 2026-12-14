@@ -1010,16 +1010,15 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
     };
     conn.send_msg(&Data::DrmDisplayList(displays.clone()), None).await?;
 
-    let (display_idx, need_cpu, no_packet, init_sdr_white) = match conn.recv_msg_timeout2(10_000).await {
+    let (display_idx, need_cpu, no_packet) = match conn.recv_msg_timeout2(10_000).await {
         Some(Ok((
             Data::DrmStart {
                 display,
                 need_cpu,
                 no_packet,
-                sdr_white,
             },
             _fd,
-        ))) => (display, need_cpu, no_packet, sdr_white),
+        ))) => (display, need_cpu, no_packet),
         Some(Ok((_, _fd))) => {
             log::info!("drm: peer sent something other than DrmStart in the handshake; closing");
             return Ok(());
@@ -1027,7 +1026,6 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
         Some(Err(e)) => return Err(e),
         None => return Ok(()), // timed out: client never chose a display
     };
-    sdr_white.store(sanitize_ipc_sdr_white(init_sdr_white), Ordering::Relaxed);
     // Reject crtc 0: `open(crtc=0)` auto-selects the FIRST ACTIVE CRTC and streams the WRONG monitor.
     let selected = usize::try_from(display_idx)
         .ok()
