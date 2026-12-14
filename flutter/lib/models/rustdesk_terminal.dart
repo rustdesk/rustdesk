@@ -119,44 +119,62 @@ class RustDeskTerminal extends Terminal {
   // platform message, so values queued for the same commit arrive after it and
   // are inserted again; typing 为什么 then produces 为什么为什么为什么.
   //
-  // The copies of one commit arrive within about a millisecond of each other,
-  // while a person typing the same word twice is seconds apart. Embedders that
-  // forward a value once never repeat inside the window.
+  // A copy arrives within about a millisecond of the one before it and is never
+  // preceded by a key press. Both are needed: key auto-repeat sends the same
+  // character every ~30 ms, and an input method consumes the keys of a second
+  // composition, so a user repeating a word presses no key either. A copy is
+  // the only case where the two hold together.
   static const _repeatedCommitWindow = Duration(milliseconds: 50);
   String? _lastCommit;
   DateTime? _lastCommitAt;
+  bool _keySinceCommit = false;
 
   @override
   void textInput(String text) {
     final now = DateTime.now();
-    final lastCommit = _lastCommit;
-    final lastCommitAt = _lastCommitAt;
     final isLinux = defaultTargetPlatform == TargetPlatform.linux;
-    if (isLinux && text.isNotEmpty) {
-      _lastCommit = text;
-      _lastCommitAt = now;
-    } else {
-      _lastCommit = null;
-      _lastCommitAt = null;
-    }
-    if (isLinux &&
-        text.isNotEmpty &&
-        text == lastCommit &&
+    final isCommit = isLinux && text.isNotEmpty;
+    final lastCommitAt = _lastCommitAt;
+    final isRepeat = isCommit &&
+        text == _lastCommit &&
+        !_keySinceCommit &&
         lastCommitAt != null &&
         !now.isBefore(lastCommitAt) &&
-        now.difference(lastCommitAt) < _repeatedCommitWindow) {
-      return;
-    }
+        now.difference(lastCommitAt) < _repeatedCommitWindow;
+    _lastCommit = isCommit ? text : null;
+    _lastCommitAt = isCommit ? now : null;
+    _keySinceCommit = false;
+    if (isRepeat) return;
     super.textInput(text);
+  }
+
+  /// A key press proves that the commit following it is the user's, not a copy
+  /// of the previous one.
+  @override
+  bool keyInput(
+    TerminalKey key, {
+    bool shift = false,
+    bool alt = false,
+    bool ctrl = false,
+  }) {
+    final handled = super.keyInput(
+      key,
+      shift: shift,
+      alt: alt,
+      ctrl: ctrl,
+    );
+    _keySinceCommit = true;
+    return handled;
   }
 
   /// Paste is not a commit, so it must reach the shell every time: xterm routes
   /// a paste through [textInput] when bracketed paste is off, and two identical
-  /// pastes can follow each other inside the commit window.
+  /// pastes can follow each other without a key press in between.
   @override
   void paste(String text) {
     _lastCommit = null;
     _lastCommitAt = null;
+    _keySinceCommit = false;
     super.paste(text);
   }
 }

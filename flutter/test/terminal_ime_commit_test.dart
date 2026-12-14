@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hbb/models/rustdesk_terminal.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xterm/xterm.dart';
 
 RustDeskTerminal _terminal(List<String> output) => RustDeskTerminal(
       clipboardWritePermission: () => TerminalClipboardWritePermission.denied,
@@ -25,14 +26,34 @@ void main() {
     expect(output, ['为什么']);
   });
 
-  test('keeps the same word typed a second time later', () async {
+  test('keeps the same word typed again after a key press', () {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     final terminal = _terminal(output);
-    terminal.textInput('为什么');
-    // A person types the same word again, well outside the 50 ms window.
-    await Future<void>.delayed(const Duration(milliseconds: 80));
-    terminal.textInput('为什么');
-    expect(output, ['为什么', '为什么']);
+    terminal.textInput('你好');
+    // A second composition consumes its own keys, so only the commit is left.
+    terminal.keyInput(TerminalKey.keyN);
+    terminal.textInput('你好');
+    expect(output, ['你好', '你好']);
+  });
+
+  test('keeps auto-repeat of the same character every 30 ms', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    final terminal = _terminal(output);
+    for (var i = 0; i < 5; i++) {
+      terminal.keyInput(TerminalKey.keyK);
+      terminal.textInput('k');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    }
+    expect(output, List.filled(5, 'k'));
+  });
+
+  test('keeps two identical pastes even with no key press in between', () {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    final terminal = _terminal(output);
+    // xterm sends an unbracketed paste through textInput.
+    terminal.paste('ls');
+    terminal.paste('ls');
+    expect(output, ['ls', 'ls']);
   });
 
   test('keeps every commit outside the Linux GTK embedder', () {
@@ -41,14 +62,5 @@ void main() {
     terminal.textInput('a');
     terminal.textInput('a');
     expect(output, ['a', 'a']);
-  });
-
-  test('keeps two identical pastes with unbracketed paste mode', () {
-    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-    final terminal = _terminal(output);
-    // xterm sends an unbracketed paste through textInput.
-    terminal.paste('ls');
-    terminal.paste('ls');
-    expect(output, ['ls', 'ls']);
   });
 }
