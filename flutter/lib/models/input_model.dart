@@ -440,9 +440,6 @@ class InputModel {
   Timer? _flingTimer;
   final _flingBaseDelay = 30;
   final _trackpadAdjustPeerLinux = 0.06;
-  static const _trackpadEventType = 'trackpad';
-  static const _trackpadHighResolutionEventType = 'trackpad_high_resolution';
-  static const _trackpadSmoothEventType = 'trackpad_smooth';
   // This is an experience value.
   final _trackpadAdjustMacToWin = 2.50;
   // Ignore directional locking for very small deltas on both axes (including
@@ -516,19 +513,16 @@ class InputModel {
   double get devicePixelRatio => parent.target!.canvasModel.devicePixelRatio;
   bool get isViewCamera => parent.target!.connType == ConnType.viewCamera;
   int get trackpadSpeed => _trackpadSpeed;
-  bool get _supportsHighResolutionScroll =>
-      peerPlatform == kPeerPlatformLinux &&
-      parent.target?.ffiModel.pi.platformAdditions[
-              kPlatformAdditionsSupportsHighResolutionScroll] ==
-          true;
-  bool get _supportsSmoothScroll =>
-      peerPlatform == kPeerPlatformLinux &&
-      parent.target?.ffiModel.pi
-              .platformAdditions[kPlatformAdditionsSupportsSmoothScroll] ==
-          true;
   LinuxTrackpadScrollMode get _linuxTrackpadScrollMode {
-    if (_supportsSmoothScroll) return LinuxTrackpadScrollMode.smooth;
-    if (_supportsHighResolutionScroll) {
+    final peer = parent.target?.ffiModel.pi;
+    if (peer == null || peer.platform != kPeerPlatformLinux) {
+      return LinuxTrackpadScrollMode.legacy;
+    }
+    final caps = peer.platformAdditions;
+    if (caps[kPlatformAdditionsSupportsSmoothScroll] == true) {
+      return LinuxTrackpadScrollMode.smooth;
+    }
+    if (caps[kPlatformAdditionsSupportsHighResolutionScroll] == true) {
       return LinuxTrackpadScrollMode.highResolutionWheel;
     }
     return LinuxTrackpadScrollMode.legacy;
@@ -1766,15 +1760,12 @@ class InputModel {
         LinuxTrackpadScrollMode.smooth => _takeLinuxTrackpadDelta(delta, mode),
       };
 
-  String _trackpadEventTypeFor(LinuxTrackpadScrollMode mode) => switch (mode) {
-        LinuxTrackpadScrollMode.legacy => _trackpadEventType,
-        LinuxTrackpadScrollMode.highResolutionWheel =>
-          _trackpadHighResolutionEventType,
-        LinuxTrackpadScrollMode.smooth => _trackpadSmoothEventType,
-      };
-
   void _sendTrackpadScroll(int x, int y, LinuxTrackpadScrollMode scrollMode) {
-    final eventType = _trackpadEventTypeFor(scrollMode);
+    final eventType = switch (scrollMode) {
+      LinuxTrackpadScrollMode.legacy => 'trackpad',
+      LinuxTrackpadScrollMode.highResolutionWheel => 'trackpad_high_resolution',
+      LinuxTrackpadScrollMode.smooth => 'trackpad_smooth',
+    };
     bind.sessionSendMouse(
         sessionId: sessionId,
         msg: '{"type": "$eventType", "x": "$x", "y": "$y"}');
