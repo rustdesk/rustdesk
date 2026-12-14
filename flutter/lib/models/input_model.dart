@@ -462,6 +462,7 @@ class InputModel {
   int _pressedMouseButtons = 0;
   Offset lastMousePos = Offset.zero;
   int _lastWheelTsUs = 0;
+  ({int device, Duration time, bool horizontal, double rest})? _wheelFraction;
 
   // Wheel acceleration thresholds.
   static const int _wheelAccelFastThresholdUs = 40000; // 40ms
@@ -1459,6 +1460,7 @@ class InputModel {
     _pointerMovedAfterEnter = false;
     _pointerInsideImage = enter;
     _lastWheelTsUs = 0;
+    _wheelFraction = null;
 
     // Track active model for side button events (Linux).
     if (enter) {
@@ -1978,7 +1980,8 @@ class InputModel {
     if (e is PointerScrollEvent) {
       final rawDx = e.scrollDelta.dx;
       final rawDy = e.scrollDelta.dy;
-      final dominantDelta = rawDx.abs() > rawDy.abs() ? rawDx.abs() : rawDy.abs();
+      final horizontal = rawDx.abs() > rawDy.abs();
+      final dominantDelta = horizontal ? rawDx.abs() : rawDy.abs();
       final isSmooth = dominantDelta < 1;
       final nowUs = DateTime.now().microsecondsSinceEpoch;
       final dtUs = _lastWheelTsUs == 0 ? 0 : nowUs - _lastWheelTsUs;
@@ -1998,12 +2001,36 @@ class InputModel {
           }
         }
       }
-      var dx = rawDx.toInt();
-      var dy = rawDy.toInt();
-      if (rawDx.abs() > rawDy.abs()) {
-        dy = 0;
-      } else {
-        dx = 0;
+      var dx = horizontal ? rawDx.toInt() : 0;
+      var dy = horizontal ? 0 : rawDy.toInt();
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        final previous = _wheelFraction;
+        _wheelFraction = null;
+        if (isSmooth) {
+          // Flutter reports logical pixels, but the peer accepts whole steps.
+          var delta = horizontal ? rawDx : rawDy;
+          if (previous != null &&
+              previous.device == e.device &&
+              previous.horizontal == horizontal &&
+              e.timeStamp >= previous.time &&
+              e.timeStamp - previous.time <= const Duration(milliseconds: 200)) {
+            delta += previous.rest;
+          }
+          // Ten 0.1 samples can sum to just below one step.
+          if ((delta.abs() - 1).abs() < precisionErrorTolerance) {
+            delta = delta.sign;
+          }
+          final steps = delta.truncate();
+          _wheelFraction = (
+            device: e.device,
+            time: e.timeStamp,
+            horizontal: horizontal,
+            rest: delta - steps,
+          );
+          if (steps == 0) return;
+          dx = horizontal ? steps : 0;
+          dy = horizontal ? 0 : steps;
+        }
       }
       if (dx > 0) {
         dx = -accel;
