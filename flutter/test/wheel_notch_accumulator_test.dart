@@ -39,6 +39,19 @@ void main() {
         [(0, 0), (0, 0), (0, 0), null, (0, 1), (0, 2)]);
   });
 
+  test('with a bound of one notch, only parts of a notch add up', () {
+    // Android: 64 dp a notch, and a wheel turned fast reports up to four.
+    final acc = WheelNotchAccumulator(maxNotches: 1);
+    final steps = [
+      for (final d in [
+        ...List.filled(8, const Offset(0, 8)),
+        const Offset(0, 256)
+      ])
+        acc.add(d, 64)
+    ];
+    expect(steps.map((s) => s?.y), [0, 0, 0, 1, 0, 0, 0, 0, null]);
+  });
+
   test('an event steps only on the axis it moves most', () {
     // A TrackPoint scrolling sideways also moves a little up or down.
     final steps = scroll(List.filled(8, const Offset(53 / 4, 53 / 16)), 53);
