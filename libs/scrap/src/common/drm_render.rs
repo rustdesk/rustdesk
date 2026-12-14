@@ -20,6 +20,7 @@ use super::drm_reader::{
 pub struct RenderConverter {
     lib: &'static DrmtapLib,
     ctx: *mut drmtap_ctx,
+    sdr_white_err_logged: bool,
 }
 
 impl RenderConverter {
@@ -57,7 +58,11 @@ impl RenderConverter {
                 "drm: opened unprivileged render-node convert context (auto-selected)"
             ),
         }
-        Some(RenderConverter { lib, ctx })
+        Some(RenderConverter {
+            lib,
+            ctx,
+            sdr_white_err_logged: false,
+        })
     }
 
     /// Returns context-owned linear pixels valid ONLY until the next `convert()`; row stride is `len / height`.
@@ -261,6 +266,33 @@ impl RenderConverter {
         let rc = unsafe { f(self.ctx, &mut rotation) };
         super::drm_reader::plane_rotation_answer(rc, rotation)
     }
+
+    /// Whether the loaded libdrmtap exports `drmtap_set_sdr_white` (>= 0.6.2, ABI level 3).
+    pub fn supports_sdr_white(&self) -> bool {
+        self.lib.set_sdr_white.is_some()
+    }
+
+    /// Set the SDR diffuse white reference in nits (`0` = default 203, or `10..=10000`) for
+    /// HDR -> SDR tone-mapping on this render context. Persists across frames; ignored on SDR
+    /// scanouts. Returns `false` when the loaded libdrmtap predates 0.6.2 or rejects `nits`.
+    pub fn set_sdr_white(&mut self, nits: u32) -> bool {
+        let Some(f) = self.lib.set_sdr_white else {
+            return false;
+        };
+        // SAFETY: self.ctx is a live render context owned by this converter.
+        let rc = unsafe { f(self.ctx, nits) };
+        if rc < 0 {
+            if !self.sdr_white_err_logged {
+                self.sdr_white_err_logged = true;
+                log::warn!("drmtap_set_sdr_white({nits}) failed: errno {}", -rc);
+            } else {
+                log::debug!("drmtap_set_sdr_white({nits}) failed: errno {}", -rc);
+            }
+            return false;
+        }
+        self.sdr_white_err_logged = false;
+        true
+    }
 }
 
 impl Drop for RenderConverter {
@@ -271,5 +303,75 @@ impl Drop for RenderConverter {
             unsafe { (self.lib.close)(self.ctx) };
             self.ctx = std::ptr::null_mut();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RenderConverter;
+    use crate::drmtap_dl::{drmtap_ctx, drmtap_dmabuf_desc, drmtap_frame_info, DrmtapLib};
+    use std::os::raw::c_int;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static LAST_NITS: AtomicU32 = AtomicU32::new(u32::MAX);
+
+    unsafe extern "C" fn dummy_grab_mapped(_: *mut drmtap_ctx, _: *mut drmtap_frame_info) -> c_int {
+        -1
+    }
+    unsafe extern "C" fn dummy_frame_release(_: *mut drmtap_ctx, _: *mut drmtap_frame_info) {}
+    unsafe extern "C" fn dummy_grab_desc(
+        _: *mut drmtap_ctx,
+        _: *mut drmtap_dmabuf_desc,
+        _: *mut drmtap_frame_info,
+    ) -> c_int {
+        -1
+    }
+    unsafe extern "C" fn dummy_plane_rot(_: *mut drmtap_ctx, _: *mut u32) -> c_int {
+        -1
+    }
+    unsafe extern "C" fn fake_set_sdr_white(_: *mut drmtap_ctx, nits: u32) -> c_int {
+        if nits != 0 && !(10..=10_000).contains(&nits) {
+            return -hbb_common::libc::EINVAL;
+        }
+        LAST_NITS.store(nits, Ordering::SeqCst);
+        0
+    }
+
+    #[test]
+    fn set_sdr_white_handles_absent_valid_and_invalid_values() {
+        let absent = Box::leak(Box::new(DrmtapLib::fake(
+            dummy_grab_mapped,
+            dummy_frame_release,
+            dummy_grab_desc,
+            dummy_plane_rot,
+        )));
+        let mut conv_old = RenderConverter {
+            lib: absent,
+            ctx: std::ptr::null_mut(),
+            sdr_white_err_logged: false,
+        };
+        assert!(!conv_old.supports_sdr_white());
+        assert!(!conv_old.set_sdr_white(177));
+
+        let mut with_setter = DrmtapLib::fake(
+            dummy_grab_mapped,
+            dummy_frame_release,
+            dummy_grab_desc,
+            dummy_plane_rot,
+        );
+        with_setter.set_sdr_white = Some(fake_set_sdr_white);
+        let with_setter = Box::leak(Box::new(with_setter));
+        let mut conv = RenderConverter {
+            lib: with_setter,
+            ctx: std::ptr::null_mut(),
+            sdr_white_err_logged: false,
+        };
+        assert!(conv.supports_sdr_white());
+        assert!(conv.set_sdr_white(177));
+        assert_eq!(LAST_NITS.load(Ordering::SeqCst), 177);
+        assert!(!conv.set_sdr_white(5));
+        assert_eq!(LAST_NITS.load(Ordering::SeqCst), 177);
+        assert!(conv.set_sdr_white(0));
+        assert_eq!(LAST_NITS.load(Ordering::SeqCst), 0);
     }
 }

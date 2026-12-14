@@ -754,6 +754,26 @@ impl TraitCapturer for IpcDrmCapturer {
     }
 }
 
+fn sync_sdr_white(
+    watcher: &mut Option<base::platform::linux::wayland_color::WaylandSdrWhiteWatcher>,
+    converter: &mut Option<RenderConverter>,
+    logged_initial: &mut bool,
+) {
+    if let (Some(w), Some(conv)) = (watcher.as_mut(), converter.as_mut()) {
+        if let Some(nits) = w.poll_update() {
+            if conv.set_sdr_white(nits) {
+                let effective = if nits == 0 { 203 } else { nits };
+                if !*logged_initial {
+                    *logged_initial = true;
+                    log::info!("drm: HDR SDR reference white set to {effective} nits");
+                } else {
+                    log::trace!("drm: HDR SDR reference white updated to {effective} nits");
+                }
+            }
+        }
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn recv_thread(
     display: i32,
@@ -835,6 +855,13 @@ async fn recv_thread(
     } else {
         RenderConverter::open_render(Some(render_node.as_str()))
     };
+    let mut sdr_white_logged = false;
+    let mut sdr_white_watcher = converter
+        .as_ref()
+        .filter(|c| c.supports_sdr_white())
+        .and_then(|_| displays.get(wire_idx))
+        .and_then(|d| base::platform::linux::wayland_color::WaylandSdrWhiteWatcher::connect(&d.name));
+    sync_sdr_white(&mut sdr_white_watcher, &mut converter, &mut sdr_white_logged);
     let need_cpu = converter.is_none();
     if need_cpu {
         log::info!(
@@ -887,7 +914,11 @@ async fn recv_thread(
             }
         }
         let (msg, recv_fd) = match conn.recv_msg_timeout2(200).await {
-            None => continue, // timeout: re-check stop at the loop top
+            None => {
+                // Keep Wayland events drained while the scanout is idle.
+                sync_sdr_white(&mut sdr_white_watcher, &mut converter, &mut sdr_white_logged);
+                continue;
+            }
             Some(Ok(pair)) => pair,
             Some(Err(err)) => break format!("recv: {err}"),
         };
@@ -906,6 +937,7 @@ async fn recv_thread(
                         cursor_epoch,
                     );
                 }
+                sync_sdr_white(&mut sdr_white_watcher, &mut converter, &mut sdr_white_logged);
                 let conv = match converter.as_mut() {
                     Some(c) => c,
                     None => break "no DRM render node; cannot convert dma-buf frame".to_owned(),
