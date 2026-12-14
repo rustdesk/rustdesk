@@ -940,22 +940,7 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     fn set_displays(&self, displays: &Vec<DisplayInfo>) {
-        {
-            let mut peer_info = self.peer_info.write().unwrap();
-            // Wayland scroll capability updates must not reset the UI's viewport offsets.
-            if peer_info.platform == crate::common::PLATFORM_LINUX
-                && peer_info.displays == *displays
-                && serde_json::from_str::<serde_json::Value>(&peer_info.platform_additions)
-                    .is_ok_and(|info| {
-                        info["is_wayland"] == true
-                            && (info["supports_high_resolution_scroll"].is_boolean()
-                                || info["supports_smooth_scroll"].is_boolean())
-                    })
-            {
-                return;
-            }
-            peer_info.displays = displays.clone();
-        }
+        self.peer_info.write().unwrap().displays = displays.clone();
         self.push_event(
             "sync_peer_info",
             &[("displays", &Self::make_displays_msg(displays))],
