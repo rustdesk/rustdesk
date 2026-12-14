@@ -1278,6 +1278,14 @@ pub fn handle_mouse_(
     }
 }
 
+// Quartz posts moves asynchronously. A tap can arrive before NSEvent reports
+// the new position. Only trust a matching absolute move for about one 60 Hz frame.
+#[cfg(any(target_os = "macos", test))]
+fn mac_click_position(last: Input, conn: i32, now: i64, relative: bool) -> Option<(i32, i32)> {
+    (!relative && last.conn == conn && (0..=16).contains(&(now - last.time)))
+        .then_some((last.x, last.y))
+}
+
 pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     if !active_mouse_(conn) {
         return;
@@ -1314,6 +1322,18 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
                     }
                 }
             }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if buttons == MOUSE_BUTTON_LEFT && matches!(evt_type, MOUSE_TYPE_DOWN | MOUSE_TYPE_UP) {
+        let last = *LATEST_PEER_INPUT_CURSOR.lock().unwrap();
+        if let Some(pos) =
+            mac_click_position(last, conn, get_time(), is_relative_mouse_active(conn))
+        {
+            if let Err(err) = en.left_button_at(pos, evt_type == MOUSE_TYPE_DOWN) {
+                log::trace!("Failed to post macOS left button event: {err}");
+            }
+            return;
         }
     }
     match evt_type {
@@ -2721,6 +2741,26 @@ lazy_static::lazy_static! {
         (ControlKey::Insert, true),
         (ControlKey::Delete, true),
     ].iter().map(|(a, b)| (a.value(), b.clone())).collect();
+}
+
+#[cfg(test)]
+mod mac_click_tests {
+    use super::*;
+
+    #[test]
+    fn menu_click_uses_the_immediately_preceding_absolute_move() {
+        let item = Input {
+            conn: 7,
+            time: 100,
+            x: 214,
+            y: 281,
+        };
+        assert_eq!(mac_click_position(item, 7, 100, false), Some((214, 281)));
+        assert_eq!(mac_click_position(item, 7, 101, false), Some((214, 281)));
+        assert_eq!(mac_click_position(item, 8, 101, false), None);
+        assert_eq!(mac_click_position(item, 7, 101, true), None);
+        assert_eq!(mac_click_position(item, 7, 200, false), None);
+    }
 }
 
 #[cfg(test)]
