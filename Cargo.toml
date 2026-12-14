@@ -241,7 +241,9 @@ tungstenite = { git = "https://github.com/rustdesk-org/tungstenite-rs", rev = "e
 # webrtc-ice: best effort, one IPv6 host candidate per interface and prefix - the one the OS
 # sends from when that is one of the group's, else all of them - since the stable address beside
 # the temporary one is an identifier that outlives every rotation and that nothing else this
-# machine sends out ever shows.
+# machine sends out ever shows. It also keeps reading a candidate's socket after Windows fails a
+# receive with WSAECONNRESET, which only reports an ICMP error for an earlier send: ending the
+# read loop there left the socket deaf to every pair on it, so the session fell back to the relay.
 # webrtc-sctp: RFC 4960's 1s RTO floor makes a single loss cost 1-3s on a link whose RTT is 24-64ms,
 # and fast retransmit cannot cover a request/response exchange; INITIAL_MTU 1228 also fragments on
 # IPv6; and its AIMD pins a lossy long-haul link to MSS/(RTT*sqrt(p)), so a switch sends without
@@ -257,9 +259,9 @@ tungstenite = { git = "https://github.com/rustdesk-org/tungstenite-rs", rev = "e
 # Pinned by rev, not branch: a fork branch can be rewritten out from under the lockfile.
 # webrtc: SettingEngine cannot reach the ICE agent's max_binding_requests, which decides how
 # long the answerer keeps checking a pair that has not answered yet.
-webrtc = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63" }
-webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63" }
-webrtc-sctp = { git = "https://github.com/rustdesk-org/webrtc", rev = "49c89bd8d30e6e62e4c1a96cee38fdc11f79ef63" }
+webrtc = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
+webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
+webrtc-sctp = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
 
 [package.metadata.winres]
 LegalCopyright = "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."
