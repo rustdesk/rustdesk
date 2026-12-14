@@ -808,21 +808,8 @@ impl DrmReader {
     /// Set the SDR diffuse white reference in nits (`0` = default 203, or `10..=10000`) for
     /// CPU-mapped HDR -> SDR tone-mapping on this reader context.
     pub fn set_sdr_white(&mut self, nits: u32) -> bool {
-        let Some(f) = self.lib.set_sdr_white else {
-            return false;
-        };
         // SAFETY: self.ctx is a live drmtap_ctx owned by this reader.
-        let rc = unsafe { f(self.ctx, nits) };
-        if rc < 0 {
-            hbb_common::throttled_log!(
-                std::time::Duration::from_secs(30),
-                warn,
-                "drmtap_set_sdr_white({nits}) failed: errno {}",
-                -rc
-            );
-            return false;
-        }
-        true
+        unsafe { self.lib.set_sdr_white(self.ctx, nits) }
     }
 
     pub fn displays(&mut self) -> Vec<DisplaySnapshot> {

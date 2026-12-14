@@ -521,6 +521,25 @@ impl DrmtapLib {
             })
         }
     }
+
+    /// Apply SDR diffuse white (`0` = default 203, `10..=10000`) on a live context.
+    /// SAFETY: `ctx` must be a live `drmtap_ctx` owned by the caller on its owning thread.
+    pub(super) unsafe fn set_sdr_white(&self, ctx: *mut drmtap_ctx, nits: u32) -> bool {
+        let Some(f) = self.set_sdr_white else {
+            return false;
+        };
+        let rc = f(ctx, nits);
+        if rc < 0 {
+            hbb_common::throttled_log!(
+                std::time::Duration::from_secs(30),
+                warn,
+                "drmtap_set_sdr_white({nits}) failed: errno {}",
+                -rc
+            );
+            return false;
+        }
+        true
+    }
 }
 
 static DRMTAP_LIB: OnceLock<Option<DrmtapLib>> = OnceLock::new();

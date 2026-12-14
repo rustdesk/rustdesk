@@ -28,6 +28,7 @@ use std::{
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const BUSY_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const MIN_SDR_WHITE_NITS: u32 = 10;
 const MAX_SDR_WHITE_NITS: u32 = 10_000;
 
@@ -40,68 +41,6 @@ impl Drop for ProbeBusyGuard {
     fn drop(&mut self) {
         PROBE_BUSY.store(false, Ordering::Release);
     }
-}
-
-fn strip_hdmi_type(name: &str) -> Option<&str> {
-    let rest = name.strip_prefix("HDMI-")?;
-    let (kind, idx) = rest.split_once('-')?;
-    (kind.len() == 1 && kind.as_bytes()[0].is_ascii_alphabetic() && !idx.is_empty()).then_some(idx)
-}
-
-fn hdmi_alias_index(name: &str) -> Option<&str> {
-    strip_hdmi_type(name).or_else(|| {
-        let rest = name.strip_prefix("HDMI-")?;
-        (!rest.is_empty() && !rest.contains('-')).then_some(rest)
-    })
-}
-
-/// Whether two DRM connector names can collide on the same Wayland output name
-/// (identical names across cards, or `HDMI-A-1`/`HDMI-B-1` sharing `HDMI-1`).
-pub fn connectors_may_collide(a: &str, b: &str) -> bool {
-    !a.is_empty()
-        && !b.is_empty()
-        && (a == b || hdmi_alias_index(a).is_some_and(|idx| hdmi_alias_index(b) == Some(idx)))
-}
-
-/// Match rank between a Wayland `wl_output.name` and a DRM connector name:
-/// `Some(2)` = exact, `Some(1)` = shortened `HDMI-<n>` <-> `HDMI-<letter>-<n>`.
-pub fn connector_match_rank(wl_name: &str, drm_name: &str) -> Option<u8> {
-    if wl_name.is_empty() || drm_name.is_empty() {
-        return None;
-    }
-    if wl_name == drm_name {
-        return Some(2);
-    }
-    let alias = wl_name
-        .strip_prefix("HDMI-")
-        .is_some_and(|idx| strip_hdmi_type(drm_name) == Some(idx))
-        || drm_name
-            .strip_prefix("HDMI-")
-            .is_some_and(|idx| strip_hdmi_type(wl_name) == Some(idx));
-    alias.then_some(1)
-}
-
-/// Select the unique highest-priority output matching `target`; ties return `None`.
-pub fn select_matching_output<'a>(
-    target: &str,
-    outputs: impl IntoIterator<Item = (usize, &'a str)>,
-) -> Option<usize> {
-    let mut best_rank = 0u8;
-    let mut winner = None;
-    let mut tied = false;
-    for (idx, name) in outputs {
-        let Some(rank) = connector_match_rank(name, target) else {
-            continue;
-        };
-        if rank > best_rank {
-            best_rank = rank;
-            winner = Some(idx);
-            tied = false;
-        } else if rank == best_rank {
-            tied = true;
-        }
-    }
-    if tied { None } else { winner }
 }
 
 /// Normalize `reference_lum` for `drmtap_set_sdr_white()`: `0` stays `0` (203-nit
@@ -168,17 +107,18 @@ impl Dispatch<WpImageDescriptionInfoV1, ()> for ProbeState {
 }
 
 enum ProbeResult {
-    Value(u32),
+    Outputs(Vec<(String, Option<u32>)>),
     Unsupported,
+    Busy,
     Error,
 }
 
-fn probe_once(target_connector: &str) -> ProbeResult {
+fn probe_once() -> ProbeResult {
     if PROBE_BUSY
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        return ProbeResult::Error;
+        return ProbeResult::Busy;
     }
     let _busy = ProbeBusyGuard;
     let Ok(conn) = Connection::connect_to_env() else {
@@ -202,21 +142,16 @@ fn probe_once(target_connector: &str) -> ProbeResult {
     let Ok(cm) = globals.bind::<WpColorManagerV1, _, _>(&qh, 1..=1, ()) else {
         return ProbeResult::Unsupported;
     };
-    let outs: Vec<(WlOutput, String)> = st
-        .output_state
-        .outputs()
-        .map(|o| {
-            let name = st.output_state.info(&o).and_then(|i| i.name).unwrap_or_default();
-            (o, name)
-        })
-        .collect();
-    let mut nits = 0;
-    if let Some(idx) = select_matching_output(
-        target_connector,
-        outs.iter().enumerate().map(|(i, (_, n))| (i, n.as_str())),
-    ) {
-        let cmo = cm.get_output(&outs[idx].0, &qh, ());
+    let outs: Vec<WlOutput> = st.output_state.outputs().collect();
+    let mut res = Vec::with_capacity(outs.len());
+    for o in outs {
+        let name = st.output_state.info(&o).and_then(|i| i.name).unwrap_or_default();
+        let cmo = cm.get_output(&o, &qh, ());
         let desc = cmo.get_image_description(&qh, ());
+        st.ready = false;
+        st.failed = false;
+        st.done = false;
+        st.ref_lum = None;
         while !st.ready && !st.failed {
             if queue.blocking_dispatch(&mut st).is_err() {
                 desc.destroy();
@@ -225,6 +160,7 @@ fn probe_once(target_connector: &str) -> ProbeResult {
                 return ProbeResult::Error;
             }
         }
+        let mut lum = None;
         if st.ready {
             let _info = desc.get_information(&qh, ());
             while !st.done {
@@ -235,63 +171,72 @@ fn probe_once(target_connector: &str) -> ProbeResult {
                     return ProbeResult::Error;
                 }
             }
-            nits = st.ref_lum.map(sanitize_sdr_white_nits).unwrap_or(0);
+            lum = st.ref_lum;
         }
         desc.destroy();
         cmo.destroy();
+        res.push((name, lum));
     }
     cm.destroy();
     if let Err(err) = conn.flush() {
         log::trace!("drm: Wayland probe flush failed: {err}");
     }
-    ProbeResult::Value(nits)
+    ProbeResult::Outputs(res)
 }
 
 pub struct WaylandSdrWhiteWatcher {
     stop: Arc<(Mutex<bool>, Condvar)>,
-    rx: mpsc::Receiver<u32>,
-    last_reported: u32,
+    rx: mpsc::Receiver<Vec<(String, Option<u32>)>>,
 }
 
 impl WaylandSdrWhiteWatcher {
-    /// Start a non-blocking side-thread watcher for `connector_name`.
-    /// Returns `None` as root or when no Wayland display environment is set.
-    pub fn connect(connector_name: &str) -> Option<Self> {
-        if connector_name.is_empty() || unsafe { libc::geteuid() } == 0 {
+    /// Start a non-blocking side-thread watcher that polls all Wayland outputs'
+    /// `reference_lum`. Returns `None` as root or without `WAYLAND_DISPLAY`.
+    pub fn start() -> Option<Self> {
+        if unsafe { libc::geteuid() } == 0 {
             return None;
         }
         if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()) {
             return None;
         }
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
-        let (tx, rx) = mpsc::channel::<u32>();
+        let (tx, rx) = mpsc::channel();
         let worker_stop = stop.clone();
-        let target = connector_name.to_string();
         std::thread::Builder::new()
             .name("drm-sdr-white".into())
             .spawn(move || {
-                let mut last_sent: Option<u32> = None;
+                let mut last_sent: Option<Vec<(String, Option<u32>)>> = None;
+                let mut retried_busy = false;
                 loop {
-                    match probe_once(&target) {
+                    let wait = match probe_once() {
                         ProbeResult::Unsupported => {
-                            if last_sent != Some(0) {
-                                let _ = tx.send(0);
+                            if last_sent.as_ref().is_some_and(|v| !v.is_empty()) {
+                                let _ = tx.send(Vec::new());
                             }
                             break;
                         }
-                        ProbeResult::Value(nits) if last_sent != Some(nits) => {
-                            last_sent = Some(nits);
-                            if tx.send(nits).is_err() {
-                                break;
+                        ProbeResult::Outputs(outs) => {
+                            retried_busy = false;
+                            if last_sent.as_ref() != Some(&outs) {
+                                last_sent = Some(outs.clone());
+                                if tx.send(outs).is_err() {
+                                    break;
+                                }
                             }
+                            POLL_INTERVAL
+                        }
+                        ProbeResult::Busy if !retried_busy => {
+                            // Two displays starting together race on PROBE_BUSY; retry quickly once.
+                            retried_busy = true;
+                            BUSY_RETRY_INTERVAL
                         }
                         // Keep the last value on transient error (e.g. compositor restart).
-                        ProbeResult::Value(_) | ProbeResult::Error => {}
-                    }
+                        ProbeResult::Busy | ProbeResult::Error => POLL_INTERVAL,
+                    };
                     let guard = worker_stop.0.lock().unwrap_or_else(|p| p.into_inner());
                     let (guard, _) = worker_stop
                         .1
-                        .wait_timeout_while(guard, POLL_INTERVAL, |stopped| !*stopped)
+                        .wait_timeout_while(guard, wait, |stopped| !*stopped)
                         .unwrap_or_else(|p| p.into_inner());
                     if *guard {
                         break;
@@ -299,26 +244,16 @@ impl WaylandSdrWhiteWatcher {
                 }
             })
             .ok()?;
-        Some(Self {
-            stop,
-            rx,
-            last_reported: 0,
-        })
+        Some(Self { stop, rx })
     }
 
-    /// Non-blocking check for updated `reference_lum`; returns `Some(nits)` only on change.
-    pub fn poll_update(&mut self) -> Option<u32> {
+    /// Non-blocking drain returning the newest output luminance list when it changed.
+    pub fn poll_outputs(&self) -> Option<Vec<(String, Option<u32>)>> {
         let mut latest = None;
-        while let Ok(nits) = self.rx.try_recv() {
-            latest = Some(nits);
+        while let Ok(outs) = self.rx.try_recv() {
+            latest = Some(outs);
         }
-        let next = latest?;
-        if next != self.last_reported {
-            self.last_reported = next;
-            Some(next)
-        } else {
-            None
-        }
+        latest
     }
 }
 
@@ -331,29 +266,7 @@ impl Drop for WaylandSdrWhiteWatcher {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        connector_match_rank, connectors_may_collide, sanitize_sdr_white_nits,
-        select_matching_output,
-    };
-
-    #[test]
-    fn connector_matching_prefers_exact_and_rejects_ambiguous_ties() {
-        assert_eq!(connector_match_rank("HDMI-A-1", "HDMI-A-1"), Some(2));
-        assert_eq!(connector_match_rank("HDMI-1", "HDMI-A-1"), Some(1));
-        assert_eq!(connector_match_rank("HDMI-A-1", "HDMI-1"), Some(1));
-        assert_eq!(connector_match_rank("HDMI-A-1", "HDMI-B-1"), None);
-        assert_eq!(connector_match_rank("DP-2", "DP-1-2"), None);
-        assert_eq!(connector_match_rank("DVI-I-1", "DVI-D-1"), None);
-        assert!(connectors_may_collide("HDMI-A-1", "HDMI-B-1"));
-        assert!(connectors_may_collide("HDMI-A-1", "HDMI-1"));
-        assert!(!connectors_may_collide("HDMI-A-1", "HDMI-A-2"));
-
-        assert_eq!(select_matching_output("HDMI-A-1", [(0, "HDMI-1"), (1, "HDMI-A-1")]), Some(1));
-        assert_eq!(select_matching_output("DP-1", [(0, "DP-1"), (1, "DP-1")]), None);
-        assert_eq!(select_matching_output("HDMI-1", [(0, "HDMI-A-1"), (1, "HDMI-B-1")]), None);
-        assert_eq!(select_matching_output("HDMI-A-1", [(0, "HDMI-1"), (1, "HDMI-1")]), None);
-        assert_eq!(select_matching_output("HDMI-A-1", [(0, "DP-1"), (1, "HDMI-1")]), Some(1));
-    }
+    use super::sanitize_sdr_white_nits;
 
     #[test]
     fn sanitize_sdr_white_clamps_low_and_high_non_zero_values() {

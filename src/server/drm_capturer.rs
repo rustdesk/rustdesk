@@ -756,25 +756,72 @@ impl TraitCapturer for IpcDrmCapturer {
 
 fn unique_connector_name(displays: &[DrmDisplayInfo], idx: usize) -> Option<&str> {
     let name = displays.get(idx)?.name.as_str();
+    let norm = normalize_connector(name);
     let matches = displays
         .iter()
-        .filter(|other| {
-            base::platform::linux::wayland_color::connectors_may_collide(&other.name, name)
-        })
+        .filter(|other| normalize_connector(&other.name) == norm)
         .count();
     (matches == 1).then_some(name)
 }
 
-async fn apply_sdr_white(
+/// Pick the unique Wayland output matching `target` (exact name preferred over
+/// `normalize_connector` alias); ambiguous ties or unmatched outputs fall back to 0 (203 nits).
+fn select_sdr_white(target: Option<&str>, outputs: &[(String, Option<u32>)]) -> u32 {
+    let Some(target) = target.filter(|s| !s.is_empty()) else {
+        return 0;
+    };
+    let mut best_rank = 0u8;
+    let mut lum = None;
+    let mut tied = false;
+    let target_norm = normalize_connector(target);
+    for (name, value) in outputs {
+        if name.is_empty() {
+            continue;
+        }
+        let rank = if name == target {
+            2
+        } else if normalize_connector(name) == target_norm {
+            1
+        } else {
+            continue;
+        };
+        if rank > best_rank {
+            best_rank = rank;
+            lum = *value;
+            tied = false;
+        } else if rank == best_rank {
+            tied = true;
+        }
+    }
+    if tied {
+        0
+    } else {
+        lum.map(base::platform::linux::wayland_color::sanitize_sdr_white_nits)
+            .unwrap_or(0)
+    }
+}
+
+async fn sync_sdr_white(
+    watcher: &Option<base::platform::linux::wayland_color::WaylandSdrWhiteWatcher>,
+    target: Option<&str>,
+    latest_outputs: &mut Vec<(String, Option<u32>)>,
+    applied_nits: &mut u32,
     converter: &mut Option<RenderConverter>,
     conn: &crate::ipc::DrmConn,
     service_sdr_white: bool,
-    nits: u32,
     logged_initial: &mut bool,
 ) -> ResultType<()> {
+    if let Some(outs) = watcher.as_ref().and_then(|w| w.poll_outputs()) {
+        *latest_outputs = outs;
+    }
+    let want = select_sdr_white(target, latest_outputs);
+    if want == *applied_nits {
+        return Ok(());
+    }
+    *applied_nits = want;
     if let Some(conv) = converter.as_mut() {
-        if conv.set_sdr_white(nits) {
-            let effective = if nits == 0 { 203 } else { nits };
+        if conv.set_sdr_white(want) {
+            let effective = if want == 0 { 203 } else { want };
             if !*logged_initial {
                 *logged_initial = true;
                 log::info!("drm: HDR SDR reference white set to {effective} nits");
@@ -784,22 +831,9 @@ async fn apply_sdr_white(
         }
     }
     if service_sdr_white {
-        conn.send_sdr_white(nits).await?;
+        conn.send_sdr_white(want).await?;
     }
     Ok(())
-}
-
-async fn sync_sdr_white(
-    watcher: &mut Option<base::platform::linux::wayland_color::WaylandSdrWhiteWatcher>,
-    converter: &mut Option<RenderConverter>,
-    conn: &crate::ipc::DrmConn,
-    service_sdr_white: bool,
-    logged_initial: &mut bool,
-) -> ResultType<()> {
-    let Some(nits) = watcher.as_mut().and_then(|w| w.poll_update()) else {
-        return Ok(());
-    };
-    apply_sdr_white(converter, conn, service_sdr_white, nits, logged_initial).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -888,10 +922,11 @@ async fn recv_thread(
     let can_use_sdr_white =
         converter.as_ref().is_some_and(|c| c.supports_sdr_white()) || service_sdr_white;
     let mut watched_connector = unique_connector_name(&displays, wire_idx).map(str::to_owned);
-    let mut sdr_white_watcher = can_use_sdr_white
-        .then(|| watched_connector.as_deref())
-        .flatten()
-        .and_then(base::platform::linux::wayland_color::WaylandSdrWhiteWatcher::connect);
+    let sdr_white_watcher = can_use_sdr_white
+        .then(base::platform::linux::wayland_color::WaylandSdrWhiteWatcher::start)
+        .flatten();
+    let mut latest_wl_lums: Vec<(String, Option<u32>)> = Vec::new();
+    let mut applied_sdr_white: u32 = 0;
     let need_cpu = converter.is_none();
     if need_cpu {
         log::info!(
@@ -932,6 +967,20 @@ async fn recv_thread(
         if stop.load(Ordering::SeqCst) {
             break "stopped".to_owned();
         }
+        if let Err(err) = sync_sdr_white(
+            &sdr_white_watcher,
+            watched_connector.as_deref(),
+            &mut latest_wl_lums,
+            &mut applied_sdr_white,
+            &mut converter,
+            &conn,
+            service_sdr_white,
+            &mut sdr_white_logged,
+        )
+        .await
+        {
+            break format!("sdr white: {err}");
+        }
         if pending_cursor.is_some() {
             let t = shared.cursor_transform.load(std::sync::atomic::Ordering::Acquire);
             if t != TRANSFORM_PENDING {
@@ -944,21 +993,7 @@ async fn recv_thread(
             }
         }
         let (msg, recv_fd) = match conn.recv_msg_timeout2(200).await {
-            None => {
-                // Keep Wayland events drained while the scanout is idle.
-                if let Err(err) = sync_sdr_white(
-                    &mut sdr_white_watcher,
-                    &mut converter,
-                    &conn,
-                    service_sdr_white,
-                    &mut sdr_white_logged,
-                )
-                .await
-                {
-                    break format!("sdr white: {err}");
-                }
-                continue;
-            }
+            None => continue, // timeout: re-check stop and sdr_white at the loop top
             Some(Ok(pair)) => pair,
             Some(Err(err)) => break format!("recv: {err}"),
         };
@@ -976,17 +1011,6 @@ async fn recv_thread(
                         display,
                         cursor_epoch,
                     );
-                }
-                if let Err(err) = sync_sdr_white(
-                    &mut sdr_white_watcher,
-                    &mut converter,
-                    &conn,
-                    service_sdr_white,
-                    &mut sdr_white_logged,
-                )
-                .await
-                {
-                    break format!("sdr white: {err}");
                 }
                 let conv = match converter.as_mut() {
                     Some(c) => c,
@@ -1104,19 +1128,7 @@ async fn recv_thread(
                     }
                     Ok(Err(err)) => break format!("frame body: {err}"),
                 }
-                // Ack this CPU frame too (flow control; see the dma-buf arm above), and keep
-                // the service's DrmReader SDR white up to date for the next CPU frame.
-                if let Err(err) = sync_sdr_white(
-                    &mut sdr_white_watcher,
-                    &mut converter,
-                    &conn,
-                    service_sdr_white,
-                    &mut sdr_white_logged,
-                )
-                .await
-                {
-                    break format!("sdr white: {err}");
-                }
+                // Ack this CPU frame too (flow control; see the dma-buf arm above).
                 if let Err(err) = conn.send_frame_ack(shared.demand_fps.load(Ordering::Relaxed)).await {
                     break format!("frame ack: {err}");
                 }
@@ -1193,30 +1205,8 @@ async fn recv_thread(
                         _ => format!("hotplug removed display {display} from the list"),
                     };
                 }
-                let fresh_connector =
+                watched_connector =
                     unique_connector_name(&list, display.max(0) as usize).map(str::to_owned);
-                if fresh_connector != watched_connector {
-                    watched_connector = fresh_connector;
-                    sdr_white_watcher = can_use_sdr_white
-                        .then(|| watched_connector.as_deref())
-                        .flatten()
-                        .and_then(
-                            base::platform::linux::wayland_color::WaylandSdrWhiteWatcher::connect,
-                        );
-                    if can_use_sdr_white {
-                        if let Err(err) = apply_sdr_white(
-                            &mut converter,
-                            &conn,
-                            service_sdr_white,
-                            0,
-                            &mut sdr_white_logged,
-                        )
-                        .await
-                        {
-                            break format!("sdr white: {err}");
-                        }
-                    }
-                }
                 swap_available_displays(list);
                 scrap::wayland::display::clear_wayland_displays_cache();
                 UINPUT_REFRESH_GEN.fetch_add(1, Ordering::AcqRel);
@@ -3811,6 +3801,23 @@ mod drm_capturer_tests {
             sum_master / n,
             sum_now / n
         );
+    }
+
+    #[test]
+    fn select_sdr_white_prefers_exact_and_rejects_ambiguous_ties() {
+        let s = |name: &str, lum: Option<u32>| (name.to_owned(), lum);
+        assert_eq!(select_sdr_white(Some("HDMI-A-1"), &[s("HDMI-1", Some(150)), s("HDMI-A-1", Some(250))]), 250);
+        assert_eq!(select_sdr_white(Some("HDMI-A-1"), &[s("DP-1", Some(150)), s("HDMI-1", Some(213))]), 213);
+        assert_eq!(select_sdr_white(Some("DP-1"), &[s("DP-1", Some(250)), s("DP-1", Some(127))]), 0);
+        assert_eq!(select_sdr_white(Some("HDMI-1"), &[s("HDMI-A-1", Some(250)), s("HDMI-B-1", Some(127))]), 0);
+        assert_eq!(select_sdr_white(Some("DVI-D-1"), &[s("DVI-I-1", Some(250)), s("DVI-A-1", Some(127))]), 0);
+        assert_eq!(select_sdr_white(Some("DP-1"), &[s("DP-1", Some(5))]), 10);
+        assert_eq!(select_sdr_white(None, &[s("DP-1", Some(250))]), 0);
+        // Multi-card collision check via unique_connector_name.
+        let both = [drm_display("HDMI-A-1", 1920, 1080), drm_display("HDMI-B-1", 1920, 1080)];
+        assert_eq!(unique_connector_name(&both, 0), None);
+        let distinct = [drm_display("HDMI-A-1", 1920, 1080), drm_display("DP-1", 1920, 1080)];
+        assert_eq!(unique_connector_name(&distinct, 0), Some("HDMI-A-1"));
     }
 
     #[test]
