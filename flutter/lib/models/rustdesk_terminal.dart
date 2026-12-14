@@ -115,14 +115,13 @@ class RustDeskTerminal extends Terminal {
 
   // xterm forwards one IME commit more than once, so every committed string
   // reaches the remote shell once per forwarding. On Linux the GTK embedder
-  // sends the full editing value again from the following `preedit-end` and
-  // from the async reset that lands after the commit; typing 为什么 then
-  // produces 为什么为什么为什么.
+  // sends the full editing value: the reset that follows the insertion is a
+  // platform message, so values queued for the same commit arrive after it and
+  // are inserted again; typing 为什么 then produces 为什么为什么为什么.
   //
-  // The repeats come from a race inside the embedder, so they arrive within
-  // about a millisecond of each other, while a person typing the same word
-  // twice is seconds apart. Outside the Linux GTK embedder the value is
-  // forwarded once, so the window never applies there.
+  // The copies of one commit arrive within about a millisecond of each other,
+  // while a person typing the same word twice is seconds apart. Embedders that
+  // forward a value once never repeat inside the window.
   static const _repeatedCommitWindow = Duration(milliseconds: 50);
   String? _lastCommit;
   DateTime? _lastCommitAt;
