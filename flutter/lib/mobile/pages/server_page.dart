@@ -56,7 +56,8 @@ class _DropDownAction extends StatelessWidget {
           final approveMode = gFFI.serverModel.approveMode;
           final verificationMethod = gFFI.serverModel.verificationMethod;
           final showPasswordOption = approveMode != 'click';
-          final isApproveModeFixed = isOptionFixed(kOptionApproveMode);
+          final isApproveModeFixed = gFFI.serverModel.familyLink ||
+              isOptionFixed(kOptionApproveMode);
           final isNumericOneTimePasswordFixed =
               isOptionFixed(kOptionAllowNumericOneTimePassword);
           final isAllowNumericOneTimePassword =
@@ -617,6 +618,7 @@ class _PermissionCheckerState extends State<PermissionChecker> {
     final serverModel = Provider.of<ServerModel>(context);
     final hasAudioPermission = androidVersion >= 30;
     final hideStopService = isAndroid &&
+        !serverModel.familyLink &&
         bind.mainGetBuildinOption(key: kOptionHideStopService) == 'Y';
     final allowPermChangeInAcceptWindow = option2bool(
         kOptionEnablePermChangeInAcceptWindow,
@@ -635,7 +637,9 @@ class _PermissionCheckerState extends State<PermissionChecker> {
                           backgroundColor:
                               MaterialStateProperty.all(Colors.red)),
                       icon: const Icon(Icons.stop),
-                      onPressed: serverModel.toggleService,
+                      onPressed: serverModel.familyLink
+                          ? serverModel.stopService
+                          : serverModel.toggleService,
                       label: Text(translate("Stop service")))
                   .marginOnly(bottom: 8)
               : SizedBox.shrink(),
@@ -759,9 +763,27 @@ class ConnectionManager extends StatelessWidget {
                   client.authorized
                       ? const SizedBox.shrink()
                       : Text(
-                          translate("android_new_connection_tip"),
+                          translate(serverModel.familyLink
+                              ? "Read-only"
+                              : "android_new_connection_tip"),
                           style: Theme.of(context).textTheme.bodyMedium,
                         ).marginOnly(bottom: 5),
+                  if (serverModel.familyLink &&
+                      client.authorized &&
+                      !client.disconnected)
+                    Wrap(spacing: 8, children: [
+                      OutlinedButton(
+                        onPressed: serverModel.inputOk && serverModel.mediaOk
+                            ? () => _setInput(client, true)
+                            : null,
+                        child: Text(translate('Enable keyboard/mouse')),
+                      ),
+                      ElevatedButton(
+                        onPressed: () => _setInput(client, false),
+                        child: Text(
+                            '${translate('Stop')} ${translate('Input Control')}'),
+                      ),
+                    ]),
                   client.authorized
                       ? _buildDisconnectButton(client)
                       : _buildNewConnectionHint(serverModel, client),
@@ -769,6 +791,14 @@ class ConnectionManager extends StatelessWidget {
                     ..._buildNewVoiceCallHint(context, serverModel, client),
                 ])))
             .toList());
+  }
+
+  Future<void> _setInput(Client client, bool enable) async {
+    final ok = await gFFI.invokeMethod('family_input', {
+      'id': client.id,
+      'enable': enable,
+    });
+    showToast(translate(ok ? 'Successful' : 'Not available'));
   }
 
   Widget _buildDisconnectButton(Client client) {

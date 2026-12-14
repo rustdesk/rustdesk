@@ -32,6 +32,8 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import android.util.DisplayMetrics
 import androidx.annotation.RequiresApi
+import androidx.core.app.NotificationManagerCompat
+import com.hjq.permissions.OnPermissionCallback
 import org.json.JSONArray
 import org.json.JSONObject
 import com.hjq.permissions.XXPermissions
@@ -47,6 +49,8 @@ import java.io.FileOutputStream
 
 class MainActivity : FlutterActivity() {
     companion object {
+        @Volatile var visible = false
+            private set
         var flutterMethodChannel: MethodChannel? = null
         private var _rdClipboardManager: RdClipboardManager? = null
         val rdClipboardManager: RdClipboardManager?
@@ -285,11 +289,40 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun requestFamilyNotifications(result: MethodChannel.Result) {
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        if (Build.VERSION.SDK_INT < 33 || XXPermissions.isGranted(this, permission)) {
+            result.success(NotificationManagerCompat.from(this).areNotificationsEnabled())
+            return
+        }
+        XXPermissions.with(this).permission(permission).request(object : OnPermissionCallback {
+            override fun onGranted(permissions: MutableList<String>, all: Boolean) {
+                if (all) result.success(NotificationManagerCompat.from(this@MainActivity).areNotificationsEnabled())
+            }
+
+            override fun onDenied(permissions: MutableList<String>, doNotAskAgain: Boolean) {
+                result.success(false)
+            }
+        })
+    }
+
     private fun initFlutterChannel(flutterMethodChannel: MethodChannel) {
         flutterMethodChannel.setMethodCallHandler { call, result ->
             if (documentPicker.handle(call, result)) return@setMethodCallHandler
             // make sure result will be invoked, otherwise flutter will await forever
             when (call.method) {
+                "family_request_notifications" -> {
+                    if (FFI.familyLink) requestFamilyNotifications(result) else result.success(false)
+                }
+                "family_input" -> {
+                    val id = call.argument<Int>("id")
+                    val enable = call.argument<Boolean>("enable") == true
+                    val ready = hasWindowFocus() && MainService.isStart && InputService.isOpen &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                    if (FFI.familyLink && enable && ready) FFI.setInputServiceOpen(true)
+                    result.success(FFI.familyLink && id != null && (!enable || ready) &&
+                            FFI.familyInput(id, enable))
+                }
                 "init_service" -> {
                     Intent(activity, MainService::class.java).also {
                         bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
@@ -303,13 +336,14 @@ class MainActivity : FlutterActivity() {
                 }
                 "start_capture" -> {
                     mainService?.let {
-                        result.success(it.startCapture())
+                        result.success(!FFI.familyLink && it.startCapture())
                     } ?: let {
                         result.success(false)
                     }
                 }
                 "stop_service" -> {
                     Log.d(logTag, "Stop service")
+                    if (FFI.familyLink) FFI.familyCapture(false, true)
                     mainService?.let {
                         it.destroy()
                         result.success(true)
@@ -359,6 +393,7 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "stop_input" -> {
+                    if (FFI.familyLink) FFI.setInputServiceOpen(false)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                         InputService.ctx?.disableSelf()
                     } else {
@@ -1024,13 +1059,15 @@ class MainActivity : FlutterActivity() {
 
     override fun onStop() {
         super.onStop()
+        visible = false
         val disableFloatingWindow = FFI.getLocalOption("disable-floating-window") == "Y"
-        if (!disableFloatingWindow && MainService.isReady) {
+        if (!FFI.familyLink && !disableFloatingWindow && MainService.isReady) {
             startService(Intent(this, FloatingWindowService::class.java))
         }
     }
 
     override fun onStart() {
+        visible = true
         super.onStart()
         stopService(Intent(this, FloatingWindowService::class.java))
     }

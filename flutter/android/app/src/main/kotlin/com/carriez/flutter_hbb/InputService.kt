@@ -8,12 +8,14 @@ package com.carriez.flutter_hbb
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
 import android.content.Intent
 import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import android.widget.EditText
 import android.view.accessibility.AccessibilityEvent
@@ -74,7 +76,7 @@ const val LONG_TAP_DELAY = 200L
 class InputService : AccessibilityService() {
 
     companion object {
-        var ctx: InputService? = null
+        @Volatile var ctx: InputService? = null
         val isOpen: Boolean
             get() = ctx != null
     }
@@ -89,6 +91,55 @@ class InputService : AccessibilityService() {
                 mapOf("name" to "input", "value" to inputState)
             )
         }
+    }
+
+    private val inputGrant = InputGrant { token ->
+        ctx === this && !MainActivity.visible && MainService.isStart &&
+            getSystemService(PowerManager::class.java)?.isInteractive == true &&
+            getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false &&
+            FFI.familyGrantValid(token) &&
+            rootInActiveWindow?.packageName?.let { it != packageName && it != "com.android.systemui" } == true
+    }
+
+    @RequiresApi(Build.VERSION_CODES.N)
+    @Synchronized
+    fun familyPointer(token: Long, kind: Int, mask: Int, x: Int, y: Int) {
+        if (!inputGrant.accept(token) { resetGestures() }) return
+        when (kind) {
+            0 -> when (mask) {
+                TOUCH_PAN_START -> onTouchInput(mask, x, y)
+                TOUCH_PAN_UPDATE, TOUCH_PAN_END -> if (lastTouchGestureStartTime != 0L) {
+                    onTouchInput(mask, x, y)
+                    if (mask == TOUCH_PAN_END) lastTouchGestureStartTime = 0L
+                }
+            }
+            1 -> when (mask) {
+                0, LEFT_MOVE, LEFT_UP, MOUSE_TYPE_WHEEL -> onMouseInput(mask, x, y)
+                LEFT_DOWN -> {
+                    mouseX = max(0, x) * SCREEN_INFO.scale
+                    mouseY = max(0, y) * SCREEN_INFO.scale
+                    onMouseInput(mask, x, y)
+                }
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.N)
+    @Synchronized
+    fun familyKey(token: Long, data: ByteArray) {
+        if (inputGrant.accept(token) { resetGestures() }) onKeyEvent(data)
+    }
+
+    private fun resetGestures() {
+        stroke = null
+        touchPath.reset()
+        lastTouchGestureStartTime = 0L
+        leftIsDown = false
+        isWaitingLongPress = false
+        isWheelActionsPolling = false
+        wheelActionsQueue.clear()
+        mouseX = 0
+        mouseY = 0
     }
 
     private val logTag = "input service"
@@ -132,7 +183,6 @@ class InputService : AccessibilityService() {
             mouseY = y * SCREEN_INFO.scale
             if (isWaitingLongPress) {
                 val delta = abs(oldX - mouseX) + abs(oldY - mouseY)
-                Log.d(logTag,"delta:$delta")
                 if (delta > 8) {
                     isWaitingLongPress = false
                 }
@@ -142,11 +192,14 @@ class InputService : AccessibilityService() {
         // left button down, was up
         if (mask == LEFT_DOWN) {
             isWaitingLongPress = true
+            val grant = inputGrant.current
             timer.schedule(object : TimerTask() {
                 override fun run() {
-                    if (isWaitingLongPress) {
-                        isWaitingLongPress = false
-                        continueGesture(mouseX, mouseY)
+                    synchronized(this@InputService) {
+                        if (isWaitingLongPress && inputGrant.valid(grant)) {
+                            isWaitingLongPress = false
+                            continueGesture(mouseX, mouseY)
+                        }
                     }
                 }
             }, longPressDuration)
@@ -304,12 +357,17 @@ class InputService : AccessibilityService() {
             isWheelActionsPolling = true
         }
         wheelActionsQueue.poll()?.let {
+            val grant = inputGrant.current
+            if (!inputGrant.valid(grant)) return
             dispatchGesture(it, null, null)
             timer.purge()
             timer.schedule(object : TimerTask() {
                 override fun run() {
-                    isWheelActionsPolling = false
-                    consumeWheelActions()
+                    synchronized(this@InputService) {
+                        if (!inputGrant.valid(grant)) return
+                        isWheelActionsPolling = false
+                        consumeWheelActions()
+                    }
                 }
             }, WHEEL_DURATION + 10)
         } ?: let {
@@ -326,8 +384,7 @@ class InputService : AccessibilityService() {
             val longPressStroke = GestureDescription.StrokeDescription(path, 0, duration)
             val builder = GestureDescription.Builder()
             builder.addStroke(longPressStroke)
-            Log.d(logTag, "performClick x:$x y:$y time:$duration")
-            dispatchGesture(builder.build(), null, null)
+            if (inputGrant.valid(inputGrant.current)) dispatchGesture(builder.build(), null, null)
         } catch (e: Exception) {
             Log.e(logTag, "performClick, error:$e")
         }
@@ -388,8 +445,7 @@ class InputService : AccessibilityService() {
             stroke?.let {
                 val builder = GestureDescription.Builder()
                 builder.addStroke(it)
-                Log.d(logTag, "doDispatchGesture x:$x y:$y time:$duration")
-                dispatchGesture(builder.build(), null, null)
+                if (inputGrant.valid(inputGrant.current)) dispatchGesture(builder.build(), null, null)
             }
         } catch (e: Exception) {
             Log.e(logTag, "doDispatchGesture, willContinue:$willContinue, error:$e")
@@ -425,8 +481,7 @@ class InputService : AccessibilityService() {
             )
             val builder = GestureDescription.Builder()
             builder.addStroke(stroke)
-            Log.d(logTag, "end gesture x:$x y:$y time:$duration")
-            dispatchGesture(builder.build(), null, null)
+            if (inputGrant.valid(inputGrant.current)) dispatchGesture(builder.build(), null, null)
         } catch (e: Exception) {
             Log.e(logTag, "endGesture error:$e")
         }
@@ -458,7 +513,7 @@ class InputService : AccessibilityService() {
         } else if (keyboardMode == KeyboardMode.Legacy) {
             if (keyEvent.hasChr() && (keyEvent.getDown() || keyEvent.getPress())) {
                 val chr = keyEvent.getChr()
-                if (chr != null) {
+                if (chr != null && (inputGrant.current == 0L || Character.isValidCodePoint(chr))) {
                     textToCommit = String(Character.toChars(chr))
                 }
             }
@@ -466,33 +521,35 @@ class InputService : AccessibilityService() {
         } else {
         }
 
-        Log.d(logTag, "onKeyEvent $keyEvent textToCommit:$textToCommit")
-
+        val grant = inputGrant.current
         var ke: KeyEventAndroid? = null
         if (Build.VERSION.SDK_INT < 33 || textToCommit == null) {
             ke = KeyEventConverter.toAndroidKeyEvent(keyEvent)
         }
         ke?.let { event ->
-            if (tryHandleVolumeKeyEvent(event)) {
-                return
-            } else if (tryHandlePowerKeyEvent(event)) {
+            if (grant != 0L) {
+                if (textToCommit == null && (event.keyCode != KeyEventAndroid.KEYCODE_DEL ||
+                            !event.hasNoModifiers())) return
+            } else if (tryHandleVolumeKeyEvent(event) || tryHandlePowerKeyEvent(event)) {
                 return
             }
         }
 
         if (Build.VERSION.SDK_INT >= 33) {
             getInputMethod()?.let { inputMethod ->
+                if (grant != 0L && !allowsEditor(inputMethod.currentInputEditorInfo)) return
                 inputMethod.getCurrentInputConnection()?.let { inputConnection ->
                     if (textToCommit != null) {
                         textToCommit?.let { text ->
-                            inputConnection.commitText(text, 1, null)
+                            if (inputGrant.valid(grant)) inputConnection.commitText(text, 1, null)
                         }
                     } else {
                         ke?.let { event ->
+                            if (!inputGrant.valid(grant)) return
                             inputConnection.sendKeyEvent(event)
                             if (keyEvent.getPress()) {
                                 val actionUpEvent = KeyEventAndroid(KeyEventAndroid.ACTION_UP, event.keyCode)
-                                inputConnection.sendKeyEvent(actionUpEvent)
+                                if (inputGrant.valid(grant)) inputConnection.sendKeyEvent(actionUpEvent)
                             }
                         }
                     }
@@ -501,21 +558,34 @@ class InputService : AccessibilityService() {
         } else {
             val handler = Handler(Looper.getMainLooper())
             handler.post {
+                if (!inputGrant.valid(grant)) return@post
                 ke?.let { event ->
                     val possibleNodes = possibleAccessibiltyNodes()
-                    Log.d(logTag, "possibleNodes:$possibleNodes")
                     for (item in possibleNodes) {
-                        val success = trySendKeyEvent(event, item, textToCommit)
+                        if (!inputGrant.valid(grant)) return@post
+                        val success = trySendKeyEvent(event, item, textToCommit, grant)
                         if (success) {
                             if (keyEvent.getPress()) {
                                 val actionUpEvent = KeyEventAndroid(KeyEventAndroid.ACTION_UP, event.keyCode)
-                                trySendKeyEvent(actionUpEvent, item, textToCommit)
+                                trySendKeyEvent(actionUpEvent, item, textToCommit, grant)
                             }
                             break
                         }
                     }
                 }
             }
+        }
+    }
+
+    private fun allowsEditor(editor: EditorInfo?): Boolean {
+        val type = editor?.inputType ?: return false
+        val variant = type and android.text.InputType.TYPE_MASK_VARIATION
+        return when (type and android.text.InputType.TYPE_MASK_CLASS) {
+            android.text.InputType.TYPE_CLASS_TEXT -> variant != android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD &&
+                variant != android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD &&
+                variant != android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            android.text.InputType.TYPE_CLASS_NUMBER -> variant != android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            else -> false
         }
     }
 
@@ -611,8 +681,6 @@ class InputService : AccessibilityService() {
 
         val rootInActiveWindow = getRootInActiveWindow()
 
-        Log.d(logTag, "focusInput:$focusInput focusAccessibilityInput:$focusAccessibilityInput rootInActiveWindow:$rootInActiveWindow")
-
         if (focusInput != null) {
             if (focusInput.isFocusable() && focusInput.isEditable()) {
                 insertAccessibilityNode(linkedList, focusInput)
@@ -630,7 +698,6 @@ class InputService : AccessibilityService() {
         }
 
         val childFromFocusInput = findChildNode(focusInput)
-        Log.d(logTag, "childFromFocusInput:$childFromFocusInput")
 
         if (childFromFocusInput != null) {
             insertAccessibilityNode(linkedList, childFromFocusInput)
@@ -640,7 +707,6 @@ class InputService : AccessibilityService() {
         if (childFromFocusAccessibilityInput != null) {
             insertAccessibilityNode(linkedList, childFromFocusAccessibilityInput)
         }
-        Log.d(logTag, "childFromFocusAccessibilityInput:$childFromFocusAccessibilityInput")
 
         if (rootInActiveWindow != null) {
             insertAccessibilityNode(linkedList, rootInActiveWindow)
@@ -653,8 +719,9 @@ class InputService : AccessibilityService() {
         return linkedList
     }
 
-    private fun trySendKeyEvent(event: KeyEventAndroid, node: AccessibilityNodeInfo, textToCommit: String?): Boolean {
+    private fun trySendKeyEvent(event: KeyEventAndroid, node: AccessibilityNodeInfo, textToCommit: String?, grant: Long): Boolean {
         node.refresh()
+        if (grant != 0L && (node.isPassword || !node.isEditable || !node.isFocused)) return false
         this.fakeEditTextForTextStateCalculation?.setSelection(0,0)
         this.fakeEditTextForTextStateCalculation?.setText(null)
 
@@ -681,13 +748,11 @@ class InputService : AccessibilityService() {
 
         var success = false
 
-        Log.d(logTag, "existing text:$text textToCommit:$textToCommit textSelectionStart:$textSelectionStart textSelectionEnd:$textSelectionEnd")
-
         if (textToCommit != null) {
             if ((textSelectionStart == -1) || (textSelectionEnd == -1)) {
                 val newText = textToCommit
                 this.fakeEditTextForTextStateCalculation?.setText(newText)
-                success = updateTextForAccessibilityNode(node)
+                success = updateTextForAccessibilityNode(node, grant)
             } else if (text != null) {
                 this.fakeEditTextForTextStateCalculation?.setText(text)
                 this.fakeEditTextForTextStateCalculation?.setSelection(
@@ -695,7 +760,7 @@ class InputService : AccessibilityService() {
                     textSelectionEnd
                 )
                 this.fakeEditTextForTextStateCalculation?.text?.insert(textSelectionStart, textToCommit)
-                success = updateTextAndSelectionForAccessibiltyNode(node)
+                success = updateTextAndSelectionForAccessibiltyNode(node, grant)
             }
         } else {
             if (isShowingHint) {
@@ -704,7 +769,6 @@ class InputService : AccessibilityService() {
                 this.fakeEditTextForTextStateCalculation?.setText(text)
             }
             if (textSelectionStart != -1 && textSelectionEnd != -1) {
-                Log.d(logTag, "setting selection $textSelectionStart $textSelectionEnd")
                 this.fakeEditTextForTextStateCalculation?.setSelection(
                     textSelectionStart,
                     textSelectionEnd
@@ -719,20 +783,18 @@ class InputService : AccessibilityService() {
                 it.layout(rect.left, rect.top, rect.right, rect.bottom)
                 it.onPreDraw()
                 if (event.action == KeyEventAndroid.ACTION_DOWN) {
-                    val succ = it.onKeyDown(event.getKeyCode(), event)
-                    Log.d(logTag, "onKeyDown $succ")
+                    it.onKeyDown(event.getKeyCode(), event)
                 } else if (event.action == KeyEventAndroid.ACTION_UP) {
-                    val success = it.onKeyUp(event.getKeyCode(), event)
-                    Log.d(logTag, "keyup $success")
+                    it.onKeyUp(event.getKeyCode(), event)
                 } else {}
             }
 
-            success = updateTextAndSelectionForAccessibiltyNode(node)
+            success = updateTextAndSelectionForAccessibiltyNode(node, grant)
         }
         return success
     }
 
-    fun updateTextForAccessibilityNode(node: AccessibilityNodeInfo): Boolean {
+    private fun updateTextForAccessibilityNode(node: AccessibilityNodeInfo, grant: Long): Boolean {
         var success = false
         this.fakeEditTextForTextStateCalculation?.text?.let {
             val arguments = Bundle()
@@ -740,13 +802,13 @@ class InputService : AccessibilityService() {
                 AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
                 it.toString()
             )
-            success = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+            success = inputGrant.valid(grant) && node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
         }
         return success
     }
 
-    fun updateTextAndSelectionForAccessibiltyNode(node: AccessibilityNodeInfo): Boolean {
-        var success = updateTextForAccessibilityNode(node)
+    private fun updateTextAndSelectionForAccessibiltyNode(node: AccessibilityNodeInfo, grant: Long): Boolean {
+        var success = updateTextForAccessibilityNode(node, grant)
 
         if (success) {
             val selectionStart = this.fakeEditTextForTextStateCalculation?.selectionStart
@@ -762,8 +824,7 @@ class InputService : AccessibilityService() {
                     AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT,
                     selectionEnd
                 )
-                success = node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, arguments)
-                Log.d(logTag, "Update selection to $selectionStart $selectionEnd success:$success")
+                success = inputGrant.valid(grant) && node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, arguments)
             }
         }
 
@@ -789,8 +850,6 @@ class InputService : AccessibilityService() {
         // Size here doesn't matter, we won't show this view.
         fakeEditTextForTextStateCalculation?.layoutParams = LayoutParams(100, 100)
         fakeEditTextForTextStateCalculation?.onPreDraw()
-        val layout = fakeEditTextForTextStateCalculation?.getLayout()
-        Log.d(logTag, "fakeEditTextForTextStateCalculation layout:$layout")
         Log.d(logTag, "onServiceConnected!")
     }
 
@@ -807,5 +866,7 @@ class InputService : AccessibilityService() {
         return super.onUnbind(intent)
     }
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() {
+        if (FFI.familyLink) FFI.setInputServiceOpen(false)
+    }
 }

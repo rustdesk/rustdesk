@@ -14,8 +14,10 @@ import android.annotation.SuppressLint
 import android.app.*
 import android.app.PendingIntent.FLAG_IMMUTABLE
 import android.app.PendingIntent.FLAG_UPDATE_CURRENT
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
@@ -37,6 +39,7 @@ import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import java.util.concurrent.Executors
@@ -65,7 +68,13 @@ class MainService : Service() {
 
     @Keep
     @RequiresApi(Build.VERSION_CODES.N)
-    fun rustPointerInput(kind: Int, mask: Int, x: Int, y: Int) {
+    fun rustPointerInput(kind: Int, mask: Int, x: Int, y: Int, grant: Long) {
+        if (FFI.familyLink) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                InputService.ctx?.familyPointer(grant, kind, mask, x, y)
+            }
+            return
+        }
         // turn on screen with LEFT_DOWN when screen off
         if (!powerManager.isInteractive && (kind == 0 || mask == LEFT_DOWN)) {
             if (wakeLock.isHeld) {
@@ -90,7 +99,13 @@ class MainService : Service() {
 
     @Keep
     @RequiresApi(Build.VERSION_CODES.N)
-    fun rustKeyEventInput(input: ByteArray) {
+    fun rustKeyEventInput(input: ByteArray, grant: Long) {
+        if (FFI.familyLink) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                InputService.ctx?.familyKey(grant, input)
+            }
+            return
+        }
         InputService.ctx?.onKeyEvent(input)
     }
 
@@ -128,7 +143,9 @@ class MainService : Service() {
                         translate("Share screen")
                     }
                     if (authorized) {
-                        if (!isFileTransfer && !isStart) {
+                        if (FFI.familyLink) {
+                            if (!startFamilyCapture(id)) return
+                        } else if (!isFileTransfer && !isStart) {
                             startCapture()
                         }
                         onClientAuthorizedNotification(id, type, username, peerId)
@@ -191,7 +208,7 @@ class MainService : Service() {
 
     companion object {
         private var _isReady = false // media permission ready status
-        private var _isStart = false // screen capture start status
+        @Volatile private var _isStart = false // screen capture start status
         private var _isAudioStart = false // audio capture start status
         val isReady: Boolean
             get() = _isReady
@@ -236,10 +253,19 @@ class MainService : Service() {
     private lateinit var notificationChannel: String
     private lateinit var notificationBuilder: NotificationCompat.Builder
 
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF && isReady) destroy()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         Log.d(logTag,"MainService onCreate, sdk int:${Build.VERSION.SDK_INT} reuseVirtualDisplay:$reuseVirtualDisplay")
         FFI.init(this)
+        if (FFI.familyLink) {
+            registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        }
         HandlerThread("Service", Process.THREAD_PRIORITY_BACKGROUND).apply {
             start()
             serviceLooper = looper
@@ -260,6 +286,10 @@ class MainService : Service() {
     }
 
     override fun onDestroy() {
+        if (FFI.familyLink) {
+            FFI.familyCapture(false, true)
+            unregisterReceiver(screenOff)
+        }
         checkMediaPermission()
         stopService(Intent(this, FloatingWindowService::class.java))
         super.onDestroy()
@@ -270,6 +300,7 @@ class MainService : Service() {
     // to close them. Incoming connections are unaffected: the service keeps
     // running so the device stays reachable.
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (FFI.familyLink) destroy()
         Log.d(logTag, "onTaskRemoved, closing outgoing sessions")
         FFI.closeAllSessions()
         super.onTaskRemoved(rootIntent)
@@ -347,6 +378,10 @@ class MainService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d("whichService", "this service: ${Thread.currentThread()}")
         super.onStartCommand(intent, flags, startId)
+        if (FFI.familyLink && intent?.action == "family_stop_assistance") {
+            destroy()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACT_INIT_MEDIA_PROJECTION_AND_SERVICE) {
             if (intent.getBooleanExtra(EXT_INIT_FROM_BOOT, false)) {
                 FFI.startService()
@@ -436,6 +471,7 @@ class MainService : Service() {
         if (mediaProjection !== stoppedProjection) {
             return
         }
+        if (FFI.familyLink) FFI.familyCapture(false, true)
         Log.d(logTag, "MediaProjection stopped")
         setMediaProjectionForegroundService(false)
         stopCapture()
@@ -453,7 +489,7 @@ class MainService : Service() {
         resultIntent: Intent,
     ) {
         val wasCapturing = isStart
-        val restartCapture = wasCapturing || captureRestartPending
+        val restartCapture = !FFI.familyLink && (wasCapturing || captureRestartPending)
         val restartInVoiceCall = if (wasCapturing) {
             audioRecordHandle.isVoiceCallActive()
         } else {
@@ -485,6 +521,7 @@ class MainService : Service() {
         captureRestartPending = restartCapture
         virtualDisplay?.release()
         virtualDisplay = null
+        if (FFI.familyLink && hadProjection) FFI.familyCapture(false, true)
         releaseMediaProjection()
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
@@ -495,6 +532,7 @@ class MainService : Service() {
         mediaProjection = projection
         mediaProjectionCallback = callback
         _isReady = true
+        if (FFI.familyLink) FFI.familyProjectionReady()
         checkMediaPermission()
         if (restartCapture) {
             captureRestartPending = false
@@ -566,6 +604,24 @@ class MainService : Service() {
         }
     }
 
+    @Synchronized
+    private fun startFamilyCapture(id: Int): Boolean {
+        if (!FFI.familyViewing(id)) return false
+        if (!canShowStopNotification() || !startCapture()) {
+            FFI.familyCapture(false, true)
+            return false
+        }
+        return true
+    }
+
+    private fun canShowStopNotification(): Boolean {
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) return false
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            notificationManager.getNotificationChannel(notificationChannel)?.importance?.let {
+                it != NotificationManager.IMPORTANCE_NONE
+            } == true
+    }
+
     fun startCapture(): Boolean {
         return startCapture(false)
     }
@@ -598,7 +654,7 @@ class MainService : Service() {
             return false
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (!FFI.familyLink && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val audioStarted = if (inVoiceCall) {
                 switchToVoiceCall()
             } else {
@@ -611,6 +667,7 @@ class MainService : Service() {
         checkMediaPermission()
         _isStart = true
         FFI.setFrameRawEnable("video",true)
+        if (FFI.familyLink) FFI.familyCapture(true, false)
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
         return true
     }
@@ -630,6 +687,7 @@ class MainService : Service() {
 
     @Synchronized
     fun stopCapture() {
+        if (FFI.familyLink) FFI.familyCapture(false, false)
         Log.d(logTag, "Stop Capture")
         captureRestartPending = false
         captureRestartInVoiceCall = false
@@ -670,7 +728,9 @@ class MainService : Service() {
         }
     }
 
+    @Synchronized
     fun destroy() {
+        if (FFI.familyLink) FFI.familyCapture(false, true)
         Log.d(logTag, "destroy service")
         _isReady = false
         _isAudioStart = false
@@ -760,6 +820,7 @@ class MainService : Service() {
     }
 
     private fun handleVirtualDisplayFailure(): Boolean {
+        if (FFI.familyLink) FFI.familyCapture(false, true)
         captureRestartPending = true
         virtualDisplay?.release()
         virtualDisplay = null
@@ -767,7 +828,7 @@ class MainService : Service() {
         setMediaProjectionForegroundService(false)
         _isReady = false
         checkMediaPermission()
-        requestMediaProjection(true)
+        if (!FFI.familyLink) requestMediaProjection(true)
         return false
     }
 
@@ -848,7 +909,7 @@ class MainService : Service() {
         } else {
             PendingIntent.getActivity(this, 0, intent, FLAG_UPDATE_CURRENT)
         }
-        val notification = notificationBuilder
+        val notification = (if (FFI.familyLink) NotificationCompat.Builder(this, notificationChannel) else notificationBuilder)
             .setOngoing(true)
             .setSmallIcon(R.mipmap.ic_stat_logo)
             .setDefaults(Notification.DEFAULT_ALL)
@@ -860,11 +921,17 @@ class MainService : Service() {
             .setContentIntent(pendingIntent)
             .setColor(ContextCompat.getColor(this, R.color.primary))
             .setWhen(System.currentTimeMillis())
-            .build()
+        if (FFI.familyLink) {
+            val stop = Intent(this, MainService::class.java).apply { action = "family_stop_assistance" }
+            val stopIntent = PendingIntent.getService(this, 112, stop, FLAG_IMMUTABLE)
+            notification.setAutoCancel(false)
+                .addAction(R.mipmap.ic_stat_logo, translate("Stop service"), stopIntent)
+        }
+        val foregroundNotification = notification.build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(DEFAULT_NOTIFY_ID, notification, foregroundServiceType())
+            startForeground(DEFAULT_NOTIFY_ID, foregroundNotification, foregroundServiceType())
         } else {
-            startForeground(DEFAULT_NOTIFY_ID, notification)
+            startForeground(DEFAULT_NOTIFY_ID, foregroundNotification)
         }
     }
 

@@ -29,5 +29,12 @@ object FFI {
     external fun onClipboardUpdate(clips: ByteBuffer)
     external fun isServiceClipboardEnabled(): Boolean
     external fun setDocumentLogsEnabled(enabled: Boolean)
+    val familyLink by lazy { familyLinkEnabled() }
+    private external fun familyLinkEnabled(): Boolean
+    external fun familyCapture(active: Boolean, ended: Boolean)
+    external fun familyInput(id: Int, enabled: Boolean): Boolean
+    external fun familyProjectionReady()
+    external fun familyViewing(id: Int): Boolean
+    external fun familyGrantValid(token: Long): Boolean
     external fun setInputServiceOpen(open: Boolean)
 }

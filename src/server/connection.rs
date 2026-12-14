@@ -12,6 +12,8 @@ use crate::clipboard::{update_clipboard, ClipboardSide};
 use crate::clipboard_file::*;
 #[cfg(target_os = "android")]
 use crate::keyboard::client::map_key_to_control_key;
+#[cfg(all(target_os = "android", feature = "familylink"))]
+use crate::familylink::host as assistance;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::platform::WallPaperRemover;
 #[cfg(windows)]
@@ -721,6 +723,17 @@ impl Connection<'_> {
             conn_audit_two_factor: ConnAuditTwoFactor::None,
         };
         let addr = hbb_common::try_into_v4(addr);
+        #[cfg(all(target_os = "android", feature = "familylink"))]
+        {
+            if !conn.stream.is_secured() {
+                return (None, None);
+            }
+            conn.keyboard = false;
+            conn.clipboard = false;
+            conn.audio = false;
+            conn.file = false;
+            conn.recording = false;
+        }
         if !conn.on_open(addr).await {
             conn.closed = true;
             // sleep to ensure msg got received.
@@ -860,6 +873,10 @@ impl Connection<'_> {
                             conn.chat_unanswered = false;
                         }
                         ipc::Data::SwitchPermission{name, enabled} => {
+                            #[cfg(all(target_os = "android", feature = "familylink"))]
+                            if name != "keyboard" || enabled != assistance::enabled(id) {
+                                continue;
+                            }
                             log::info!("Change permission {} -> {}", name, enabled);
                             // Android broadcasts these to every connection; only remote sessions use them.
                             if (&name == "keyboard" || &name == "clipboard") && !conn.is_remote() {
@@ -1148,6 +1165,10 @@ impl Connection<'_> {
                     }
                 }
                 Some((instant, value)) = rx_video.recv() => {
+                    #[cfg(all(target_os = "android", feature = "familylink"))]
+                    if !assistance::sharing(id) {
+                        continue;
+                    }
                     if !conn.video_ack_required {
                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
                             video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
@@ -1251,6 +1272,11 @@ impl Connection<'_> {
                     }
                 }
                 _ = second_timer.tick() => {
+                    #[cfg(all(target_os = "android", feature = "familylink"))]
+                    if conn.authorized && !assistance::tick(id) {
+                        conn.on_close("Assistance ended", true).await;
+                        break;
+                    }
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(windows)]
@@ -1999,9 +2025,18 @@ impl Connection<'_> {
         if !self.check_trusted_device().await {
             return false;
         }
+        #[cfg(all(target_os = "android", feature = "familylink"))]
+        if self.conn_audit_primary_auth != ConnAuditPrimaryAuth::Click
+            || !self.is_remote()
+            || !assistance::begin(self.inner.id())
+        {
+            return false;
+        }
         self.lr.trusted_device_v2_token.clear();
         self.authorized = true;
         self.unauthorized_id = None;
+        #[cfg(all(target_os = "android", feature = "familylink"))]
+        self.try_start_cm(self.lr.my_id.clone(), self.lr.my_name.clone(), true);
         // One-time means gone once it has let a peer in, not once that peer
         // leaves. This session's later logins come in on the password the
         // session remembers, so they are not affected.
@@ -3034,7 +3069,9 @@ impl Connection<'_> {
         if let Some(message::Union::Misc(misc)) = &msg.union {
             // Move the CloseReason forward, as this message needs to be received when unauthorized, especially for kcp.
             if let Some(misc::Union::CloseReason(s)) = &misc.union {
-                log::info!("receive close reason: {}", s);
+                if !cfg!(all(target_os = "android", feature = "familylink")) {
+                    log::info!("receive close reason: {}", s);
+                }
                 self.on_close("Peer close", true).await;
                 raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
                 return false;
@@ -3050,6 +3087,11 @@ impl Connection<'_> {
         }
         // After handling CloseReason messages, proceed to process other message types
         if let Some(message::Union::LoginRequest(lr)) = msg.union {
+            #[cfg(all(target_os = "android", feature = "familylink"))]
+            if lr.union.is_some() || assistance::busy() {
+                self.send_login_error_before_close("Connection not allowed").await;
+                return false;
+            }
             if !self.check_login_scope(&lr).await {
                 return false;
             }
@@ -3185,7 +3227,8 @@ impl Connection<'_> {
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
-            if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
+            if cfg!(all(target_os = "android", feature = "familylink"))
+                || (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
             {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3338,6 +3381,28 @@ impl Connection<'_> {
             if self.port_forward_socket.is_some() {
                 return true;
             }
+            #[cfg(all(target_os = "android", feature = "familylink"))]
+            if !assistance::viewing(self.inner.id()) || !Self::family_message_allowed(&msg) {
+                return true;
+            }
+            #[cfg(all(target_os = "android", not(feature = "familylink")))]
+            let grant = 0;
+            #[cfg(all(target_os = "android", feature = "familylink"))]
+            let grant = match &msg.union {
+                Some(message::Union::MouseEvent(_) | message::Union::PointerDeviceEvent(_)
+                    | message::Union::KeyEvent(_)) => {
+                    if !self.peer_keyboard_enabled()
+                        || !Self::permission(keys::OPTION_ENABLE_KEYBOARD, &self.control_permissions)
+                    {
+                        return true;
+                    }
+                    let Some(token) = assistance::input(self.inner.id()) else {
+                        return true;
+                    };
+                    token
+                }
+                _ => 0,
+            };
             match msg.union {
                 #[allow(unused_mut)]
                 Some(message::Union::MouseEvent(mut me)) => {
@@ -3350,7 +3415,7 @@ impl Connection<'_> {
                         return true;
                     }
                     #[cfg(any(target_os = "android", target_os = "ios"))]
-                    if let Err(e) = call_main_service_pointer_input("mouse", me.mask, me.x, me.y) {
+                    if let Err(e) = call_main_service_pointer_input("mouse", me.mask, me.x, me.y, grant) {
                         log::debug!("call_main_service_pointer_input fail:{}", e);
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3402,6 +3467,7 @@ impl Connection<'_> {
                                     4,
                                     pan_start.x,
                                     pan_start.y,
+                                    grant,
                                 )
                             }
                             Some(touch_event::Union::PanUpdate(pan_update)) => {
@@ -3410,10 +3476,11 @@ impl Connection<'_> {
                                     5,
                                     pan_update.x,
                                     pan_update.y,
+                                    grant,
                                 )
                             }
                             Some(touch_event::Union::PanEnd(pan_end)) => {
-                                call_main_service_pointer_input("touch", 6, pan_end.x, pan_end.y)
+                                call_main_service_pointer_input("touch", 6, pan_end.x, pan_end.y, grant)
                             }
                             _ => Ok(()),
                         },
@@ -3478,7 +3545,7 @@ impl Connection<'_> {
 
                     match encode_result {
                         Ok(data) => {
-                            let result = call_main_service_key_event(&data);
+                            let result = call_main_service_key_event(&data, grant);
                             if let Err(e) = result {
                                 log::debug!("call_main_service_key_event fail: {}", e);
                             }
@@ -5542,6 +5609,8 @@ impl Connection<'_> {
     }
 
     async fn on_close(&mut self, reason: &str, lock: bool) {
+        #[cfg(all(target_os = "android", feature = "familylink"))]
+        assistance::cancel(self.inner.id());
         if self.closed {
             return;
         }
@@ -5586,6 +5655,8 @@ impl Connection<'_> {
 
     // The `reason` should be consistent with `check_if_retry` if not empty
     async fn send_close_reason_no_retry(&mut self, reason: &str) {
+        #[cfg(all(target_os = "android", feature = "familylink"))]
+        assistance::cancel(self.inner.id());
         let mut misc = Misc::new();
         if reason.is_empty() {
             misc.set_close_reason("Closed manually by the peer".to_string());
@@ -6132,6 +6203,23 @@ impl Connection<'_> {
         Self::authorized_message_scope_violation(conn_type, msg)
     }
 
+    #[cfg(all(target_os = "android", feature = "familylink"))]
+    fn family_message_allowed(msg: &Message) -> bool {
+        match msg.union.as_ref() {
+            Some(message::Union::MouseEvent(_) | message::Union::PointerDeviceEvent(_)
+                | message::Union::KeyEvent(_) | message::Union::TestDelay(_)) => true,
+            Some(message::Union::Misc(misc)) => match misc.union.as_ref() {
+                Some(misc::Union::Option(option)) => Self::is_view_camera_scoped_option(option),
+                Some(misc::Union::SwitchDisplay(_) | misc::Union::CaptureDisplays(_)
+                    | misc::Union::RefreshVideo(_) | misc::Union::RefreshVideoDisplay(_)
+                    | misc::Union::VideoReceived(_) | misc::Union::AutoAdjustFps(_)
+                    | misc::Union::MessageQuery(_)) => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     async fn update_scoped_login_options(&mut self) {
         let Some(option) = self.options_in_login.take() else {
             return;
@@ -6143,6 +6231,9 @@ impl Connection<'_> {
             );
             return;
         };
+        #[cfg(all(target_os = "android", feature = "familylink"))]
+        let (scoped, violation) = Self::scoped_view_camera_option(&option);
+        #[cfg(not(all(target_os = "android", feature = "familylink")))]
         let (scoped, violation) = Self::scoped_login_option(conn_type, &option);
         if let Some(message) = violation {
             log::debug!(
@@ -7008,6 +7099,8 @@ impl Default for PortableState {
 
 impl Drop for Connection<'_> {
     fn drop(&mut self) {
+        #[cfg(all(target_os = "android", feature = "familylink"))]
+        assistance::end(self.inner.id());
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.release_pressed_modifiers();
 

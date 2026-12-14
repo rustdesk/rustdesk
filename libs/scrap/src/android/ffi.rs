@@ -280,7 +280,13 @@ pub fn clear_codec_info() {
             Ok(JObject::null())
         })?;
 */
-pub fn call_main_service_pointer_input(kind: &str, mask: i32, x: i32, y: i32) -> JniResult<()> {
+pub fn call_main_service_pointer_input(
+    kind: &str,
+    mask: i32,
+    x: i32,
+    y: i32,
+    grant: i64,
+) -> JniResult<()> {
     if let (Some(jvm), Some(ctx)) = (
         JVM.read().unwrap().as_ref(),
         MAIN_SERVICE_CTX.read().unwrap().as_ref(),
@@ -290,12 +296,13 @@ pub fn call_main_service_pointer_input(kind: &str, mask: i32, x: i32, y: i32) ->
         env.call_method(
             ctx,
             "rustPointerInput",
-            "(IIII)V",
+            "(IIIIJ)V",
             &[
                 JValue::Int(kind),
                 JValue::Int(mask),
                 JValue::Int(x),
                 JValue::Int(y),
+                JValue::Long(grant),
             ],
         )?;
         return Ok(());
@@ -304,7 +311,7 @@ pub fn call_main_service_pointer_input(kind: &str, mask: i32, x: i32, y: i32) ->
     }
 }
 
-pub fn call_main_service_key_event(data: &[u8]) -> JniResult<()> {
+pub fn call_main_service_key_event(data: &[u8], grant: i64) -> JniResult<()> {
     if let (Some(jvm), Some(ctx)) = (
         JVM.read().unwrap().as_ref(),
         MAIN_SERVICE_CTX.read().unwrap().as_ref(),
@@ -315,8 +322,8 @@ pub fn call_main_service_key_event(data: &[u8]) -> JniResult<()> {
         env.call_method(
             ctx,
             "rustKeyEventInput",
-            "([B)V",
-            &[JValue::Object(&JObject::from(data))],
+            "([BJ)V",
+            &[JValue::Object(&JObject::from(data)), JValue::Long(grant)],
         )?;
         return Ok(());
     } else {

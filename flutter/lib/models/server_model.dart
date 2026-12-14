@@ -82,7 +82,10 @@ class ServerModel with ChangeNotifier {
     return _verificationMethod;
   }
 
-  String get approveMode => _approveMode;
+  bool get familyLink =>
+      isAndroid && bind.mainGetBuildinOption(key: 'familylink') == 'Y';
+
+  String get approveMode => familyLink ? 'click' : _approveMode;
 
   setVerificationMethod(String method) async {
     await bind.mainSetOption(key: kOptionVerificationMethod, value: method);
@@ -231,7 +234,9 @@ class ServerModel with ChangeNotifier {
         await bind.mainGetOption(key: kOptionVerificationMethod);
     final temporaryPasswordLength =
         await bind.mainGetOption(key: "temporary-password-length");
-    final approveMode = await bind.mainGetOption(key: kOptionApproveMode);
+    final approveMode = familyLink
+        ? 'click'
+        : await bind.mainGetOption(key: kOptionApproveMode);
     final numericOneTimePassword =
         await mainGetBoolOption(kOptionAllowNumericOneTimePassword);
     /*
@@ -455,6 +460,7 @@ class ServerModel with ChangeNotifier {
   /// Stop the screen sharing service.
   Future<void> stopService() async {
     _isStart = false;
+    if (familyLink) _mediaOk = false;
     closeAll();
     await parent.target?.invokeMethod("stop_service");
     await bind.mainStopService();
@@ -475,6 +481,7 @@ class ServerModel with ChangeNotifier {
     debugPrint("changeStatue value $value");
     switch (name) {
       case "media":
+        if (familyLink && _mediaOk && !value) _isStart = false;
         _mediaOk = value;
         if (value && !_isStart) {
           startService();
@@ -569,9 +576,9 @@ class ServerModel with ChangeNotifier {
       if (desktopType == DesktopType.cm && !hideCm) {
         showCmWindow();
       }
-      scrollToBottom();
+      if (!familyLink) scrollToBottom();
       notifyListeners();
-      if (isAndroid && !client.authorized) showLoginDialog(client);
+      if (isAndroid && !familyLink && !client.authorized) showLoginDialog(client);
       if (isAndroid) androidUpdatekeepScreenOn();
     } catch (e) {
       debugPrint("Failed to call loginRequest,error:$e");
@@ -610,7 +617,7 @@ class ServerModel with ChangeNotifier {
                   ? "Terminal"
                   : "Share screen",
       'Do you accept?',
-      'android_new_connection_tip',
+      familyLink ? 'Read-only' : 'android_new_connection_tip',
       () => sendLoginResponse(client, false),
       () => sendLoginResponse(client, true),
     );
@@ -687,6 +694,7 @@ class ServerModel with ChangeNotifier {
   void sendLoginResponse(Client client, bool res) async {
     if (res) {
       bind.cmLoginRes(connId: client.id, res: res);
+      if (familyLink) return; // Wait for the Rust authorization event.
       if (!client.isFileTransfer && !client.isTerminal) {
         parent.target?.invokeMethod("start_capture");
       }

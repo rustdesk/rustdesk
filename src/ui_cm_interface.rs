@@ -374,6 +374,8 @@ pub fn authorize(id: i32) {
 #[inline]
 #[cfg(not(any(target_os = "ios")))]
 pub fn close(id: i32) {
+    #[cfg(all(target_os = "android", feature = "familylink"))]
+    crate::familylink::host::cancel(id);
     if let Some(client) = CLIENTS.read().unwrap().get(&id) {
         allow_err!(client.tx.send(Data::Close));
     };
@@ -431,6 +433,14 @@ pub fn switch_permission(id: i32, name: String, enabled: bool) {
 #[inline]
 #[cfg(target_os = "android")]
 pub fn switch_permission_all(name: String, enabled: bool) {
+    #[cfg(feature = "familylink")]
+    if name == "keyboard" {
+        // Accessibility is a prerequisite, not a grant to all connected peers.
+        if !enabled {
+            crate::familylink::host::capabilities(None, Some(false));
+        }
+        return;
+    }
     if name != "keyboard"
         && !option2bool(
             OPTION_ENABLE_PERM_CHANGE_IN_ACCEPT_WINDOW,

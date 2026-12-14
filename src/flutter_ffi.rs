@@ -2204,6 +2204,8 @@ pub fn main_get_data_dir_ios(app_dir: String) -> SyncReturn<String> {
 pub fn main_stop_service() {
     #[cfg(target_os = "android")]
     {
+        #[cfg(feature = "familylink")]
+        crate::familylink::host::stop();
         config::Config::set_option("stop-service".into(), "Y".into());
         crate::rendezvous_mediator::RendezvousMediator::restart();
     }
@@ -2667,6 +2669,10 @@ pub fn main_get_hard_option(key: String) -> SyncReturn<String> {
 }
 
 pub fn main_get_buildin_option(key: String) -> SyncReturn<String> {
+    #[cfg(target_os = "android")]
+    if key == "familylink" {
+        return SyncReturn(if cfg!(feature = "familylink") { "Y" } else { "N" }.to_owned());
+    }
     SyncReturn(get_builtin_option(&key))
 }
 
@@ -3074,7 +3080,71 @@ pub mod server_side {
         JNIEnv,
     };
 
+    #[cfg(feature = "familylink")]
+    use crate::familylink::host as assistance;
     use crate::start_server;
+
+    #[no_mangle]
+    pub extern "system" fn Java_ffi_FFI_familyLinkEnabled(_env: JNIEnv, _class: JClass) -> jboolean {
+        cfg!(feature = "familylink").into()
+    }
+
+    #[cfg(feature = "familylink")]
+    #[no_mangle]
+    pub extern "system" fn Java_ffi_FFI_familyCapture(
+        _env: JNIEnv,
+        _class: JClass,
+        active: jboolean,
+        ended: jboolean,
+    ) {
+        if ended != 0 {
+            assistance::stop();
+        } else {
+            assistance::capabilities(Some(active != 0), None);
+        }
+    }
+
+    #[cfg(feature = "familylink")]
+    #[no_mangle]
+    pub extern "system" fn Java_ffi_FFI_familyInput(
+        _env: JNIEnv,
+        _class: JClass,
+        id: i32,
+        enabled: jboolean,
+    ) -> jboolean {
+        if enabled != 0 && !crate::server::Connection::is_permission_enabled_locally(
+            super::keys::OPTION_ENABLE_KEYBOARD,
+        ) {
+            return 0;
+        }
+        assistance::set_input(id, enabled != 0).into()
+    }
+
+    #[cfg(feature = "familylink")]
+    #[no_mangle]
+    pub extern "system" fn Java_ffi_FFI_familyProjectionReady(_env: JNIEnv, _class: JClass) {
+        assistance::projection_ready();
+    }
+
+    #[cfg(feature = "familylink")]
+    #[no_mangle]
+    pub extern "system" fn Java_ffi_FFI_familyViewing(
+        _env: JNIEnv,
+        _class: JClass,
+        id: i32,
+    ) -> jboolean {
+        assistance::viewing(id).into()
+    }
+
+    #[cfg(feature = "familylink")]
+    #[no_mangle]
+    pub extern "system" fn Java_ffi_FFI_familyGrantValid(
+        _env: JNIEnv,
+        _class: JClass,
+        token: i64,
+    ) -> jboolean {
+        assistance::valid(token).into()
+    }
 
     #[no_mangle]
     pub unsafe extern "system" fn Java_ffi_FFI_startServer(
@@ -3102,6 +3172,15 @@ pub mod server_side {
                 crate::read_custom_client(&custom_client_config);
             }
         }
+        #[cfg(feature = "familylink")]
+        {
+            // Recreating MainService must not create a second host with its own connection IDs.
+            static START: std::sync::Once = std::sync::Once::new();
+            START.call_once(|| {
+                std::thread::spawn(|| start_server(true));
+            });
+        }
+        #[cfg(not(feature = "familylink"))]
         std::thread::spawn(move || start_server(true));
     }
 
@@ -3194,6 +3273,8 @@ pub mod server_side {
         _class: JClass,
         open: jboolean,
     ) {
+        #[cfg(feature = "familylink")]
+        assistance::capabilities(None, Some(open != 0));
         // Config must not load before startServer sets APP_DIR; MainService syncs again after it.
         if config::APP_DIR.read().unwrap().is_empty() {
             return;
