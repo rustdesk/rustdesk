@@ -48,6 +48,49 @@ void main() {
       verifyAltGr,
       variant:
           TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+  testWidgets('Android forwards editing keys while predicting a word',
+      (tester) async {
+    final input = InputFixture();
+    final commands = _CommandInput();
+    await input.mount(tester,
+        onRemoteKey: (event) =>
+            handleMobileCommandKey(event, inputModel: commands));
+    await input.type(tester, 'hello', composing: true);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f3);
+    expect(commands.events, [
+      (LogicalKeyboardKey.delete, KeyDownEvent),
+      (LogicalKeyboardKey.delete, KeyUpEvent),
+      (LogicalKeyboardKey.f3, KeyDownEvent),
+      (LogicalKeyboardKey.f3, KeyUpEvent),
+    ]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  testWidgets('Android forwards Menu and honors Num Lock for keypad arrows',
+      (tester) async {
+    final input = InputFixture();
+    final commands = _CommandInput();
+    await input.mount(tester,
+        onRemoteKey: (event) =>
+            handleMobileCommandKey(event, inputModel: commands));
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.sendKeyEvent(LogicalKeyboardKey.numpad4);
+    expect(commands.events, [
+      (LogicalKeyboardKey.contextMenu, KeyDownEvent),
+      (LogicalKeyboardKey.contextMenu, KeyUpEvent),
+      (LogicalKeyboardKey.numpad4, KeyDownEvent),
+      (LogicalKeyboardKey.numpad4, KeyUpEvent),
+    ]);
+    commands.events.clear();
+    await tester.sendKeyEvent(LogicalKeyboardKey.numLock);
+    await tester.sendKeyEvent(LogicalKeyboardKey.numpad4, character: '4');
+    await tester.sendKeyEvent(LogicalKeyboardKey.numLock);
+    expect(commands.events, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   testWidgets('physical shortcuts work during Android predictive composition',
       (tester) async {
     final input = InputFixture();

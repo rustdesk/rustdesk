@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
@@ -74,6 +76,25 @@ bool hasMobileTouchCommandModifier(InputModel inputModel) {
       (inputModel.command && !keyboard.isMetaPressed);
 }
 
+bool _isAndroidCommand(LogicalKeyboardKey key) {
+  if (defaultTargetPlatform != TargetPlatform.android) return false;
+  final keypadArrow = const [
+    LogicalKeyboardKey.numpad2,
+    LogicalKeyboardKey.numpad4,
+    LogicalKeyboardKey.numpad6,
+    LogicalKeyboardKey.numpad8,
+  ].contains(key);
+  if (keypadArrow) {
+    return !HardwareKeyboard.instance.lockModesEnabled
+        .contains(KeyboardLockMode.numLock);
+  }
+  return const [
+    LogicalKeyboardKey.contextMenu,
+    LogicalKeyboardKey.pause,
+    LogicalKeyboardKey.scrollLock,
+  ].contains(key);
+}
+
 KeyEventResult handleMobileCommandKey(KeyEvent event,
     {required InputModel inputModel}) {
   if (event is KeyUpEvent) return inputModel.handleKeyEvent(event);
@@ -89,12 +110,6 @@ KeyEventResult handleMobileCommandKey(KeyEvent event,
         LogicalKeyboardKey.arrowRight,
         LogicalKeyboardKey.arrowUp,
         LogicalKeyboardKey.arrowDown,
-        LogicalKeyboardKey.home,
-        LogicalKeyboardKey.end,
-        LogicalKeyboardKey.pageUp,
-        LogicalKeyboardKey.pageDown,
-        LogicalKeyboardKey.delete,
-        LogicalKeyboardKey.insert,
         LogicalKeyboardKey.controlLeft,
         LogicalKeyboardKey.controlRight,
         LogicalKeyboardKey.shiftLeft,
@@ -104,8 +119,8 @@ KeyEventResult handleMobileCommandKey(KeyEvent event,
         LogicalKeyboardKey.metaLeft,
         LogicalKeyboardKey.metaRight,
       ].contains(key) ||
-      (key.keyId >= LogicalKeyboardKey.f1.keyId &&
-          key.keyId <= LogicalKeyboardKey.f12.keyId);
+      isMobileEditingCommand(key) ||
+      _isAndroidCommand(key);
   if (!shortcut && !command) return KeyEventResult.ignored;
   return inputModel.handleKeyEvent(event);
 }
