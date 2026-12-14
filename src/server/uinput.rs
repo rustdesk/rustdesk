@@ -10,8 +10,8 @@ use hbb_common::{
     ResultType,
 };
 
+mod high_resolution_scroll;
 mod layout;
-mod scroll_service;
 pub(crate) mod session;
 
 pub(super) fn prepare_layout(event: &base::message_proto::KeyEvent) {
@@ -635,7 +635,7 @@ pub mod client {
 
 pub mod service {
     use super::{
-        scroll_service::spawn_high_resolution_scroll_handler,
+        high_resolution_scroll::spawn_high_resolution_scroll_handler,
         session::{Connection, SessionChanges},
         *,
     };

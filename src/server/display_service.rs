@@ -643,6 +643,7 @@ fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
     #[cfg(target_os = "linux")]
     if !is_x11() {
         let mode = SYNC_DISPLAYS.lock().unwrap().scroll_mode;
+        // Clients merge these flags into the platform data received at login.
         pi.platform_additions =
             serde_json::Value::Object(input_service::scroll_capabilities(mode)).to_string();
     }
