@@ -67,6 +67,22 @@ bool handleMobileLocalKeyEvent(KeyEvent event,
   return false;
 }
 
+Future<int?> showMobileActionsMenu(
+    BuildContext context, List<PopupMenuEntry<int>> items) {
+  final button = context.findRenderObject() as RenderBox;
+  final overlay =
+      Navigator.of(context).overlay!.context.findRenderObject() as RenderBox;
+  return showMenu(
+    context: context,
+    position: RelativeRect.fromRect(
+      button.localToGlobal(Offset.zero, ancestor: overlay) & button.size,
+      Offset.zero & overlay.size,
+    ),
+    items: items,
+    elevation: 8,
+  );
+}
+
 class RemotePage extends StatefulWidget {
   RemotePage(
       {Key? key,
@@ -839,13 +855,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void showActions(String id, BuildContext buttonContext) async {
-    final button = buttonContext.findRenderObject() as RenderBox;
-    final overlay =
-        Navigator.of(context).overlay!.context.findRenderObject() as RenderBox;
-    final position = RelativeRect.fromRect(
-      button.localToGlobal(Offset.zero, ancestor: overlay) & button.size,
-      Offset.zero & overlay.size,
-    );
     final mobileActionMenus = _getMobileActionMenus();
     final menus = toolbarControls(context, id, gFFI);
 
@@ -866,12 +875,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           .toList(),
     ];
     () async {
-      var index = await showMenu(
-        context: context,
-        position: position,
-        items: more,
-        elevation: 8,
-      );
+      var index = await showMobileActionsMenu(buttonContext, more);
       if (index != null) {
         if (index < mobileActionMenus.length) {
           mobileActionMenus[index].onPressed?.call();
