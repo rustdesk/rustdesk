@@ -323,6 +323,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void _handleIOSSoftKeyboardInput(String newValue) {
     var oldValue = _value;
     _value = newValue;
+    if (!isIOS &&
+        oldValue.isNotEmpty &&
+        newValue.isNotEmpty &&
+        oldValue[0] == '1' &&
+        newValue[0] != '1') {
+      // The IME replaced the whole text (e.g. clipboard panel): send only the new text.
+      oldValue = '';
+    }
     var i = newValue.length - 1;
     for (; i >= 0 && newValue[i] != '1'; --i) {}
     var j = oldValue.length - 1;
@@ -348,7 +356,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // Set the value to the old value and early return if is still composing. (1 && 2)
     // 1. The composing range is valid
     // 2. The new string is shorter than the composing range.
-    if (_textController.value.isComposingRangeValid) {
+    // Android IMEs such as Gboard mark the whole current word as composing,
+    // so deferring here would hold back every letter until the word commits.
+    if (isIOS && _textController.value.isComposingRangeValid) {
       final composingLength = _textController.value.composing.end -
           _textController.value.composing.start;
       if (composingLength > newStr.length) {
@@ -358,7 +368,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
 
     // Delete the different part in the old value.
-    for (i = 0; i < subOldValue.length - common; ++i) {
+    // Count user-perceived characters on Android, so one backspace over an
+    // emoji does not delete two characters on the remote side.
+    final deleteCount = isIOS
+        ? subOldValue.length - common
+        : subOldValue.substring(common).characters.length;
+    for (i = 0; i < deleteCount; ++i) {
       inputModel.inputKey('VK_BACK');
     }
 
@@ -370,61 +385,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
-  void _handleNonIOSSoftKeyboardInput(String newValue) {
-    var oldValue = _value;
-    _value = newValue;
-    if (oldValue.isNotEmpty &&
-        newValue.isNotEmpty &&
-        oldValue[0] == '1' &&
-        newValue[0] != '1') {
-      // clipboard
-      oldValue = '';
-    }
-    // This length-only diff assumes the IME appends at the end. If an IME
-    // leaves the caret inside paired punctuation, later insertions can replay
-    // the closing symbol: "()" -> "(a)" sends ")" instead of "a". This is a
-    // client text-diff issue, independent of the host keyboard layout.
-    if (newValue.length == oldValue.length) {
-      // ?
-    } else if (newValue.length < oldValue.length) {
-      final char = 'VK_BACK';
-      inputModel.inputKey(char);
-    } else {
-      final content = newValue.substring(oldValue.length);
-      if (content.length > 1) {
-        if (oldValue != '' &&
-            content.length == 2 &&
-            (content == '""' ||
-                content == '()' ||
-                content == '[]' ||
-                content == '<>' ||
-                content == "{}" ||
-                content == '”“' ||
-                content == '《》' ||
-                content == '（）' ||
-                content == '【】')) {
-          // can not only input content[0], because when input ], [ are also auo insert, which cause ] never be input
-          bind.sessionInputString(sessionId: sessionId, value: content);
-          _openKeyboardUnlocked();
-          return;
-        }
-        bind.sessionInputString(sessionId: sessionId, value: content);
-      } else {
-        inputChar(content);
-      }
-    }
-  }
-
   // handle mobile virtual keyboard
   void handleSoftKeyboardInput(String newValue) {
     if (!inputModel.keyboardInputAllowed) {
       return;
     }
-    if (isIOS) {
-      _handleIOSSoftKeyboardInput(newValue);
-    } else {
-      _handleNonIOSSoftKeyboardInput(newValue);
-    }
+    // Use the diff-based handler on Android too. The length-only handler
+    // dropped IME composition updates that replace text without changing
+    // its length, e.g. Korean "하" -> "한" only sent "ㅎ".
+    _handleIOSSoftKeyboardInput(newValue);
   }
 
   void inputChar(String char) {
