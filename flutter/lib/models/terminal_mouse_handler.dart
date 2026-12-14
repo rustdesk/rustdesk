@@ -286,10 +286,17 @@ class _TerminalMouseInteractionState extends State<TerminalMouseInteraction> {
         backgroundOpacity: widget.backgroundOpacity,
         padding: widget.padding,
         shortcuts: widget.shortcuts ?? platformTerminalShortcuts(),
-        onKeyEvent: widget.onKeyEvent ??
-            terminalCopyHandler(widget.terminal, widget.controller),
+        onKeyEvent: _handleKeyEvent,
         onSecondaryTapDown: widget.onSecondaryTapDown,
       ),
     );
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    final handler = widget.onKeyEvent ??
+        terminalCopyHandler(widget.terminal, widget.controller);
+    final terminal = widget.terminal;
+    if (terminal is RustDeskTerminal) terminal.noteKeyEvent(event);
+    return handler(node, event);
   }
 }

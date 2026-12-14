@@ -1,66 +1,120 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/models/rustdesk_terminal.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xterm/xterm.dart';
 
-RustDeskTerminal _terminal(List<String> output) => RustDeskTerminal(
-      clipboardWritePermission: () => TerminalClipboardWritePermission.denied,
-      onClipboardWrite: (_) async => false,
-    )..onOutput = output.add;
+/// Mounts the terminal through xterm's real TerminalView, with the same key
+/// hook TerminalMouseInteraction installs, so a regression that only shows up
+/// through `TerminalView._onInsert` (it calls keyInput for single characters)
+/// is caught too.
+Future<(List<String>, RustDeskTerminal)> _mount(WidgetTester tester) async {
+  final output = <String>[];
+  final terminal = RustDeskTerminal(
+    clipboardWritePermission: () => TerminalClipboardWritePermission.denied,
+    onClipboardWrite: (_) async => false,
+  )..onOutput = output.add;
+  await tester.pumpWidget(
+    MaterialApp(
+      home: SizedBox(
+        width: 400,
+        height: 200,
+        child: TerminalView(
+          terminal,
+          onKeyEvent: (node, event) {
+            terminal.noteKeyEvent(event);
+            return KeyEventResult.ignored;
+          },
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.byType(TerminalView));
+  await tester.pumpAndSettle();
+  // xterm starts a 300 ms tap timer, so let it fire before the test ends.
+  await tester.pump(const Duration(milliseconds: 400));
+  return (output, terminal);
+}
+
+void _platform(TargetPlatform platform) {
+  debugDefaultTargetPlatformOverride = platform;
+}
+
+void _commit(WidgetTester tester, String text) {
+  tester.testTextInput.updateEditingValue(TextEditingValue(
+    text: text,
+    selection: TextSelection.collapsed(offset: text.length),
+  ));
+}
 
 void main() {
-  late List<String> output;
-
-  setUp(() => output = <String>[]);
-  tearDown(() => debugDefaultTargetPlatformOverride = null);
-
-  test('inserts one Linux IME commit once, however often the embedder repeats it',
-      () {
-    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-    final terminal = _terminal(output);
-    // The GTK embedder forwards the committed value again from the queued
-    // update of the same commit; the copies land within the same millisecond.
-    for (var i = 0; i < 3; i++) {
-      terminal.textInput('为什么');
+  testWidgets('inserts one IME commit once, however often the embedder repeats it',
+      (tester) async {
+    _platform(TargetPlatform.linux);
+    final (output, _) = await _mount(tester);
+    for (final text in ['a', '你', '你好']) {
+      output.clear();
+      for (var i = 0; i < 3; i++) {
+        _commit(tester, text);
+      }
+      await tester.pump();
+      expect(output, [text], reason: 'one commit of "$text" must insert once');
     }
-    expect(output, ['为什么']);
+    debugDefaultTargetPlatformOverride = null;
   });
 
-  test('keeps the same word typed again after a key press', () {
-    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-    final terminal = _terminal(output);
-    terminal.textInput('你好');
-    // A second composition consumes its own keys, so only the commit is left.
-    terminal.keyInput(TerminalKey.keyN);
-    terminal.textInput('你好');
+  testWidgets('keeps the same word typed again after a key press',
+      (tester) async {
+    _platform(TargetPlatform.linux);
+    final (output, _) = await _mount(tester);
+    _commit(tester, '你好');
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyN, character: 'n');
+    _commit(tester, '你好');
+    await tester.pump();
     expect(output, ['你好', '你好']);
+    debugDefaultTargetPlatformOverride = null;
   });
 
-  test('keeps auto-repeat of the same character every 30 ms', () async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-    final terminal = _terminal(output);
-    for (var i = 0; i < 5; i++) {
-      terminal.keyInput(TerminalKey.keyK);
-      terminal.textInput('k');
-      await Future<void>.delayed(const Duration(milliseconds: 30));
-    }
-    expect(output, List.filled(5, 'k'));
+  testWidgets('keeps the commit that follows an auto-repeat', (tester) async {
+    _platform(TargetPlatform.linux);
+    final (output, _) = await _mount(tester);
+    // Auto repeat arrives as a KeyRepeatEvent, not a KeyDownEvent. Without
+    // counting it, the second commit falls inside the window of the first and
+    // is dropped, so a held key would insert once.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyK, character: 'k');
+    await tester.pump();
+    _commit(tester, 'k');
+    await tester.pump();
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.keyK, character: 'k');
+    await tester.pump();
+    _commit(tester, 'k');
+    await tester.pump();
+    expect(output, ['k', 'k']);
+    debugDefaultTargetPlatformOverride = null;
   });
 
-  test('keeps two identical pastes even with no key press in between', () {
-    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-    final terminal = _terminal(output);
+  testWidgets('keeps two identical pastes', (tester) async {
+    _platform(TargetPlatform.linux);
+    final (output, terminal) = await _mount(tester);
     // xterm sends an unbracketed paste through textInput.
     terminal.paste('ls');
     terminal.paste('ls');
     expect(output, ['ls', 'ls']);
+    debugDefaultTargetPlatformOverride = null;
   });
 
-  test('keeps every commit outside the Linux GTK embedder', () {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    final terminal = _terminal(output);
-    terminal.textInput('a');
-    terminal.textInput('a');
+  testWidgets('keeps every commit outside the Linux GTK embedder',
+      (tester) async {
+    _platform(TargetPlatform.windows);
+    final (output, _) = await _mount(tester);
+    for (var i = 0; i < 2; i++) {
+      _commit(tester, 'a');
+    }
+    await tester.pump();
     expect(output, ['a', 'a']);
+    debugDefaultTargetPlatformOverride = null;
   });
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
 enum TerminalClipboardWritePermission { denied, unconfigured, allowed }
@@ -119,20 +120,30 @@ class RustDeskTerminal extends Terminal {
   // platform message, so values queued for the same commit arrive after it and
   // are inserted again; typing 为什么 then produces 为什么为什么为什么.
   //
-  // A copy arrives within about a millisecond of the one before it and is never
-  // preceded by a key press. Both are needed: key auto-repeat sends the same
-  // character every ~30 ms, and an input method consumes the keys of a second
-  // composition, so a user repeating a word presses no key either. A copy is
-  // the only case where the two hold together.
+  // A copy arrives within about a millisecond of the one before it and no key
+  // press happened since. Both are needed: key auto-repeat re-sends the same
+  // character every ~30 ms, and a user repeating a word is seconds away. The
+  // key evidence must come from the real key event, because xterm synthesizes a
+  // `keyInput` call for every single character it inserts.
   static const _repeatedCommitWindow = Duration(milliseconds: 50);
   String? _lastCommit;
   DateTime? _lastCommitAt;
   bool _keySinceCommit = false;
 
+  /// Called from the keyboard handler for a key event the platform delivered,
+  /// which is what separates a new commit from a copy of the previous one. Auto
+  /// repeat arrives as [KeyRepeatEvent], not [KeyDownEvent].
+  void noteKeyEvent(KeyEvent event) {
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      _keySinceCommit = true;
+    }
+  }
+
   @override
   void textInput(String text) {
     final now = DateTime.now();
-    final isLinux = defaultTargetPlatform == TargetPlatform.linux;
+    final isLinux =
+        defaultTargetPlatform == TargetPlatform.linux && !kIsWeb;
     final isCommit = isLinux && text.isNotEmpty;
     final lastCommitAt = _lastCommitAt;
     final isRepeat = isCommit &&
@@ -146,25 +157,6 @@ class RustDeskTerminal extends Terminal {
     _keySinceCommit = false;
     if (isRepeat) return;
     super.textInput(text);
-  }
-
-  /// A key press proves that the commit following it is the user's, not a copy
-  /// of the previous one.
-  @override
-  bool keyInput(
-    TerminalKey key, {
-    bool shift = false,
-    bool alt = false,
-    bool ctrl = false,
-  }) {
-    final handled = super.keyInput(
-      key,
-      shift: shift,
-      alt: alt,
-      ctrl: ctrl,
-    );
-    _keySinceCommit = true;
-    return handled;
   }
 
   /// Paste is not a commit, so it must reach the shell every time: xterm routes
