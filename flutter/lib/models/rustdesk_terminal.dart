@@ -126,21 +126,12 @@ class RustDeskTerminal extends Terminal {
   String? _lastCommit;
   DateTime? _lastCommitAt;
 
-  /// Drops the copy of the last commit that the Linux GTK embedder forwards
-  /// again after a race with the reset, without touching a later commit of the
-  /// same text. Everything outside the window is ordinary typing. [now] is
-  /// only overridden by tests.
-  @visibleForTesting
-  bool isRepeatedCommit(String text, DateTime now) {
+  @override
+  void textInput(String text) {
+    final now = DateTime.now();
     final lastCommit = _lastCommit;
     final lastCommitAt = _lastCommitAt;
     final isLinux = defaultTargetPlatform == TargetPlatform.linux;
-    final isRepeat = isLinux &&
-        text.isNotEmpty &&
-        text == lastCommit &&
-        lastCommitAt != null &&
-        !now.isBefore(lastCommitAt) &&
-        now.difference(lastCommitAt) < _repeatedCommitWindow;
     if (isLinux && text.isNotEmpty) {
       _lastCommit = text;
       _lastCommitAt = now;
@@ -148,12 +139,14 @@ class RustDeskTerminal extends Terminal {
       _lastCommit = null;
       _lastCommitAt = null;
     }
-    return isRepeat;
-  }
-
-  @override
-  void textInput(String text) {
-    if (isRepeatedCommit(text, DateTime.now())) return;
+    if (isLinux &&
+        text.isNotEmpty &&
+        text == lastCommit &&
+        lastCommitAt != null &&
+        !now.isBefore(lastCommitAt) &&
+        now.difference(lastCommitAt) < _repeatedCommitWindow) {
+      return;
+    }
     super.textInput(text);
   }
 }
