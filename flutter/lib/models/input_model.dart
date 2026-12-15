@@ -1786,6 +1786,9 @@ class InputModel {
     _stopFling = true;
     _flingTimer?.cancel();
     _fling = false;
+    if (finishScroll && _enhancedScroll != null) {
+      _trackpadLastDelta = Offset.zero;
+    }
     if (shouldFinishScroll) {
       _finishTrackpadScroll();
     }
@@ -1794,7 +1797,6 @@ class InputModel {
   void _interruptEnhancedTrackpadScroll() {
     if (_enhancedScroll != null) {
       _interruptFling(finishScroll: true);
-      _trackpadLastDelta = Offset.zero;
     }
   }
 
@@ -2093,6 +2095,13 @@ class InputModel {
   /// scroll deltas that are independent of cursor position. Games and 3D applications
   /// handle scroll events the same way regardless of mouse mode.
   void onPointerSignalImage(PointerSignalEvent e) {
+    if (e is PointerScrollInertiaCancelEvent &&
+        _fling &&
+        _activeTrackpadScrollMode ==
+            LinuxTrackpadScrollMode.highResolutionWheel) {
+      _interruptFling();
+      return;
+    }
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (e is PointerScrollEvent) {
