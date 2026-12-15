@@ -92,9 +92,15 @@ void main() {
       (LogicalKeyboardKey.numpadDecimal, KeyUpEvent),
     ]);
     commands.events.clear();
+    // Num Lock was already on when Android launched the app.
+    await tester.sendKeyEvent(LogicalKeyboardKey.numpad7, character: '7');
+    await tester.sendKeyEvent(LogicalKeyboardKey.numpadDecimal, character: '.');
+    await input.type(tester, 'hello7.');
+    await tester.sendKeyEvent(LogicalKeyboardKey.numpad2, character: '2');
+    expect(commands.events, isEmpty);
     await tester.sendKeyEvent(LogicalKeyboardKey.numLock);
     await tester.sendKeyEvent(LogicalKeyboardKey.numpadDecimal, character: '.');
-    await input.type(tester, 'hello.');
+    await input.type(tester, 'hello7.2.');
     await tester.sendKeyEvent(LogicalKeyboardKey.numpad7, character: '7');
     await tester.sendKeyEvent(LogicalKeyboardKey.numpad4, character: '4');
     await tester.sendKeyEvent(LogicalKeyboardKey.numLock);
