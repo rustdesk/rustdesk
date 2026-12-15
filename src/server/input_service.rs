@@ -788,7 +788,7 @@ pub async fn setup_uinput(minx: i32, maxx: i32, miny: i32, maxy: i32) -> ResultT
 
     let keyboard = super::uinput::client::UInputKeyboard::new().await?;
     log::info!("UInput keyboard created");
-    let mouse = match super::uinput::client::UInputMouse::new().await {
+    let mut mouse = match super::uinput::client::UInputMouse::new().await {
         Ok(mouse) => mouse,
         Err(err) => {
             // Dropping the keyboard's idle runtime in this async context would panic.
