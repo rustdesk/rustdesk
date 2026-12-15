@@ -7,6 +7,15 @@ import 'package:flutter/widgets.dart';
 import '../utils/mobile_ime_input.dart';
 import '../utils/mobile_floating_cursor.dart';
 
+bool isKeypadEditingKey(LogicalKeyboardKey key) => const [
+      LogicalKeyboardKey.numpad7,
+      LogicalKeyboardKey.numpad1,
+      LogicalKeyboardKey.numpad9,
+      LogicalKeyboardKey.numpad3,
+      LogicalKeyboardKey.numpad0,
+      LogicalKeyboardKey.numpadDecimal,
+    ].contains(key);
+
 // Android predicts ordinary words. Keep arrows, Tab and Escape available
 // for candidate selection, but let the remote editor handle these keys.
 bool isMobileEditingCommand(LogicalKeyboardKey key) =>
@@ -264,7 +273,8 @@ class _MobileTextInputState extends State<MobileTextInput>
             keyboard.isControlPressed ||
             keyboard.isMetaPressed ||
             keyboard.isAltPressed ||
-            isMobileEditingCommand(event.logicalKey));
+            isMobileEditingCommand(event.logicalKey) ||
+            isKeypadEditingKey(event.logicalKey));
     if ((!_ime.composing || forwardDuringComposition) &&
         remote != null &&
         event is! KeyUpEvent) {
