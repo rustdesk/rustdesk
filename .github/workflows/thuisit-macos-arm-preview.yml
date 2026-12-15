@@ -78,7 +78,7 @@ jobs:
         job:
           - {
               target: aarch64-apple-darwin,
-              os: xcode-27, # Alternate hosted arm64 image after both stable queues cancelled before execution.
+              os: macos-26-intel, # Cross-build after hosted arm64 jobs did not acquire a runner.
               # extra-build-args: "--disable-flutter-texture-render", # disable this for mac, because we see a lot of users reporting flickering both on arm and x64, and we can not confirm if texture rendering has better performance if htere is no vram, https://github.com/rustdesk/rustdesk/issues/6296
               extra-build-args: "--screencapturekit",
               extra-cargo-features: ",screencapturekit",
@@ -146,7 +146,7 @@ jobs:
           # Avoid rebuilding Homebrew LLVM on Intel before compilation can begin.
           clang_path="$(xcrun --find clang)"
           clang_lib="$(cd "$(dirname "$clang_path")/../lib" && pwd)"
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = x86_64
           test -f "$clang_lib/libclang.dylib"
           echo "LIBCLANG_PATH=$clang_lib" >> "$GITHUB_ENV"
           # pkg-config is handled in a separate step, because it may be already installed by `macos-latest`(14.7.1) runner
@@ -250,7 +250,7 @@ jobs:
           VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
         run: |
           if ! $VCPKG_ROOT/vcpkg \
-            install \
+            install --triplet=arm64-osx --host-triplet=x64-osx \
             --x-install-root="$VCPKG_ROOT/installed"; then
             find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
               echo "$_1:"
@@ -289,7 +289,18 @@ jobs:
             sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
             echo "MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}" >> "$GITHUB_ENV"
           fi
-          ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
+          export MACOSX_DEPLOYMENT_TARGET=12.3
+          target=aarch64-apple-darwin
+          features="$(./build.py --flutter --hwcodec --unix-file-copy-paste --screencapturekit --print-features)"
+          cargo build --locked --target "$target" --release --features "$features"
+          out="target/$target/release"
+          mkdir -p target/release
+          cp "$out/liblibrustdesk.dylib" target/release/librustdesk.dylib
+          (
+            cd flutter
+            FLUTTER_XCODE_ARCHS=arm64 FLUTTER_XCODE_ONLY_ACTIVE_ARCH=NO flutter build macos --release
+          )
+          cp "$out/service" flutter/build/macos/Build/Products/Release/ThuisIT-Support.app/Contents/MacOS/service
 
       - name: Test verified updates
         if: env.PUBLISH_UPDATE_METADATA == 'true'
