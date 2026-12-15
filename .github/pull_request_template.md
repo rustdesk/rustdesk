@@ -38,7 +38,7 @@ Compiling, unit tests, CI, code reading, and AI analysis are not substitutes for
 If you could not reproduce the issue or lack the environment, say so below.
 Do not claim a fix based on reasoning alone.
 Real devices and GitHub-hosted runners both count. If you lack a device for a platform
-this PR touches, you can use a runner (windows-2022, windows-11-arm, macos-latest,
+this PR touches, we suggest a runner (windows-2022, windows-11-arm, macos-latest,
 ubuntu-24.04, or an Android emulator on ubuntu-24.04). More in AGENTS.md:
 https://github.com/rustdesk/rustdesk/blob/master/AGENTS.md#end-to-end-tests-on-a-platform-you-do-not-have
 - Enable Actions in your fork, start your workflow with a push to a throwaway branch
