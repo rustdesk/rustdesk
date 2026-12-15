@@ -55,12 +55,8 @@ env:
   ARMV7_VCPKG_COMMIT_ID: "6f29f12e82a8293156836ad81cc9bf5af41fe836" # 2025.01.13, got "/opt/artifacts/vcpkg/vcpkg: No such file or directory" with latest version
   VERSION: "1.5.4"
   NDK_VERSION: "r28c"
-  #signing keys env variable checks
-  ANDROID_SIGNING_KEY: "${{ secrets.ANDROID_SIGNING_KEY }}"
-  MACOS_P12_BASE64: "${{ secrets.MACOS_P12_BASE64 }}"
   UPLOAD_ARTIFACT: "${{ true }}"
   PUBLISH_UPDATE_METADATA: "${{ false }}"
-  SIGN_BASE_URL: "${{ secrets.SIGN_BASE_URL }}-2"
 
 # Builds that publish (upload-artifact: nightly and tags) neither restore nor save a cache: the
 # vcpkg binary, run-vcpkg, run-on-arch image and bridge caches are skipped there, and so is exporting
@@ -76,6 +72,7 @@ jobs:
   build-for-macOS:
     name: ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 120
     needs: [generate-bridge]
     strategy:
       fail-fast: false
@@ -313,6 +310,36 @@ jobs:
           ln -s /Applications package/Applications
           hdiutil create -volname "ThuisIT Support" -srcfolder package -format UDZO "ThuisIT-Support-${{ matrix.job.arch }}.dmg"
           shasum -a 256 ThuisIT-Support-*.dmg > SHA256SUMS.txt
+
+      - name: Verify packaged app and disk image
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.job.arch == 'aarch64' && 'arm64' || 'x86_64' }}
+          DMG: ThuisIT-Support-${{ matrix.job.arch }}.dmg
+        run: |
+          set -euo pipefail
+          shasum -a 256 -c SHA256SUMS.txt
+          hdiutil verify "$DMG"
+          mountpoint="$(mktemp -d)"
+          trap 'hdiutil detach "$mountpoint" -quiet || true; rmdir "$mountpoint" || true' EXIT
+          hdiutil attach "$DMG" -readonly -nobrowse -mountpoint "$mountpoint" -quiet
+          app="$mountpoint/RustDesk.app"
+          plist="$app/Contents/Info.plist"
+          plistbuddy=/usr/libexec/PlistBuddy
+          plutil -lint "$plist"
+          test "$("$plistbuddy" -c 'Print :CFBundleDisplayName' "$plist")" = 'ThuisIT Support'
+          test "$(readlink "$mountpoint/Applications")" = /Applications
+          executable="$("$plistbuddy" -c 'Print :CFBundleExecutable' "$plist")"
+          test -x "$app/Contents/MacOS/$executable"
+          lipo -verify_arch "$EXPECTED_ARCH" "$app/Contents/MacOS/$executable"
+          while IFS= read -r -d '' binary; do
+            if file -b "$binary" | grep -q 'Mach-O'; then
+              echo "Checking architecture: ${binary#"$app/"}"
+              lipo -verify_arch "$EXPECTED_ARCH" "$binary"
+            fi
+          done < <(find "$app" -type f -print0)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          echo "Build provenance: $GITHUB_SHA ($EXPECTED_ARCH); ad-hoc signature, not notarized."
 
       - name: Upload ThuisIT macOS preview
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
