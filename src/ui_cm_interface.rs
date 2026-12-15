@@ -814,13 +814,13 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                 }, if can_read && self.blocks_in_flight < MAX_BLOCKS_IN_FLIGHT => {
                     // Read only after select! chooses this branch, so a control
                     // message cannot cancel a partially completed file read.
-                    let sent = handle_read_jobs_tick(&mut self.read_jobs, &self.tx, self.conn_id).await;
+                    let (sent, final_log) = handle_read_jobs_tick(&mut self.read_jobs, &self.tx, self.conn_id).await;
                     if sent && self.pipelined {
                         self.blocks_in_flight += 1;
                     }
                     if !sent || last_progress.elapsed() >= Duration::from_millis(100) {
                         last_progress = Instant::now();
-                        let log = fs::serialize_transfer_jobs(&self.read_jobs);
+                        let log = final_log.unwrap_or_else(|| fs::serialize_transfer_jobs(&self.read_jobs));
                         self.cm.ui_handler.file_transfer_log("transfer", &log);
                     }
                 }
@@ -1473,7 +1473,7 @@ async fn start_read_job(
     }
 }
 
-/// Process at most one block. Return true only if a block was queued for IPC.
+/// Return whether a block was queued for IPC and any final progress update.
 ///
 /// NOTE: This is the CM-side equivalent of `handle_read_jobs()` in
 /// `libs/base/src/fs.rs`. The logic mirrors that implementation
@@ -1484,9 +1484,10 @@ async fn handle_read_jobs_tick(
     jobs: &mut Vec<fs::TransferJob>,
     tx: &UnboundedSender<Data>,
     conn_id: i32,
-) -> bool {
+) -> (bool, Option<String>) {
     let mut finished = Vec::new();
     let mut sent = false;
+    let mut final_log = None;
 
     for job in jobs.iter_mut() {
         if job.is_last_job {
@@ -1539,8 +1540,11 @@ async fn handle_read_jobs_tick(
             Ok(None) => {
                 if job.job_completed() {
                     finished.push(job.id);
+                    // A throttled snapshot may have missed the last block. Capture
+                    // the job here, before it disappears from the active list.
                     match job.job_error() {
                         Some(err) => {
+                            final_log = Some(serialize_transfer_job(job, false, false, &err));
                             if let Err(e) = tx.send(Data::FileReadError {
                                 id: job.id,
                                 file_num: job.file_num(),
@@ -1551,6 +1555,7 @@ async fn handle_read_jobs_tick(
                             }
                         }
                         None => {
+                            final_log = Some(serialize_transfer_job(job, true, false, ""));
                             if let Err(e) = tx.send(Data::FileReadDone {
                                 id: job.id,
                                 file_num: job.file_num(),
@@ -1572,7 +1577,7 @@ async fn handle_read_jobs_tick(
         let _ = fs::remove_job(id, jobs);
     }
 
-    sent
+    (sent, final_log)
 }
 
 /// Initialize a read job's data stream and handle digest sending for overwrite detection.
@@ -1871,6 +1876,90 @@ mod tests {
     use base::message_proto::{FileDirectory, Message};
     use hbb_common::tokio::{runtime::Runtime, sync::mpsc::unbounded_channel};
     use std::fs;
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[tokio::test]
+    async fn pipelined_reads_wait_for_credit_and_report_completion() -> ResultType<()> {
+        use hbb_common::timeout;
+        use parity_tokio_ipc::{dummy_endpoint, Endpoint};
+
+        #[derive(Clone)]
+        struct Progress(std::sync::mpsc::Sender<String>);
+        impl InvokeUiCM for Progress {
+            fn add_connection(&self, _: &Client) {}
+            fn remove_connection(&self, _: i32, _: bool) {}
+            fn new_message(&self, _: i32, _: String) {}
+            fn change_theme(&self, _: String) {}
+            fn change_language(&self) {}
+            fn show_elevation(&self, _: bool) {}
+            fn update_voice_call_state(&self, _: &Client) {}
+            fn file_transfer_log(&self, _: &str, log: &str) {
+                self.0.send(log.to_owned()).unwrap();
+            }
+        }
+
+        let endpoint = dummy_endpoint();
+        let mut listener = Endpoint::new(endpoint.clone()).incoming()?;
+        let mut peer = ipc::ConnectionTmpl::new(Endpoint::connect(&endpoint).await?);
+        let stream = Connection::new(listener.next().await.unwrap()?);
+        #[cfg(unix)]
+        fs::remove_file(endpoint)?;
+        let (tx, logs) = std::sync::mpsc::channel();
+        let cm = ConnectionManager {
+            ui_handler: Progress(tx),
+        };
+        let task = tokio::spawn(IpcTaskRunner::ipc_task(stream, cm));
+        let path = std::env::temp_dir().join(format!("{}.7z", uuid::Uuid::new_v4()));
+        let size = 16 * 128 * 1024;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?
+            .set_len(size)?;
+        peer.send(&Data::FS(ipc::FS::ReadFile {
+            path: path.to_string_lossy().into_owned(),
+            id: 1,
+            file_num: 0,
+            include_hidden: false,
+            conn_id: 0,
+            overwrite_detection: false,
+            pipelined: true,
+        }))
+        .await?;
+        assert!(matches!(
+            peer.next_timeout(5000).await?,
+            Some(Data::ReadJobInitResult { result: Ok(_), .. })
+        ));
+        for _ in 0..16 {
+            assert!(matches!(
+                peer.next_timeout(5000).await?,
+                Some(Data::FileBlockFromCM { .. })
+            ));
+            assert_eq!(timeout(5000, peer.next_raw()).await??.len(), 128 * 1024);
+        }
+        // Even the empty EOF block must wait for a free slot.
+        assert!(peer.next_timeout2(100).await.is_none());
+        peer.send(&Data::FileBlockConsumed).await?;
+        assert!(matches!(
+            peer.next_timeout(5000).await?,
+            Some(Data::FileBlockFromCM { .. })
+        ));
+        assert!(timeout(5000, peer.next_raw()).await??.is_empty());
+        peer.send(&Data::FileBlockConsumed).await?;
+        assert!(matches!(
+            peer.next_timeout(5000).await?,
+            Some(Data::FileReadDone { id: 1, .. })
+        ));
+        peer.send(&Data::Close).await?;
+        timeout(5000, task).await??;
+        fs::remove_file(path)?;
+
+        let last: serde_json::Value = serde_json::from_str(&logs.try_iter().last().unwrap())?;
+        assert_eq!(last["id"], 1);
+        assert_eq!(last["finishedSize"], size);
+        assert_eq!(last["done"], true);
+        Ok(())
+    }
 
     #[test]
     #[cfg(not(any(target_os = "ios")))]
