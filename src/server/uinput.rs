@@ -62,6 +62,10 @@ pub mod client {
             })
         }
 
+        pub(crate) fn shutdown_background(self) {
+            self.rt.shutdown_background();
+        }
+
         fn send(&mut self, data: Data) -> ResultType<()> {
             self.rt.block_on(self.conn.send(&data))
         }
