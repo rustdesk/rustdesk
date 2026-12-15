@@ -6,6 +6,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: thuisit-macos-preview-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   SCITER_RUST_VERSION: "1.75" # https://github.com/rustdesk/rustdesk/discussions/7503, also 1.78 has ABI change which causes our sciter version not working, https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
@@ -306,7 +309,7 @@ jobs:
           codesign --force --sign - --deep "$app"
           codesign --verify --deep --strict "$app"
           mkdir -p package
-          cp -R "$app" package/
+          ditto "$app" "package/RustDesk.app"
           ln -s /Applications package/Applications
           hdiutil create -volname "ThuisIT Support" -srcfolder package -format UDZO "ThuisIT-Support-${{ matrix.job.arch }}.dmg"
           shasum -a 256 ThuisIT-Support-*.dmg > SHA256SUMS.txt
@@ -339,6 +342,7 @@ jobs:
             fi
           done < <(find "$app" -type f -print0)
           codesign --verify --deep --strict --verbose=2 "$app"
+          test -f "$app/Contents/Resources/AppIcon.icns"
           echo "Build provenance: $GITHUB_SHA ($EXPECTED_ARCH); ad-hoc signature, not notarized."
 
       - name: Upload ThuisIT macOS preview
