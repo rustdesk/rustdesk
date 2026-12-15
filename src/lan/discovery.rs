@@ -144,24 +144,24 @@ pub(super) fn merge(
     }
     let mut addresses = previous.map(|p| p.ip_mac).unwrap_or_default();
     for (ip, mac) in peer.ip_mac {
-        if mac.is_empty() {
+        if mac.is_empty() || addresses.get(&ip) == Some(&mac) {
             continue;
         }
         let Ok(parsed) = mac.parse::<wol::MacAddr>() else {
             log::trace!("Ignoring invalid LAN discovery MAC address");
             continue;
         };
-        let known = addresses.contains_key(&ip);
-        if !known && addresses.len() >= MAX_ADDRESSES {
+        // Move the MAC before another interface can reuse its old IP.
+        let old_ip = addresses
+            .iter()
+            .find_map(|(key, old)| (old.parse().ok() == Some(parsed)).then(|| key.clone()));
+        if let Some(old_ip) = old_ip {
+            addresses.remove(&old_ip);
+        } else if !addresses.contains_key(&ip) && addresses.len() >= MAX_ADDRESSES {
             throttled_log!(LOG_INTERVAL, warn, "LAN discovery address limit reached");
-        } else if known
-            || !addresses
-                .values()
-                .any(|old| old.parse().ok() == Some(parsed))
-        {
-            // A DHCP address change does not add a new Wake-on-LAN destination.
-            addresses.insert(ip, mac);
+            continue;
         }
+        addresses.insert(ip, mac);
     }
     Some(DiscoveryPeer {
         ip_mac: addresses,
@@ -193,20 +193,21 @@ mod tests {
     fn changing_ips_leave_room_for_a_second_wake_on_lan_mac() {
         const WIFI: &str = "02:00:00:00:00:01";
         const ETHERNET: &str = "02:00:00:00:00:02";
-        let reply = |ip: String, mac: &str| DiscoveryPeer {
+        let reply = |ip: &str, mac: &str| DiscoveryPeer {
             id: "123456".into(),
-            ip_mac: HashMap::from([(ip, mac.into())]),
+            ip_mac: HashMap::from([(ip.into(), mac.into())]),
             ..Default::default()
         };
-        let mut saved = None;
-        for i in 1..=MAX_ADDRESSES {
-            saved = merge(reply(format!("192.0.2.{i}"), WIFI), saved, 0);
+        let saved = reply("192.0.2.1", WIFI);
+        let wifi = reply("192.0.2.2", WIFI);
+        let ethernet = reply("192.0.2.1", ETHERNET);
+        for (first, second) in [(wifi.clone(), ethernet.clone()), (ethernet, wifi)] {
+            let updated = merge(first, Some(saved.clone()), 1).unwrap();
+            assert_eq!(updated.ip_mac.len(), 1);
+            let peer = merge(second, Some(updated), 1).unwrap();
+            assert_eq!(peer.ip_mac["192.0.2.1"], ETHERNET);
+            assert_eq!(peer.ip_mac["192.0.2.2"], WIFI);
         }
-        saved = merge(reply("192.0.2.100".into(), ""), saved, 0);
-        let peer = merge(reply("192.0.2.101".into(), ETHERNET), saved, 0).unwrap();
-        assert_eq!(peer.ip_mac.len(), 2);
-        assert_eq!(peer.ip_mac["192.0.2.1"], WIFI);
-        assert_eq!(peer.ip_mac["192.0.2.101"], ETHERNET);
     }
 
     #[test]

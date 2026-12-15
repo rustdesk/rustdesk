@@ -79,8 +79,8 @@ pub(super) fn start_listening() -> ResultType<()> {
 #[tokio::main(flavor = "current_thread")]
 pub async fn discover() -> ResultType<()> {
     let peers = config::LanPeers::load().peers;
-    let deadline = Instant::now() + discovery::SCAN_DURATION;
     let sockets = send_query()?;
+    let deadline = Instant::now() + discovery::SCAN_DURATION;
     let rx = spawn_wait_responses(sockets, deadline);
     handle_received_peers(rx, deadline, peers).await?;
 
