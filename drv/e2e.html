@@ -1,0 +1,12 @@
+<!doctype html><html><head><meta charset="utf-8"><title>web e2e</title>
+<script id="custom-config" type="text/plain">{{CUSTOM_CONFIG}}</script>
+<script>
+  // What flutter/lib/web/bridge.dart and main.dart register; here they only log.
+  const quiet = new Set(["onRgba", "onCursorData"]);
+  for (const n of ["closeConnection", "dialog", "loginDialog", "onCursorData", "onFullscreenChanged", "onInitFinished",
+                   "onLoadAbFinished", "onLoadGroupFinished", "onRegisteredEvent", "onRgba", "onShortcutTriggered"])
+    window[n] = (...a) => { if (!quiet.has(n)) console.log(n, JSON.stringify(a).slice(0, 300)); };
+  window.onGlobalEvent = (s) => { if (!s.includes('"name":"cursor')) console.log("event", String(s).slice(0, 300)); };
+</script>
+<script type="module" src="js/dist/index.js"></script>
+</head><body></body></html>

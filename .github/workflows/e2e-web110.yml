@@ -1,0 +1,56 @@
+name: e2e-web110
+on:
+  push:
+    branches: ['e2e/web110-linux-autologin']
+    paths: ['.github/workflows/e2e-web110.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - name: command loop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BR: e2e/web110-linux-autologin
+        run: |
+          set -u
+          export W=$HOME/w; mkdir -p $W/out; cd $W
+          REPO="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git config --global user.name e2e; git config --global user.email e2e@localhost
+          git init -q src && git -C src remote add origin "$REPO"
+          touch done.txt
+          # The branch is public: the output goes out encrypted to the key in pub.pem.
+          push_out() {
+            rm -rf $W/outrepo; mkdir -p $W/outrepo
+            git init -q $W/outrepo && git -C $W/outrepo remote add origin "$REPO"
+            cp $W/out/loop.log $W/outrepo/ 2>/dev/null || true
+            tar czf $W/o.tgz -C $W out
+            openssl rand -hex 32 > $W/k
+            openssl enc -aes-256-cbc -pbkdf2 -pass file:$W/k -in $W/o.tgz -out $W/outrepo/out.tgz.enc
+            openssl pkeyutl -encrypt -pubin -inkey $W/src/pub.pem -pkeyopt rsa_padding_mode:oaep \
+              -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 -in $W/k -out $W/outrepo/k.enc
+            rm -f $W/k $W/o.tgz
+            git -C $W/outrepo add -A
+            git -C $W/outrepo commit -qm "out $(date -u +%T)"
+            git -C $W/outrepo push -qf origin HEAD:refs/heads/${BR}-out || true
+          }
+          end=$((SECONDS + 330*60))
+          while [ $SECONDS -lt $end ]; do
+            git -C src fetch -q origin "$BR" && git -C src checkout -q -f FETCH_HEAD
+            for f in $(ls src/cmd/*.sh 2>/dev/null | sort); do
+              n=$(basename "$f" .sh)
+              grep -qx "$n" done.txt && continue
+              echo "$n" >> done.txt
+              echo "== $n start $(date -u +%T)" >> out/loop.log
+              timeout 3000 bash "$f" > "out/$n.log" 2>&1
+              echo "exit=$? $(date -u +%T)" >> "out/$n.log"
+              echo "== $n end $(date -u +%T)" >> out/loop.log
+              push_out
+            done
+            [ -f src/cmd/STOP ] && break
+            sleep 10
+          done
+          push_out
