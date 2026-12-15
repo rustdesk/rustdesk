@@ -187,6 +187,12 @@ class MobileImeInput {
     }
     final before = _sent.characters.toList();
     final after = target.characters.toList();
+    final atEnd = _sentCursor == before.length && cursor == after.length;
+    // A mark can extend a grapheme that remote Backspace only partly deletes.
+    if (!deletedBoundary && atEnd && target.startsWith(_sent)) {
+      return MobileImeEdit(
+          text: target.substring(_sent.length), syncPlatform: sync);
+    }
     if (deletedBoundary && target.isNotEmpty) {
       // A crossed boundary has no retained prefix; only a suffix can be shared.
       return _differenceAtCursor(before, after,
@@ -208,8 +214,7 @@ class MobileImeInput {
           backspaces: before.length - common + (deletedBoundary ? 1 : 0),
           resetContext: true);
     }
-    if (!deletedBoundary &&
-        (_sentCursor != before.length || cursor != after.length)) {
+    if (!deletedBoundary && !atEnd) {
       return _differenceAtCursor(before, after,
           common: common, cursor: cursor, sync: sync);
     }

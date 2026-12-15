@@ -5,6 +5,18 @@ import 'mobile_text_input_context_test.dart' show currentClient, lateEdit;
 import 'mobile_text_input_test.dart' show InputFixture;
 
 void main() {
+  testWidgets('appending Thai marks sends only new text without Backspace',
+      (tester) async {
+    final input = InputFixture();
+    await input.mount(tester);
+    for (final word in ['ก', 'กิ', 'กิ่', 'กิ่ง']) {
+      await input.type(tester, word, composing: true);
+    }
+    expect(input.backspaces, 0);
+    expect(input.remoteText, 'กิ่ง');
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   final platforms =
       TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS});
   for (final (name, initial, remaining) in [
