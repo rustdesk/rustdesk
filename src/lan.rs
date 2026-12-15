@@ -73,7 +73,7 @@ pub(super) fn start_listening() -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn discover() -> ResultType<()> {
-    let discovery = discovery::Discovery::new(config::LanPeers::load().peers)?;
+    let discovery = discovery::Discovery::new(config::LanPeers::load().peers);
     let sockets = send_query()?;
     let rx = discovery.listen(sockets);
     discovery
@@ -223,6 +223,17 @@ fn send_query() -> ResultType<Vec<UdpSocket>> {
     Ok(sockets)
 }
 
+fn is_datagram_error(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(winapi::shared::winerror::WSAEMSGSIZE as i32) {
+        return true;
+    }
+    matches!(
+        error.kind(),
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused
+    )
+}
+
 fn wait_response(socket: UdpSocket, scan: &discovery::Scan) -> ResultType<()> {
     const READ_TIMEOUT: Duration = Duration::from_millis(10);
     const MAX_DATAGRAM_BYTES: usize = 2048;
@@ -233,6 +244,15 @@ fn wait_response(socket: UdpSocket, scan: &discovery::Scan) -> ResultType<()> {
     while scan.is_open() {
         let (len, addr) = match socket.recv_from(&mut buf) {
             Ok(packet) => packet,
+            Err(e) if is_datagram_error(&e) => {
+                scan.count_datagram(None)?;
+                hbb_common::throttled_log!(
+                    discovery::LOG_INTERVAL,
+                    warn,
+                    "LAN discovery datagram error: {e}"
+                );
+                continue;
+            }
             Err(e) => match e.kind() {
                 ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted => continue,
                 _ => return Err(e.into()),
@@ -256,4 +276,16 @@ fn wait_response(socket: UdpSocket, scan: &discovery::Scan) -> ResultType<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_truncation_is_a_recoverable_datagram_error() {
+        let error = std::io::Error::from_raw_os_error(winapi::shared::winerror::WSAEMSGSIZE as i32);
+        assert!(is_datagram_error(&error));
+        assert!(!is_datagram_error(&ErrorKind::PermissionDenied.into()));
+    }
 }
