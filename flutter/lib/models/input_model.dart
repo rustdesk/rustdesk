@@ -2237,13 +2237,13 @@ class InputModel {
       moveCanvas: moveCanvas,
       edgeScroll: edgeScroll,
     );
-    if (pos == null) {
-      return null;
-    }
+    // A forwarded press still needs its release outside the remote image.
     if (isMatchingMouseUp) {
       _pressedMouseButtons &= ~buttons;
+    } else if (pos == null) {
+      return null;
     }
-    if (type != '') {
+    if (type != '' || pos == null) {
       evt['x'] = '0';
       evt['y'] = '0';
     } else {
