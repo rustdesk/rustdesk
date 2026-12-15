@@ -245,6 +245,22 @@ jobs:
         with:
           name: ${{ matrix.job.target }}
 
+      - name: Select target FFmpeg for the cross-build
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          manifest = Path("vcpkg.json")
+          data = json.loads(manifest.read_text())
+          host, = (d for d in data["dependencies"] if d.get("name") == "ffmpeg" and d.get("host") is True)
+          target, = (d for d in data["dependencies"] if d.get("name") == "ffmpeg" and d.get("host") is False)
+          assert " | osx" in host["platform"] and " | osx" not in target["platform"]
+          host["platform"] = host["platform"].replace(" | osx", "")
+          target["platform"] = f'({target["platform"]}) | (osx & static)'
+          manifest.write_text(json.dumps(data, indent=2) + "\n")
+          PY
+
       - name: Install vcpkg dependencies
         env:
           VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
@@ -261,6 +277,10 @@ jobs:
             done
             exit 1
           fi
+          ffmpeg="$VCPKG_ROOT/installed/arm64-osx"
+          test -f "$ffmpeg/include/libavutil/attributes.h"
+          test -f "$ffmpeg/include/libavcodec/avcodec.h"
+          lipo "$ffmpeg/lib/libavutil.a" -verify_arch arm64
           head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
 
       - name: Save vcpkg binary cache
