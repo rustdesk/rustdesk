@@ -323,7 +323,9 @@ async fn handle_received_peers(
         tokio::select! {
             data = discovery::next_response(&mut rx, deadline) => match data {
                 Some(peer) => {
-                    let previous = peers.iter().position(|p| p.id == peer.id).map(|i| peers.remove(i));
+                    let previous = peers.iter().position(|p| p.is_same_peer(&peer))
+                        .or_else(|| peers.iter().position(|p| p.id == peer.id))
+                        .map(|i| peers.remove(i));
                     let Some(peer) = discovery::merge(peer, previous, peers.len()) else {
                         continue;
                     };

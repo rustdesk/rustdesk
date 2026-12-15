@@ -144,12 +144,22 @@ pub(super) fn merge(
     }
     let mut addresses = previous.map(|p| p.ip_mac).unwrap_or_default();
     for (ip, mac) in peer.ip_mac {
+        if mac.is_empty() {
+            continue;
+        }
+        let Ok(parsed) = mac.parse::<wol::MacAddr>() else {
+            log::trace!("Ignoring invalid LAN discovery MAC address");
+            continue;
+        };
         let known = addresses.contains_key(&ip);
         if !known && addresses.len() >= MAX_ADDRESSES {
             throttled_log!(LOG_INTERVAL, warn, "LAN discovery address limit reached");
-        } else if !mac.is_empty() && mac.parse::<wol::MacAddr>().is_err() {
-            log::trace!("Ignoring invalid LAN discovery MAC address");
-        } else if !known || !mac.is_empty() {
+        } else if known
+            || !addresses
+                .values()
+                .any(|old| old.parse().ok() == Some(parsed))
+        {
+            // A DHCP address change does not add a new Wake-on-LAN destination.
             addresses.insert(ip, mac);
         }
     }
@@ -165,17 +175,38 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn receiving_a_peer_does_not_extend_the_scan() {
+        const MARGIN: Duration = Duration::from_millis(10);
         let (tx, mut rx) = mpsc::channel(1);
         let deadline = Instant::now() + SCAN_DURATION;
         tokio::time::advance(SCAN_DURATION / 2).await;
         tx.try_send(DiscoveryPeer::default()).unwrap();
         assert!(next_response(&mut rx, deadline).await.is_some());
         let wait = next_response(&mut rx, deadline);
-        assert!(tokio::time::timeout(SCAN_DURATION, wait)
+        assert!(tokio::time::timeout_at(deadline + MARGIN, wait)
             .await
             .unwrap()
             .is_none());
         assert!(Instant::now() >= deadline);
+    }
+
+    #[test]
+    fn changing_ips_leave_room_for_a_second_wake_on_lan_mac() {
+        const WIFI: &str = "02:00:00:00:00:01";
+        const ETHERNET: &str = "02:00:00:00:00:02";
+        let reply = |ip: String, mac: &str| DiscoveryPeer {
+            id: "123456".into(),
+            ip_mac: HashMap::from([(ip, mac.into())]),
+            ..Default::default()
+        };
+        let mut saved = None;
+        for i in 1..=MAX_ADDRESSES {
+            saved = merge(reply(format!("192.0.2.{i}"), WIFI), saved, 0);
+        }
+        saved = merge(reply("192.0.2.100".into(), ""), saved, 0);
+        let peer = merge(reply("192.0.2.101".into(), ETHERNET), saved, 0).unwrap();
+        assert_eq!(peer.ip_mac.len(), 2);
+        assert_eq!(peer.ip_mac["192.0.2.1"], WIFI);
+        assert_eq!(peer.ip_mac["192.0.2.101"], ETHERNET);
     }
 
     #[test]
