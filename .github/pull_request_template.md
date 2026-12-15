@@ -35,11 +35,27 @@ Feature approval ([required for features](https://github.com/rustdesk/rustdesk/d
 
 <!--
 Compiling, unit tests, CI, code reading, and AI analysis are not substitutes for this.
-If you could not reproduce the issue or lack the environment, say so below.
 Do not claim a fix based on reasoning alone.
+No device for a platform this PR touches? Run the test on a GitHub-hosted runner
+(windows-2022, windows-11-arm, macos-latest, ubuntu-24.04, or an Android emulator on
+ubuntu-24.04). More in AGENTS.md:
+https://github.com/rustdesk/rustdesk/blob/master/AGENTS.md#end-to-end-tests-on-a-platform-you-do-not-have
+- Start the workflow with a push to a throwaway branch in your fork, and delete the
+  branch afterwards.
+- Test this PR's CI artifact, or a build made in the workflow.
+- Peers need no server: before the first start, write `password` in RustDesk.toml and
+  `direct-server = 'Y'`, `custom-rendezvous-server = '127.0.0.1'` in RustDesk2.toml,
+  then connect to 127.0.0.1:21118 with `--connect ... --password <pw>`. An Android
+  emulator reaches its runner at 10.0.2.2.
+- Script any step that waits for a person, such as UAC, and say so here.
+- Runner logs are public: use throwaway passwords and do not print IDs or tokens.
+- For each runner test, give the commit, the runner image and a link to the run, and
+  attach screenshots of the result. You can put them in a secret gist (`gh gist create`
+  without `--public`, then push the PNGs with git, since it takes no binary files) and
+  embed them by their gist.githubusercontent.com/<user>/<id>/raw/<sha>/<file> URL.
+Under "Not tested", list only what neither a device nor a runner can cover, and why.
 -->
-
-**Environment** (each device: OS and version, controlling or controlled side; direct or relay; public or self-hosted server):
+**Environment** (each device or runner: OS and version, controlling or controlled side; direct or relay; public or self-hosted server):
 
 -
 
@@ -63,15 +79,24 @@ Write "No UI impact" if there is none.
 ## AI cross-review
 
 <!--
-Have this diff reviewed by AI models other than the one that wrote it.
+Have this diff reviewed by at least two of the latest flagship models from different
+vendors (for example the newest GPT, Claude and Gemini releases), other than the one
+that wrote it, at a high reasoning effort. The review bots on this repository
+(Greptile, CodeRabbit, Copilot code review) run on every PR anyway and do not count.
+Give each reviewer the same neutral prompt: the issue, the diff and the relevant
+unchanged code, without your own conclusions.
 Reviewers can be wrong or hallucinate, so do not apply findings blindly: judge
 each one yourself. Fix the real issues; a finding you leave unfixed is fine if
 you can explain why.
-As proof, paste each model's review output (or a share link to the conversation)
-and, for each finding, what you decided and why. Put long output in a <details> block.
+Under "Models used", name each model's exact version and reasoning effort. Below it,
+paste each model's full review output in its own <details> block (a share link alone
+is not enough) and, for each finding, what you decided and why.
 -->
 
-**Models used:**
+**Models used** (exact version and reasoning effort):
+
+-
+-
 
 **Review output, and your decision on each finding:**
 
@@ -91,9 +116,9 @@ New code that only runs when the new feature is used does not need to be listed.
 ## Checklist
 
 - [ ] Features: a maintainer approved this in a discussion before I started, as required by [#17223](https://github.com/rustdesk/rustdesk/discussions/17223). Unapproved feature PRs may be closed without review.
-- [ ] I tested this end to end on real devices on every platform it touches, as required by [#17225](https://github.com/rustdesk/rustdesk/discussions/17225), and the results above come from those runs.
+- [ ] I tested this end to end on every platform it touches, on real devices or GitHub-hosted runners, as required by [#17225](https://github.com/rustdesk/rustdesk/discussions/17225), and the results above come from those runs.
 - [ ] Bug fixes: I reproduced the original issue on master and confirmed this PR fixes it.
 - [ ] UI added, changed, or affected: I uploaded a video or screenshots above that prove the change.
 - [ ] I re-tested the existing functionality listed under "Regression surface".
 - [ ] The diff contains only what this change needs: no unrelated refactoring, formatting, renames, or drive-by fixes.
-- [ ] I had this diff cross-reviewed by different AI models, not only the one that wrote it, and included their review output above. I judged each finding myself instead of applying it blindly: I fixed the real issues and can explain why I left the others.
+- [ ] I had this diff cross-reviewed by at least two of the latest models from different vendors, not only the one that wrote it and not only the review bots, and pasted each model's full review output above. I judged each finding myself instead of applying it blindly: I fixed the real issues and can explain why I left the others.
