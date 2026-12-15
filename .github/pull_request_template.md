@@ -49,6 +49,9 @@ https://github.com/rustdesk/rustdesk/blob/master/AGENTS.md#end-to-end-tests-on-a
   `direct-server = 'Y'`, `custom-rendezvous-server = '127.0.0.1'` in its RustDesk2.toml,
   start it, then connect to 127.0.0.1:21118 with `--connect ... --password <pw>`. An
   Android emulator connects to a peer on its runner at 10.0.2.2:21118.
+- If this PR changes what one peer sends to another (protocol fields, clipboard data,
+  option values), also connect an official older release to this build, in each direction
+  the change affects, and say which release you used.
 - Script any step that waits for a person, such as UAC, and say so here.
 - Runner logs, artifacts and screenshots are public: use throwaway accounts and
   passwords, show or print no IDs or tokens, and encrypt anything sensitive you take out.
@@ -109,7 +112,9 @@ is not enough) and, for each finding, what you decided and why.
 <!--
 List the existing files and runtime paths whose behavior changes, why each change
 is unavoidable, and which existing functionality around them you re-tested.
-Cover backward compatibility (older clients/servers) and other platforms.
+Cover backward compatibility (older clients/servers) and other platforms. An older peer
+that would lose data, fail without an error, or crash needs a version gate, not a line
+under "Known limits".
 New code that only runs when the new feature is used does not need to be listed.
 -->
 
@@ -124,5 +129,6 @@ New code that only runs when the new feature is used does not need to be listed.
 - [ ] Bug fixes: I reproduced the original issue on master and confirmed this PR fixes it.
 - [ ] UI added, changed, or affected: I uploaded a video or screenshots above that prove the change.
 - [ ] I re-tested the existing functionality listed under "Regression surface".
+- [ ] If this changes what one peer sends to another: I tested it against an official older release, and gated it on the peer version wherever an older peer would lose data or fail silently.
 - [ ] The diff contains only what this change needs: no unrelated refactoring, formatting, renames, or drive-by fixes.
 - [ ] I had this diff cross-reviewed by at least two of the latest models from different vendors, none of them the model that wrote it or a review bot, and pasted each model's full review output above. I judged each finding myself instead of applying it blindly: I fixed the real issues and can explain why I left the others.
