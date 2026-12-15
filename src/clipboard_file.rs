@@ -530,14 +530,17 @@ mod tests {
 
     #[test]
     fn test_file_size_flag_cleared_for_old_peer() {
-        // Two descriptors as a 1.5.5 Windows sender builds them: a 5-byte file and a directory.
+        // Two 5-byte files as a 1.5.5 Windows sender describes them.
         const FD_ATTRIBUTES: u32 = 0x04;
         const FD_FILESIZE: u32 = 0x40;
         let mut fgd = 2u32.to_le_bytes().to_vec();
-        for flags in [FD_ATTRIBUTES | FD_FILESIZE, FD_ATTRIBUTES] {
+        let mut expected = fgd.clone();
+        for _ in 0..2 {
             let mut fd = vec![0u8; 592];
-            fd[..4].copy_from_slice(&flags.to_le_bytes());
             fd[68..72].copy_from_slice(&5u32.to_le_bytes()); // nFileSizeLow
+            fd[..4].copy_from_slice(&FD_ATTRIBUTES.to_le_bytes());
+            expected.extend(&fd);
+            fd[..4].copy_from_slice(&(FD_ATTRIBUTES | FD_FILESIZE).to_le_bytes());
             fgd.extend(fd);
         }
         let send = |version: &str| {
@@ -557,10 +560,7 @@ mod tests {
             }
         };
 
-        let old = send("1.2.3");
-        assert_eq!(old.len(), fgd.len());
-        assert_eq!(old[4..8], FD_ATTRIBUTES.to_le_bytes());
-        assert_eq!(old[8..], fgd[8..]);
+        assert_eq!(send("1.2.3"), expected);
         assert_eq!(send("1.3.8"), fgd);
     }
 }
