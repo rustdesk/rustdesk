@@ -1542,6 +1542,10 @@ pub async fn lock_screen() {
         // xdg_screensaver lock not work on Linux from our service somehow
         // loginctl lock-session also not work, they both work run rustdesk from cmd
         std::thread::spawn(|| {
+            // At a lock screen or greeter, Super+L types `l` into its password field.
+            if crate::platform::is_logon_screen() {
+                return;
+            }
             let mut key_event = KeyEvent::new();
 
             key_event.set_chr('l' as _);
