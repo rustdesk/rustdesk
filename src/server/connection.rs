@@ -2319,19 +2319,8 @@ impl Connection<'_> {
                     }
                     #[cfg(target_os = "linux")]
                     if !crate::platform::is_x11() {
-                        // use rdp_input when uinput is not available in wayland. Ex: flatpak
-                        let mode = if input_service::wayland_use_rdp_input() {
-                            match setup_rdp_input().await {
-                                Ok(mode) => mode,
-                                Err(err) => {
-                                    log::error!("Failed to initialize RDP input: {err}");
-                                    None
-                                }
-                            }
-                        } else {
-                            input_service::scroll_mode()
-                        };
-                        platform_additions.extend(input_service::scroll_capabilities(mode));
+                        platform_additions
+                            .extend(input_service::setup_wayland_input_for_login().await);
                         pi.platform_additions =
                             serde_json::Value::Object(platform_additions).to_string();
                     }

@@ -813,6 +813,25 @@ pub async fn setup_uinput(minx: i32, maxx: i32, miny: i32, maxy: i32) -> ResultT
 }
 
 #[cfg(target_os = "linux")]
+pub(super) async fn setup_wayland_input_for_login() -> serde_json::Map<String, serde_json::Value> {
+    let mode = if wayland_use_rdp_input() {
+        setup_rdp_input().await.unwrap_or_else(|err| {
+            log::error!("Failed to initialize RDP input: {err}");
+            None
+        })
+    } else {
+        // Keyboard LED synchronization can hold ENIGO while waiting for uinput.
+        tokio::task::spawn_blocking(scroll_mode)
+            .await
+            .unwrap_or_else(|err| {
+                log::error!("Failed to query uinput scroll mode: {err}");
+                None
+            })
+    };
+    scroll_capabilities(mode)
+}
+
+#[cfg(target_os = "linux")]
 pub async fn setup_rdp_input() -> ResultType<Option<ScrollMode>, Box<dyn std::error::Error>> {
     // ShellVersion is desktop-wide. Use the current stream after the D-Bus call.
     let conn = RDP_SESSION_INFO
