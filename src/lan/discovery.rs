@@ -154,6 +154,8 @@ impl Discovery {
         let known = ip_mac.contains_key(&ip);
         if !known && ip_mac.len() >= MAX_ADDRESSES {
             throttled_log!(LOG_INTERVAL, warn, "LAN discovery address limit reached");
+        } else if !peer.mac.is_empty() && peer.mac.parse::<wol::MacAddr>().is_err() {
+            log::trace!("Ignoring invalid LAN discovery MAC address");
         } else if !known || !peer.mac.is_empty() {
             ip_mac.insert(ip, peer.mac);
         }
@@ -180,8 +182,6 @@ impl Discovery {
             throttled_log!(LOG_INTERVAL, warn, "Oversized LAN cache retained");
         }
         let mut last_save: Option<Instant> = None;
-        // A scan with no replies must still mark the previous devices offline.
-        let mut pending = true;
         while let Ok(Some((ip, peer))) = tokio::time::timeout_at(self.deadline, rx.recv()).await {
             if Instant::now() >= self.deadline {
                 break;
@@ -189,16 +189,13 @@ impl Discovery {
             if !self.merge(ip, peer) {
                 continue;
             }
-            pending = true;
             if incremental && last_save.map_or(true, |t| t.elapsed() >= SAVE_INTERVAL) {
                 save(&self.peers);
                 last_save = Some(Instant::now());
-                pending = false;
             }
         }
-        if pending {
-            save(&self.peers);
-        }
+        // LanPeers::store only logs failures, so an incremental write cannot confirm persistence.
+        save(&self.peers);
     }
 }
 
@@ -237,11 +234,14 @@ mod tests {
         let start = Instant::now();
         tokio::time::advance(SCAN_DURATION / 2).await;
         tx.try_send(reply("123456", 1)).unwrap();
-        let mut saved = Vec::new();
-        let scan = discovery.collect(rx, |peers| saved = peers.to_vec());
+        let mut final_id = None;
+        let scan = discovery.collect(rx, |peers| {
+            if start.elapsed() >= SCAN_DURATION {
+                final_id = peers.first().map(|peer| peer.id.clone());
+            }
+        });
         tokio::time::timeout(SCAN_DURATION, scan).await.unwrap();
-        assert_eq!(saved[0].id, "123456");
-        assert!(start.elapsed() >= SCAN_DURATION);
+        assert_eq!(final_id.as_deref(), Some("123456"));
         assert!(start.elapsed() < SCAN_DURATION + SAVE_INTERVAL);
     }
 
@@ -282,6 +282,9 @@ mod tests {
         let mut missing_mac = reply("123456", 1);
         missing_mac.1.mac.clear();
         replies.push(missing_mac.clone());
+        let mut invalid_mac = reply("123456", 1);
+        invalid_mac.1.mac = "02:00:00:00:00:ZZ".into();
+        replies.push(invalid_mac);
         let saved = scan(Vec::new(), replies).await;
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].username, "Müller");
