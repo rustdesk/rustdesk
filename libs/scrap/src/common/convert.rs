@@ -745,6 +745,39 @@ mod tests {
     }
 
     #[test]
+    fn converts_known_pixel_values() {
+        let fmt = i420_fmt(4, 4, 32, 16);
+        let (u, v) = (fmt.u, fmt.v);
+        let mut dst = Vec::new();
+        let mut mid = Vec::new();
+        for (b, g, r, exp_y, exp_u, exp_v) in [
+            (255u8, 255u8, 255u8, 235u8, 128u8, 128u8),
+            (0, 0, 0, 16, 128, 128),
+            (0, 0, 255, 82, 90, 239),
+        ] {
+            let mut data = vec![0u8; 4 * 4 * 4];
+            for px in data.chunks_exact_mut(4) {
+                px[0] = b;
+                px[1] = g;
+                px[2] = r;
+                px[3] = 255;
+            }
+            let buf = MockPixelBuffer {
+                data: &data,
+                pixfmt: crate::Pixfmt::BGRA,
+                width: 4,
+                height: 4,
+                stride: 16,
+            };
+            dst.clear();
+            convert_to_yuv(&buf, fmt.clone(), &mut dst, &mut mid).unwrap();
+            assert!((dst[0] as i32 - exp_y as i32).abs() <= 4, "Y {}", dst[0]);
+            assert!((dst[u] as i32 - exp_u as i32).abs() <= 4, "U {}", dst[u]);
+            assert!((dst[v] as i32 - exp_v as i32).abs() <= 4, "V {}", dst[v]);
+        }
+    }
+
+    #[test]
     fn converts_rgb565_source() {
         let data = [0u8; 24];
         let buf = MockPixelBuffer {
