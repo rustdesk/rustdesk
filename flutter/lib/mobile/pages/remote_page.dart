@@ -76,7 +76,7 @@ bool hasMobileTouchCommandModifier(InputModel inputModel) {
       (inputModel.command && !keyboard.isMetaPressed);
 }
 
-bool _isAndroidCommand(KeyEvent event) {
+bool _isAndroidKeypadCommand(KeyEvent event) {
   if (defaultTargetPlatform != TargetPlatform.android) return false;
   final key = event.logicalKey;
   final keypadArrow = const [
@@ -85,15 +85,9 @@ bool _isAndroidCommand(KeyEvent event) {
     LogicalKeyboardKey.numpad6,
     LogicalKeyboardKey.numpad8,
   ].contains(key);
-  if (keypadArrow || isKeypadEditingKey(key)) {
-    // Flutter can miss Num Lock if it was enabled before the app started.
-    return event.character?.isEmpty ?? true;
-  }
-  return const [
-    LogicalKeyboardKey.contextMenu,
-    LogicalKeyboardKey.pause,
-    LogicalKeyboardKey.scrollLock,
-  ].contains(key);
+  // Flutter can miss Num Lock if it was enabled before the app started.
+  return (keypadArrow || isKeypadEditingKey(key)) &&
+      (event.character?.isEmpty ?? true);
 }
 
 KeyEventResult handleMobileCommandKey(KeyEvent event,
@@ -121,7 +115,7 @@ KeyEventResult handleMobileCommandKey(KeyEvent event,
         LogicalKeyboardKey.metaRight,
       ].contains(key) ||
       isMobileEditingCommand(key) ||
-      _isAndroidCommand(event);
+      _isAndroidKeypadCommand(event);
   // Shifted text belongs to the IME unless a local binding claims it.
   if (shortcut ||
       command ||

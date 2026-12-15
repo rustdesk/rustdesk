@@ -27,6 +27,12 @@ bool isMobileEditingCommand(LogicalKeyboardKey key) =>
       LogicalKeyboardKey.delete,
       LogicalKeyboardKey.insert,
     ].contains(key) ||
+    (defaultTargetPlatform == TargetPlatform.android &&
+        const [
+          LogicalKeyboardKey.contextMenu,
+          LogicalKeyboardKey.pause,
+          LogicalKeyboardKey.scrollLock,
+        ].contains(key)) ||
     (key.keyId >= LogicalKeyboardKey.f1.keyId &&
         key.keyId <= LogicalKeyboardKey.f12.keyId);
 
