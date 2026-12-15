@@ -228,12 +228,14 @@ def main():
             # As the report: Explorer's Copy on the controller, right-click Paste on the host's desktop.
             ("c2h-desk-field", "c2h", ["fielddata.txt"], "desktop", "explorer"),
             ("c2h-ex-multi", "c2h", ["a.bin", "b.pdf", "note.txt"], "explorer", "explorer"),
+            ("c2h-ole-multi", "c2h", ["a.bin", "b.pdf", "note.txt"], "ole", "explorer"),
             ("c2h-ex-zip", "c2h", ["archive.zip"], "explorer", "explorer"),
         ]
     if DIRS in ("h2c", "both"):
         cases += [
             ("h2c-ex-txt", "h2c", ["note.txt"], "explorer", "list"),
             ("h2c-ex-multi", "h2c", ["a.bin", "b.pdf", "note.txt"], "explorer", "list"),
+            ("h2c-ole-multi", "h2c", ["a.bin", "b.pdf", "note.txt"], "ole", "list"),
             ("h2c-ex-zip", "h2c", ["archive.zip"], "explorer", "list"),
         ]
     for c in cases:

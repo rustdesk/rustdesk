@@ -144,6 +144,11 @@ def desktop(folder):
 
 
 def explorer(folder):
+    # Folder windows of earlier cases would keep the focus and take the Ctrl+V.
+    for w in windows():
+        if w["class"] == "CabinetWClass":
+            user32.PostMessageW(w["hwnd"], 0x10, 0, 0)
+    time.sleep(1.5)
     before = {w["hwnd"] for w in windows()}
     subprocess.Popen(["explorer.exe", folder])
     name = os.path.basename(folder)
@@ -165,7 +170,20 @@ def explorer(folder):
     # The empty part of the file list.
     click((r.left + r.right) // 2, r.top + (r.bottom - r.top) * 2 // 3)
     time.sleep(0.5)
+    for _ in range(3):
+        if user32.GetForegroundWindow() == hwnd:
+            break
+        user32.ShowWindow(hwnd, 6)
+        time.sleep(0.5)
+        user32.ShowWindow(hwnd, 3)
+        user32.SetForegroundWindow(hwnd)
+        time.sleep(1)
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        click((r.left + r.right) // 2, r.top + (r.bottom - r.top) * 2 // 3)
+        time.sleep(0.5)
     fg = user32.GetForegroundWindow() == hwnd
+    if not fg:
+        return {"ok": False, "error": "Explorer window not in the foreground; no Ctrl+V sent", "hwnd": hwnd}
     for i in (key(0x11), key(0x56), key(0x56, True), key(0x11, True)):
         send(i)
         time.sleep(0.05)

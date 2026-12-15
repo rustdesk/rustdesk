@@ -112,6 +112,9 @@ Step "controller config"
 $ctl = "C:\Users\$user\AppData\Roaming\RustDesk\config"
 New-Item -ItemType Directory -Force $ctl | Out-Null
 [IO.File]::WriteAllText("$ctl\RustDesk2.toml", "[options]`ncustom-rendezvous-server = '127.0.0.1:1'`n", $utf8)
+# Before 1.3.8 a controller sends no files until "Enable file copy and paste" is on; its default
+# comes from here. Newer controllers have it on by default.
+[IO.File]::WriteAllText("$ctl\RustDesk_default.toml", "[options]`nenable_file_transfer = 'Y'`n", $utf8)
 
 Step "agent in the controller session"
 $shared = 'C:\e2e-shared'
