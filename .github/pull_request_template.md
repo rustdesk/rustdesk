@@ -35,10 +35,11 @@ Feature approval ([required for features](https://github.com/rustdesk/rustdesk/d
 
 <!--
 Compiling, unit tests, CI, code reading, and AI analysis are not substitutes for this.
+If you could not reproduce the issue or lack the environment, say so below.
 Do not claim a fix based on reasoning alone.
-No device for a platform this PR touches? Run the test on a GitHub-hosted runner
-(windows-2022, windows-11-arm, macos-latest, ubuntu-24.04, or an Android emulator on
-ubuntu-24.04). More in AGENTS.md:
+Real devices and GitHub-hosted runners both count. If you lack a device for a platform
+this PR touches, you can use a runner (windows-2022, windows-11-arm, macos-latest,
+ubuntu-24.04, or an Android emulator on ubuntu-24.04). More in AGENTS.md:
 https://github.com/rustdesk/rustdesk/blob/master/AGENTS.md#end-to-end-tests-on-a-platform-you-do-not-have
 - Enable Actions in your fork, start your workflow with a push to a throwaway branch
   there, and delete the branch afterwards.
@@ -56,8 +57,6 @@ https://github.com/rustdesk/rustdesk/blob/master/AGENTS.md#end-to-end-tests-on-a
   a text file without `--public` (it takes no binary files), clone the gist, push the
   PNGs with git, and embed them by their
   gist.githubusercontent.com/<user>/<id>/raw/<sha>/<file> URL.
-Under "Not tested / could not reproduce", list what neither a device nor a runner can
-cover and why, and any reproduction attempt that failed and what you tried.
 -->
 
 **Environment** (each device or runner: OS and version, controlling or controlled side; direct or relay; public or self-hosted server):
