@@ -3,7 +3,8 @@
 //! A socket starts out probing: every registration goes sealed. Two unanswered in a row and the
 //! server is taken for one without the seal: registrations go plaintext, and every fourth one
 //! takes a hello to notice an upgrade. A sealed datagram that opens makes the socket sealed, where
-//! nothing goes plaintext and a plaintext answer to a registration is dropped as forged. A
+//! nothing goes plaintext and a plaintext answer to a registration is dropped as forged. So is
+//! a plaintext push while probing: no registration has gone out for a server to send it after. A
 //! missed answer while sealed is retried both under the session and with a hello, since a server
 //! restart retires every session; the session stays for pushes until a welcome replaces it. Such
 //! a socket never falls back: its server seals. Only a new socket, which may reach another
@@ -18,18 +19,20 @@ use hbb_common::{
     protobuf::Message as _,
     rendezvous_proto::{rendezvous_message, RendezvousMessage},
     sodiumoxide::crypto::sign,
+    tokio,
     udp::FramedSocket,
     udp_seal::{self, ClientSeal, OneShot},
     ResultType,
 };
-use std::sync::Mutex;
+use std::future::Future;
 
 const PROBE_TRIES: u8 = 2;
 const PROBE_EVERY: u8 = 4;
 
-// The hosts whose registration is sealed now and their sessions: a one-off datagram to one of them
-// goes under it too. Only a socket with a session adds its host, so an older server never gets one.
-static SEALED: Mutex<Vec<(String, OneShot)>> = Mutex::new(Vec::new());
+tokio::task_local! {
+    // The session a sealed push came under, for the task that answers it.
+    static ONE_SHOT: Option<OneShot>;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
@@ -47,8 +50,7 @@ impl Mode {
 }
 
 pub(super) struct SealState {
-    host: String,
-    server: Option<sign::PublicKey>,
+    key: String,
     seal: Option<ClientSeal>,
     mode: Mode,
 }
@@ -59,13 +61,13 @@ pub(super) fn device_key() -> Option<sign::SecretKey> {
 }
 
 impl SealState {
-    /// Without a key for this server nothing is sealed and every path runs as before. The public
-    /// server's key stands in for an empty setting, and it is no key for any other server.
+    /// Without a key for this server nothing is sealed and every path runs as before, `device`
+    /// not called. The public server's key stands in for an empty setting, and it is no key for
+    /// any other server.
     pub(super) fn new(
-        host: &str,
         key: &str,
         public_server: bool,
-        device: Option<sign::SecretKey>,
+        device: impl FnOnce() -> Option<sign::SecretKey>,
     ) -> Self {
         let server = if key == RS_PUB_KEY && !public_server {
             None
@@ -73,10 +75,27 @@ impl SealState {
             crate::common::get_rs_pk(key)
         };
         Self {
-            host: host.to_owned(),
-            server,
-            seal: server.and_then(|pk| ClientSeal::new(&pk, device)),
+            key: key.to_owned(),
+            seal: server.and_then(|pk| ClientSeal::new(&pk, device())),
             mode: Mode::Probing(0),
+        }
+    }
+
+    /// The key as it is set now: saving or changing one restarts no mediator, so each round
+    /// looks, and starts over under a key that changed.
+    pub(super) async fn refresh(&mut self) {
+        let key = crate::get_key(true).await;
+        self.on_key(&key, crate::using_public_server(), device_key);
+    }
+
+    fn on_key(
+        &mut self,
+        key: &str,
+        public_server: bool,
+        device: impl FnOnce() -> Option<sign::SecretKey>,
+    ) {
+        if self.key != key {
+            *self = Self::new(key, public_server, device);
         }
     }
 
@@ -92,7 +111,7 @@ impl SealState {
             Mode::Fallback(r) => Mode::Fallback((r + 1) % PROBE_EVERY),
             mode => mode,
         };
-        self.set_mode(mode);
+        self.mode = mode;
     }
 
     /// A new socket may be a new path, so one that sealed is probed again. One that had not
@@ -102,8 +121,16 @@ impl SealState {
             seal.reset();
         }
         if self.mode.seals() {
-            self.set_mode(Mode::Probing(0));
+            self.mode = Mode::Probing(0);
         }
+    }
+
+    /// The round's datagram on a socket with no session yet: a hello alone, so that nothing a
+    /// registration does on its way out is done for one. The registration follows the welcome.
+    pub(super) fn opening_hello(&mut self) -> Option<Vec<u8>> {
+        let sealed = !matches!(self.mode, Mode::Fallback(_));
+        let seal = self.seal.as_mut().filter(|s| sealed && !s.has_session())?;
+        seal.hello(&[])
     }
 
     pub(super) fn round_sink<'a>(
@@ -141,9 +168,7 @@ impl SealState {
             _ => return Some((bytes, false)),
         };
         let payload = seal.open(&bytes)?;
-        self.set_mode(Mode::Sealed);
-        // A welcome may have brought a new session.
-        self.publish();
+        self.mode = Mode::Sealed;
         Some((BytesMut::from(&payload[..]), true))
     }
 
@@ -164,8 +189,8 @@ impl SealState {
     }
 
     /// Whether to act on a parsed message. Unless the socket fell back, every registration went
-    /// sealed, so a plaintext answer to one is forged; once sealed, so is a plaintext push from a
-    /// server that seals every push.
+    /// sealed, so a plaintext answer to one is forged; so is a plaintext push while probing, and
+    /// once sealed one from a server that seals every push.
     pub(super) fn on_message(
         &mut self,
         sealed: bool,
@@ -184,42 +209,8 @@ impl SealState {
                 Some(rendezvous_message::Union::RegisterPeerResponse(_))
                 | Some(rendezvous_message::Union::RegisterPkResponse(_)),
             ) => false,
-            (Mode::Probing(_), _) => true,
+            (Mode::Probing(_), _) => false,
             (Mode::Sealed | Mode::Resealing, _) => !seal.pushes_sealed(),
-        }
-    }
-
-    fn set_mode(&mut self, mode: Mode) {
-        if self.mode == mode {
-            return;
-        }
-        let was_sealed = self.mode.seals();
-        self.mode = mode;
-        match self.server {
-            Some(_) if mode == Mode::Sealed => self.publish(),
-            _ if was_sealed && !mode.seals() => self.forget_sealed(),
-            _ => {}
-        }
-    }
-
-    fn publish(&self) {
-        let Some(one_shot) = self.seal.as_ref().and_then(ClientSeal::one_shot) else {
-            return;
-        };
-        let mut sealed = SEALED.lock().unwrap();
-        sealed.retain(|e| e.0 != self.host);
-        sealed.push((self.host.clone(), one_shot));
-    }
-
-    fn forget_sealed(&self) {
-        SEALED.lock().unwrap().retain(|e| e.0 != self.host);
-    }
-}
-
-impl Drop for SealState {
-    fn drop(&mut self) {
-        if self.mode.seals() {
-            self.forget_sealed();
         }
     }
 }
@@ -275,20 +266,27 @@ pub(super) fn probe(seal: &mut ClientSeal) -> ResultType<Vec<u8>> {
     }
 }
 
-/// A one-off datagram to `host`, the PunchHoleSent of a UDP punch, goes sealed only while that
-/// host's registration is: an older server would drop it, and the punch with it. It goes under the
-/// registration's session.
-pub(super) fn seal_one_shot(host: &str, data: Vec<u8>) -> Vec<u8> {
-    let one_shot = SEALED
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|e| e.0 == host)
-        .map(|e| e.1.clone());
-    let sealed = one_shot.and_then(|one_shot| one_shot.seal(&data));
-    match sealed {
-        Some(sealed) => sealed,
-        None => data,
+/// Runs the answer to a push with the session the push came under, if it came sealed: what the
+/// answer sends from another socket goes under that session, whatever has become of the
+/// registration's socket by then.
+pub(super) fn answering<F: Future>(sink: &Sink<'_>, answer: F) -> impl Future<Output = F::Output> {
+    let one_shot = match sink {
+        Sink::Sealed(_, _, seal, _) => seal.one_shot(),
+        _ => None,
+    };
+    ONE_SHOT.scope(one_shot, answer)
+}
+
+/// A one-off datagram, the PunchHoleSent of a UDP punch, goes sealed where the PunchHole it
+/// answers came sealed, and never in plaintext then. Any other goes as before: an older server
+/// would drop a sealed one, and the punch with it.
+pub(super) fn seal_one_shot(data: Vec<u8>) -> ResultType<Vec<u8>> {
+    let Some(one_shot) = ONE_SHOT.try_with(Clone::clone).ok().flatten() else {
+        return Ok(data);
+    };
+    match one_shot.seal(&data) {
+        Some(sealed) => Ok(sealed),
+        None => bail!("failed to seal a datagram to the rendezvous server"),
     }
 }
 
@@ -301,12 +299,11 @@ mod tests {
         udp_seal::{Reply, ServerKey, CAP_PUSHES_SEALED},
     };
 
-    // Each test names its own host: the sealed host is process-wide and tests run in parallel.
-    fn state(host: &str) -> (SealState, ServerKey) {
+    fn state() -> (SealState, ServerKey) {
         let (pk, sk) = sign::gen_keypair();
-        let device = Some(sign::gen_keypair().1);
+        let device = || Some(sign::gen_keypair().1);
         (
-            SealState::new(host, &crate::encode64(pk.0), false, device),
+            SealState::new(&crate::encode64(pk.0), false, device),
             ServerKey::new(&sk, [1u8; 32]).unwrap(),
         )
     }
@@ -340,7 +337,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_unanswered_hellos_fall_back_and_every_fourth_round_probes() {
-        let (mut state, _) = state("fall-back");
+        let (mut state, _) = state();
         let timeouts = [false, true, true, false, false, false, false, false];
         assert_eq!(
             rounds(&mut state, &timeouts).await,
@@ -351,19 +348,19 @@ mod tests {
     #[tokio::test]
     async fn without_a_key_for_this_server_nothing_is_sealed() {
         for key in ["", RS_PUB_KEY] {
-            let mut state = SealState::new("no-key", key, false, None);
+            let mut state = SealState::new(key, false, || panic!("no key to prove to"));
             assert_eq!(rounds(&mut state, &[false, true, true]).await, [false; 3]);
             let bytes = BytesMut::from(&udp_seal::MAGIC[..]);
             assert_eq!(state.open(bytes.clone()), Some((bytes, false)));
         }
-        let mut public = SealState::new("public", RS_PUB_KEY, true, None);
+        let mut public = SealState::new(RS_PUB_KEY, true, || None);
         assert_eq!(rounds(&mut public, &[false]).await, [true]);
     }
 
     #[test]
     fn once_sealed_plaintext_answers_are_dropped_and_pushes_follow_the_server() {
         for caps in [0, CAP_PUSHES_SEALED] {
-            let (mut state, server) = state("answers");
+            let (mut state, server) = state();
             let answer = Some(rendezvous_message::Union::RegisterPkResponse(
                 Default::default(),
             ));
@@ -377,21 +374,24 @@ mod tests {
 
     #[tokio::test]
     async fn while_probing_plaintext_answers_are_forged_but_fallback_takes_them() {
-        let (mut state, _) = state("probing");
+        let (mut state, _) = state();
         let answer = Some(rendezvous_message::Union::RegisterPkResponse(
             Default::default(),
         ));
         let push = Some(rendezvous_message::Union::PunchHole(Default::default()));
         assert!(!state.on_message(false, &answer));
-        assert!(state.on_message(false, &push));
+        assert!(
+            !state.on_message(false, &push),
+            "nothing has registered this socket for a push yet"
+        );
         rounds(&mut state, &[false, true, true]).await;
         assert!(
-            state.on_message(false, &answer),
-            "an older server answers in plaintext"
+            state.on_message(false, &answer) && state.on_message(false, &push),
+            "an older server answers and pushes in plaintext"
         );
-        let mut off = SealState::new("probing-off", "", false, None);
+        let mut off = SealState::new("", false, || None);
         assert!(
-            off.on_message(false, &answer),
+            off.on_message(false, &answer) && off.on_message(false, &push),
             "without a key nothing changes"
         );
     }
@@ -438,7 +438,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_missed_answer_while_sealed_retries_under_the_session_and_with_a_hello() {
-        let (mut state, server) = state("missed");
+        let (mut state, server) = state();
         let register_peer = message(|m| m.set_register_peer(RegisterPeer::default()));
         let hello = registration(&mut state, &register_peer).await;
         let (_, mut reply) = server.open(&hello[0], || 1).unwrap();
@@ -472,7 +472,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_cookie_sends_the_hello_again_and_the_probe_still_falls_back() {
-        let (mut state, server) = state("cookie");
+        let (mut state, server) = state();
         let register_peer = message(|m| m.set_register_peer(RegisterPeer::default()));
         let hello = registration(&mut state, &register_peer).await;
         let reply = udp_seal::cookie_reply(&hello[0], [5u8; 16]).unwrap();
@@ -493,13 +493,11 @@ mod tests {
             [true, false],
             "anyone who saw the hello can send a cookie"
         );
-        let punch = b"\x0a\x00".to_vec();
-        assert_eq!(seal_one_shot("cookie", punch.clone()), punch);
     }
 
     #[tokio::test]
     async fn a_fallen_back_probe_registers_in_plaintext_beside_its_hello() {
-        let (mut state, _) = state("probe-round");
+        let (mut state, _) = state();
         rounds(&mut state, &[false, true, true, false, false, false]).await;
         let register_peer = message(|m| m.set_register_peer(RegisterPeer::default()));
         let probe = registration(&mut state, &register_peer).await;
@@ -514,7 +512,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_rebind_does_not_send_a_socket_that_never_sealed_back_to_probing() {
-        let (mut state, _) = state("rebind-unsealed");
+        let (mut state, _) = state();
         assert_eq!(rounds(&mut state, &[false, true]).await, [true, true]);
         state.on_rebind();
         assert_eq!(
@@ -528,7 +526,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_socket_that_sealed_does_not_fall_back_until_it_rebinds() {
-        let (mut state, server) = state("no-fall-back");
+        let (mut state, server) = state();
         welcomed(&mut state, &server, 0);
         let answer = Some(rendezvous_message::Union::RegisterPkResponse(
             Default::default(),
@@ -577,40 +575,63 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_punch_goes_under_the_session_only_while_its_server_seals() {
+    #[tokio::test]
+    async fn a_punch_reply_goes_under_the_session_its_punch_hole_came_under() {
         let data = b"\x0a\x00".to_vec();
-        assert_eq!(seal_one_shot("punch", data.clone()), data);
-        let (mut state, server) = state("punch");
-        welcomed(&mut state, &server, 0);
-        let (mut other, other_server) = self::state("punch-other");
-        welcomed(&mut other, &other_server, 0);
-        let sealed = seal_one_shot("punch", data.clone());
-        let (opened, _) = server.open(&sealed, || unreachable!()).unwrap();
-        assert_eq!((opened.key_id, &opened.payload), (1, &data));
-        assert_eq!(seal_one_shot("another-host", data.clone()), data);
-        let hello = state.seal.as_mut().unwrap().hello(b"").unwrap();
-        let (_, mut reply) = server.open(&hello, || 2).unwrap();
-        let welcome = server.seal(&mut reply, 0, b"", || 0).unwrap();
-        state.open(BytesMut::from(&welcome[..])).unwrap();
-        let sealed = seal_one_shot("punch", data.clone());
         assert_eq!(
-            server.open(&sealed, || unreachable!()).unwrap().0.key_id,
-            2,
-            "the session a welcome brought"
+            seal_one_shot(data.clone()).unwrap(),
+            data,
+            "a punch hole that came over TCP"
         );
-        state.on_round(true);
-        assert!(
-            server
-                .open(&seal_one_shot("punch", data.clone()), || unreachable!())
-                .is_some(),
-            "a missed answer is no sign the server stopped sealing"
-        );
-        state.on_rebind();
-        assert_eq!(seal_one_shot("punch", data.clone()), data);
+        let (mut state, server) = state();
         welcomed(&mut state, &server, 0);
-        state.on_round(true);
+        let mut socket = FramedSocket::new("127.0.0.1:0").await.unwrap();
+        let addr = TargetAddr::Ip("127.0.0.1:9".parse().unwrap());
+        let reply = |sink: Sink| answering(&sink, async { seal_one_shot(b"\x0a\x00".to_vec()) });
+        let plain = reply(state.reply_sink(&mut socket, &addr, false));
+        assert_eq!(plain.await.unwrap(), data);
+        let sealed = reply(state.reply_sink(&mut socket, &addr, true));
+        state.on_rebind();
         drop(state);
-        assert_eq!(seal_one_shot("punch", data.clone()), data);
+        let (opened, _) = server
+            .open(&sealed.await.unwrap(), || unreachable!())
+            .unwrap();
+        assert_eq!(
+            (opened.key_id, &opened.payload),
+            (1, &data),
+            "sealed though the registration's socket has gone since"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_saved_or_changed_while_running_seals_from_the_next_round() {
+        let register_peer = message(|m| m.set_register_peer(RegisterPeer::default()));
+        let mut state = SealState::new(RS_PUB_KEY, false, || None);
+        assert_eq!(rounds(&mut state, &[false]).await, [false]);
+        for _ in 0..2 {
+            let (pk, sk) = sign::gen_keypair();
+            let server = ServerKey::new(&sk, [1u8; 32]).unwrap();
+            state.on_key(&crate::encode64(pk.0), false, || None);
+            let hello = registration(&mut state, &register_peer).await;
+            assert!(server.open(&hello[0], || 1).is_some());
+            welcomed(&mut state, &server, 0);
+            state.on_key(&crate::encode64(pk.0), false, || panic!("the same key"));
+            assert!(state.opening_hello().is_none(), "its session stays");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_socket_with_no_session_opens_with_a_hello_alone() {
+        let (mut state, server) = state();
+        let hello = state.opening_hello().unwrap();
+        assert!(server.open(&hello, || 1).unwrap().0.payload.is_empty());
+        welcomed(&mut state, &server, 0);
+        assert!(state.opening_hello().is_none());
+        state.on_rebind();
+        assert!(state.opening_hello().is_some());
+        rounds(&mut state, &[true, true]).await;
+        assert!(state.opening_hello().is_none(), "it fell back");
+        let mut off = SealState::new(RS_PUB_KEY, false, || None);
+        assert!(off.opening_hello().is_none());
     }
 }
