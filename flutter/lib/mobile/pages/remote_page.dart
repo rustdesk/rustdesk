@@ -84,7 +84,7 @@ bool _isAndroidCommand(LogicalKeyboardKey key) {
     LogicalKeyboardKey.numpad6,
     LogicalKeyboardKey.numpad8,
   ].contains(key);
-  if (keypadArrow) {
+  if (keypadArrow || isKeypadEditingKey(key)) {
     return !HardwareKeyboard.instance.lockModesEnabled
         .contains(KeyboardLockMode.numLock);
   }

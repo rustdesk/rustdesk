@@ -69,7 +69,7 @@ void main() {
     ]);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
-  testWidgets('Android forwards Menu and honors Num Lock for keypad arrows',
+  testWidgets('Android forwards Menu and honors Num Lock for keypad navigation',
       (tester) async {
     final input = InputFixture();
     final commands = _CommandInput();
@@ -78,14 +78,24 @@ void main() {
             handleMobileCommandKey(event, inputModel: commands));
     await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
     await tester.sendKeyEvent(LogicalKeyboardKey.numpad4);
+    await tester.sendKeyEvent(LogicalKeyboardKey.numpad7);
+    await input.type(tester, 'hello', composing: true);
+    await tester.sendKeyEvent(LogicalKeyboardKey.numpadDecimal);
     expect(commands.events, [
       (LogicalKeyboardKey.contextMenu, KeyDownEvent),
       (LogicalKeyboardKey.contextMenu, KeyUpEvent),
       (LogicalKeyboardKey.numpad4, KeyDownEvent),
       (LogicalKeyboardKey.numpad4, KeyUpEvent),
+      (LogicalKeyboardKey.numpad7, KeyDownEvent),
+      (LogicalKeyboardKey.numpad7, KeyUpEvent),
+      (LogicalKeyboardKey.numpadDecimal, KeyDownEvent),
+      (LogicalKeyboardKey.numpadDecimal, KeyUpEvent),
     ]);
     commands.events.clear();
     await tester.sendKeyEvent(LogicalKeyboardKey.numLock);
+    await tester.sendKeyEvent(LogicalKeyboardKey.numpadDecimal, character: '.');
+    await input.type(tester, 'hello.');
+    await tester.sendKeyEvent(LogicalKeyboardKey.numpad7, character: '7');
     await tester.sendKeyEvent(LogicalKeyboardKey.numpad4, character: '4');
     await tester.sendKeyEvent(LogicalKeyboardKey.numLock);
     expect(commands.events, isEmpty);
