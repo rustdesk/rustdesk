@@ -50,7 +50,8 @@ class _Session extends Fake implements FFI {
 void main() {
   const frame = Duration(milliseconds: 16);
   const flick = Offset(0, 32);
-  for (final action in ['down', 'leave', 'cancel', 'smooth release']) {
+  const actions = ['down', 'leave', 'cancel', 'image exit', 'smooth release'];
+  for (final action in actions) {
     testWidgets('trackpad finishes once after $action', (tester) async {
       final binding = _Binding();
       platformFFI.setBindingForTesting(binding);
@@ -69,10 +70,14 @@ void main() {
       if (action == 'down') input.onPointDownImage(const PointerDownEvent());
       if (action == 'leave') input.enterOrLeave(false);
       input.onPointerPanZoomEnd(PointerPanZoomEndEvent(timeStamp: frame * 2));
-      if (action == 'cancel') {
+      if (action == 'cancel' || action == 'image exit') {
         await tester.pump(frame * 3);
         expect(binding.motion.length, greaterThan(1));
-        input.onPointerSignalImage(const PointerScrollInertiaCancelEvent());
+        if (action == 'image exit') {
+          input.interruptEnhancedTrackpadScroll();
+        } else {
+          input.onPointerSignalImage(const PointerScrollInertiaCancelEvent());
+        }
       }
       await tester.pump();
       expect(binding.motion.first, greaterThan(0));

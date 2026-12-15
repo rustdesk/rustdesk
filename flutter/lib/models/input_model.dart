@@ -1636,7 +1636,7 @@ class InputModel {
   }
 
   void onWindowBlur() {
-    _interruptEnhancedTrackpadScroll();
+    interruptEnhancedTrackpadScroll();
     _relativeMouse.onWindowBlur();
   }
 
@@ -1707,7 +1707,7 @@ class InputModel {
       _lastScale = e.scale;
 
       if (scale != 0) {
-        _interruptEnhancedTrackpadScroll();
+        interruptEnhancedTrackpadScroll();
         bind.sessionSendPointer(
             sessionId: sessionId,
             msg: json.encode(
@@ -1811,7 +1811,7 @@ class InputModel {
     }
   }
 
-  void _interruptEnhancedTrackpadScroll() {
+  void interruptEnhancedTrackpadScroll() {
     if (_enhancedScroll != null) {
       _interruptFling(finishScroll: true);
     }
