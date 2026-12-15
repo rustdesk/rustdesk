@@ -8,18 +8,16 @@ use hbb_common::{
     log,
     protobuf::Message as _,
     rendezvous_proto::*,
-    tokio::{
-        self,
-        sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
-    },
-    ResultType,
+    tokio, ResultType,
 };
 
 use std::{
-    collections::{HashMap, HashSet},
+    io::ErrorKind,
     net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket},
-    time::Instant,
+    time::Duration,
 };
+
+mod discovery;
 
 type Message = RendezvousMessage;
 
@@ -75,9 +73,16 @@ pub(super) fn start_listening() -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn discover() -> ResultType<()> {
+    let discovery = discovery::Discovery::new(config::LanPeers::load().peers)?;
     let sockets = send_query()?;
-    let rx = spawn_wait_responses(sockets);
-    handle_received_peers(rx).await?;
+    let rx = discovery.listen(sockets);
+    discovery
+        .collect(rx, |peers| {
+            config::LanPeers::store(peers);
+            #[cfg(feature = "flutter")]
+            crate::flutter_ffi::main_load_lan_peers();
+        })
+        .await;
 
     log::info!("discover ping done");
     Ok(())
@@ -218,135 +223,37 @@ fn send_query() -> ResultType<Vec<UdpSocket>> {
     Ok(sockets)
 }
 
-fn wait_response(
-    socket: UdpSocket,
-    timeout: Option<std::time::Duration>,
-    tx: UnboundedSender<config::DiscoveryPeer>,
-) -> ResultType<()> {
-    let mut last_recv_time = Instant::now();
-
-    let local_addr = socket.local_addr();
-    let try_get_ip_by_peer = match local_addr.as_ref() {
-        Err(..) => true,
-        Ok(addr) => addr.ip().is_unspecified(),
-    };
-    let mut mac: Option<String> = None;
-
-    socket.set_read_timeout(timeout)?;
-    loop {
-        let mut buf = [0; 2048];
-        if let Ok((len, addr)) = socket.recv_from(&mut buf) {
-            if let Ok(msg_in) = Message::parse_from_bytes(&buf[0..len]) {
-                match msg_in.union {
-                    Some(rendezvous_message::Union::PeerDiscovery(p)) => {
-                        last_recv_time = Instant::now();
-                        if p.cmd == "pong" {
-                            if !crate::common::is_valid_untrusted_peer_id(&p.id) {
-                                log::warn!(
-                                    "Ignoring LAN discovery response from {} with invalid peer id",
-                                    addr
-                                );
-                                continue;
-                            }
-
-                            let local_mac = if try_get_ip_by_peer {
-                                if let Some(self_addr) = get_ipaddr_by_peer(&addr) {
-                                    get_mac(&self_addr)
-                                } else {
-                                    "".to_owned()
-                                }
-                            } else {
-                                match mac.as_ref() {
-                                    Some(m) => m.clone(),
-                                    None => {
-                                        let m = if let Ok(local_addr) = local_addr {
-                                            get_mac(&local_addr.ip())
-                                        } else {
-                                            "".to_owned()
-                                        };
-                                        mac = Some(m.clone());
-                                        m
-                                    }
-                                }
-                            };
-
-                            if local_mac.is_empty() && p.mac.is_empty() || local_mac != p.mac {
-                                allow_err!(tx.send(config::DiscoveryPeer {
-                                    id: p.id.clone(),
-                                    ip_mac: HashMap::from([
-                                        (addr.ip().to_string(), p.mac.clone(),)
-                                    ]),
-                                    username: p.username.clone(),
-                                    hostname: p.hostname.clone(),
-                                    platform: p.platform.clone(),
-                                    online: true,
-                                }));
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if last_recv_time.elapsed().as_millis() > 3_000 {
-            break;
+fn wait_response(socket: UdpSocket, scan: &discovery::Scan) -> ResultType<()> {
+    const READ_TIMEOUT: Duration = Duration::from_millis(10);
+    const MAX_DATAGRAM_BYTES: usize = 2048;
+    let local_ip = socket.local_addr()?.ip();
+    let mut mac = None;
+    let mut buf = [0; MAX_DATAGRAM_BYTES];
+    socket.set_read_timeout(Some(READ_TIMEOUT))?;
+    while scan.is_open() {
+        let (len, addr) = match socket.recv_from(&mut buf) {
+            Ok(packet) => packet,
+            Err(e) => match e.kind() {
+                ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted => continue,
+                _ => return Err(e.into()),
+            },
+        };
+        let Some(peer) = scan.decode(addr.ip(), &buf[..len])? else {
+            continue;
+        };
+        let routed_mac;
+        let local_mac = if local_ip.is_unspecified() {
+            routed_mac = get_ipaddr_by_peer(&addr)
+                .as_ref()
+                .map(get_mac)
+                .unwrap_or_default();
+            &routed_mac
+        } else {
+            mac.get_or_insert_with(|| get_mac(&local_ip))
+        };
+        if local_mac.is_empty() || *local_mac != peer.mac {
+            scan.submit(addr.ip(), peer);
         }
     }
-    Ok(())
-}
-
-fn spawn_wait_responses(sockets: Vec<UdpSocket>) -> UnboundedReceiver<config::DiscoveryPeer> {
-    let (tx, rx) = unbounded_channel::<_>();
-    for socket in sockets {
-        let tx_clone = tx.clone();
-        std::thread::spawn(move || {
-            allow_err!(wait_response(
-                socket,
-                Some(std::time::Duration::from_millis(10)),
-                tx_clone
-            ));
-        });
-    }
-    rx
-}
-
-async fn handle_received_peers(mut rx: UnboundedReceiver<config::DiscoveryPeer>) -> ResultType<()> {
-    let mut peers = config::LanPeers::load().peers;
-    peers.iter_mut().for_each(|peer| {
-        peer.online = false;
-    });
-
-    let mut response_set = HashSet::new();
-    let mut last_write_time: Option<Instant> = None;
-    loop {
-        tokio::select! {
-            data = rx.recv() => match data {
-                Some(mut peer) => {
-                    let in_response_set = !response_set.insert(peer.id.clone());
-                    if let Some(pos) = peers.iter().position(|x| x.is_same_peer(&peer) ) {
-                        let peer1 = peers.remove(pos);
-                        if in_response_set {
-                            peer.ip_mac.extend(peer1.ip_mac);
-                            peer.online = true;
-                        }
-                    }
-                    peers.insert(0, peer);
-                    if last_write_time.map(|t| t.elapsed().as_millis() > 300).unwrap_or(true)  {
-                        config::LanPeers::store(&peers);
-                        #[cfg(feature = "flutter")]
-                        crate::flutter_ffi::main_load_lan_peers();
-                        last_write_time = Some(Instant::now());
-                    }
-                }
-                None => {
-                    break
-                }
-            }
-        }
-    }
-
-    config::LanPeers::store(&peers);
-    #[cfg(feature = "flutter")]
-    crate::flutter_ffi::main_load_lan_peers();
     Ok(())
 }
