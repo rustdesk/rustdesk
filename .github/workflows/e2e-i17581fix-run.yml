@@ -52,7 +52,7 @@ jobs:
               if ((Get-FileHash "$dir\rustdesk.exe" -Algorithm SHA256).Hash -ne $sums[$spec]) { throw "rustdesk-${spec}-x86_64.exe: SHA-256 mismatch" }
             } else {
               gh run download $build -R $env:GITHUB_REPOSITORY -n "flutter-x64-$spec" -D $dir
-              if ($LASTEXITCODE) { throw "flutter-x64-$spec from run $build: download failed" }
+              if ($LASTEXITCODE) { throw "flutter-x64-$spec from run ${build}: download failed" }
             }
             "${dir}: $spec, rustdesk.exe $((Get-Item "$dir\rustdesk.exe").VersionInfo.FileVersion)"
           }
