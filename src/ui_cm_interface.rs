@@ -1316,15 +1316,19 @@ async fn handle_fs(
         }
         ipc::FS::SendConfirmForRead {
             id,
-            file_num: _,
+            file_num,
             skip,
             offset_blk,
             conn_id: _,
         } => {
             if let Some(job) = fs::get_job(id, read_jobs) {
+                // Accept only the first reply to a pending file digest.
+                if !job.file_is_waiting() || job.file_confirmed() {
+                    return;
+                }
                 let req = FileTransferSendConfirmRequest {
                     id,
-                    file_num: job.file_num(),
+                    file_num,
                     union: if skip {
                         Some(file_transfer_send_confirm_request::Union::Skip(true))
                     } else {
