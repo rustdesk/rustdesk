@@ -238,6 +238,23 @@ void main() {
         ['docs', 'Makefile', 'c.dll', 'a.TXT', 'b.txt']);
   });
 
+  test('sorting a large folder by size or modified time is fast', () {
+    final directory = FileDirectory()
+      ..entries = [
+        for (var i = 0; i < 10000; i++)
+          Entry()
+            ..name = 'f$i'
+            ..size = i
+            ..modifiedTime = i,
+      ];
+    final stopwatch = Stopwatch()..start();
+    directory.changeSortStyle(SortBy.size);
+    expect(directory.entries.first.size, 9999);
+    directory.changeSortStyle(SortBy.modified);
+    expect(directory.entries.first.modifiedTime, 9999);
+    expect(stopwatch.elapsedMilliseconds, lessThan(1000));
+  });
+
   test('the chosen sort order applies when file transfer opens again',
       () async {
     platformFFI.setBindingForTesting(_OptionBinding());
