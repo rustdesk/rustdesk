@@ -20,6 +20,7 @@ import '../../models/state_model.dart';
 import '../common/widgets/keyboard_shortcuts/shortcut_utils.dart';
 import 'input_modifier_utils.dart';
 import 'local_flutter_shortcuts.dart';
+import 'wheel_page_scroll.dart';
 import 'relative_mouse_model.dart';
 import 'wheel_notch_accumulator.dart';
 import '../common.dart';
@@ -1987,9 +1988,10 @@ class InputModel {
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (e is PointerScrollEvent) {
-      if (_sendWheelNotchParts(e.scrollDelta)) return;
-      final rawDx = e.scrollDelta.dx;
-      final rawDy = e.scrollDelta.dy;
+      final scrollDelta = windowsWheelDelta(e.scrollDelta);
+      if (_sendWheelNotchParts(scrollDelta)) return;
+      final rawDx = scrollDelta.dx;
+      final rawDy = scrollDelta.dy;
       final dominantDelta = rawDx.abs() > rawDy.abs() ? rawDx.abs() : rawDy.abs();
       final isSmooth = dominantDelta < 1;
       final nowUs = DateTime.now().microsecondsSinceEpoch;
