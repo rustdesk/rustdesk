@@ -56,7 +56,7 @@ jobs:
               repro: /\*\*Reproduced on master\*\*(\s*\([^)]*\))?\s*:?/i,
               steps: /\*\*Steps and actual results with this PR:?\*\*:?/i,
               untested: /\*\*Not tested \/ could not reproduce:?\*\*:?/i,
-              models: /\*\*Models used:?\*\*(\s*\([^)]*\))?\s*:?/i,
+              models: /\*\*Models used:?\*\*([ \t]*\([^)\n]*\))?\s*:?/i,
               review: /\*\*Review output[^*\n]*:?\*\*:?/i,
             };
             // Only the template's own headings end a section, so pasted review output may contain "##".
@@ -94,15 +94,19 @@ jobs:
                   missing.push('**Steps and actual results with this PR**: what you did on those devices and what happened.');
                 }
                 const review = section('review');
-                // The output itself must be pasted: a share link alone is not enough.
-                const pasted = review.replace(/https?:\/\/\S+/g, '');
-                const proof = /<details/i.test(pasted) || pasted.replace(/\s+/g, ' ').trim().length >= 100;
+                // The output itself must be pasted: a share link or an empty block is not enough.
+                const pasted = review
+                  .replace(/<summary>[\s\S]*?<\/summary>/gi, '')
+                  .replace(/https?:\/\/\S+/gi, '')
+                  .replace(/<[^>]*>/g, '');
+                const proof = pasted.replace(/\s+/g, ' ').trim().length >= 100;
                 // The review bots run on every PR, so they are no cross-review by themselves.
-                const models = section('models')
-                  .replace(/\b(greptile|coderabbit(\.ai)?|copilot[ -](code[ -])?review(er)?|copilot-pull-request-reviewer)\b/gi, '')
-                  .replace(/\band\b|[^\p{L}\p{N}]/giu, '');
-                if (!models || !proof) {
-                  missing.push('**AI cross-review**: at least two of the latest AI models from different vendors, other than the one that wrote the code, that reviewed this diff (the Greptile, CodeRabbit and Copilot review bots do not count), with the full review output of each model pasted (a share link alone is not enough) and your decision on each finding. Findings can be wrong, so you do not have to fix all of them, but say why you left one.');
+                const BOTS = /\b(greptile(-apps)?|coderabbit(ai|\.ai)?|(github )?copilot[ -](code[ -])?review(er)?|copilot-pull-request-reviewer)\b|\[bot\]/gi;
+                const models = section('models').split('\n')
+                  .map(line => line.replace(/^\s*([-*+]|\d+[.)])\s*/, '').replace(BOTS, '').replace(/\band\b|[^\p{L}\p{N}]/giu, ''))
+                  .filter(Boolean);
+                if (models.length < 2 || !proof) {
+                  missing.push('**AI cross-review**: at least two of the latest AI models from different vendors, one per line, other than the one that wrote the code, that reviewed this diff (the Greptile, CodeRabbit and Copilot review bots do not count), with the full review output of each model pasted (a share link alone is not enough) and your decision on each finding. Findings can be wrong, so you do not have to fix all of them, but say why you left one.');
                 }
               }
             }
