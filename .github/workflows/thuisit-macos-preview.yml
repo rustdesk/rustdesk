@@ -1,3 +1,4 @@
+# macOS-only preview. Build and verify both disk images before any separate test release.
 name: ThuisIT macOS preview
 on:
   push:
