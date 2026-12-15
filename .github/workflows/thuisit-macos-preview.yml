@@ -128,12 +128,25 @@ jobs:
           d.line([(101,218),(35,218),(35,119)], fill="white", width=16, joint="curve")
           d.rectangle((101,128,155,182), fill="#1689FF")
           im.save("res/icon.png")
-          import json
-          assets = Path("flutter/macos/Runner/Assets.xcassets/AppIcon.appiconset")
-          for item in json.loads((assets / "Contents.json").read_text())["images"]:
-              if "filename" in item:
-                  size = int(float(item["size"].split("x")[0]) * int(item["scale"][0]))
-                  im.resize((size, size), Image.Resampling.LANCZOS).save(assets / item["filename"])
+          import subprocess
+          import tempfile
+          with tempfile.TemporaryDirectory() as work:
+              iconset = Path(work) / "AppIcon.iconset"
+              iconset.mkdir()
+              for size in (16, 32, 128, 256, 512):
+                  for scale in (1, 2):
+                      suffix = "@2x" if scale == 2 else ""
+                      pixels = size * scale
+                      im.resize((pixels, pixels), Image.Resampling.LANCZOS).save(
+                          iconset / f"icon_{size}x{size}{suffix}.png"
+                      )
+              target = Path("flutter/macos/Runner/AppIcon.icns")
+              if not target.is_file():
+                  raise SystemExit(f"Tracked macOS app icon missing: {target}")
+              subprocess.run(
+                  ["iconutil", "-c", "icns", str(iconset), "-o", str(target)],
+                  check=True,
+              )
           svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><rect width="256" height="256" rx="24" fill="#101620"/><path d="M101 218H35V119L128 35 221 119V218H155" fill="none" stroke="white" stroke-width="16" stroke-linejoin="round"/><rect x="101" y="128" width="54" height="54" fill="#1689FF"/></svg>'
           for p in ["flutter/assets/icon.svg", "res/logo.svg"]:
               Path(p).write_text(svg, encoding="utf-8")
