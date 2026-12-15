@@ -76,8 +76,9 @@ bool hasMobileTouchCommandModifier(InputModel inputModel) {
       (inputModel.command && !keyboard.isMetaPressed);
 }
 
-bool _isAndroidCommand(LogicalKeyboardKey key) {
+bool _isAndroidCommand(KeyEvent event) {
   if (defaultTargetPlatform != TargetPlatform.android) return false;
+  final key = event.logicalKey;
   final keypadArrow = const [
     LogicalKeyboardKey.numpad2,
     LogicalKeyboardKey.numpad4,
@@ -85,8 +86,8 @@ bool _isAndroidCommand(LogicalKeyboardKey key) {
     LogicalKeyboardKey.numpad8,
   ].contains(key);
   if (keypadArrow || isKeypadEditingKey(key)) {
-    return !HardwareKeyboard.instance.lockModesEnabled
-        .contains(KeyboardLockMode.numLock);
+    // Flutter can miss Num Lock if it was enabled before the app started.
+    return event.character?.isEmpty ?? true;
   }
   return const [
     LogicalKeyboardKey.contextMenu,
@@ -120,7 +121,7 @@ KeyEventResult handleMobileCommandKey(KeyEvent event,
         LogicalKeyboardKey.metaRight,
       ].contains(key) ||
       isMobileEditingCommand(key) ||
-      _isAndroidCommand(key);
+      _isAndroidCommand(event);
   if (!shortcut && !command) return KeyEventResult.ignored;
   return inputModel.handleKeyEvent(event);
 }
