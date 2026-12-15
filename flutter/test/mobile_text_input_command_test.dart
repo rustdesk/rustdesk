@@ -23,6 +23,13 @@ class _CommandInput extends Fake implements InputModel {
     events.add((event.logicalKey, event.runtimeType));
     return KeyEventResult.handled;
   }
+
+  Future<void> expectCommand(
+      WidgetTester tester, LogicalKeyboardKey key) async {
+    await tester.sendKeyEvent(key);
+    expect(events, [(key, KeyDownEvent), (key, KeyUpEvent)]);
+    events.clear();
+  }
 }
 
 void main() {
@@ -59,14 +66,11 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
-    await tester.sendKeyEvent(LogicalKeyboardKey.f3);
-    expect(commands.events, [
-      (LogicalKeyboardKey.delete, KeyDownEvent),
-      (LogicalKeyboardKey.delete, KeyUpEvent),
-      (LogicalKeyboardKey.f3, KeyDownEvent),
-      (LogicalKeyboardKey.f3, KeyUpEvent),
-    ]);
+    await commands.expectCommand(tester, LogicalKeyboardKey.delete);
+    await commands.expectCommand(tester, LogicalKeyboardKey.f3);
+    await commands.expectCommand(tester, LogicalKeyboardKey.contextMenu);
+    await commands.expectCommand(tester, LogicalKeyboardKey.pause);
+    await commands.expectCommand(tester, LogicalKeyboardKey.scrollLock);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   testWidgets('Android forwards Menu and honors Num Lock for keypad navigation',
@@ -76,22 +80,11 @@ void main() {
     await input.mount(tester,
         onRemoteKey: (event) =>
             handleMobileCommandKey(event, inputModel: commands));
-    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
-    await tester.sendKeyEvent(LogicalKeyboardKey.numpad4);
-    await tester.sendKeyEvent(LogicalKeyboardKey.numpad7);
+    await commands.expectCommand(tester, LogicalKeyboardKey.contextMenu);
+    await commands.expectCommand(tester, LogicalKeyboardKey.numpad4);
+    await commands.expectCommand(tester, LogicalKeyboardKey.numpad7);
     await input.type(tester, 'hello', composing: true);
-    await tester.sendKeyEvent(LogicalKeyboardKey.numpadDecimal);
-    expect(commands.events, [
-      (LogicalKeyboardKey.contextMenu, KeyDownEvent),
-      (LogicalKeyboardKey.contextMenu, KeyUpEvent),
-      (LogicalKeyboardKey.numpad4, KeyDownEvent),
-      (LogicalKeyboardKey.numpad4, KeyUpEvent),
-      (LogicalKeyboardKey.numpad7, KeyDownEvent),
-      (LogicalKeyboardKey.numpad7, KeyUpEvent),
-      (LogicalKeyboardKey.numpadDecimal, KeyDownEvent),
-      (LogicalKeyboardKey.numpadDecimal, KeyUpEvent),
-    ]);
-    commands.events.clear();
+    await commands.expectCommand(tester, LogicalKeyboardKey.numpadDecimal);
     // Num Lock was already on when Android launched the app.
     await tester.sendKeyEvent(LogicalKeyboardKey.numpad7, character: '7');
     await tester.sendKeyEvent(LogicalKeyboardKey.numpadDecimal, character: '.');
