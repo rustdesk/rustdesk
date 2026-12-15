@@ -132,6 +132,8 @@ class _MobileTextInputState extends State<MobileTextInput>
       return;
     }
     if (_connection?.attached == true) return;
+    // The canvas may have sent key-down before focus moved to the IME.
+    _commandKeys.addAll(HardwareKeyboard.instance.physicalKeysPressed);
     _reset();
     _attach();
   }
@@ -259,7 +261,6 @@ class _MobileTextInputState extends State<MobileTextInput>
         event.logicalKey.keyId >= LogicalKeyboardKey.controlLeft.keyId &&
             event.logicalKey.keyId <= LogicalKeyboardKey.metaRight.keyId;
     final owned = event is KeyUpEvent && _commandKeys.remove(event.physicalKey);
-    // A modifier can go down on the canvas before this input gains focus.
     if (event is KeyUpEvent && (owned || modifier)) {
       final result = remote?.call(event);
       return owned

@@ -32,6 +32,24 @@ void main() {
       verifyFailure);
   testWidgets('a held modifier is released after focus changes or composition',
       verifyModifierRelease);
+  testWidgets('opening mobile input forwards a held key release only once',
+      (tester) async {
+    final input = InputFixture();
+    const key = LogicalKeyboardKey.keyA;
+    final releases = <LogicalKeyboardKey>[];
+    await tester.sendKeyDownEvent(key);
+    await input.mount(tester, onRemoteKey: (event) {
+      if (event is KeyUpEvent) releases.add(event.logicalKey);
+      return KeyEventResult.ignored;
+    });
+    await tester.sendKeyUpEvent(key);
+    expect(releases, [key]);
+    await tester.sendKeyEvent(key);
+    expect(releases, [key]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  },
+      variant:
+          TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
 }
 
 Future<void> verifyComposingEnglish(WidgetTester tester) async {
