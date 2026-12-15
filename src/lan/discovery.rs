@@ -1,8 +1,6 @@
 use super::{bail, log, HashMap, Instant, IpAddr, PeerDiscovery, ResultType, SocketAddr};
 use hbb_common::{config::DiscoveryPeer, throttled_log, tokio::sync::mpsc};
 use std::{io, sync::Mutex, time::Duration};
-#[cfg(windows)]
-use winapi::shared::winerror::WSAEMSGSIZE;
 
 pub(super) const SCAN_DURATION: Duration = Duration::from_secs(3);
 pub(super) const MAX_PEERS: usize = 1024;
@@ -13,6 +11,8 @@ const MAX_NAME_BYTES: usize = 512;
 const MAX_PLATFORM_BYTES: usize = 64;
 const MAX_MAC_BYTES: usize = 32;
 const LOG_INTERVAL: Duration = Duration::from_secs(60);
+#[cfg(windows)]
+const WSAEMSGSIZE: i32 = 10040;
 
 #[derive(Default)]
 struct Budget {
@@ -51,7 +51,7 @@ impl Scan {
                 match e.kind() {
                     ConnectionReset | ConnectionRefused => (),
                     #[cfg(windows)]
-                    _ if e.raw_os_error() == Some(WSAEMSGSIZE as i32) => (),
+                    _ if e.raw_os_error() == Some(WSAEMSGSIZE) => (),
                     TimedOut | WouldBlock | Interrupted => return Ok(None),
                     _ => return Err(e.into()),
                 }
