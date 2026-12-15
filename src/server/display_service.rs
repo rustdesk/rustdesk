@@ -640,14 +640,6 @@ fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
     };
     pi.displays = displays.clone();
 
-    #[cfg(target_os = "linux")]
-    if !is_x11() {
-        let mode = SYNC_DISPLAYS.lock().unwrap().scroll_mode;
-        // Clients merge these flags into the platform data received at login.
-        pi.platform_additions =
-            serde_json::Value::Object(input_service::scroll_capabilities(mode)).to_string();
-    }
-
     #[cfg(windows)]
     if crate::platform::is_installed() {
         let m = crate::virtual_display_manager::get_platform_additions();
@@ -709,16 +701,29 @@ pub fn check_displays_changed() -> ResultType<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn get_wayland_displays_msg(mode: Option<input_service::ScrollMode>) -> Option<Message> {
+    let mut sync = SYNC_DISPLAYS.lock().unwrap();
+    if sync.scroll_mode != mode {
+        log::info!("Linux trackpad scroll mode changed to {mode:?}");
+        sync.scroll_mode = mode;
+        sync.is_synced = false;
+    }
+    let displays = sync.get_update_sync_displays()?;
+    drop(sync);
+    let mut msg = displays_to_msg(displays);
+    msg.mut_peer_info().platform_additions =
+        serde_json::Value::Object(input_service::scroll_capabilities(mode)).to_string();
+    Some(msg)
+}
+
 fn get_displays_msg() -> Option<Message> {
     #[cfg(target_os = "linux")]
     if !is_x11() {
-        let mode = input_service::scroll_mode();
-        let mut sync = SYNC_DISPLAYS.lock().unwrap();
-        if sync.scroll_mode != mode {
-            log::info!("Linux trackpad scroll mode changed to {mode:?}");
-            sync.scroll_mode = mode;
-            sync.is_synced = false;
+        if let Some(mode) = input_service::try_scroll_mode() {
+            return get_wayland_displays_msg(mode);
         }
+        // A pending layout must still go out without overwriting newer login flags.
     }
     let displays = SYNC_DISPLAYS.lock().unwrap().get_update_sync_displays()?;
     Some(displays_to_msg(displays))

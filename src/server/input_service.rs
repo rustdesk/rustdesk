@@ -20,7 +20,7 @@ use rdev::{CGEventSourceStateID, CGEventTapLocation, VirtualInput};
 #[cfg(target_os = "linux")]
 use scrap::wayland::pipewire::RDP_SESSION_INFO;
 #[cfg(target_os = "linux")]
-use std::sync::mpsc;
+use std::sync::{mpsc, TryLockError};
 use std::{
     convert::TryFrom,
     ops::{Deref, DerefMut},
@@ -862,8 +862,29 @@ pub async fn setup_rdp_input() -> ResultType<Option<ScrollMode>, Box<dyn std::er
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn scroll_mode() -> Option<ScrollMode> {
-    let mut en = ENIGO.lock().unwrap();
+fn scroll_mode() -> Option<ScrollMode> {
+    mouse_scroll_mode(&mut ENIGO.lock().unwrap())
+}
+
+// No sample leaves the client's flags alone. Some(None) withdraws both modes.
+#[cfg(target_os = "linux")]
+pub(super) fn try_scroll_mode() -> Option<Option<ScrollMode>> {
+    match ENIGO.try_lock() {
+        Ok(mut en) => Some(mouse_scroll_mode(&mut en)),
+        Err(TryLockError::WouldBlock) => None,
+        Err(TryLockError::Poisoned(err)) => {
+            hbb_common::throttled_log!(
+                SCROLL_ERROR_LOG_INTERVAL,
+                error,
+                "Cannot query scroll mode: ENIGO lock is poisoned: {err}"
+            );
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mouse_scroll_mode(en: &mut Enigo) -> Option<ScrollMode> {
     let mouse = en.get_custom_mouse().as_ref()?.as_any();
     if let Some(wheel) = mouse.downcast_ref::<UInputMouse>() {
         return wheel.scroll_mode();
@@ -1663,6 +1684,18 @@ fn wait_for_scroll_completion(completion: Option<ScrollCompletion>, kind: Scroll
 #[cfg(test)]
 mod high_resolution_scroll_tests {
     use super::{dispatch_inverted_scroll, inverted_scroll_delta};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn display_poll_skips_a_busy_input_lock() {
+        let input = super::ENIGO.lock().unwrap();
+        let (tx, rx) = super::mpsc::channel();
+        let poll = std::thread::spawn(move || tx.send(super::try_scroll_mode()).unwrap());
+        let result = rx.recv_timeout(std::time::Duration::from_secs(1));
+        drop(input);
+        poll.join().unwrap();
+        assert_eq!(result, Ok(None));
+    }
 
     #[test]
     fn inverts_scroll_axes_without_overflow() {
