@@ -8,18 +8,21 @@ use hbb_common::{
     log,
     protobuf::Message as _,
     rendezvous_proto::*,
-    tokio::{self, time::Instant},
+    tokio::{
+        self,
+        sync::mpsc::{channel, Receiver},
+        time::Instant,
+    },
     ResultType,
 };
 
 use std::{
-    io::ErrorKind,
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket},
-    time::Duration,
+    sync::Arc,
 };
 
 mod discovery;
-use discovery::{handle_received_peers, spawn_wait_responses};
 
 type Message = RendezvousMessage;
 
@@ -79,12 +82,7 @@ pub async fn discover() -> ResultType<()> {
     let deadline = Instant::now() + discovery::SCAN_DURATION;
     let sockets = send_query()?;
     let rx = spawn_wait_responses(sockets, deadline);
-    handle_received_peers(rx, peers, |peers| {
-        config::LanPeers::store(peers);
-        #[cfg(feature = "flutter")]
-        crate::flutter_ffi::main_load_lan_peers();
-    })
-    .await;
+    handle_received_peers(rx, deadline, peers).await?;
 
     log::info!("discover ping done");
     Ok(())
@@ -225,57 +223,127 @@ fn send_query() -> ResultType<Vec<UdpSocket>> {
     Ok(sockets)
 }
 
-fn is_datagram_error(error: &std::io::Error) -> bool {
-    #[cfg(windows)]
-    if error.raw_os_error() == Some(winapi::shared::winerror::WSAEMSGSIZE as i32) {
-        return true;
-    }
-    matches!(
-        error.kind(),
-        ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused
-    )
-}
+fn wait_response(
+    socket: UdpSocket,
+    timeout: Option<std::time::Duration>,
+    scan: Arc<discovery::Scan>,
+) -> ResultType<()> {
+    let local_addr = socket.local_addr();
+    let try_get_ip_by_peer = match local_addr.as_ref() {
+        Err(..) => true,
+        Ok(addr) => addr.ip().is_unspecified(),
+    };
+    let mut mac: Option<String> = None;
 
-fn wait_response(socket: UdpSocket, scan: &discovery::Scan) -> ResultType<()> {
-    const READ_TIMEOUT: Duration = Duration::from_millis(10);
-    const MAX_DATAGRAM_BYTES: usize = 2048;
-    let local_ip = socket.local_addr()?.ip();
-    let mut mac = None;
-    let mut buf = [0; MAX_DATAGRAM_BYTES];
-    socket.set_read_timeout(Some(READ_TIMEOUT))?;
+    socket.set_read_timeout(timeout)?;
     while scan.is_open() {
-        let (len, addr) = match socket.recv_from(&mut buf) {
-            Ok(packet) => packet,
-            Err(e) if is_datagram_error(&e) => {
-                scan.count_datagram(None)?;
-                hbb_common::throttled_log!(
-                    discovery::LOG_INTERVAL,
-                    warn,
-                    "LAN discovery datagram error: {e}"
-                );
-                continue;
+        let mut buf = [0; 2048];
+        if let Some((len, addr)) = scan.accept(socket.recv_from(&mut buf))? {
+            if let Ok(msg_in) = Message::parse_from_bytes(&buf[0..len]) {
+                match msg_in.union {
+                    Some(rendezvous_message::Union::PeerDiscovery(p)) => {
+                        if p.cmd == "pong" {
+                            if !discovery::valid_peer(&p) {
+                                continue;
+                            }
+
+                            let local_mac = if try_get_ip_by_peer {
+                                if let Some(self_addr) = get_ipaddr_by_peer(&addr) {
+                                    get_mac(&self_addr)
+                                } else {
+                                    "".to_owned()
+                                }
+                            } else {
+                                match mac.as_ref() {
+                                    Some(m) => m.clone(),
+                                    None => {
+                                        let m = if let Ok(local_addr) = local_addr {
+                                            get_mac(&local_addr.ip())
+                                        } else {
+                                            "".to_owned()
+                                        };
+                                        mac = Some(m.clone());
+                                        m
+                                    }
+                                }
+                            };
+
+                            if local_mac.is_empty() && p.mac.is_empty() || local_mac != p.mac {
+                                scan.submit(config::DiscoveryPeer {
+                                    id: p.id.clone(),
+                                    ip_mac: HashMap::from([(addr.ip().to_string(), p.mac.clone())]),
+                                    username: p.username.clone(),
+                                    hostname: p.hostname.clone(),
+                                    platform: p.platform.clone(),
+                                    online: true,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
-            Err(e) => match e.kind() {
-                ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted => continue,
-                _ => return Err(e.into()),
-            },
-        };
-        let Some(peer) = scan.decode(addr.ip(), &buf[..len])? else {
-            continue;
-        };
-        let routed_mac;
-        let local_mac = if local_ip.is_unspecified() {
-            routed_mac = get_ipaddr_by_peer(&addr)
-                .as_ref()
-                .map(get_mac)
-                .unwrap_or_default();
-            &routed_mac
-        } else {
-            mac.get_or_insert_with(|| get_mac(&local_ip))
-        };
-        if local_mac.is_empty() || *local_mac != peer.mac {
-            scan.submit(addr.ip(), peer);
         }
     }
+    Ok(())
+}
+
+fn spawn_wait_responses(
+    sockets: Vec<UdpSocket>,
+    deadline: Instant,
+) -> Receiver<config::DiscoveryPeer> {
+    let (tx, rx) = channel(discovery::MAX_PEERS);
+    let tx = Arc::new(discovery::Scan::new(deadline, tx));
+    for socket in sockets {
+        let tx_clone = tx.clone();
+        std::thread::spawn(move || {
+            allow_err!(wait_response(
+                socket,
+                Some(std::time::Duration::from_millis(10)),
+                tx_clone
+            ));
+        });
+    }
+    rx
+}
+
+async fn handle_received_peers(
+    mut rx: Receiver<config::DiscoveryPeer>,
+    deadline: Instant,
+    cached: Vec<config::DiscoveryPeer>,
+) -> ResultType<()> {
+    let mut peers = cached;
+    peers.iter_mut().for_each(|peer| {
+        peer.online = false;
+    });
+
+    let incremental = discovery::incremental_saves(&peers);
+    let mut last_write_time: Option<Instant> = None;
+    loop {
+        tokio::select! {
+            data = discovery::next_response(&mut rx, deadline) => match data {
+                Some(peer) => {
+                    let previous = peers.iter().position(|p| p.id == peer.id).map(|i| peers.remove(i));
+                    let Some(peer) = discovery::merge(peer, previous, peers.len()) else {
+                        continue;
+                    };
+                    peers.insert(0, peer);
+                    if incremental && last_write_time.map(|t| t.elapsed().as_millis() > 300).unwrap_or(true) {
+                        config::LanPeers::store(&peers);
+                        #[cfg(feature = "flutter")]
+                        crate::flutter_ffi::main_load_lan_peers();
+                        last_write_time = Some(Instant::now());
+                    }
+                }
+                None => {
+                    break
+                }
+            }
+        }
+    }
+
+    config::LanPeers::store(&peers);
+    #[cfg(feature = "flutter")]
+    crate::flutter_ffi::main_load_lan_peers();
     Ok(())
 }
