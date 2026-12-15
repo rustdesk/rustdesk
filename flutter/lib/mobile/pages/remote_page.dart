@@ -122,8 +122,14 @@ KeyEventResult handleMobileCommandKey(KeyEvent event,
       ].contains(key) ||
       isMobileEditingCommand(key) ||
       _isAndroidCommand(event);
-  if (!shortcut && !command) return KeyEventResult.ignored;
-  return inputModel.handleKeyEvent(event);
+  // Shifted text belongs to the IME unless a local binding claims it.
+  if (shortcut ||
+      command ||
+      (keyboard.isShiftPressed &&
+          inputModel.hasMobileShiftShortcut(event.physicalKey))) {
+    return inputModel.handleKeyEvent(event);
+  }
+  return KeyEventResult.ignored;
 }
 
 class RemotePage extends StatefulWidget {
