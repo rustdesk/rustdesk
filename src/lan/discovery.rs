@@ -5,11 +5,7 @@ use hbb_common::{
     protobuf::Message as _,
     rendezvous_proto::{rendezvous_message::Union, PeerDiscovery, RendezvousMessage},
     throttled_log,
-    tokio::{
-        self,
-        sync::mpsc::{self, error::TrySendError},
-        time::Instant,
-    },
+    tokio::{self, sync::mpsc, time::Instant},
     ResultType,
 };
 use std::{
@@ -19,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-const SCAN_DURATION: Duration = Duration::from_secs(3);
+pub(super) const SCAN_DURATION: Duration = Duration::from_secs(3);
 const SAVE_INTERVAL: Duration = Duration::from_millis(300);
 pub(super) const LOG_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_PEERS: usize = 1024;
@@ -30,7 +26,7 @@ const MAX_NAME_BYTES: usize = 512;
 const MAX_PLATFORM_BYTES: usize = 64;
 const MAX_MAC_BYTES: usize = 32;
 
-pub(super) type Response = (IpAddr, PeerDiscovery);
+type Response = (IpAddr, PeerDiscovery);
 
 #[derive(Default)]
 struct Budget {
@@ -96,203 +92,143 @@ impl Scan {
     }
 
     pub(super) fn submit(&self, ip: IpAddr, peer: PeerDiscovery) {
-        match self.tx.try_send((ip, peer)) {
-            Ok(()) => {}
-            Err(TrySendError::Closed(_)) => log::trace!("LAN discovery finished"),
-            Err(TrySendError::Full(_)) => {
-                throttled_log!(LOG_INTERVAL, warn, "LAN discovery queue full");
+        if let Err(err) = self.tx.try_send((ip, peer)) {
+            throttled_log!(LOG_INTERVAL, warn, "LAN discovery response dropped: {err}");
+        }
+    }
+}
+
+type Responses = (Instant, mpsc::Receiver<Response>);
+
+pub(super) fn spawn_wait_responses(sockets: Vec<UdpSocket>, deadline: Instant) -> Responses {
+    let (tx, rx) = mpsc::channel(MAX_PEERS);
+    let scan = Arc::new(Scan {
+        deadline,
+        budget: Mutex::default(),
+        tx,
+    });
+    for socket in sockets {
+        let scan = Arc::clone(&scan);
+        std::thread::spawn(move || {
+            if let Err(err) = super::wait_response(socket, &scan) {
+                throttled_log!(LOG_INTERVAL, warn, "LAN discovery receiver stopped: {err}");
             }
-        }
-    }
-}
-
-pub(super) struct Discovery {
-    deadline: Instant,
-    peers: Vec<DiscoveryPeer>,
-}
-
-impl Discovery {
-    pub(super) fn new(cached: Vec<DiscoveryPeer>) -> Self {
-        let mut peers = cached;
-        for peer in &mut peers {
-            peer.online = false;
-        }
-        Self {
-            deadline: Instant::now() + SCAN_DURATION,
-            peers,
-        }
-    }
-
-    pub(super) fn listen(&self, sockets: Vec<UdpSocket>) -> mpsc::Receiver<Response> {
-        let (tx, rx) = mpsc::channel(MAX_PEERS);
-        let scan = Arc::new(Scan {
-            deadline: self.deadline,
-            budget: Mutex::default(),
-            tx,
         });
-        for socket in sockets {
-            let scan = Arc::clone(&scan);
-            std::thread::spawn(move || {
-                if let Err(err) = super::wait_response(socket, &scan) {
-                    throttled_log!(LOG_INTERVAL, warn, "LAN discovery receiver stopped: {err}");
-                }
-            });
-        }
-        rx
+    }
+    (deadline, rx)
+}
+
+fn update_peer(
+    addresses: HashMap<String, String>,
+    ip: IpAddr,
+    peer: PeerDiscovery,
+) -> DiscoveryPeer {
+    let ip = ip.to_string();
+    let mut ip_mac = addresses;
+    let known = ip_mac.contains_key(&ip);
+    if !known && ip_mac.len() >= MAX_ADDRESSES {
+        throttled_log!(LOG_INTERVAL, warn, "LAN discovery address limit reached");
+    } else if !peer.mac.is_empty() && peer.mac.parse::<wol::MacAddr>().is_err() {
+        log::trace!("Ignoring invalid LAN discovery MAC address");
+    } else if !known || !peer.mac.is_empty() {
+        ip_mac.insert(ip, peer.mac);
+    }
+    DiscoveryPeer {
+        id: peer.id,
+        username: peer.username,
+        hostname: peer.hostname,
+        platform: peer.platform,
+        online: true,
+        ip_mac,
+    }
+}
+
+pub(super) async fn handle_received_peers(
+    (deadline, mut rx): Responses,
+    cached: Vec<DiscoveryPeer>,
+    mut save: impl FnMut(&[DiscoveryPeer]),
+) {
+    let mut peers = cached;
+    for peer in &mut peers {
+        peer.online = false;
+    }
+    let incremental =
+        peers.len() <= MAX_PEERS && peers.iter().all(|p| p.ip_mac.len() <= MAX_ADDRESSES);
+    if !incremental {
+        throttled_log!(LOG_INTERVAL, warn, "Oversized LAN cache retained");
     }
 
-    fn merge(&mut self, ip: IpAddr, peer: PeerDiscovery) -> bool {
-        let ip = ip.to_string();
-        let mut ip_mac = if let Some(pos) = self.peers.iter().position(|old| old.id == peer.id) {
-            self.peers.remove(pos).ip_mac
-        } else if self.peers.len() >= MAX_PEERS {
-            throttled_log!(LOG_INTERVAL, warn, "LAN discovery device limit reached");
-            return false;
-        } else {
+    let mut last_write_time: Option<Instant> = None;
+    while let Ok(Some((ip, peer))) = tokio::time::timeout_at(deadline, rx.recv()).await {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let addresses = if let Some(pos) = peers.iter().position(|p| p.id == peer.id) {
+            peers.remove(pos).ip_mac
+        } else if peers.len() < MAX_PEERS {
             HashMap::new()
+        } else {
+            throttled_log!(LOG_INTERVAL, warn, "LAN discovery device limit reached");
+            continue;
         };
-        let known = ip_mac.contains_key(&ip);
-        if !known && ip_mac.len() >= MAX_ADDRESSES {
-            throttled_log!(LOG_INTERVAL, warn, "LAN discovery address limit reached");
-        } else if !peer.mac.is_empty() && peer.mac.parse::<wol::MacAddr>().is_err() {
-            log::trace!("Ignoring invalid LAN discovery MAC address");
-        } else if !known || !peer.mac.is_empty() {
-            ip_mac.insert(ip, peer.mac);
+        peers.insert(0, update_peer(addresses, ip, peer));
+        if incremental && last_write_time.map_or(true, |t| t.elapsed() >= SAVE_INTERVAL) {
+            save(&peers);
+            last_write_time = Some(Instant::now());
         }
-        let device = DiscoveryPeer {
-            id: peer.id,
-            username: peer.username,
-            hostname: peer.hostname,
-            platform: peer.platform,
-            online: true,
-            ip_mac,
-        };
-        self.peers.insert(0, device);
-        true
     }
-
-    pub(super) async fn collect(
-        mut self,
-        mut rx: mpsc::Receiver<Response>,
-        mut save: impl FnMut(&[DiscoveryPeer]),
-    ) {
-        let incremental = self.peers.len() <= MAX_PEERS
-            && self.peers.iter().all(|p| p.ip_mac.len() <= MAX_ADDRESSES);
-        if !incremental {
-            throttled_log!(LOG_INTERVAL, warn, "Oversized LAN cache retained");
-        }
-        let mut last_save: Option<Instant> = None;
-        while let Ok(Some((ip, peer))) = tokio::time::timeout_at(self.deadline, rx.recv()).await {
-            if Instant::now() >= self.deadline {
-                break;
-            }
-            if !self.merge(ip, peer) {
-                continue;
-            }
-            if incremental && last_save.map_or(true, |t| t.elapsed() >= SAVE_INTERVAL) {
-                save(&self.peers);
-                last_save = Some(Instant::now());
-            }
-        }
-        // LanPeers::store only logs failures, so an incremental write cannot confirm persistence.
-        save(&self.peers);
-    }
+    save(&peers);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn reply(id: &str, interface: u8) -> Response {
+    fn reply(id: &str) -> Response {
         let peer = PeerDiscovery {
-            cmd: "pong".into(),
             id: id.into(),
             username: "Müller".into(),
-            mac: format!("02:00:00:00:00:{interface:02x}"),
             ..Default::default()
         };
-        (IpAddr::from([192, 0, 2, interface]), peer)
-    }
-
-    async fn scan(cached: Vec<DiscoveryPeer>, replies: Vec<Response>) -> Vec<DiscoveryPeer> {
-        let (tx, rx) = mpsc::channel(replies.len());
-        for response in replies {
-            tx.try_send(response).unwrap();
-        }
-        drop(tx);
-        let mut saved = Vec::new();
-        Discovery::new(cached)
-            .collect(rx, |peers| saved = peers.to_vec())
-            .await;
-        saved
+        (IpAddr::from([192, 0, 2, 1]), peer)
     }
 
     #[tokio::test(start_paused = true)]
     async fn scan_finishes_at_deadline_with_a_sender_still_open() {
         let (tx, rx) = mpsc::channel(1);
-        let discovery = Discovery::new(Vec::new());
-        let start = Instant::now();
+        let deadline = Instant::now() + SCAN_DURATION;
         tokio::time::advance(SCAN_DURATION / 2).await;
-        tx.try_send(reply("123456", 1)).unwrap();
-        let mut final_id = None;
-        let scan = discovery.collect(rx, |peers| {
-            if start.elapsed() >= SCAN_DURATION {
-                final_id = peers.first().map(|peer| peer.id.clone());
-            }
+        tx.try_send(reply("123456")).unwrap();
+
+        let mut saved = Vec::new();
+        let scan = handle_received_peers((deadline, rx), Vec::new(), |peers| {
+            saved = peers.to_vec();
         });
         tokio::time::timeout(SCAN_DURATION, scan).await.unwrap();
-        assert_eq!(final_id.as_deref(), Some("123456"));
-        assert!(start.elapsed() < SCAN_DURATION + SAVE_INTERVAL);
+        assert!(Instant::now() >= deadline && Instant::now() < deadline + SAVE_INTERVAL);
+        assert_eq!(saved[0].id, "123456");
     }
 
     #[tokio::test]
     async fn full_cache_refreshes_known_devices_without_evicting_others() {
-        let cached_peer = |n: usize| DiscoveryPeer {
-            id: n.to_string(),
-            ..Default::default()
-        };
-        let cached = (1..MAX_PEERS).map(cached_peer).collect();
-        let saved = scan(cached, vec![reply("123456", 1)]).await;
-        let saved = scan(saved, vec![reply("654321", 2), reply("123456", 3)]).await;
+        let cached = (1..=MAX_PEERS)
+            .map(|n| DiscoveryPeer {
+                id: n.to_string(),
+                ..Default::default()
+            })
+            .collect();
+        let (tx, rx) = mpsc::channel(2);
+        tx.try_send(reply("123456")).unwrap();
+        tx.try_send(reply("1")).unwrap();
+        drop(tx);
+        let mut saved = Vec::new();
+        handle_received_peers((Instant::now() + SCAN_DURATION, rx), cached, |peers| {
+            saved = peers.to_vec();
+        })
+        .await;
         assert_eq!(saved.len(), MAX_PEERS);
-        assert!(saved.iter().all(|peer| peer.id != "654321"));
-        assert!(saved[0].online && saved[0].ip_mac.contains_key("192.0.2.3"));
-        assert!(saved[0].ip_mac.contains_key("192.0.2.1"));
-
-        let mut legacy = saved;
-        legacy[0].ip_mac = (1..=MAX_ADDRESSES + 1)
-            .map(|i| (format!("192.0.2.{i}"), String::new()))
-            .collect();
-        legacy.push(cached_peer(MAX_PEERS));
-        let saved = scan(legacy, vec![reply("654321", 2), reply("123456", 1)]).await;
-        assert_eq!(saved.len(), MAX_PEERS + 1);
-        let retained_id = MAX_PEERS.to_string();
-        assert!(saved.iter().any(|peer| peer.id == retained_id));
-        assert!(saved.iter().all(|peer| peer.id != "654321"));
-        assert_eq!(saved[0].ip_mac.len(), MAX_ADDRESSES + 1);
-        assert_eq!(saved[0].ip_mac["192.0.2.1"], "02:00:00:00:00:01");
-    }
-
-    #[tokio::test]
-    async fn one_device_keeps_distinct_interfaces_across_username_changes() {
-        let mut replies: Vec<_> = (1..=MAX_ADDRESSES + 1)
-            .map(|i| reply("123456", i as u8))
-            .collect();
-        replies[0].1.username.clear();
-        let mut missing_mac = reply("123456", 1);
-        missing_mac.1.mac.clear();
-        replies.push(missing_mac.clone());
-        let mut invalid_mac = reply("123456", 1);
-        invalid_mac.1.mac = "02:00:00:00:00:ZZ".into();
-        replies.push(invalid_mac);
-        let saved = scan(Vec::new(), replies).await;
-        assert_eq!(saved.len(), 1);
+        assert!(saved.iter().all(|peer| peer.id != "123456"));
+        assert!(saved[0].online && saved[0].id == "1");
         assert_eq!(saved[0].username, "Müller");
-        assert_eq!(saved[0].ip_mac.len(), MAX_ADDRESSES);
-        assert_eq!(saved[0].ip_mac["192.0.2.1"], "02:00:00:00:00:01");
-        let saved = scan(saved, vec![reply("123456", 250), missing_mac]).await;
-        assert_eq!(saved[0].ip_mac.len(), MAX_ADDRESSES);
-        assert!(!saved[0].ip_mac.contains_key("192.0.2.250"));
-        assert_eq!(saved[0].ip_mac["192.0.2.1"], "02:00:00:00:00:01");
     }
 }

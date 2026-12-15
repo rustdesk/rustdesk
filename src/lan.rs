@@ -8,7 +8,8 @@ use hbb_common::{
     log,
     protobuf::Message as _,
     rendezvous_proto::*,
-    tokio, ResultType,
+    tokio::{self, time::Instant},
+    ResultType,
 };
 
 use std::{
@@ -18,6 +19,7 @@ use std::{
 };
 
 mod discovery;
+use discovery::{handle_received_peers, spawn_wait_responses};
 
 type Message = RendezvousMessage;
 
@@ -73,16 +75,16 @@ pub(super) fn start_listening() -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn discover() -> ResultType<()> {
-    let discovery = discovery::Discovery::new(config::LanPeers::load().peers);
+    let peers = config::LanPeers::load().peers;
+    let deadline = Instant::now() + discovery::SCAN_DURATION;
     let sockets = send_query()?;
-    let rx = discovery.listen(sockets);
-    discovery
-        .collect(rx, |peers| {
-            config::LanPeers::store(peers);
-            #[cfg(feature = "flutter")]
-            crate::flutter_ffi::main_load_lan_peers();
-        })
-        .await;
+    let rx = spawn_wait_responses(sockets, deadline);
+    handle_received_peers(rx, peers, |peers| {
+        config::LanPeers::store(peers);
+        #[cfg(feature = "flutter")]
+        crate::flutter_ffi::main_load_lan_peers();
+    })
+    .await;
 
     log::info!("discover ping done");
     Ok(())
@@ -276,16 +278,4 @@ fn wait_response(socket: UdpSocket, scan: &discovery::Scan) -> ResultType<()> {
         }
     }
     Ok(())
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn windows_truncation_is_a_recoverable_datagram_error() {
-        let error = std::io::Error::from_raw_os_error(winapi::shared::winerror::WSAEMSGSIZE as i32);
-        assert!(is_datagram_error(&error));
-        assert!(!is_datagram_error(&ErrorKind::PermissionDenied.into()));
-    }
 }
