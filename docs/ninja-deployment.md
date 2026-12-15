@@ -4,39 +4,37 @@ This guide covers deploying eRemote to endpoints via NinjaOne and enabling techn
 
 ## Overview
 
-eRemote integrates with NinjaOne to provide:
-- **Automated deployment** to all managed endpoints
-- **Centralized inventory** via NinjaOne custom fields
-- **One-click remote access** for technicians
+eRemote (Cortalis) integrates with NinjaOne to provide:
+- **Automated deployment** to managed endpoints
+- **Pro enrollment** (ID server + API server + key)
+- **Inventory** via NinjaOne custom fields when Ninja is healthy
+
+**When NinjaOne is down:** technicians use the **eRemote Server Pro web console**
+(not `Launch-eRemote.ps1`). See eremote-server `docs/cutover-drill.md`.
 
 ### Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
-│                         NinjaOne                                     │
-│  ┌─────────────┐    ┌─────────────┐    ┌─────────────┐             │
-│  │  Device A   │    │  Device B   │    │  Device C   │  ...        │
-│  │ eRemoteID:  │    │ eRemoteID:  │    │ eRemoteID:  │             │
-│  │  123456789  │    │  987654321  │    │  456789123  │             │
-│  └──────┬──────┘    └──────┬──────┘    └──────┬──────┘             │
-└─────────┼──────────────────┼──────────────────┼─────────────────────┘
-          │                  │                  │
-          └──────────────────┼──────────────────┘
-                             │
-                    ┌────────▼────────┐
-                    │  eRemote Server │
-                    │  (Your EC2)     │
-                    └────────▲────────┘
-                             │
-                    ┌────────┴────────┐
-                    │  Technician PC  │
-                    │  (eRemote App)  │
-                    └─────────────────┘
+│                         NinjaOne (install/enroll)                    │
+│  Device A / B / C  →  eRemoteID custom field                        │
+└──────────────────────────────┬──────────────────────────────────────┘
+                               │
+                      ┌────────▼────────┐
+                      │ eRemote Server  │
+                      │ Pro (console)   │
+                      └────────▲────────┘
+                               │
+                      ┌────────┴────────┐
+                      │ Technician      │
+                      │ Pro console /   │
+                      │ eRemote client  │
+                      └─────────────────┘
 ```
 
 ## Prerequisites
 
-1. eRemote server deployed and running (see [deploy-ec2.md](../eremote-server/docs/deploy-ec2.md))
+1. eRemote Server **Pro** deployed (see [Celeratec/eremote-server](https://github.com/Celeratec/eremote-server))
 2. NinjaOne admin access
 3. eRemote Windows client available for download
 
@@ -48,22 +46,23 @@ Create these custom fields in NinjaOne:
 
 | Field Name | Type | Scope | Description |
 |------------|------|-------|-------------|
-| `eRemoteServer` | Text | Organization | Your eRemote server hostname/IP |
+| `eRemoteServer` | Text | Organization | ID/rendezvous hostname or IP |
+| `eRemoteApiServer` | Text | Organization | Pro API URL (`https://host` or `http://host:21114`) |
 | `eRemoteID` | Text | Device | Populated by Configure script |
 
 ### Optional Fields
 
 | Field Name | Type | Scope | Description |
 |------------|------|-------|-------------|
+| `eRemoteKey` | Text | Organization | `id_ed25519.pub` (if not baked into the client) |
 | `eRemoteUnattendedPassword` | Secure | Device | For unattended access (optional) |
 | `eRemoteRelayServer` | Text | Organization | If relay differs from ID server |
 
 ### Setting Organization-Level Server Address
 
 1. Go to **Administration** → **Custom Fields**
-2. Create field `eRemoteServer` (Type: Text, Scope: Organization)
-3. Go to each organization → **Custom Fields**
-4. Set `eRemoteServer` to your server IP (e.g., `44.193.201.152`)
+2. Create `eRemoteServer`, `eRemoteApiServer` (and optionally `eRemoteKey`)
+3. Per organization, set values for your Pro host (not the legacy OSS-only IP unless migrated)
 
 ## Step 2: Upload Scripts to NinjaOne
 

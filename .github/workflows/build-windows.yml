@@ -16,8 +16,12 @@ env:
   LLVM_VERSION: "15.0.6"
   FLUTTER_VERSION: "3.24.5"
   VCPKG_COMMIT_ID: "120deac3062162151622ca4860575a33844ba10b"
-  VERSION: "1.4.5"
+  VERSION: "1.5.5"
   VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  # Pro-locked client (set repo secrets). Empty = public defaults / runtime config.
+  RS_PUB_KEY: "${{ secrets.RS_PUB_KEY }}"
+  RENDEZVOUS_SERVER: "${{ secrets.RENDEZVOUS_SERVER }}"
+  API_SERVER: "${{ secrets.API_SERVER }}"
 
 jobs:
   generate-bridge:
@@ -26,6 +30,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Install Rust toolchain
@@ -78,6 +83,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Restore bridge files
@@ -150,6 +156,10 @@ jobs:
         shell: bash
 
       - name: Build eRemote
+        env:
+          RS_PUB_KEY: ${{ env.RS_PUB_KEY }}
+          RENDEZVOUS_SERVER: ${{ env.RENDEZVOUS_SERVER }}
+          API_SERVER: ${{ env.API_SERVER }}
         run: |
           python3 .\build.py --portable --hwcodec --flutter --vram --skip-portable-pack
           mv ./flutter/build/windows/x64/runner/Release ./eremote

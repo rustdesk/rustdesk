@@ -98,8 +98,8 @@ android {
     }
 
     defaultConfig {
-        // eRemote by Celeratec - Application ID
-        applicationId "com.celeratec.eremote"
+        // eRemote by Cortalis - Application ID
+        applicationId "com.cortalis.eremote"
         minSdkVersion 22
         targetSdkVersion 36
         versionCode flutterVersionCode.toInteger()

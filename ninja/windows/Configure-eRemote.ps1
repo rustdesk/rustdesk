@@ -1,41 +1,56 @@
 <#
 .SYNOPSIS
-    Configures eRemote client to connect to your MSP server.
+    Configures eRemote client to connect to Cortalis eRemote Server Pro.
 
 .DESCRIPTION
-    This script configures eRemote to:
+    Configures eRemote to:
     - Use your custom ID/Rendezvous server
-    - Use your custom Relay server
-    - Disable public RustDesk servers
+    - Use your custom Relay server (optional; defaults to ID server)
+    - Set Pro API server (required for console enrollment / address book)
+    - Optionally set server public key
     - Optionally enable unattended access
-    
-    SECURITY: Server addresses are passed via NinjaOne variables.
+
+    SECURITY: Server addresses and key are passed via NinjaOne variables.
     No secrets are hardcoded in this script.
 
+    When NinjaOne is down, techs should initiate support from the Pro web
+    console — not this script / Launch-eRemote.ps1.
+
 .PARAMETER Server
-    The hostname or IP of your eRemote server.
-    In NinjaOne, use custom field: eRemoteServer
+    Hostname or IP of eRemote Server (ID/rendezvous).
+    NinjaOne custom field: eRemoteServer
+
+.PARAMETER ApiServer
+    Pro API / console base URL (e.g. https://eremote.example.com or http://ip:21114).
+    NinjaOne custom field: eRemoteApiServer
+
+.PARAMETER Key
+    Server public key (contents of id_ed25519.pub).
+    NinjaOne custom field: eRemoteKey (optional if baked into the client build)
 
 .PARAMETER UnattendedPassword
     Optional password for unattended access.
-    In NinjaOne, use SECURE custom field: eRemoteUnattendedPassword
-    
-.NOTES
-    NinjaOne Setup:
-    1. Create custom field "eRemoteServer" (text)
-    2. Create custom field "eRemoteID" (text) - script will populate this
-    3. Optionally create secure field "eRemoteUnattendedPassword"
-    4. Run this script after Install-eRemote.ps1
+    NinjaOne SECURE custom field: eRemoteUnattendedPassword
+
+.PARAMETER RelayServer
+    Relay host if different from ID server.
+    NinjaOne custom field: eRemoteRelayServer
 #>
 
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
     [string]$Server = $env:eRemoteServer,
-    
+
+    [Parameter(Mandatory = $false)]
+    [string]$ApiServer = $env:eRemoteApiServer,
+
+    [Parameter(Mandatory = $false)]
+    [string]$Key = $env:eRemoteKey,
+
     [Parameter(Mandatory = $false)]
     [string]$UnattendedPassword = $env:eRemoteUnattendedPassword,
-    
+
     [Parameter(Mandatory = $false)]
     [string]$RelayServer = $env:eRemoteRelayServer
 )
@@ -54,15 +69,14 @@ function Get-eRemoteConfigPath {
         "$env:APPDATA\RustDesk\config\RustDesk.toml",
         "$env:ProgramData\eRemote\config\eRemote.toml"
     )
-    
+
     foreach ($path in $possiblePaths) {
         $dir = Split-Path $path -Parent
         if (Test-Path $dir) {
             return $path
         }
     }
-    
-    # Create default config directory
+
     $defaultPath = "$env:APPDATA\eRemote\config\eRemote.toml"
     $defaultDir = Split-Path $defaultPath -Parent
     New-Item -ItemType Directory -Path $defaultDir -Force | Out-Null
@@ -70,22 +84,20 @@ function Get-eRemoteConfigPath {
 }
 
 function Get-eRemoteID {
-    # Try to read existing ID from config or generate
     $configPath = Get-eRemoteConfigPath
-    
+
     if (Test-Path $configPath) {
         $content = Get-Content $configPath -Raw
         if ($content -match 'id\s*=\s*"?(\d+)"?') {
             return $matches[1]
         }
     }
-    
-    # Try to get ID from running process or service
+
     $exePaths = @(
         "$env:ProgramFiles\eRemote\eRemote.exe",
         "$env:ProgramFiles\RustDesk\rustdesk.exe"
     )
-    
+
     foreach ($exePath in $exePaths) {
         if (Test-Path $exePath) {
             try {
@@ -95,67 +107,70 @@ function Get-eRemoteID {
                 }
             }
             catch {
-                # Continue to next method
             }
         }
     }
-    
+
     return $null
 }
 
 try {
-    Write-Log "=== eRemote Configuration Starting ==="
-    
-    # Validate server parameter
+    Write-Log "=== eRemote Configuration Starting (Cortalis / Pro) ==="
+
     if ([string]::IsNullOrWhiteSpace($Server)) {
         throw "Server address is required. Set the eRemoteServer NinjaOne custom field or pass -Server parameter."
     }
-    
-    # Use same server for relay if not specified
+
     if ([string]::IsNullOrWhiteSpace($RelayServer)) {
         $RelayServer = $Server
     }
-    
+
+    if ([string]::IsNullOrWhiteSpace($ApiServer)) {
+        # Default Pro API on same host, port 21114 (HTTP). Prefer HTTPS via eRemoteApiServer in production.
+        $ApiServer = "http://${Server}:21114"
+        Write-Log "WARNING: eRemoteApiServer not set; defaulting API to $ApiServer"
+    }
+
     Write-Log "ID Server: $Server"
     Write-Log "Relay Server: $RelayServer"
-    
-    # Get config file path
+    Write-Log "API Server: $ApiServer"
+
     $configPath = Get-eRemoteConfigPath
     Write-Log "Config path: $configPath"
-    
-    # Build configuration content
+
     $configContent = @"
-# eRemote Configuration
+# eRemote Configuration (Cortalis)
 # Generated by Configure-eRemote.ps1
 # DO NOT EDIT MANUALLY - changes may be overwritten
 
 [options]
-# Custom server configuration
 custom-rendezvous-server = "$Server"
 relay-server = "$RelayServer"
-
-# Disable public servers (force connection to MSP server only)
+api-server = "$ApiServer"
 direct-server = ""
-
-# Lock configuration to prevent user changes
 allow-auto-disconnect = true
 "@
-    
-    # Add unattended access if password provided
+
+    if (-not [string]::IsNullOrWhiteSpace($Key)) {
+        $configContent += @"
+
+key = "$Key"
+"@
+        Write-Log "Server public key configured"
+    }
+
     if (-not [string]::IsNullOrWhiteSpace($UnattendedPassword)) {
         Write-Log "Configuring unattended access..."
         $configContent += @"
 
-# Unattended access enabled
 allow-remote-config-modification = false
 "@
-        
-        # Set password via command line (more secure than config file)
+
         $exePaths = @(
             "$env:ProgramFiles\eRemote\eRemote.exe",
             "$env:ProgramFiles\RustDesk\rustdesk.exe"
         )
-        
+
         foreach ($exePath in $exePaths) {
             if (Test-Path $exePath) {
                 try {
@@ -169,21 +184,16 @@ allow-remote-config-modification = false
             }
         }
     }
-    
-    # Write configuration
+
     Write-Log "Writing configuration..."
     $configContent | Set-Content -Path $configPath -Force -Encoding UTF8
-    
-    # Get and output the eRemote ID
+
     $eRemoteID = Get-eRemoteID
-    
+
     if ($eRemoteID) {
         Write-Log "eRemote ID: $eRemoteID"
-        
-        # Output for NinjaOne custom field capture
         Write-Host "EREMOTE_ID=$eRemoteID"
-        
-        # Also try to set NinjaOne custom field if ninja CLI is available
+
         $ninjaPath = "$env:ProgramFiles\NinjaRMMAgent\ninja.exe"
         if (Test-Path $ninjaPath) {
             try {
@@ -198,8 +208,7 @@ allow-remote-config-modification = false
     else {
         Write-Log "WARNING: Could not determine eRemote ID. It may be assigned after first connection."
     }
-    
-    # Restart service to apply changes
+
     $serviceName = "eRemote"
     $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
     if ($service) {
@@ -207,13 +216,14 @@ allow-remote-config-modification = false
         Restart-Service -Name $serviceName -Force -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 3
     }
-    
+
     Write-Log "=== eRemote Configuration Complete ==="
     Write-Log "Server: $Server"
+    Write-Log "API: $ApiServer"
     if ($eRemoteID) {
         Write-Log "Device ID: $eRemoteID"
     }
-    
+
     exit 0
 }
 catch {

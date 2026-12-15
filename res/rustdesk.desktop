@@ -1,14 +1,14 @@
 [Desktop Entry]
 Name=eRemote
 GenericName=Remote Desktop
-Comment=eRemote by Celeratec - Remote Desktop
+Comment=eRemote by Cortalis - Remote Desktop
 Exec=eremote %u
 Icon=eremote
 Terminal=false
 Type=Application
 StartupNotify=true
 Categories=Network;RemoteAccess;GTK;
-Keywords=internet;linux;dart;rust;remote-control;p2p;celeratec;eremote;rdp;remote-desktop;vnc;msp;
+Keywords=internet;linux;dart;rust;remote-control;p2p;cortalis;eremote;rdp;remote-desktop;vnc;msp;
 Actions=new-window;
 StartupWMClass=eremote
 
