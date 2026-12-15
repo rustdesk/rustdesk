@@ -437,6 +437,7 @@ class InputModel {
   var _stopFling = true;
   var _fling = false;
   String? _activeTrackpadScrollEventType;
+  Future<void>? _pendingTrackpadSend;
   Timer? _flingTimer;
   final _flingBaseDelay = 30;
   final _trackpadAdjustPeerLinux = 0.06;
@@ -1764,20 +1765,36 @@ class InputModel {
       LinuxTrackpadScrollMode.highResolutionWheel => 'trackpad_high_resolution',
       LinuxTrackpadScrollMode.smooth => 'trackpad_smooth',
     };
-    bind.sessionSendMouse(
-        sessionId: sessionId,
-        msg: '{"type": "$eventType", "x": "$x", "y": "$y"}');
-    if (scrollMode != LinuxTrackpadScrollMode.legacy) {
-      _activeTrackpadScrollEventType = eventType;
+    final msg = '{"type": "$eventType", "x": "$x", "y": "$y"}';
+    if (scrollMode == LinuxTrackpadScrollMode.legacy) {
+      bind.sessionSendMouse(sessionId: sessionId, msg: msg);
+      return;
+    }
+    _activeTrackpadScrollEventType = eventType;
+    unawaited(_sendEnhancedTrackpadScroll(msg));
+  }
+
+  // Bridge workers can enqueue a finish before the preceding motion.
+  Future<void> _sendEnhancedTrackpadScroll(String msg) async {
+    final previous = _pendingTrackpadSend;
+    final done = Completer<void>();
+    _pendingTrackpadSend = done.future;
+    try {
+      if (previous != null) await previous;
+      await bind.sessionSendMouse(sessionId: sessionId, msg: msg);
+    } finally {
+      if (identical(_pendingTrackpadSend, done.future)) {
+        _pendingTrackpadSend = null;
+      }
+      done.complete();
     }
   }
 
   void _finishTrackpadScroll() {
     final eventType = _activeTrackpadScrollEventType;
     if (eventType == null) return;
-    bind.sessionSendMouse(
-        sessionId: sessionId,
-        msg: '{"type": "$eventType", "x": "0", "y": "0"}');
+    unawaited(_sendEnhancedTrackpadScroll(
+        '{"type": "$eventType", "x": "0", "y": "0"}'));
     _activeTrackpadScrollEventType = null;
   }
 
