@@ -358,11 +358,11 @@ jobs:
           test "$("$plistbuddy" -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$plist")" = thuisit-support
           test -x "$app/Contents/MacOS/service"
           test -x "$app/Contents/MacOS/$executable"
-          lipo -verify_arch "$EXPECTED_ARCH" "$app/Contents/MacOS/$executable"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch "$EXPECTED_ARCH"
           while IFS= read -r -d '' binary; do
             if file -b "$binary" | grep -q 'Mach-O'; then
               echo "Checking architecture: ${binary#"$app/"}"
-              lipo -verify_arch "$EXPECTED_ARCH" "$binary"
+              lipo "$binary" -verify_arch "$EXPECTED_ARCH"
             fi
           done < <(find "$app" -type f -print0)
           codesign --verify --deep --strict --verbose=2 "$app"
