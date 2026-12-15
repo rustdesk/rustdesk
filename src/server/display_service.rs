@@ -720,10 +720,13 @@ fn get_wayland_displays_msg(mode: Option<input_service::ScrollMode>) -> Option<M
 fn get_displays_msg() -> Option<Message> {
     #[cfg(target_os = "linux")]
     if !is_x11() {
+        // Some(None) is a successful read. It clears both scroll flags in the update.
         if let Some(mode) = input_service::try_scroll_mode() {
             return get_wayland_displays_msg(mode);
         }
-        // A pending layout must still go out without overwriting newer login flags.
+        // If ENIGO is busy, send any pending layout now and retry the lookup next poll.
+        // Leaving `platform_additions` empty preserves the client's scroll flags.
+        // The flags received at login may be newer than our cached mode.
     }
     let displays = SYNC_DISPLAYS.lock().unwrap().get_update_sync_displays()?;
     Some(displays_to_msg(displays))
