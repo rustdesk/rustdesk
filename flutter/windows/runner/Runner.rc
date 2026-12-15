@@ -89,11 +89,11 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "Celeratec" "\0"
-            VALUE "FileDescription", "eRemote - Remote Desktop by Celeratec" "\0"
+            VALUE "CompanyName", "Cortalis" "\0"
+            VALUE "FileDescription", "eRemote - Remote Desktop by Cortalis" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "eremote" "\0"
-            VALUE "LegalCopyright", "Copyright © 2026 Celeratec. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright © 2026 Cortalis. All rights reserved." "\0"
             VALUE "OriginalFilename", "eremote.exe" "\0"
             VALUE "ProductName", "eRemote" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"

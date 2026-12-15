@@ -1,25 +1,19 @@
 # eRemote
 
-**A custom deployment of RustDesk by [Celeratec](https://celeratec.com)**
+**Remote desktop client by Cortalis** — built on open-source [RustDesk](https://github.com/rustdesk/rustdesk)
 
 <p align="center">
-  <img src="res/logo-header.svg" alt="eRemote - Remote Desktop Solution"><br>
+  <img src="res/logo-header.png" alt="Cortalis eRemote"><br>
   <a href="#building-from-source">Build</a> •
   <a href="#docker-build">Docker</a> •
   <a href="#file-structure">Structure</a>
 </p>
 
-eRemote is Celeratec's branded remote desktop client, built on the open-source [RustDesk](https://github.com/rustdesk/rustdesk). It provides secure, private remote access for managed service providers (MSPs) and enterprises.
+eRemote is Cortalis's branded remote desktop client. It connects to **eRemote Server Pro**
+(RustDesk Server Pro) for MSP-style unattended access and a web console techs can use when
+NinjaOne is unavailable.
 
-## What is eRemote?
-
-eRemote is a complete remote desktop solution offering:
-
-- **Full remote control** – Access desktops, transfer files, and manage endpoints
-- **Self-hosted infrastructure** – Connect to your own [eRemote Server](https://github.com/Celeratec/eremote-server)
-- **Cross-platform** – Windows, macOS, Linux, Android, iOS
-- **Secure by design** – End-to-end encryption with no third-party relay dependencies
-- **MSP-ready** – Designed for managing multiple client environments
+Website: placeholder (Cortalis domain TBD).
 
 ## Features
 
@@ -33,23 +27,30 @@ eRemote is a complete remote desktop solution offering:
 | TCP Tunneling | Port forwarding through secure tunnels |
 | Wake-on-LAN | Wake sleeping machines remotely |
 | 2FA | Two-factor authentication support |
+| Pro address book | Login against eRemote Server Pro API |
 
-## Quick Start
+## Quick start
 
-### For End Users
+### End users / endpoints
 
-1. Download the eRemote client for your platform
-2. Configure with your eRemote Server details:
+1. Install the eRemote client for your platform
+2. Configure (or use a build with secrets baked in):
    - **ID Server**: `your-server:21116`
-   - **Relay Server**: `your-server:21117`
-   - **Key**: Your server's public key
-3. Share your ID with the technician or connect to managed endpoints
+   - **API Server**: `https://your-server` or `http://your-server:21114`
+   - **Key**: Server `id_ed25519.pub`
+3. Device enrolls into Pro console for technician access
 
-### For MSPs
+### Technicians (Ninja down)
 
-See the [eRemote Server repository](https://github.com/Celeratec/eremote-server) for server deployment instructions.
+Open the **eRemote Server Pro** web console → find device by name → Connect.  
+Do not rely on Ninja launch scripts for backup remote support.
 
-## Building from Source
+### MSPs
+
+See [eRemote Server](https://github.com/Celeratec/eremote-server) for Pro deployment,
+migration from OSS, and cutover drill docs.
+
+## Building from source
 
 ### Prerequisites
 
@@ -57,7 +58,7 @@ See the [eRemote Server repository](https://github.com/Celeratec/eremote-server)
 - [vcpkg](https://github.com/microsoft/vcpkg) with dependencies
 - Flutter SDK (for Flutter builds)
 
-### Install vcpkg Dependencies
+### Install vcpkg dependencies
 
 ```bash
 # Windows
@@ -67,77 +68,67 @@ vcpkg install libvpx:x64-windows-static libyuv:x64-windows-static opus:x64-windo
 vcpkg install libvpx libyuv opus aom
 ```
 
-### Build Commands
+### Build commands
 
 ```bash
-# Clone the repository
 git clone --recurse-submodules https://github.com/Celeratec/eRemote.git
 cd eRemote
 
-# Desktop (Sciter UI - simpler)
-cargo build --release
-
-# Desktop (Flutter UI - recommended)
+# Desktop (Flutter — recommended)
 python3 build.py --flutter --release
 
 # Android
-cd flutter
-flutter build apk --release
-
-# iOS
-cd flutter
-flutter build ios --release
+cd flutter && flutter build apk --release
 ```
 
-## Docker Build
+Optional build-time env for Pro-locked clients:
+
+- `RENDEZVOUS_SERVER`
+- `RS_PUB_KEY`
+- `API_SERVER`
+
+## Docker build
 
 ```bash
 git clone https://github.com/Celeratec/eRemote.git
 cd eRemote
 git submodule update --init --recursive
 docker build -t "eremote-builder" .
-
-# Build the application
 docker run --rm -it -v $PWD:/home/user/rustdesk \
   -v eremote-git-cache:/home/user/.cargo/git \
   -v eremote-registry-cache:/home/user/.cargo/registry \
   -e PUID="$(id -u)" -e PGID="$(id -g)" eremote-builder
 ```
 
-## File Structure
+## File structure
 
 | Directory | Description |
 |-----------|-------------|
-| `libs/hbb_common` | Video codec, config, TCP/UDP wrapper, protobuf, file transfer |
+| `libs/hbb_common` | Video codec, config, network, protobuf |
 | `libs/scrap` | Screen capture |
-| `libs/enigo` | Platform-specific keyboard/mouse control |
-| `libs/clipboard` | File copy/paste for Windows, Linux, macOS |
-| `src/server` | Audio/clipboard/input/video services, network connections |
+| `libs/enigo` | Keyboard/mouse control |
+| `libs/clipboard` | Clipboard |
+| `src/server` | Audio/clipboard/input/video services |
 | `src/client.rs` | Peer connection handling |
-| `src/rendezvous_mediator.rs` | Communication with eRemote Server |
-| `src/platform` | Platform-specific code |
-| `flutter` | Flutter code for desktop and mobile |
+| `flutter` | Flutter UI (desktop + mobile) |
+| `ninja/` | NinjaOne install/configure/launch scripts |
 
 ## Based on RustDesk
 
-eRemote is built on [RustDesk](https://github.com/rustdesk/rustdesk), an open-source remote desktop solution written in Rust. We maintain this fork to:
+Upstream: [rustdesk/rustdesk](https://github.com/rustdesk/rustdesk) (this tree tracks **1.5.5**+).  
+Cortalis maintains branding, Pro server defaults, and NinjaOne deployment helpers.
 
-- Provide Celeratec branding and customization
-- Pre-configure connections to eRemote Server infrastructure
-- Offer MSP-specific features and integrations
+## Related projects
 
-For the upstream project, visit [rustdesk.com](https://rustdesk.com).
-
-## Related Projects
-
-- [eRemote Server](https://github.com/Celeratec/eremote-server) – Self-hosted ID/relay server
-- [RustDesk](https://github.com/rustdesk/rustdesk) – Upstream open-source project
-- [RustDesk Server](https://github.com/rustdesk/rustdesk-server) – Upstream server project
+- [eRemote Server](https://github.com/Celeratec/eremote-server) — Pro deploy/ops
+- [RustDesk](https://github.com/rustdesk/rustdesk) — upstream client
+- [RustDesk Server Pro](https://rustdesk.com/pricing) — licensed server
 
 ## License
 
-This project is licensed under the same terms as RustDesk. See [LICENCE](LICENCE) for details.
+Same terms as RustDesk. See [LICENCE](LICENCE).
 
 ---
 
-**Maintained by [Celeratec](https://celeratec.com)** – IT Solutions for Modern Businesses
+**Cortalis** — eRemote remote support  
+Website: placeholder

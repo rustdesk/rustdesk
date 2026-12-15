@@ -99,6 +99,7 @@ class DesktopTabController {
   /// index, key
   Function(int, String)? onRemoved;
   Function(String)? onSelected;
+  Future<void> Function()? onCloseWindow;
 
   DesktopTabController(
       {required this.tabType, this.onRemoved, this.onSelected});
@@ -386,7 +387,10 @@ class _DesktopTabState extends State<DesktopTab>
   @override
   void onWindowMinimize() {
     stateGlobal.setMinimized(true);
-    stateGlobal.setMaximized(false);
+    // GTK preserves maximization and may restore without a maximize event.
+    if (!isLinux) {
+      stateGlobal.setMaximized(false);
+    }
     super.onWindowMinimize();
   }
 
@@ -416,6 +420,13 @@ class _DesktopTabState extends State<DesktopTab>
       debugPrint('Error saving window position: $e');
     }
   }
+
+  // On Linux, GTK destroys the window on a close request unless prevent-close
+  // is on. It is off for the cm and install windows, and onActiveWindowChanged()
+  // turns it off to quit, so the window can no longer be saved or hidden.
+  // https://github.com/rustdesk/rustdesk/issues/16512
+  Future<bool> _isLinuxWindowClosed() async =>
+      isLinux && isMainWindow && !await windowManager.isPreventClose();
 
   @override
   void onWindowMoved() {
@@ -464,6 +475,8 @@ class _DesktopTabState extends State<DesktopTab>
       });
     }
 
+    if (await _isLinuxWindowClosed()) return;
+
     await _saveFrame(flush: true);
 
     // hide window on close
@@ -471,6 +484,7 @@ class _DesktopTabState extends State<DesktopTab>
       if (rustDeskWinManager.getActiveWindows().contains(kMainWindowId)) {
         await rustDeskWinManager.unregisterActiveWindow(kMainWindowId);
       }
+      if (await _isLinuxWindowClosed()) return;
       // macOS specific workaround, the window is not hiding when in fullscreen.
       if (isMacOS && await windowManager.isFullScreen()) {
         await windowManager.setFullScreen(false);
@@ -592,13 +606,13 @@ class _DesktopTabState extends State<DesktopTab>
   }
 
   Widget _buildBar() {
+    final isIncomingHomePage = bind.isIncomingOnly() && isInHomePage();
     return Row(
       children: [
         Expanded(
             child: GestureDetector(
                 // custom double tap handler
-                onTap: !(bind.isIncomingOnly() && isInHomePage()) &&
-                        showMaximize
+                onTap: !isIncomingHomePage && showMaximize
                     ? () {
                         final current = DateTime.now().millisecondsSinceEpoch;
                         final elapsed = current - _lastClickTime;
@@ -609,7 +623,7 @@ class _DesktopTabState extends State<DesktopTab>
                               .then((value) => stateGlobal.setMaximized(value));
                         }
                       }
-                    : null,
+                    : (isIncomingHomePage ? () {} : null), // Keep tap recognizer for Windows touch.
                 onPanStart: (_) => startDragging(isMainWindow),
                 onPanCancel: () {
                   // We want to disable dragging of the tab area in the tab bar.
@@ -1390,31 +1404,32 @@ class _TabDropDownButtonState extends State<_TabDropDownButton> {
                     Expanded(
                       child: InkWell(child: Text(label)),
                     ),
-                    Obx(
-                      () {
-                        if (tabInfo?.onTabCloseButton != null &&
-                            menuHover.value) {
-                          return InkWell(
-                              onTap: () {
-                                tabInfo?.onTabCloseButton?.call();
-                                if (Navigator.of(context).canPop()) {
-                                  Navigator.of(context).pop();
-                                }
-                              },
-                              child: MouseRegion(
-                                  cursor: SystemMouseCursors.click,
-                                  onHover: (event) =>
-                                      setState(() => btnHover.value = true),
-                                  onExit: (event) =>
-                                      setState(() => btnHover.value = false),
-                                  child: Icon(Icons.close,
-                                      color:
-                                          btnHover.value ? Colors.red : null)));
-                        } else {
-                          return Offstage();
-                        }
-                      },
-                    ),
+                    if (tabInfo?.onTabCloseButton != null)
+                      Obx(
+                        () {
+                          if (menuHover.value) {
+                            return InkWell(
+                                onTap: () {
+                                  tabInfo?.onTabCloseButton?.call();
+                                  if (Navigator.of(context).canPop()) {
+                                    Navigator.of(context).pop();
+                                  }
+                                },
+                                child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    onHover: (event) =>
+                                        setState(() => btnHover.value = true),
+                                    onExit: (event) =>
+                                        setState(() => btnHover.value = false),
+                                    child: Icon(Icons.close,
+                                        color: btnHover.value
+                                            ? Colors.red
+                                            : null)));
+                          } else {
+                            return Offstage();
+                          }
+                        },
+                      ),
                   ],
                 ),
               ),
