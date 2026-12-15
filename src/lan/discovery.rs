@@ -142,7 +142,11 @@ pub(super) fn merge(
         throttled_log!(LOG_INTERVAL, warn, "LAN discovery device limit reached");
         return None;
     }
-    let mut addresses = previous.map(|p| p.ip_mac).unwrap_or_default();
+    // Cached peers start offline, so only merge replies from this scan.
+    let mut addresses = previous
+        .filter(|p| p.online)
+        .map(|p| p.ip_mac)
+        .unwrap_or_default();
     for (ip, mac) in peer.ip_mac {
         if mac.is_empty() || addresses.get(&ip) == Some(&mac) {
             continue;
@@ -151,13 +155,8 @@ pub(super) fn merge(
             log::trace!("Ignoring invalid LAN discovery MAC address");
             continue;
         };
-        // Move the MAC before another interface can reuse its old IP.
-        let old_ip = addresses
-            .iter()
-            .find_map(|(key, old)| (old.parse().ok() == Some(parsed)).then(|| key.clone()));
-        if let Some(old_ip) = old_ip {
-            addresses.remove(&old_ip);
-        } else if !addresses.contains_key(&ip) && addresses.len() >= MAX_ADDRESSES {
+        addresses.retain(|_, old| old.parse().ok() != Some(parsed));
+        if !addresses.contains_key(&ip) && addresses.len() >= MAX_ADDRESSES {
             throttled_log!(LOG_INTERVAL, warn, "LAN discovery address limit reached");
             continue;
         }
@@ -195,6 +194,7 @@ mod tests {
         const ETHERNET: &str = "02:00:00:00:00:02";
         let reply = |ip: &str, mac: &str| DiscoveryPeer {
             id: "123456".into(),
+            online: true,
             ip_mac: HashMap::from([(ip.into(), mac.into())]),
             ..Default::default()
         };
@@ -215,15 +215,17 @@ mod tests {
         let peer = DiscoveryPeer {
             id: "123456".into(),
             online: true,
+            ip_mac: HashMap::from([("192.0.2.2".into(), "02:00:00:00:00:02".into())]),
             ..Default::default()
         };
         assert!(merge(peer.clone(), None, MAX_PEERS).is_none());
-        let mut old = peer.clone();
-        old.online = false;
-        old.ip_mac
-            .insert("192.0.2.1".into(), "02:00:00:00:00:01".into());
-        let saved = merge(peer, Some(old), MAX_PEERS).unwrap();
+        let old = DiscoveryPeer {
+            id: peer.id.clone(),
+            ip_mac: HashMap::from([("192.0.2.1".into(), "02:00:00:00:00:01".into())]),
+            ..Default::default()
+        };
+        let saved = merge(peer.clone(), Some(old), MAX_PEERS).unwrap();
         assert!(saved.online);
-        assert_eq!(saved.ip_mac["192.0.2.1"], "02:00:00:00:00:01");
+        assert_eq!(saved.ip_mac, peer.ip_mac);
     }
 }
