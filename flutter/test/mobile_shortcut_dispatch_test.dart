@@ -35,8 +35,10 @@ class _Session extends Fake implements FFI {
 }
 
 class _Binding extends Fake implements RustdeskImpl {
-  _Binding(this.action);
+  _Binding(this.action, {this.keyName = 's', this.modifier = 'alt'});
   final String action;
+  final String keyName;
+  final String modifier;
   final keys = <(String, bool, bool)>[];
 
   @override
@@ -52,7 +54,7 @@ class _Binding extends Fake implements RustdeskImpl {
   @override
   String mainGetLocalOption({required String key, dynamic hint}) =>
       '{"enabled":true,"bindings":[{"action":"$action",'
-      '"key":"s","mods":["alt"]}]}';
+      '"key":"$keyName","mods":["$modifier"]}]}';
   @override
   Future<void> sessionInputKey(
       {required SessionID sessionId,
@@ -106,6 +108,32 @@ void main() {
       verifyShiftContext,
       variant:
           TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+  for (final (name, key) in [
+    ('enter', LogicalKeyboardKey.enter),
+    ('backspace', LogicalKeyboardKey.backspace),
+  ]) {
+    testWidgets('bound Shift+$name reaches the shortcut handler before the IME',
+        (tester) async {
+      final session = _Session();
+      final binding =
+          _Binding(kShortcutActionToggleChat, keyName: name, modifier: 'shift');
+      platformFFI.setBindingForTesting(binding);
+      final input = InputModel(WeakReference(session));
+      addTearDown(() => _disposeInput(session, input));
+      final editor = InputFixture();
+      await editor.mount(tester,
+          onRemoteKey: (e) => handleMobileCommandKey(e, inputModel: input));
+      await editor.type(tester, 'a', composing: true);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      expect(editor.sent, [('a', false)]);
+      expect(editor.backspaces, 0);
+      expect(binding.keys.map((key) => key.$2), [true, true, false, false]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
   for (final scenario in [
     (kPeerPlatformAndroid, false),
     (kPeerPlatformWindows, false),

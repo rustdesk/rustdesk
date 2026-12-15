@@ -1306,6 +1306,15 @@ class InputModel {
     }
   }
 
+  bool hasMobileShiftShortcut(PhysicalKeyboardKey key) {
+    final action = _matchFlutterShortcut(key,
+        ctrlPressed: false,
+        altPressed: false,
+        shiftPressed: true,
+        commandPressed: false);
+    return action != null;
+  }
+
   String? _matchFlutterShortcut(PhysicalKeyboardKey key,
       {required bool ctrlPressed,
       required bool altPressed,
