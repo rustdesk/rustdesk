@@ -23,6 +23,8 @@ jobs:
           - { host: "1.3.7", ctl: pr, dirs: both }
           - { host: pr, ctl: "1.3.7", dirs: both }
           - { host: "1.3.7", ctl: "1.5.5", dirs: both }
+          - { host: "1.5.1", ctl: pr, dirs: both }
+          - { host: pr, ctl: "1.5.1", dirs: both }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -39,6 +41,7 @@ jobs:
             '1.3.2' = '465e3cc0befa33ef54db3819d224e19cffe684cfe687c76b43352f5bb9c2d87e'
             '1.3.7' = '8ed553e0d84717feef9513159ac1b0bd07a88245b7e1285538459dded0921575'
             '1.3.8' = '283557e80ee96139c66400b5302b33acad09cb00f88333660db3e1d977abf9ab'
+            '1.5.1' = '319206042390ebfcba934cf0baa2f612f34de463c78c843b7cb8c22097c4bf7b'
             '1.5.5' = '24102101febd3cecd44a31b015c36221bb21bd5369a580435252b43353888cd9'
           }
           $build = (Get-Content e2e\i17581fix\RUN -First 1).Trim()
