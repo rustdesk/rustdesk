@@ -321,8 +321,9 @@ async fn handle_received_peers(
     let mut last_write_time: Option<Instant> = None;
     loop {
         tokio::select! {
-            data = discovery::next_response(&mut rx, deadline) => match data {
-                Some(peer) => {
+            _ = tokio::time::sleep_until(deadline) => break,
+            data = rx.recv() => match data {
+                Some(peer) if Instant::now() < deadline => {
                     let previous = peers.iter().position(|p| p.is_same_peer(&peer))
                         .or_else(|| peers.iter().position(|p| p.id == peer.id))
                         .map(|i| peers.remove(i));
@@ -337,7 +338,7 @@ async fn handle_received_peers(
                         last_write_time = Some(Instant::now());
                     }
                 }
-                None => {
+                _ => {
                     break
                 }
             }
