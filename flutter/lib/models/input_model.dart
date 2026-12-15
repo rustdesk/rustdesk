@@ -464,10 +464,15 @@ class InputModel {
   int _pressedMouseButtons = 0;
   Offset lastMousePos = Offset.zero;
   int _lastWheelTsUs = 0;
-  final _wheelNotchParts = WheelNotchAccumulator();
+  // Android speeds up a wheel turned fast, to up to four notches a notch:
+  // there an event of a notch or more goes the old way, one step.
+  final _wheelNotchParts =
+      WheelNotchAccumulator(maxNotches: isAndroid ? 1 : 10);
   // Flutter reads it once per window, and each window has its own isolate.
   static final _windowsWheelScrollLines = getWindowsWheelScrollLines();
   static final _linuxGdkX11 = isLinuxGdkX11();
+  static Future<void>? _androidScrollFactorRead;
+  static double? _androidScrollFactor;
 
   // Wheel acceleration thresholds.
   static const int _wheelAccelFastThresholdUs = 40000; // 40ms
@@ -531,6 +536,8 @@ class InputModel {
     if (isWindows && kWindowType == WindowType.RemoteDesktop) {
       _windowsWheelScrollLines;
     }
+    // Read before the first wheel event, which would otherwise go unsummed.
+    if (isAndroid) _androidWheelScrollFactor();
 
     // Sync relative mouse mode state to global state for UI components (e.g., tab bar hint).
     _relativeMouseModeDisposer = ever(relativeMouseMode, (bool value) {
@@ -2070,7 +2077,24 @@ class InputModel {
       if (lines < 1 || lines > 100 || ratio == null) return null;
       return (lines * 100 / 3).truncate() / ratio;
     }
+    if (isAndroid) {
+      // AndroidTouchProcessor: AXIS_VSCROLL, 1 a notch, times the view's
+      // scroll factor in physical pixels, which the framework divides by the
+      // pixel ratio. Android 16 reports a part of a notch from a
+      // high-resolution wheel.
+      return _androidWheelScrollFactor();
+    }
     return null;
+  }
+
+  /// The embedder's scroll factor in logical pixels: null until it has been
+  /// read, or below Android 8.
+  static double? _androidWheelScrollFactor() {
+    _androidScrollFactorRead ??= platformFFI
+        .invokeMethodWithResult<double>('get_scroll_factor')
+        .then((v) => _androidScrollFactor = v,
+            onError: (_) => _androidScrollFactorRead = null);
+    return _androidScrollFactor;
   }
 
   void refreshMousePos() => handleMouse({

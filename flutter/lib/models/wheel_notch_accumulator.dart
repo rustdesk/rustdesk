@@ -9,12 +9,14 @@ class WheelNotchAccumulator {
   // Absorbs floating-point error, so the parts of a notch add up to a notch.
   static const double _epsilon = 1e-6;
   // Bounds the messages one event sends.
-  static const double _maxNotches = 10;
+  final double _maxNotches;
 
   // In notches, so a pixel ratio change does not rescale what is pending.
   var _unsent = Offset.zero;
   // The direction each axis last moved in.
   var _last = Offset.zero;
+
+  WheelNotchAccumulator({double maxNotches = 10}) : _maxNotches = maxNotches;
 
   /// Returns null for an event of one notch, which the caller sends as before
   /// (with its burst acceleration toward macOS peers); what is pending stays.
