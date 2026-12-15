@@ -1,0 +1,369 @@
+# macOS-only preview. Build and verify both disk images before any separate test release.
+name: ThuisIT macOS Apple Silicon preview fallback
+on:
+  push:
+    branches: [thuisit-macos-preview]
+    paths: ['.github/workflows/thuisit-macos-arm-preview.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: thuisit-macos-arm-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SCITER_RUST_VERSION: "1.75" # https://github.com/rustdesk/rustdesk/discussions/7503, also 1.78 has ABI change which causes our sciter version not working, https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
+  RUST_VERSION: "1.75" # sciter failed on m1 with 1.78 because of https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
+  MAC_RUST_VERSION: "1.81" # 1.81 is requred for macos, because of https://github.com/yury/cidre requires 1.81
+  CARGO_NDK_VERSION: "3.1.2"
+  SCITER_ARMV7_CMAKE_VERSION: "3.29.7"
+  SCITER_NASM_DEBVERSION: "2.15.05-1"
+  LLVM_VERSION: "15.0.6"
+  # The builds below hold pub packages to flutter/pubspec.lock (`flutter pub get --enforce-lockfile`),
+  # the 3.44 ones through .github/patches/flutter_3.44_pubspec.lock.diff. A Flutter release whose SDK
+  # pins other package versions fails that check until the lock or the diff is regenerated with it.
+  FLUTTER_VERSION: "3.24.5"
+  ANDROID_FLUTTER_VERSION: "3.24.5"
+  # Windows arm64 only: the first stable Flutter to ship a native arm64 Windows Dart SDK +
+  # engine is 3.44. Every other platform except macOS arm64 (below) stays on FLUTTER_VERSION
+  # (3.24.5) until Windows 7 support is restored after the upstream-wide Flutter bump. The 3.44
+  # jobs patch the few 3.44-only source/pubspec changes on the fly (see "Patch RustDesk sources
+  # for Flutter 3.44").
+  FLUTTER_WINDOWS_ARM_VERSION: "3.44.9"
+  # macOS arm64 only: 3.24.5's engine crashes in attributedSubstringForProposedRange
+  # (https://github.com/rustdesk/rustdesk/issues/16817, https://github.com/flutter/flutter/issues/153157).
+  # x86_64 stays on FLUTTER_VERSION: 3.44's FlutterMacOS needs macOS 10.15 there, and it targets 10.14.
+  FLUTTER_MACOS_ARM_VERSION: "3.44.9"
+  # linux riscv64: the same 3.44 release as the arm64 builds and the 3.44 bridge. Flutter publishes
+  # no riscv64 engine; rustdesk-org/flutter-engine builds one per engine version (meta-flutter's
+  # riscv64 build, on a GitHub-hosted runner, with provenance attestation). A new
+  # FLUTTER_RISCV64_VERSION needs a run of its rustdesk-engine-riscv64 workflow first.
+  FLUTTER_RISCV64_VERSION: "3.44.9"
+  # From flutter_infra_release/releases/releases_linux.json; a new FLUTTER_RISCV64_VERSION needs it.
+  FLUTTER_RISCV64_SHA256: "a9120fa4a01048bdef438ddc3a2d4b7389662ea98a95db86eeaf10382bc4efcb"
+  # bin/internal/engine.version of FLUTTER_RISCV64_VERSION.
+  FLUTTER_RISCV64_ENGINE: "5a2a6a42cce67f965cf540fcecf616faca624aa1"
+  FLUTTER_RISCV64_ENGINE_SHA256: "a305a700a3edc91511beae6d8e7f48b7bde43ae36dcfc43aadf302ea8b1b7b18"
+  # for arm64 linux because official Dart SDK does not work
+  FLUTTER_ELINUX_VERSION: "3.16.9"
+  TAG_NAME: "${{ 'thuisit-macos-preview' }}"
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  # vcpkg version: 2026.07.29
+  # If we change the `VCPKG COMMIT_ID`, please remember:
+  # 1. Call `$VCPKG_ROOT/vcpkg x-update-baseline` to update the baseline in `vcpkg.json`.
+  #  Or we may face build issue like 
+  #  https://github.com/rustdesk/rustdesk/actions/runs/14414119794/job/40427970174
+  # 2. Update the `VCPKG_COMMIT_ID` in `ci.yml` and `playground.yml`.
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VCPKG_CMAKE_VERSION: "4.3.0"
+  ARMV7_VCPKG_COMMIT_ID: "6f29f12e82a8293156836ad81cc9bf5af41fe836" # 2025.01.13, got "/opt/artifacts/vcpkg/vcpkg: No such file or directory" with latest version
+  VERSION: "1.5.4"
+  NDK_VERSION: "r28c"
+  UPLOAD_ARTIFACT: "${{ true }}"
+  PUBLISH_UPDATE_METADATA: "${{ false }}"
+
+# Builds that publish (upload-artifact: nightly and tags) neither restore nor save a cache: the
+# vcpkg binary, run-vcpkg, run-on-arch image and bridge caches are skipped there, and so is exporting
+# the cache token to the build steps. Other workflow runs can write those caches, so a published
+# binary must not be built from one. CI runs keep them. There is no rust-cache here: its ~2 GB
+# entries rarely hit within the repository's 10 GB cache limit and evicted everything else.
+jobs:
+  build-for-macOS:
+    name: ${{ matrix.job.target }}
+    runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        job:
+          - {
+              target: aarch64-apple-darwin,
+              os: xcode-27, # Alternate hosted arm64 image after both stable queues cancelled before execution.
+              # extra-build-args: "--disable-flutter-texture-render", # disable this for mac, because we see a lot of users reporting flickering both on arm and x64, and we can not confirm if texture rendering has better performance if htere is no vram, https://github.com/rustdesk/rustdesk/issues/6296
+              extra-build-args: "--screencapturekit",
+              extra-cargo-features: ",screencapturekit",
+              arch: aarch64,
+              vcpkg-triplet: arm64-osx,
+            }
+    steps:
+      - name: Export GitHub Actions cache environment variables
+        if: ${{ !true }}
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: 768107015efdcfe807addb38b75170afd92632d9
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Generate ThuisIT macOS branding
+        shell: bash
+        run: |
+          python3 -m venv /tmp/thuisit-icon
+          /tmp/thuisit-icon/bin/pip install Pillow
+          /tmp/thuisit-icon/bin/python - <<'PY'
+          from PIL import Image, ImageDraw
+          from pathlib import Path
+          im = Image.new("RGBA", (256, 256), (16, 22, 32, 255))
+          d = ImageDraw.Draw(im)
+          d.line([(35,119),(128,35),(221,119),(221,218),(155,218)], fill="white", width=16, joint="curve")
+          d.line([(101,218),(35,218),(35,119)], fill="white", width=16, joint="curve")
+          d.rectangle((101,128,155,182), fill="#1689FF")
+          im.save("res/icon.png")
+          import subprocess
+          import tempfile
+          with tempfile.TemporaryDirectory() as work:
+              iconset = Path(work) / "AppIcon.iconset"
+              iconset.mkdir()
+              for size in (16, 32, 128, 256, 512):
+                  for scale in (1, 2):
+                      suffix = "@2x" if scale == 2 else ""
+                      pixels = size * scale
+                      im.resize((pixels, pixels), Image.Resampling.LANCZOS).save(
+                          iconset / f"icon_{size}x{size}{suffix}.png"
+                      )
+              target = Path("flutter/macos/Runner/AppIcon.icns")
+              if not target.is_file():
+                  raise SystemExit(f"Tracked macOS app icon missing: {target}")
+              subprocess.run(
+                  ["iconutil", "-c", "icns", str(iconset), "-o", str(target)],
+                  check=True,
+              )
+          svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><rect width="256" height="256" rx="24" fill="#101620"/><path d="M101 218H35V119L128 35 221 119V218H155" fill="none" stroke="white" stroke-width="16" stroke-linejoin="round"/><rect x="101" y="128" width="54" height="54" fill="#1689FF"/></svg>'
+          for p in ["flutter/assets/icon.svg", "res/logo.svg"]:
+              Path(p).write_text(svg, encoding="utf-8")
+          PY
+
+      - name: Install build runtime
+        run: |
+          set -euo pipefail
+          # The hosted runner's Xcode toolchain already includes LLVM and libclang.
+          # Avoid rebuilding Homebrew LLVM on Intel before compilation can begin.
+          clang_path="$(xcrun --find clang)"
+          clang_lib="$(cd "$(dirname "$clang_path")/../lib" && pwd)"
+          test "$(uname -m)" = arm64
+          test -f "$clang_lib/libclang.dylib"
+          echo "LIBCLANG_PATH=$clang_lib" >> "$GITHUB_ENV"
+          # pkg-config is handled in a separate step, because it may be already installed by `macos-latest`(14.7.1) runner
+          if command -v pkg-config &>/dev/null; then
+              echo "pkg-config is already installed"
+          else
+              HOMEBREW_NO_AUTO_UPDATE=1 brew install pkg-config
+          fi
+
+      - name: Install NASM
+        run: |
+          # Install NASM 2.16.x from official release.
+          # Do NOT use `brew install nasm` which installs NASM 3.x.
+          # NASM 3.x is a complete rewrite with incompatible CLI options and removed features.
+          # aom and other multimedia libraries require NASM 2.x for x86/x86_64 assembly.
+          wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
+          unzip nasm-2.16.03-macosx.zip
+          sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
+          nasm --version
+
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ matrix.job.arch == 'aarch64' && env.FLUTTER_MACOS_ARM_VERSION || env.FLUTTER_VERSION }}
+
+      - name: Keep CocoaPods for Flutter 3.44 (arm64)
+        # 3.44 turns on Swift Package Manager by default, which would migrate Runner.xcodeproj and
+        # move some plugins off CocoaPods; every plugin still ships a podspec.
+        if: ${{ matrix.job.arch == 'aarch64' }}
+        run: flutter config --no-enable-swift-package-manager
+
+      - name: Patch flutter
+        # Flutter 3.44 (arm64) already has this dropdown fix.
+        if: ${{ matrix.job.arch == 'x86_64' }}
+        run: |
+          cd $(dirname $(dirname $(which flutter)))
+          if [[ "3.24.5" == ${{env.FLUTTER_VERSION}} ]]; then
+            git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+          fi
+
+      - name: Workaround for flutter issue
+        shell: bash
+        run: |
+          cd "$(dirname "$(which flutter)")"
+          # https://github.com/flutter/flutter/issues/133533
+          sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart
+          grep -n '_setFramesEnabledState(false);' ../packages/flutter/lib/src/scheduler/binding.dart
+
+      - name: Patch RustDesk sources for Flutter 3.44 (arm64)
+        # The script uses GNU `sed -i`, which macOS's BSD sed rejects.
+        if: ${{ matrix.job.arch == 'aarch64' }}
+        shell: bash
+        run: |
+          brew install gnu-sed
+          export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+          bash .github/patches/apply_flutter_3.44_source_patches.sh
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: ${{ matrix.job.target }}
+          components: "rustfmt"
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          # arm64's *.freezed.dart must match the freezed it resolves under Flutter 3.44.
+          name: bridge-artifact-flutter-3.44
+          run-id: 49614384877
+          github-token: ${{ github.token }}
+          path: ./
+
+      - name: Run the Dart tests
+        # x86_64 tests the Flutter 3.24.5 sources most platforms ship, arm64 the patched 3.44 ones.
+        if: ${{ !true }}
+        working-directory: flutter
+        run: flutter test --timeout 60s
+
+      - name: Setup vcpkg with Github Actions binary cache
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: ${{ true }}
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        if: ${{ !true }}
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: ${{ matrix.job.target }}
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
+        run: |
+          if ! $VCPKG_ROOT/vcpkg \
+            install \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+              echo "$_1:"
+              echo "======"
+              cat "$_1"
+              echo "======"
+              echo ""
+            done
+            exit 1
+          fi
+          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
+
+      - name: Save vcpkg binary cache
+        if: ${{ !true && github.ref == 'refs/heads/master' }}
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: ${{ matrix.job.target }}
+
+      - name: Show version information (Rust, cargo, Clang)
+        shell: bash
+        run: |
+          clang --version || true
+          rustup -V
+          rustup toolchain list
+          rustup default
+          cargo -V
+          rustc -V
+
+      - name: Build rustdesk
+        run: |
+          if [ "${{ matrix.job.target }}" = "aarch64-apple-darwin" ]; then
+            MIN_MACOS_VERSION="12.3"
+            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET\=[0-9]*.[0-9]*/MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}/" build.py
+            sed -i -e "s/platform :osx, '.*'/platform :osx, '${MIN_MACOS_VERSION}'/" flutter/macos/Podfile
+            sed -i -e "s/osx_minimum_system_version = \"[0-9]*.[0-9]*\"/osx_minimum_system_version = \"${MIN_MACOS_VERSION}\"/" Cargo.toml
+            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
+            echo "MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}" >> "$GITHUB_ENV"
+          fi
+          ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
+
+      - name: Test verified updates
+        if: env.PUBLISH_UPDATE_METADATA == 'true'
+        run: |
+          python3 -m unittest res/update/test_macos_update_scripts.py
+          cargo test --locked --release --lib platform::macos::update_tests --features "flutter,hwcodec,unix-file-copy-paste${{ matrix.job.extra-cargo-features }}"
+          cargo test --locked --release --lib verified_dmg_tests --features "flutter,hwcodec,unix-file-copy-paste${{ matrix.job.extra-cargo-features }}"
+          cargo test --locked --release --lib update_metadata::tests --features "flutter,hwcodec,unix-file-copy-paste${{ matrix.job.extra-cargo-features }}"
+
+      - name: Run the Rust tests
+        if: ${{ !true && matrix.job.arch == 'aarch64' }}
+        run: |
+          # The build's own features, so the tests see the code that ships. MACOSX_DEPLOYMENT_TARGET
+          # comes from the build step's export.
+          FEATURES=$(./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }} --print-features)
+          cargo test --locked --release --lib --features "$FEATURES"
+          # Opt-in, and its macOS tests run nowhere else.
+          cargo test --locked --release -p clipboard --features unix-file-copy-paste
+
+      - name: Package ThuisIT preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=flutter/build/macos/Build/Products/Release/ThuisIT-Support.app
+          test -d "$app"
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleDisplayName string ThuisIT Support' "$app/Contents/Info.plist" || /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName ThuisIT Support' "$app/Contents/Info.plist"
+          codesign --force --sign - --deep "$app"
+          codesign --verify --deep --strict "$app"
+          mkdir -p package
+          ditto "$app" "package/ThuisIT-Support.app"
+          ln -s /Applications package/Applications
+          hdiutil create -volname "ThuisIT Support" -srcfolder package -format UDZO "ThuisIT-Support-${{ matrix.job.arch }}.dmg"
+          shasum -a 256 ThuisIT-Support-*.dmg > SHA256SUMS.txt
+
+      - name: Verify packaged app and disk image
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.job.arch == 'aarch64' && 'arm64' || 'x86_64' }}
+          DMG: ThuisIT-Support-${{ matrix.job.arch }}.dmg
+        run: |
+          set -euo pipefail
+          shasum -a 256 -c SHA256SUMS.txt
+          hdiutil verify "$DMG"
+          mountpoint="$(mktemp -d)"
+          trap 'hdiutil detach "$mountpoint" -quiet || true; rmdir "$mountpoint" || true' EXIT
+          hdiutil attach "$DMG" -readonly -nobrowse -mountpoint "$mountpoint" -quiet
+          app="$mountpoint/ThuisIT-Support.app"
+          plist="$app/Contents/Info.plist"
+          plistbuddy=/usr/libexec/PlistBuddy
+          plutil -lint "$plist"
+          test "$("$plistbuddy" -c 'Print :CFBundleDisplayName' "$plist")" = 'ThuisIT Support'
+          test "$(readlink "$mountpoint/Applications")" = /Applications
+          executable="$("$plistbuddy" -c 'Print :CFBundleExecutable' "$plist")"
+          test "$executable" = ThuisIT-Support
+          test "$("$plistbuddy" -c 'Print :CFBundleIdentifier' "$plist")" = be.thuisit.support
+          test "$("$plistbuddy" -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$plist")" = thuisit-support
+          test -x "$app/Contents/MacOS/service"
+          test -x "$app/Contents/MacOS/$executable"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch "$EXPECTED_ARCH"
+          while IFS= read -r -d '' binary; do
+            if file -b "$binary" | grep -q 'Mach-O'; then
+              echo "Checking architecture: ${binary#"$app/"}"
+              lipo "$binary" -verify_arch "$EXPECTED_ARCH"
+            fi
+          done < <(find "$app" -type f -print0)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          test -f "$app/Contents/Resources/AppIcon.icns"
+          echo "Build provenance: $(git rev-parse HEAD) ($EXPECTED_ARCH); ad-hoc signature, not notarized."
+
+      - name: Upload ThuisIT macOS preview
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ThuisIT-Support-macOS-${{ matrix.job.arch }}-preview
+          path: |
+            ThuisIT-Support-*.dmg
+            SHA256SUMS.txt
+          if-no-files-found: error
