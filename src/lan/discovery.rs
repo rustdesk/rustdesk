@@ -1,10 +1,8 @@
 use super::{bail, log, HashMap, Instant, IpAddr, PeerDiscovery, ResultType, SocketAddr};
 use hbb_common::{config::DiscoveryPeer, throttled_log, tokio::sync::mpsc};
-use std::{
-    io::{self, ErrorKind},
-    sync::Mutex,
-    time::Duration,
-};
+use std::{io, sync::Mutex, time::Duration};
+#[cfg(windows)]
+use winapi::shared::winerror::WSAEMSGSIZE;
 
 pub(super) const SCAN_DURATION: Duration = Duration::from_secs(3);
 pub(super) const MAX_PEERS: usize = 1024;
@@ -45,18 +43,21 @@ impl Scan {
         &self,
         result: io::Result<(usize, SocketAddr)>,
     ) -> ResultType<Option<(usize, SocketAddr)>> {
+        use io::ErrorKind::*;
+
         let packet = match result {
             Ok(packet) => Some(packet),
-            Err(e) if is_datagram_error(&e) => {
+            Err(e) => {
+                match e.kind() {
+                    ConnectionReset | ConnectionRefused => (),
+                    #[cfg(windows)]
+                    _ if e.raw_os_error() == Some(WSAEMSGSIZE as i32) => (),
+                    TimedOut | WouldBlock | Interrupted => return Ok(None),
+                    _ => return Err(e.into()),
+                }
                 throttled_log!(LOG_INTERVAL, warn, "LAN discovery datagram error: {e}");
                 None
             }
-            Err(e) => match e.kind() {
-                ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted => {
-                    return Ok(None)
-                }
-                _ => return Err(e.into()),
-            },
         };
         // Count truncated datagrams too, even when the OS provides no source address.
         let mut budget = self.budget.lock().unwrap();
@@ -80,17 +81,6 @@ impl Scan {
             throttled_log!(LOG_INTERVAL, warn, "LAN discovery response dropped: {err}");
         }
     }
-}
-
-fn is_datagram_error(error: &io::Error) -> bool {
-    #[cfg(windows)]
-    if error.raw_os_error() == Some(winapi::shared::winerror::WSAEMSGSIZE as i32) {
-        return true;
-    }
-    matches!(
-        error.kind(),
-        ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused
-    )
 }
 
 pub(super) fn valid_peer(peer: &PeerDiscovery) -> bool {
