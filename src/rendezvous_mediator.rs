@@ -425,10 +425,9 @@ impl RendezvousMediator {
             keep_alive: crate::DEFAULT_KEEP_ALIVE,
         };
         let mut seal = seal_state::SealState::new(
-            &rz.host,
             &crate::get_key(true).await,
             crate::using_public_server(),
-            seal_state::device_key(),
+            seal_state::device_key,
         );
 
         let mut timer = crate::rustdesk_interval(interval(crate::TIMER_OUT));
@@ -519,6 +518,7 @@ impl RendezvousMediator {
                     }
                     if timeout || (last_register_sent.is_none() && expired) {
                         seal.on_round(timeout);
+                        seal.refresh().await;
                         if timeout {
                             fails += 1;
                             if fails >= MAX_FAILS2 {
@@ -540,7 +540,10 @@ impl RendezvousMediator {
                                 old_latency = 0;
                             }
                         }
-                        rz.register_peer(seal.round_sink(&mut socket, &addr)).await?;
+                        match seal.opening_hello() {
+                            Some(hello) => socket.send_bytes(hello.into(), addr.to_owned()).await?,
+                            None => rz.register_peer(seal.round_sink(&mut socket, &addr)).await?,
+                        }
                         last_register_sent = now;
                     }
                 }
@@ -604,9 +607,9 @@ impl RendezvousMediator {
             Some(rendezvous_message::Union::PunchHole(ph)) => {
                 let rz = self.clone();
                 let server = server.clone();
-                tokio::spawn(async move {
+                tokio::spawn(seal_state::answering(&sink, async move {
                     allow_err!(rz.handle_punch_hole(ph, server).await);
-                });
+                }));
             }
             Some(rendezvous_message::Union::RequestRelay(rr)) => {
                 let rz = self.clone();
@@ -1277,7 +1280,7 @@ impl RendezvousMediator {
         let mut msg_out = Message::new();
         msg_out.set_punch_hole_sent(msg_punch);
         let (socket, addr) = new_direct_udp_for(&self.host).await?;
-        let data = seal_state::seal_one_shot(&self.host, msg_out.write_to_bytes()?);
+        let data = seal_state::seal_one_shot(msg_out.write_to_bytes()?)?;
         socket.send_to(&data, addr).await?;
         // The reply is out, and with it the answer and the v6 address: declined is the listen
         // alone, and the socket goes at once - a declined request is not worth one kept for its
@@ -1522,8 +1525,15 @@ impl Sink<'_> {
             }
             Sink::Probe(socket, addr, seal) => {
                 socket.send(msg, addr.to_owned()).await?;
-                let hello = seal_state::probe(seal)?;
-                socket.send_bytes(hello.into(), addr.to_owned()).await
+                // The registration is out: a hello that cannot follow it costs only the probe.
+                let probed = match seal_state::probe(seal) {
+                    Ok(hello) => socket.send_bytes(hello.into(), addr.to_owned()).await,
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = probed {
+                    log::trace!("no seal probe went with the registration: {}", err);
+                }
+                Ok(())
             }
         }
     }
