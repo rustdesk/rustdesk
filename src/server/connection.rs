@@ -1005,6 +1005,10 @@ impl Connection<'_> {
                                     );
                                 }
                                 _ => {
+                                    let clip = crate::clipboard_file::clear_file_size_flags_for_old_peer(
+                                        clip,
+                                        hbb_common::get_version_number(&conn.lr.version),
+                                    );
                                     allow_err!(conn.stream.send(&clip_2_msg(clip)).await);
                                 }
                             }
