@@ -1861,6 +1861,91 @@ pub fn is_locked() -> bool {
     is_session_locked(session)
 }
 
+// Auto-login types the OS password on this, so a state that cannot be read counts as unlocked.
+// So does a screen locker that does not set logind's `LockedHint` (GNOME and KDE set it): the
+// password is then dropped instead of typed into the desktop. A greeter is told by its session
+// class, not its user, whose name varies (GDM 49 and later use `gdm-greeter`). Only the active
+// seat0 session counts: the helper falls back to another session when a seat0 lookup fails, and
+// the session can change before this read.
+pub fn is_logon_screen() -> bool {
+    let sid = get_values_of_seat0_with_gdm_wayland(&[0]).swap_remove(0);
+    if sid.is_empty() {
+        return false;
+    }
+    let failure = match Command::new(CMD_LOGINCTL.as_str())
+        .args([
+            "show-session",
+            "-p",
+            "Class",
+            "-p",
+            "LockedHint",
+            "-p",
+            "Seat",
+            "-p",
+            "State",
+            &sid,
+        ])
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            return is_logon_screen_props(&String::from_utf8_lossy(&output.stdout));
+        }
+        Ok(output) => output.status.to_string(),
+        Err(err) => err.to_string(),
+    };
+    hbb_common::throttled_log!(
+        Duration::from_secs(60),
+        warn,
+        "loginctl show-session {sid} failed ({failure}); not taken for a login or lock screen"
+    );
+    false
+}
+
+fn is_logon_screen_props(props: &str) -> bool {
+    let (mut seat0, mut active, mut logon) = (false, false, false);
+    for line in props.lines() {
+        match line.trim() {
+            "Seat=seat0" => seat0 = true,
+            "State=active" => active = true,
+            "Class=greeter" | "Class=lock-screen" | "LockedHint=yes" => logon = true,
+            _ => {}
+        }
+    }
+    seat0 && active && logon
+}
+
+#[cfg(test)]
+mod logon_screen_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_greeter_or_a_locked_session_gets_the_password() {
+        // What `loginctl show-session -p Class -p LockedHint -p Seat -p State` prints.
+        assert!(!is_logon_screen_props(
+            "Seat=seat0\nState=active\nClass=user\nLockedHint=no\n"
+        ));
+        assert!(is_logon_screen_props(
+            "Seat=seat0\nState=active\nClass=user\nLockedHint=yes\n"
+        ));
+        assert!(is_logon_screen_props(
+            "Seat=seat0\nState=active\nClass=greeter\nLockedHint=no\n"
+        ));
+    }
+
+    #[test]
+    fn a_locked_session_off_seat0_or_an_inactive_greeter_gets_no_password() {
+        assert!(!is_logon_screen_props(
+            "Seat=\nState=active\nClass=user\nLockedHint=yes\n"
+        ));
+        assert!(!is_logon_screen_props(
+            "Seat=seat1\nState=active\nClass=user\nLockedHint=yes\n"
+        ));
+        assert!(!is_logon_screen_props(
+            "Seat=seat0\nState=online\nClass=greeter\nLockedHint=no\n"
+        ));
+    }
+}
+
 pub fn is_root() -> bool {
     crate::username() == "root"
 }
