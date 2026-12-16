@@ -132,10 +132,10 @@ impl Enigo {
     pub fn add_flag(&mut self, key: &Key) {
         let flag = match key {
             &Key::CapsLock => CGEventFlags::CGEventFlagAlphaShift,
-            &Key::Shift => CGEventFlags::CGEventFlagShift,
-            &Key::Control => CGEventFlags::CGEventFlagControl,
-            &Key::Alt => CGEventFlags::CGEventFlagAlternate,
-            &Key::Meta => CGEventFlags::CGEventFlagCommand,
+            &Key::Shift | &Key::RightShift => CGEventFlags::CGEventFlagShift,
+            &Key::Control | &Key::RightControl => CGEventFlags::CGEventFlagControl,
+            &Key::Alt | &Key::Option | &Key::RightAlt => CGEventFlags::CGEventFlagAlternate,
+            &Key::Meta | &Key::RWin => CGEventFlags::CGEventFlagCommand,
             &Key::NumLock => CGEventFlags::CGEventFlagNumericPad,
             _ => CGEventFlags::CGEventFlagNull,
         };

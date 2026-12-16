@@ -1305,13 +1305,9 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     let mut to_release = Vec::new();
     if evt_type == MOUSE_TYPE_DOWN {
         fix_modifiers(&evt.modifiers[..], &mut en, 0);
-        #[cfg(target_os = "macos")]
-        en.reset_flag();
+        #[cfg(not(target_os = "macos"))]
         for ref ck in evt.modifiers.iter() {
             if let Some(key) = MODIFIER_MAP.get(&ck.value()) {
-                #[cfg(target_os = "macos")]
-                en.add_flag(key);
-                #[cfg(not(target_os = "macos"))]
                 if key != &Key::CapsLock && key != &Key::NumLock {
                     if !get_modifier_state(key.clone(), &mut en) {
                         en.key_down(key.clone()).ok();
@@ -1320,6 +1316,19 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
                         to_release.push(key);
                     }
                 }
+            }
+        }
+    }
+    // macOS: sync the flag state attached to injected events for every mouse event
+    // type. Previously this only ran on DOWN, so UP/WHEEL/trackpad events carried
+    // whatever flags the last keyboard event left behind — which is how a modifier
+    // could "stick" onto later clicks (e.g. ctrl+click leaving Control set).
+    #[cfg(target_os = "macos")]
+    {
+        en.reset_flag();
+        for ref ck in evt.modifiers.iter() {
+            if let Some(key) = MODIFIER_MAP.get(&ck.value()) {
+                en.add_flag(key);
             }
         }
     }
@@ -1754,9 +1763,24 @@ fn wayland_send_raw_key(code: u16, down: bool) {
 fn add_flags_to_enigo(en: &mut Enigo, key_event: &KeyEvent) {
     // When long-pressed the command key, then press and release
     // the Tab key, there should be CGEventFlagCommand in the flag.
+    let ck_value = get_control_key_value(key_event);
     en.reset_flag();
     for ck in key_event.modifiers.iter() {
-        if let Some(key) = KEY_MAP.get(&ck.value()) {
+        let v = ck.value();
+        // On a release event the released modifier's own flag must not stick:
+        // clients may still list it, and leaving it set makes every later event
+        // (mouse moves included) carry a stale Control/Command/etc. flag.
+        if !key_event.down && v == ck_value {
+            continue;
+        }
+        if let Some(key) = KEY_MAP.get(&v) {
+            en.add_flag(key);
+        }
+    }
+    // On a press event, make sure the pressed modifier's own flag is attached to
+    // this event even when the client does not list it in `modifiers`.
+    if key_event.down && !key_event.modifiers.iter().any(|m| m.value() == ck_value) {
+        if let Some(key) = MODIFIER_MAP.get(&ck_value) {
             en.add_flag(key);
         }
     }
@@ -2323,7 +2347,12 @@ fn translate_keyboard_mode(evt: &KeyEvent) {
             let mut en = ENIGO.lock().unwrap();
 
             #[cfg(target_os = "macos")]
-            en.key_sequence(seq);
+            {
+                // Apply reported modifiers before injecting the sequence, same as map mode:
+                // raw/sequence injection does not go through legacy sync_modifiers.
+                add_flags_to_enigo(&mut en, evt);
+                en.key_sequence(seq);
+            }
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             {
                 #[cfg(target_os = "windows")]
