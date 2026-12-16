@@ -1562,7 +1562,7 @@ pub async fn lock_screen() {
         // CGSession -suspend not real lock screen, it is user switch
         std::thread::spawn(|| {
             // Already locked, or at the login window: the shortcut has nothing to lock.
-            if crate::platform::is_logon_screen() {
+            if crate::platform::is_console_logon_screen() {
                 return;
             }
             let mut key_event = KeyEvent::new();
