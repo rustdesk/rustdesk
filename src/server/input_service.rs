@@ -1320,18 +1320,10 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
         }
     }
     // macOS: sync the flag state attached to injected events for every mouse event
-    // type. Previously this only ran on DOWN, so UP/WHEEL/trackpad events carried
-    // whatever flags the last keyboard event left behind — which is how a modifier
-    // could "stick" onto later clicks (e.g. ctrl+click leaving Control set).
+    // type so a plain click never inherits stale flags from an earlier keyboard or
+    // mouse event (e.g. ctrl+click leaving Control set on later clicks).
     #[cfg(target_os = "macos")]
-    {
-        en.reset_flag();
-        for ref ck in evt.modifiers.iter() {
-            if let Some(key) = MODIFIER_MAP.get(&ck.value()) {
-                en.add_flag(key);
-            }
-        }
-    }
+    macos_sync_mouse_flags(&mut en, &evt.modifiers);
     match evt_type {
         MOUSE_TYPE_MOVE => {
             // Switching back to absolute movement implicitly disables relative mouse mode.
@@ -1756,6 +1748,20 @@ fn wayland_send_raw_key(code: u16, down: bool) {
         en.key_down(enigo::Key::Raw(code)).ok();
     } else {
         en.key_up(enigo::Key::Raw(code));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_sync_mouse_flags(en: &mut Enigo, modifiers: &[EnumOrUnknown<ControlKey>]) {
+    // Rebuild the flag state from this event's own modifier list for every mouse
+    // event type. Previously this only ran on DOWN, so UP/WHEEL/trackpad events
+    // carried whatever flags the last keyboard event left behind — which is how a
+    // modifier could "stick" onto later clicks (e.g. ctrl+click leaving Control set).
+    en.reset_flag();
+    for ck in modifiers.iter() {
+        if let Some(key) = MODIFIER_MAP.get(&ck.value()) {
+            en.add_flag(key);
+        }
     }
 }
 
@@ -2351,7 +2357,14 @@ fn translate_keyboard_mode(evt: &KeyEvent) {
                 // Apply reported modifiers before injecting the sequence, same as map mode:
                 // raw/sequence injection does not go through legacy sync_modifiers.
                 add_flags_to_enigo(&mut en, evt);
+                // Translate mode sets ignore_flags so raw-key events keep their natural
+                // session-state flags; lift it only for this sequence injection so the
+                // prepared modifiers actually reach the text events (post_event skips
+                // set_flags while ignoring). Raw-key behavior is unchanged.
+                let prev_ignore = enigo_ignore_flags();
+                en.set_ignore_flags(false);
                 en.key_sequence(seq);
+                en.set_ignore_flags(prev_ignore);
             }
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             {
@@ -2868,5 +2881,74 @@ mod peer_abs_sample_tests {
         assert!(s.age_ms < 1_000);
         note_pointer_moved_without_absolute_sample();
         assert_eq!(last_peer_abs_sample(), None);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_modifier_tests {
+    use super::*;
+    use base::message_proto::{ControlKey, KeyEvent};
+    use core_graphics::event::CGEventFlags;
+
+    fn key_evt(ck: ControlKey) -> KeyEvent {
+        let mut ev = KeyEvent::new();
+        ev.set_control_key(ck);
+        ev.down = true;
+        ev
+    }
+
+    // Regression: releasing a modifier must not leave its flag stuck on enigo.
+    // Clients commonly still list the released key in `modifiers`, and pre-fix
+    // code re-added it on key-up, so every later event (including plain clicks)
+    // carried the stale Control/Command flag.
+    #[test]
+    fn releasing_control_or_command_leaves_no_stale_flag() {
+        let mut en = Enigo::new();
+
+        for ck in [ControlKey::Control, ControlKey::Meta] {
+            // press: the pressed modifier's own flag is attached.
+            add_flags_to_enigo(&mut en, &key_evt(ck));
+            assert_ne!(en.get_flags(), CGEventFlags::CGEventFlagNull);
+
+            // release, with the client still listing it in `modifiers`.
+            let mut up = key_evt(ck);
+            up.down = false;
+            up.modifiers.push(ck.into());
+            add_flags_to_enigo(&mut en, &up);
+            assert_eq!(
+                en.get_flags(),
+                CGEventFlags::CGEventFlagNull,
+                "releasing {ck:?} must not leave a stale flag"
+            );
+
+            // the next plain click reports no modifiers and must be unmodified.
+            macos_sync_mouse_flags(&mut en, &[]);
+            assert_eq!(en.get_flags(), CGEventFlags::CGEventFlagNull);
+        }
+    }
+
+    // Regression: an explicitly modified click carries exactly its reported
+    // modifiers — not whatever a previous keyboard event left behind.
+    #[test]
+    fn a_modified_click_keeps_its_modifiers_and_drops_stale_flags() {
+        let mut en = Enigo::new();
+
+        // stale state: an earlier Alt press left its flag set on enigo.
+        add_flags_to_enigo(&mut en, &key_evt(ControlKey::Alt));
+        assert!(en.get_flags().contains(CGEventFlags::CGEventFlagAlternate));
+
+        macos_sync_mouse_flags(&mut en, &[ControlKey::Control.into()]);
+        let flags = en.get_flags();
+        assert!(flags.contains(CGEventFlags::CGEventFlagControl));
+        assert!(!flags.contains(CGEventFlags::CGEventFlagAlternate), "stale Alt flag");
+    }
+
+    // Regression: the command key (RWin) must map to a real CGEvent flag so
+    // cmd+click works end-to-end, not fall through to null.
+    #[test]
+    fn a_command_click_maps_to_the_command_flag() {
+        let mut en = Enigo::new();
+        macos_sync_mouse_flags(&mut en, &[ControlKey::Meta.into()]);
+        assert_eq!(en.get_flags(), CGEventFlags::CGEventFlagCommand);
     }
 }

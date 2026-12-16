@@ -76,6 +76,8 @@ extern "C" {
     ) -> Boolean;
 
     fn CGEventPost(tapLocation: CGEventTapLocation, event: *mut MyCGEvent);
+    // core-graphics keeps this FFI private; declare it here like the others above.
+    fn CGEventSetFlags(event: *mut MyCGEvent, flags: CGEventFlags);
     // Actually return CFDataRef which is const here, but for coding convenience, return *mut c_void
     fn TISGetInputSourceProperty(source: TISInputSourceRef, property: *const c_void)
         -> *mut c_void;
@@ -126,6 +128,11 @@ impl Enigo {
     ///
     pub fn reset_flag(&mut self) {
         self.flags = CGEventFlags::CGEventFlagNull;
+    }
+
+    /// The modifier flags currently attached to injected events.
+    pub fn get_flags(&self) -> CGEventFlags {
+        self.flags
     }
 
     ///
@@ -802,6 +809,14 @@ impl Enigo {
                             scroll_direction,
                         )
                     };
+
+                    // Apply the same flag state as post_event so reported modifiers reach
+                    // scroll events too (e.g. ctrl+wheel). An empty snapshot leaves the
+                    // event's session-state flags untouched, so a held Control from an
+                    // injected key-down is preserved on plain scrolls.
+                    if !self.ignore_flags && self.flags != CGEventFlags::CGEventFlagNull {
+                        CGEventSetFlags(mouse_ev, self.flags);
+                    }
 
                     CGEventPost(CGEventTapLocation::HID, mouse_ev);
                     CFRelease(mouse_ev as *const std::ffi::c_void);
