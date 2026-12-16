@@ -6,8 +6,9 @@
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
-#ifdef GDK_WINDOWING_WAYLAND
+#if defined(__aarch64__) && defined(GDK_WINDOWING_WAYLAND) && defined(GDK_WINDOWING_X11)
 #include <gdk/gdkwayland.h>
+#define HAS_ARM64_XWAYLAND_FALLBACK
 #endif
 #if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
 #include "wayland_shortcuts_inhibit.h"
@@ -114,11 +115,11 @@ static void on_subwindow_created(FlPluginRegistry* registry) {
 
 GtkWidget *find_gl_area(GtkWidget *widget);
 
-// On some headless Wayland desktops GTK has no EGL config for the window's
-// visual. Check before Flutter realizes its GL area, or Dart (including --cm
-// IPC) never starts. GDK caches the paint context on the window on success.
+#ifdef HAS_ARM64_XWAYLAND_FALLBACK
+// On headless Raspberry Pi 5 desktops GTK can lack an EGL config for the
+// window's visual (#17574). Check before Flutter realizes its GL area, or
+// Dart (including --cm IPC) never starts. GDK caches the paint context.
 static void try_xwayland_for_missing_gl_config(GtkWindow* window) {
-#if defined(GDK_WINDOWING_WAYLAND) && defined(GDK_WINDOWING_X11)
   GtkWidget* widget = GTK_WIDGET(window);
   const char* display = g_getenv("DISPLAY");
   if (!display || !*display || g_getenv("GDK_BACKEND") ||
@@ -138,8 +139,8 @@ static void try_xwayland_for_missing_gl_config(GtkWindow* window) {
     gdk_display_manager_set_default_display(gdk_display_manager_get(), x11);
     gtk_window_set_screen(window, gdk_display_get_default_screen(x11));
   }
-#endif
 }
+#endif
 
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
@@ -204,7 +205,9 @@ static void my_application_activate(GApplication* application) {
 
   try_set_transparent(window, gtk_window_get_screen(window), view);
   gtk_widget_show(GTK_WIDGET(window));
+#ifdef HAS_ARM64_XWAYLAND_FALLBACK
   try_xwayland_for_missing_gl_config(window);
+#endif
   gtk_widget_show(GTK_WIDGET(view));
 
   // Register callback for sub-windows created by desktop_multi_window plugin.
