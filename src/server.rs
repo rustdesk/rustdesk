@@ -840,8 +840,14 @@ async fn wait_initial_config_sync() {
         return;
     }
 
-    // Non-server process should not block startup, but still keeps background sync/watch alive.
     if !crate::is_server() {
+        // Installing the daemon starts a new --server process that synchronizes config.
+        #[cfg(target_os = "macos")]
+        if crate::platform::macos::skip_gui_root_config_sync() {
+            return;
+        }
+
+        // Keep background sync/watch alive without blocking GUI startup.
         tokio::spawn(async move {
             sync_and_watch_config_dir(None).await;
         });

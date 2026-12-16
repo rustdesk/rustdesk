@@ -243,6 +243,21 @@ pub fn install_service() -> bool {
     is_installed_daemon(false)
 }
 
+pub(crate) fn skip_gui_root_config_sync() -> bool {
+    let stopped = hbb_common::config::Config::get_option("stop-service") == "Y";
+    let full_name = crate::get_full_name();
+    let daemon_plist = format!("/Library/LaunchDaemons/{full_name}_service.plist");
+    skip_stopped_gui_config_sync(stopped, Path::new(&daemon_plist))
+}
+
+fn skip_stopped_gui_config_sync(stopped: bool, daemon_plist: &Path) -> bool {
+    stopped
+        && matches!(
+            daemon_plist.symlink_metadata(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound
+        )
+}
+
 // Remember to check if `update_daemon_agent()` need to be changed if changing `is_installed_daemon()`.
 // No need to merge the existing dup code, because the code in these two functions are too critical.
 // New code should be written in a common function.
