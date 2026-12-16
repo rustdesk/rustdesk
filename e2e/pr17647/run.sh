@@ -1,10 +1,11 @@
 #!/bin/bash
 # #17647 macOS e2e: does "Lock after session end" type into a lock screen that is already up?
-# usage: run.sh <dir with RustDesk.app.zip> <scenario A|B|C|D>
+# usage: run.sh <dir with RustDesk.app.zip> <scenario A|B|C|D|F>
 #   A  unlocked desktop, session closed: the screen must lock
 #   B  screen locked by macOS first, then a session closed at the lock screen
 #   C  toolbar Lock Screen during the session, then the session closed at the lock screen
 #   D  like B, but the session types a plain `a` first: shows injected keys reach the field
+#   F  lock, then fast user switching to the login window: what IOConsoleUsers keeps (no RustDesk)
 # One scenario per fresh runner: the runner user's password cannot be set (secure token), so
 # nothing is typed and the screen is never unlocked. Evidence: lock state and the password field.
 set -u
@@ -18,7 +19,10 @@ PREF=$HOME/Library/Preferences/com.carriez.RustDesk
 export RD_PW=$(openssl rand -hex 8)
 
 log() { echo "[$(date -u +%T)] $*"; }
-state() { log "$1: locked=$("$MH" locked) ioreg=$(ioreg -n Root -d1 | grep -o '"CGSSessionScreenIsLocked"=[A-Za-z]*' || echo none)"; }
+# console= is what is_console_logon_screen() reads: the IOConsoleUsers entry on the console.
+users() { ioreg -n Root -d1 | grep '"IOConsoleUsers"' | sed -E 's/"(kCGSSessionUserNameKey|kCGSessionLongUserNameKey|CGSSessionUniqueSessionUUID)"="[^"]*"/"\1"="-"/g'; }
+console() { users | tr '}' '\n' | grep '"kCGSSessionOnConsoleKey"=Yes' | grep -o '"CGSSessionScreenIsLocked"=Yes' || echo none; }
+state() { log "$1: locked=$("$MH" locked) ioreg=$(ioreg -n Root -d1 | grep -o '"CGSSessionScreenIsLocked"=[A-Za-z]*' | tr '\n' ' ' || echo none) console=$(console) console_owner=$(stat -f %Su /dev/console)"; }
 shot() { screencapture -x "$OUT/$SC-$1.png" 2>&1 || log "screencapture $1 failed"; }
 start_rd() {
   "$HOME/rd/RustDesk.app/Contents/MacOS/RustDesk" --server >> "$OUT/server-stdout.log" 2>&1 &
@@ -53,6 +57,10 @@ D)
   "$MH" lock; sleep 6; state "D locked by macOS"; shot 1-locked-before
   start_rd
   TYPE_A_AT=3 session 10; sleep 6; state "D after close"; shot 2-after-close
+  ;;
+F)
+  "$MH" lock; sleep 6; state "F locked"; users
+  "$MH" fus; sleep 10; state "F switched to the login window"; users; shot 1-login-window
   ;;
 C)
   start_rd; state "C before"

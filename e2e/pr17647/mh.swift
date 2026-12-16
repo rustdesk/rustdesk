@@ -1,6 +1,7 @@
 // Lock state, locking and typing for the #17647 macOS e2e, independent of RustDesk.
 //   mh locked        1 when the session's screen is locked, else 0
 //   mh lock          lock now through login.framework's SACLockScreenImmediate
+//   mh fus           fast user switching to the login window (SACSwitchToLoginWindow)
 //   mh type          type the line read from stdin (a-z, 0-9) on the US layout
 //   mh key <code>    press one virtual key, e.g. 36 Return, 51 Delete
 import CoreGraphics
@@ -33,6 +34,12 @@ case "lock":
     else { print("no SACLockScreenImmediate"); exit(4) }
     typealias Fn = @convention(c) () -> Int32
     print("SACLockScreenImmediate", unsafeBitCast(f, to: Fn.self)())
+case "fus":
+    guard let h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW),
+        let f = dlsym(h, "SACSwitchToLoginWindow")
+    else { print("no SACSwitchToLoginWindow"); exit(4) }
+    typealias Fn = @convention(c) () -> Int32
+    print("SACSwitchToLoginWindow", unsafeBitCast(f, to: Fn.self)())
 case "type":
     for ch in readLine() ?? "" {
         guard let c = codes[ch] else { exit(5) }

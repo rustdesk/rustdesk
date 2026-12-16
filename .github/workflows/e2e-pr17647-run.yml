@@ -18,9 +18,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
-        variant: [base]
-        scenario: [D]
+        include:
+          - {os: macos-26, variant: pr, scenario: A}
+          - {os: macos-26, variant: pr, scenario: B}
+          - {os: macos-26, variant: pr, scenario: C}
+          - {os: macos-26, variant: pr, scenario: F}
+          - {os: macos-15, variant: pr, scenario: A}
+          - {os: macos-15, variant: pr, scenario: B}
+          - {os: macos-15, variant: pr, scenario: C}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
