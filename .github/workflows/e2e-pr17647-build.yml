@@ -26,18 +26,18 @@ jobs:
       matrix:
         include:
           - variant: pr
-            ref: 3b0558878cbe699bf7b5f5cc16d9b03a6acf8846
+            ref: 2543b150d00e5f7e3c7b9b159975681de36a7dfc
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           ref: ${{ matrix.ref }}
           persist-credentials: false
           submodules: recursive
-          fetch-depth: 4
+          fetch-depth: 5
 
       - name: Show the tree under test
         run: |
-          git log --oneline --stat -3 -- src/
+          git log --oneline --stat -4 -- src/
 
       - name: Install build runtime
         run: |
