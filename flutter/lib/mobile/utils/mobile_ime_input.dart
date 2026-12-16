@@ -182,11 +182,11 @@ class MobileImeInput {
 
   MobileImeEdit _difference(String target, int cursor,
       {required bool deletedBoundary, required bool sync}) {
-    if (deletedBoundary && target == _sent) {
+    if (target == _sent) {
       return MobileImeEdit(
-          moveBefore: -_sentCursor,
-          backspaces: 1,
-          moveAfter: cursor,
+          moveBefore: deletedBoundary ? -_sentCursor : cursor - _sentCursor,
+          backspaces: deletedBoundary ? 1 : 0,
+          moveAfter: deletedBoundary ? cursor : 0,
           syncPlatform: sync);
     }
     final before = _sent.characters.toList();
@@ -201,57 +201,60 @@ class MobileImeInput {
       return MobileImeEdit(
           text: next.substring(prefix.length), syncPlatform: sync);
     }
-    if (deletedBoundary && target.isNotEmpty) {
-      // A crossed boundary has no retained prefix; only a suffix can be shared.
-      return _differenceAtCursor(before, after,
-          common: 0, cursor: cursor, sync: sync, deletedBoundary: true);
-    }
-    final common = _commonPrefix(before, after);
+    final common = deletedBoundary ? 0 : _commonPrefix(before, after);
     // Exclude the suffix when checking whether Backspace can split a grapheme.
     final start = sameSuffix && cursor < common ? cursor : common;
     final end = sameSuffix ? _sentCursor : before.length;
-    if (!composing &&
-        (sameSuffix ? prefix.startsWith(next) : _sent.startsWith(target)) &&
-        before.getRange(start, end).any((g) => g.runes.length > 1)) {
+    final canSplit = before.getRange(start, end).any((g) => g.runes.length > 1);
+    if (canSplit &&
+        (!deletedBoundary || target.isEmpty) &&
+        (sameSuffix ? prefix.startsWith(next) : _sent.startsWith(target))) {
       return MobileImeEdit(
           moveBefore: end - _sentCursor,
           backspaces: end - start + (deletedBoundary ? 1 : 0),
           moveAfter: sameSuffix ? 0 : cursor - after.length,
-          resetContext: true);
+          syncPlatform: sync,
+          resetContext: !composing);
     }
-    if (!deletedBoundary && !atEnd) {
-      return _differenceAtCursor(before, after,
-          common: common, cursor: cursor, sync: sync);
-    }
-    return MobileImeEdit(
-      text: after.skip(common).join(),
-      moveBefore: deletedBoundary ? before.length - _sentCursor : 0,
-      backspaces: before.length - common + (deletedBoundary ? 1 : 0),
-      syncPlatform: sync,
-    );
+    return _differenceAtCursor(before, after, common,
+        keepSuffix: !atEnd || deletedBoundary || canSplit,
+        cursor: cursor,
+        sync: sync,
+        deletedBoundary: deletedBoundary);
   }
 
-  MobileImeEdit _differenceAtCursor(List<String> before, List<String> after,
-      {required int common,
-      required int cursor,
+  MobileImeEdit _differenceAtCursor(
+      List<String> before, List<String> after, int common,
+      {required int cursor,
+      required bool keepSuffix,
       required bool sync,
-      bool deletedBoundary = false}) {
-    if (common == before.length && common == after.length) {
-      return MobileImeEdit(
-          moveBefore: cursor - _sentCursor, syncPlatform: sync);
-    }
+      required bool deletedBoundary}) {
     var oldEnd = before.length;
     var newEnd = after.length;
-    while (oldEnd > common &&
+    while (keepSuffix &&
+        oldEnd > common &&
         newEnd > common &&
         before[oldEnd - 1] == after[newEnd - 1]) {
       oldEnd--;
       newEnd--;
     }
+    var text = after.sublist(common, newEnd).join();
+    var backspaces = oldEnd - common;
+    // A candidate can add, remove or replace a mark inside an existing word.
+    if (!deletedBoundary && backspaces == 1 && newEnd == common + 1) {
+      final old = before[common];
+      if (text.startsWith(old)) {
+        backspaces = 0;
+        text = text.substring(old.length);
+      } else if (old.runes.length > 1) {
+        final base = old.replaceFirst(RegExp(r'\p{M}$', unicode: true), '');
+        if (text.startsWith(base)) text = text.substring(base.length);
+      }
+    }
     return MobileImeEdit(
       moveBefore: oldEnd - _sentCursor,
-      backspaces: oldEnd - common + (deletedBoundary ? 1 : 0),
-      text: after.sublist(common, newEnd).join(),
+      backspaces: backspaces + (deletedBoundary ? 1 : 0),
+      text: text,
       moveAfter: cursor - newEnd,
       syncPlatform: sync,
     );
