@@ -15,9 +15,15 @@ void main() {
       variant: TargetPlatformVariant.only(TargetPlatform.android));
   for (final (word, candidate) in [
     ('กิง', 'กิ่ง'),
+    ('กิง', 'กิ่งไม้'),
     ('กิ่ง', 'กิง'),
     ('ป่า', 'ป้า'),
-    ('เก่ง', 'แก่ง')
+    ('ป่า', 'ป้าย'),
+    ('เก่ง', 'แก่ง'),
+    ('cafe\u0301', 'cafes'),
+    ('café', 'cafes'),
+    ('✌️', '✌🏿'),
+    ('☝️', '☝🏼'),
   ]) {
     testWidgets('correcting $word to $candidate preserves the base and caret',
         (tester) async {
@@ -131,8 +137,12 @@ class RemoteEditor {
   }
 
   Future<void> backspace() async {
-    text = text.replaceRange(cursor - 1, cursor, '');
-    cursor--;
+    // NSTextView removes the Thai mark alone but deletes a whole accented
+    // Latin letter or emoji with a single Backspace.
+    final last = text.substring(0, cursor).characters.last;
+    final start = cursor - (RegExp(r'[ก-ฮ]').hasMatch(last) ? 1 : last.length);
+    text = text.replaceRange(start, cursor, '');
+    cursor = start;
   }
 }
 
