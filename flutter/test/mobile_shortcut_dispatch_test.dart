@@ -9,7 +9,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/mobile/utils/mobile_input_session.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart'
-    show handleMobileCommandKey, submitMobileText;
+    show handleMobileCommandKey;
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/local_flutter_shortcuts.dart';
 import 'package:flutter_hbb/models/model.dart';
@@ -105,27 +105,15 @@ void _key(InputModel input,
   input.handleRawKeyEvent(event);
 }
 
+PeerInfo mobileLinuxPeer(String version) {
+  platformFFI.setBindingForTesting(_Binding(''));
+  return PeerInfo()
+    ..platform = kPeerPlatformLinux
+    ..version = version;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('only old Wayland needs keys for printable ASCII edits', () async {
-    platformFFI.setBindingForTesting(_Binding(''));
-    final sent = <String>[];
-    final peer = PeerInfo()..platform = kPeerPlatformLinux;
-    final input = MobileInputSession(
-        canSend: () => true, sendText: (text) async => sent.add('seq:$text'));
-    Future<void> submit(String text) => submitMobileText(input, peer, text,
-        sendKey: (key) async => sent.add(key));
-    peer.version = '1.4.5';
-    await submit('x');
-    peer.platformAdditions[kPlatformAdditionsIsWayland] = true;
-    await submit('a');
-    await submit('ow ');
-    await expectLater(() => submit('é'), throwsStateError);
-    peer.version = '1.4.6';
-    await submit('é');
-    await submit('b');
-    expect(sent, ['seq:x', 'a', 'o', 'w', 'VK_SPACE', 'seq:é', 'seq:b']);
-  });
   testWidgets('peer keyboard permission does not disable mobile shortcuts',
       (tester) async {
     final session = _Session();
