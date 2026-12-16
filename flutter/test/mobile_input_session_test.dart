@@ -4,6 +4,25 @@ import 'package:flutter_hbb/mobile/utils/mobile_input_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  for (final event in ['reconnect', 'view only']) {
+    test('stops sending a partial key sequence on $event', () async {
+      final sent = <String>[];
+      var allowed = true;
+      final input =
+          MobileInputSession(canSend: () => allowed, sendText: (_) async {});
+      final edit = input.submitAsciiKeys('hello', (key) async {
+        sent.add(key);
+        if (event == 'reconnect') {
+          input.invalidate();
+        } else {
+          allowed = false;
+        }
+      });
+      await expectLater(edit, throwsStateError);
+      expect(sent, ['h']);
+    });
+  }
+
   test('CRLF text is submitted as one newline without an implicit Return',
       () async {
     final calls = <String>[];
