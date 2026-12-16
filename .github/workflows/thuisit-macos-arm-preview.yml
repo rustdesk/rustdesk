@@ -315,7 +315,11 @@ jobs:
           cargo build --locked --target "$target" --release --features "$features"
           out="target/$target/release"
           mkdir -p target/release
+          # Match the native build: Xcode links/embeds liblibrustdesk; the alias is also staged.
+          cp "$out/liblibrustdesk.dylib" target/release/liblibrustdesk.dylib
           cp "$out/liblibrustdesk.dylib" target/release/librustdesk.dylib
+          lipo target/release/liblibrustdesk.dylib -verify_arch arm64
+          lipo "$out/service" -verify_arch arm64
           (
             cd flutter
             FLUTTER_XCODE_ARCHS=arm64 FLUTTER_XCODE_ONLY_ACTIVE_ARCH=NO flutter build macos --release
