@@ -29,6 +29,7 @@ import 'mobile/pages/home_page.dart';
 import 'mobile/pages/server_page.dart';
 import 'mobile/widgets/deploy_dialog.dart';
 import 'models/platform_model.dart';
+import 'utils/platform_channel.dart';
 
 /// Basic window and launch properties.
 int? kWindowId;
@@ -190,6 +191,9 @@ void runMultiWindow(
   String appType,
 ) async {
   await initEnv(appType);
+  if (appType == kAppTypeDesktopRemote) {
+    await RdPlatformChannel.instance.enableWaylandShortcutsInhibit();
+  }
   final title = getWindowName();
   // set prevent close to true, we handle close event manually
   WindowController.fromWindowId(kWindowId!).setPreventClose(true);

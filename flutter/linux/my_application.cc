@@ -93,15 +93,56 @@ static void side_buttons_init_for_window(GtkWindow* window, FlMethodChannel* cha
     G_CALLBACK(on_side_button_event), channel);
 }
 
-static void on_subwindow_created(FlPluginRegistry* registry) {
+// --- Wayland keyboard shortcuts inhibit ---
+// Only the remote-desktop window forwards keyboard input to the peer, so the
+// other sub-windows must leave compositor shortcuts alone.
+
+static const char* kShortcutsInhibitChannelName =
+    "org.rustdesk.rustdesk/shortcuts_inhibit";
+
+static void shortcuts_inhibit_channel_destroy(gpointer data) {
+  g_object_unref(data);
+}
+
+static void shortcuts_inhibit_call_handler(FlMethodChannel* channel,
+                                           FlMethodCall* method_call,
+                                           gpointer user_data) {
+  if (g_strcmp0(fl_method_call_get_name(method_call), "enable") == 0) {
 #if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
-  wayland_shortcuts_inhibit_init_for_subwindow(registry);
+    if (user_data != nullptr && FL_IS_VIEW(user_data)) {
+      wayland_shortcuts_inhibit_init_for_subwindow(user_data);
+    }
 #endif
+    g_autoptr(FlValue) result = fl_value_new_null();
+    fl_method_call_respond_success(method_call, result, nullptr);
+    return;
+  }
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  fl_method_call_respond(method_call, response, nullptr);
+}
+
+static void on_subwindow_created(FlPluginRegistry* registry) {
   // Set up side button forwarding for sub-windows.
   if (registry == NULL || !FL_IS_VIEW(registry)) return;
   FlView* view = FL_VIEW(registry);
   GtkWidget* toplevel = gtk_widget_get_toplevel(GTK_WIDGET(view));
   if (toplevel != NULL && GTK_IS_WINDOW(toplevel)) {
+    if (g_object_get_data(G_OBJECT(toplevel), "shortcuts-inhibit-channel") ==
+        NULL) {
+      g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+      FlMethodChannel* shortcuts_channel = fl_method_channel_new(
+          fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+          kShortcutsInhibitChannelName, FL_METHOD_CODEC(codec));
+      if (shortcuts_channel != NULL) {
+        fl_method_channel_set_method_call_handler(
+            shortcuts_channel, shortcuts_inhibit_call_handler, view, nullptr);
+        g_object_set_data_full(G_OBJECT(toplevel),
+                               "shortcuts-inhibit-channel",
+                               shortcuts_channel,
+                               shortcuts_inhibit_channel_destroy);
+      }
+    }
     FlMethodChannel* channel = side_buttons_create_channel(fl_view_get_engine(view));
     if (channel == NULL) return;
     side_buttons_init_for_window(GTK_WINDOW(toplevel), channel);

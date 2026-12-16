@@ -15,6 +15,18 @@ class RdPlatformChannel {
 
   final MethodChannel _hostMethodChannel =
       MethodChannel("org.rustdesk.rustdesk/host");
+  final MethodChannel _shortcutsInhibitChannel =
+      MethodChannel("org.rustdesk.rustdesk/shortcuts_inhibit");
+
+  /// Let a remote-desktop window capture compositor shortcuts on Wayland.
+  Future<void> enableWaylandShortcutsInhibit() async {
+    if (!isLinux) return;
+    try {
+      await _shortcutsInhibitChannel.invokeMethod("enable");
+    } on MissingPluginException {
+      // Older Linux runners do not implement the channel.
+    }
+  }
 
   /// Bump the position of the mouse cursor, if applicable
   Future<bool> bumpMouse({required int dx, required int dy}) async {
