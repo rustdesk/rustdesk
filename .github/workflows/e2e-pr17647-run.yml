@@ -1,0 +1,65 @@
+# Throwaway: runs the #17647 macOS e2e on the apps built by e2e-pr17647-build. The output is
+# encrypted to e2e/pr17647/pub.pem before it leaves the runner.
+name: PR 17647 macOS e2e
+
+on:
+  push:
+    branches: [e2e/pr17647-macos]
+    paths: [e2e/pr17647/RUN]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  run:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+        variant: [base]
+        scenario: [D]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build run
+        id: build
+        run: |
+          if [ "${{ matrix.variant }}" = pr ]; then n=1; else n=2; fi
+          echo "run=$(sed -n ${n}p e2e/pr17647/RUN)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: rustdesk-macos-aarch64-${{ matrix.variant }}
+          path: app
+          run-id: ${{ steps.build.outputs.run }}
+          github-token: ${{ github.token }}
+
+      - name: e2e
+        run: |
+          mkdir -p "$HOME/e2e-out"
+          bash e2e/pr17647/run.sh "$PWD/app" ${{ matrix.scenario }} 2>&1 | tee "$HOME/e2e-out/run.log"
+
+      - name: Encrypt the output
+        if: always()
+        run: |
+          O=/opt/homebrew/opt/openssl@3/bin/openssl
+          [ -x "$O" ] || { brew install openssl@3 >/dev/null; }
+          mkdir -p enc
+          tar czf o.tgz -C "$HOME" e2e-out
+          "$O" rand -hex 32 | tr -d '\n' > k
+          "$O" enc -aes-256-cbc -pbkdf2 -pass file:k -in o.tgz -out enc/out.tgz.enc
+          "$O" pkeyutl -encrypt -pubin -inkey e2e/pr17647/pub.pem -pkeyopt rsa_padding_mode:oaep \
+            -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 -in k -out enc/k.enc
+          rm -f k o.tgz
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: e2e-out-enc-${{ matrix.os }}-${{ matrix.variant }}-${{ matrix.scenario }}
+          path: enc/
+          retention-days: 3
