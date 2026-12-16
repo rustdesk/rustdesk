@@ -1,0 +1,69 @@
+name: ThuisIT macOS test release
+on:
+  push:
+    branches: [thuisit-macos-preview]
+    paths: [.github/workflows/thuisit-macos-test-release.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency: thuisit-macos-test-release-1
+jobs:
+  publish:
+    if: github.repository == 'scoutr2019/rustdesk'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: 768107015efdcfe807addb38b75170afd92632d9
+      TAG: thuisit-support-macos-test1
+    steps:
+      - name: Download verified Intel build
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ThuisIT-Support-macOS-x86_64-preview
+          run-id: 49614384877
+          github-token: ${{ github.token }}
+          path: intel
+      - name: Download verified Apple Silicon build
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ThuisIT-Support-macOS-aarch64-preview
+          run-id: 49683060010
+          github-token: ${{ github.token }}
+          path: arm
+      - name: Verify checksums and publish separate prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir stage
+          for pair in intel:x86_64 arm:aarch64; do
+            dir="${pair%:*}"
+            dmg="ThuisIT-Support-${pair#*:}.dmg"
+            (
+              cd "$dir"
+              test -f "$dmg" && test ! -L "$dmg"
+              test -f SHA256SUMS.txt && test ! -L SHA256SUMS.txt
+              actual="$(sha256sum "$dmg")"
+              test "$(cat SHA256SUMS.txt)" = "$actual"
+            )
+            cp -- "$dir/$dmg" stage/
+          done
+          (cd stage; sha256sum *.dmg > SHA256SUMS-macOS.txt)
+          cat > notes.md <<'EOF'
+          **Alleen voor interne tests. Niet voor klanten.**
+          
+          - **Intel Mac:** ThuisIT-Support-x86_64.dmg
+          - **Apple Silicon (M-serie):** ThuisIT-Support-aarch64.dmg
+          - **SHA-256:** SHA256SUMS-macOS.txt
+          
+          Beide DMG's zijn in GitHub Actions gemount en gecontroleerd op integriteit, app-identiteit, processorarchitectuur en ad-hoc handtekening. Er is geen Apple Developer ID-handtekening of notarisation. Als macOS de app blokkeert, omzeil Gatekeeper niet. Installatie naast RustDesk en een echte, goedgekeurde supportsessie op beide Mac-types moeten nog worden getest.
+          
+          ThuisIT-branding en de bestaande serverinstellingen zijn behouden. Deze prerelease wijzigt niets aan de Windows-release.
+          
+          [Exacte appbroncode (AGPL-3.0)](https://github.com/scoutr2019/rustdesk/tree/768107015efdcfe807addb38b75170afd92632d9) · [Intel-build](https://github.com/scoutr2019/rustdesk/actions/runs/49614384877) · [Apple Silicon-build](https://github.com/scoutr2019/rustdesk/actions/runs/49683060010) · [ARM64-buildrecept](https://github.com/scoutr2019/rustdesk/blob/9cc41ec70894d61071599fa97366e34d9ec78fc3/.github/workflows/thuisit-macos-arm-preview.yml)
+          EOF
+          gh release create "$TAG" stage/*.dmg stage/SHA256SUMS-macOS.txt --target "$SOURCE_SHA" --draft --prerelease --latest=false --title "ThuisIT Support voor macOS (test 1)" --notes-file notes.md
+          gh release view "$TAG" --json isDraft,isPrerelease,assets,targetCommitish --jq 'select(.isDraft and .isPrerelease and (.assets | length == 3))' | grep -q .
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          gh release view "$TAG" --json url,isDraft,isPrerelease,assets,targetCommitish
