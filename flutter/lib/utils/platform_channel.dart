@@ -24,7 +24,7 @@ class RdPlatformChannel {
     try {
       await _shortcutsInhibitChannel.invokeMethod("enable");
     } on MissingPluginException {
-      // Older Linux runners do not implement the channel.
+      // Keep the remote window usable if the runner lacks this channel.
     }
   }
 
