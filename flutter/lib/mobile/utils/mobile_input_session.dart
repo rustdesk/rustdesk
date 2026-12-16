@@ -20,6 +20,22 @@ class MobileInputSession {
         }
       });
 
+  Future<void> submitAsciiKeys(
+          String text, Future<void> Function(String) sendKey) =>
+      dispatch(() async {
+        final generation = _generation;
+        for (var i = 0; i < text.length; i++) {
+          _checkAllowed(generation);
+          await sendKey(text[i]);
+        }
+      });
+
+  void _checkAllowed(int generation) {
+    if (generation != _generation || !_canSend()) {
+      throw StateError('Connection not allowed');
+    }
+  }
+
   Future<void> dispatch(Future<void> Function() send,
       {bool isKeyRelease = false}) async {
     final generation = _generation;
@@ -28,9 +44,7 @@ class MobileInputSession {
     _pending = completed.future;
     try {
       await previous;
-      if (!isKeyRelease && (generation != _generation || !_canSend())) {
-        throw StateError('Connection not allowed');
-      }
+      if (!isKeyRelease) _checkAllowed(generation);
       await send();
     } catch (_) {
       // Cancel dependent commands, but retain releases for keys already sent.

@@ -76,6 +76,20 @@ bool hasMobileTouchCommandModifier(InputModel inputModel) {
       (inputModel.command && !keyboard.isMetaPressed);
 }
 
+Future<void> submitMobileText(
+    MobileInputSession input, PeerInfo peer, String text,
+    {required Future<void> Function(String) sendKey}) {
+  // Wayland uinput ignored text sequences before 1.4.6.
+  if (peer.platform != kPeerPlatformLinux ||
+      !peer.isWayland ||
+      peer.version.isEmpty ||
+      versionCmp(peer.version, '1.4.6') >= 0 ||
+      text.contains(RegExp(r'[^\x20-\x7e]'))) {
+    return input.submit(text);
+  }
+  return input.submitAsciiKeys(text, (c) => sendKey(c == ' ' ? 'VK_SPACE' : c));
+}
+
 bool _isAndroidKeypadCommand(KeyEvent event) {
   if (defaultTargetPlatform != TargetPlatform.android) return false;
   final key = event.logicalKey;
@@ -418,6 +432,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !inputModel.isViewOnly &&
       !inputModel.isViewCamera;
 
+  void _checkMobileTextAllowed() {
+    if (!inputModel.keyboardInputAllowed) {
+      throw StateError('Connection not allowed');
+    }
+  }
+
   MobileInputSession _createMobileInputSession() {
     final id = sessionId;
     return MobileInputSession(
@@ -426,9 +446,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           !gFFI.ffiModel.waitForFirstImage.value &&
           sessionId == id,
       sendText: (text) {
-        if (!inputModel.keyboardInputAllowed) {
-          throw StateError('Connection not allowed');
-        }
+        _checkMobileTextAllowed();
         return bind.sessionSubmitText(sessionId: id, value: text);
       },
     );
@@ -442,7 +460,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       return _mobileKey(text == ' ' ? 'VK_SPACE' : text);
     }
     if (text == ' ') return _mobileKey('VK_SPACE');
-    return _mobileInput.submit(text);
+    return submitMobileText(_mobileInput, gFFI.ffiModel.pi, text,
+        sendKey: (key) {
+      // This edit already owns the queue. Awaiting _mobileKey would deadlock.
+      _checkMobileTextAllowed();
+      return bind.sessionInputKey(
+          sessionId: sessionId,
+          name: key,
+          down: false,
+          press: true,
+          alt: false,
+          ctrl: false,
+          shift: false,
+          command: false);
+    });
   }
 
   Future<void> _mobileKey(String name, {bool withModifiers = true}) {
