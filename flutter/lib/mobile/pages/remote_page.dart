@@ -76,27 +76,44 @@ bool hasMobileTouchCommandModifier(InputModel inputModel) {
       (inputModel.command && !keyboard.isMetaPressed);
 }
 
+const _waylandShiftedKeysVersion = '1.2.4';
 const _waylandTextVersion = '1.4.6';
 
 // Older Wayland uinput accepts key events but ignores text sequences.
-bool _needsAsciiKeys(PeerInfo peer) =>
-    peer.platform == kPeerPlatformLinux &&
-    peer.isWayland &&
-    peer.version.isNotEmpty &&
-    versionCmp(peer.version, _waylandTextVersion) < 0;
+ValueChanged<String>? mobileTextValidator(PeerInfo peer) {
+  if (peer.platform != kPeerPlatformLinux ||
+      !peer.isWayland ||
+      peer.version.isEmpty ||
+      versionCmp(peer.version, _waylandTextVersion) >= 0) {
+    return null;
+  }
+  return versionCmp(peer.version, _waylandShiftedKeysVersion) < 0
+      ? _checkUnshiftedText
+      : _checkAsciiText;
+}
 
-void checkMobileAsciiText(String text) {
+void _checkAsciiText(String text) {
   if (text.contains(RegExp(r'[^\x20-\x7e]'))) {
     throw StateError(
         'upgrade_remote_rustdesk_client_to_{$_waylandTextVersion}_tip');
   }
 }
 
+void _checkUnshiftedText(String text) {
+  _checkAsciiText(text);
+  // Before 1.2.4 uinput omitted the shifted keys on a US keyboard.
+  if (text.contains(RegExp(r'[A-Z~!@#$%^&*()_+{}|:"<>?]'))) {
+    throw StateError(
+        'upgrade_remote_rustdesk_client_to_{$_waylandShiftedKeysVersion}_tip');
+  }
+}
+
 Future<void> submitMobileText(
     MobileInputSession input, PeerInfo peer, String text,
     {required Future<void> Function(String) sendKey}) {
-  if (!_needsAsciiKeys(peer)) return input.submit(text);
-  checkMobileAsciiText(text);
+  final validate = mobileTextValidator(peer);
+  if (validate == null) return input.submit(text);
+  validate(text);
   return input.submitAsciiKeys(text, (c) => sendKey(c == ' ' ? 'VK_SPACE' : c));
 }
 
@@ -517,7 +534,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           focusNode: _mobileFocusNode,
           enabled: _mobileInputAllowed && inputModel.keyboardInputAllowed,
           commandMode: hasMobileTouchCommandModifier(inputModel),
-          validateText: _needsAsciiKeys(model.pi) ? checkMobileAsciiText : null,
+          validateText: mobileTextValidator(model.pi),
           onSubmit: _submitMobileText,
           onRemoteBackspace: () => _mobileKey('VK_BACK'),
           onRemoteArrow: (key) => _mobileKey(key, withModifiers: false),
