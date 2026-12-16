@@ -81,10 +81,8 @@ class MobileImeInput {
     final sync = _boundaryOffset == null &&
         (!composing || (forwardComposing && deletedBoundary));
     final cursor = _cursor(target);
-    final edit = _difference(target,
-        cursor: cursor,
-        deletedBoundary: deletedBoundary && sync,
-        sync: sync || syncCursor);
+    final edit = _difference(target, cursor,
+        deletedBoundary: deletedBoundary && sync, sync: sync || syncCursor);
     _sent = target;
     _sentCursor = cursor;
     if (sync) {
@@ -182,10 +180,8 @@ class MobileImeInput {
     return i;
   }
 
-  MobileImeEdit _difference(String target,
-      {required int cursor,
-      required bool deletedBoundary,
-      required bool sync}) {
+  MobileImeEdit _difference(String target, int cursor,
+      {required bool deletedBoundary, required bool sync}) {
     if (deletedBoundary && target == _sent) {
       return MobileImeEdit(
           moveBefore: -_sentCursor,
@@ -211,14 +207,16 @@ class MobileImeInput {
           common: 0, cursor: cursor, sync: sync, deletedBoundary: true);
     }
     final common = _commonPrefix(before, after);
-    // Native Backspace may split a grapheme, so retire the local remainder.
+    // Exclude the suffix when checking whether Backspace can split a grapheme.
+    final start = sameSuffix && cursor < common ? cursor : common;
+    final end = sameSuffix ? _sentCursor : before.length;
     if (!composing &&
-        _sent.startsWith(target) &&
-        before.skip(common).any((grapheme) => grapheme.runes.length > 1)) {
-      final inPlace = sameSuffix && common == after.length;
+        (sameSuffix ? prefix.startsWith(next) : _sent.startsWith(target)) &&
+        before.getRange(start, end).any((g) => g.runes.length > 1)) {
       return MobileImeEdit(
-          moveBefore: inPlace ? 0 : before.length - _sentCursor,
-          backspaces: before.length - common + (deletedBoundary ? 1 : 0),
+          moveBefore: end - _sentCursor,
+          backspaces: end - start + (deletedBoundary ? 1 : 0),
+          moveAfter: sameSuffix ? 0 : cursor - after.length,
           resetContext: true);
     }
     if (!deletedBoundary && !atEnd) {
