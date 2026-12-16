@@ -78,6 +78,8 @@ bool hasMobileTouchCommandModifier(InputModel inputModel) {
 
 const _waylandShiftedKeysVersion = '1.2.4';
 const _waylandTextVersion = '1.4.6';
+const _waylandAsciiKeysVersion = '1.4.7';
+final _outsidePrintableAscii = RegExp(r'[^\x20-\x7e]');
 
 // Older Wayland uinput accepts key events but ignores text sequences.
 ValueChanged<String>? mobileTextValidator(PeerInfo peer) {
@@ -93,7 +95,7 @@ ValueChanged<String>? mobileTextValidator(PeerInfo peer) {
 }
 
 void _checkAsciiText(String text) {
-  if (text.contains(RegExp(r'[^\x20-\x7e]'))) {
+  if (text.contains(_outsidePrintableAscii)) {
     throw StateError(
         'upgrade_remote_rustdesk_client_to_{$_waylandTextVersion}_tip');
   }
@@ -113,18 +115,21 @@ Future<void> submitMobileText(
     {required VoidCallback resetContext,
     required Future<void> Function(String) sendKey}) {
   final validate = mobileTextValidator(peer);
-  if (validate == null) {
-    // Windows editors can drop Unicode line feeds. Later IME replacements
-    // must not count them as characters to erase.
-    if (peer.platform == kPeerPlatformWindows && text.contains('\n')) {
-      resetContext();
-    }
-    return input.submit(text);
+  validate?.call(text);
+  // Wayland uinput resumed mapping printable ASCII to keys in 1.4.7.
+  // A dead or unmapped key can leave fewer characters than the IME counts.
+  final waylandKeys = validate != null ||
+      (peer.platform == kPeerPlatformLinux &&
+          peer.isWayland &&
+          peer.version.isNotEmpty &&
+          versionCmp(peer.version, _waylandAsciiKeysVersion) >= 0 &&
+          !text.contains(_outsidePrintableAscii));
+  // Windows editors can also drop Unicode line feeds.
+  if ((peer.platform == kPeerPlatformWindows && text.contains('\n')) ||
+      (waylandKeys && text.contains(RegExp(r'''['"`~@^=+\[\]{}\\|]''')))) {
+    resetContext();
   }
-  validate(text);
-  // Legacy Wayland sends US key positions that can become dead keys. For
-  // example, UK International combines @ (Shift+2) followed by e into ë.
-  if (text.contains(RegExp(r'''['"`~@^=+\[\]{}\\|]'''))) resetContext();
+  if (validate == null) return input.submit(text);
   return input.submitAsciiKeys(text, (c) => sendKey(c == ' ' ? 'VK_SPACE' : c));
 }
 

@@ -13,15 +13,17 @@ import 'mobile_text_input_context_test.dart' show currentClient, lateEdit;
 import 'mobile_text_input_test.dart' show InputFixture;
 
 void main() {
-  for (final (platform, text, sample) in [
-    (kPeerPlatformWindows, 'ab\ncd', 'a line break'),
-    (kPeerPlatformLinux, "it's", 'an apostrophe'),
-    (kPeerPlatformLinux, 'a@example.com', 'an email address'),
+  for (final (platform, version, text, sample) in [
+    (kPeerPlatformWindows, '1.4.5', 'ab\ncd', 'a line break'),
+    (kPeerPlatformLinux, '1.4.5', "it's", 'an apostrophe'),
+    (kPeerPlatformLinux, '1.4.5', 'a@example.com', 'an email address'),
+    (kPeerPlatformLinux, '1.4.9', "it's", 'an apostrophe'),
+    (kPeerPlatformLinux, '1.5.4', 'x^2', 'a caret'),
   ]) {
     test(
-        'Gboard replacement after $sample preserves existing text on $platform',
+        'Gboard replacement after $sample preserves text on $platform $version',
         () async {
-      final peer = mobileLinuxPeer('1.4.5')..platform = platform;
+      final peer = mobileLinuxPeer(version)..platform = platform;
       peer.platformAdditions[kPlatformAdditionsIsWayland] =
           platform == kPeerPlatformLinux;
       final sent = <String>[];
@@ -68,11 +70,16 @@ void main() {
     await submit('H!');
     peer.version = '1.4.5';
     await expectLater(() => submit('é'), throwsStateError);
+    expect(sent, ['seq:x', 'a', 'o', 'w', 'VK_SPACE', 'H', '!']);
+
+    sent.clear();
     peer.version = '1.4.6';
+    await submit("it's");
     await submit('é');
-    await submit('b');
-    expect(
-        sent, ['seq:x', 'a', 'o', 'w', 'VK_SPACE', 'H', '!', 'seq:é', 'seq:b']);
+    peer.version = '1.5.4';
+    await submit('é^');
+    await submit('abc123');
+    expect(sent, ["seq:it's", 'seq:é', 'seq:é^', 'seq:abc123']);
   });
 
   testWidgets('Wayland 1.2.3 word deletion preserves the preceding text',
