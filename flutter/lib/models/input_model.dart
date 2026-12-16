@@ -865,7 +865,12 @@ class InputModel {
 
   KeyEventResult handleKeyEvent(KeyEvent e) {
     if (_localFlutterShortcuts.tryDispatch(e)) return KeyEventResult.handled;
-    if (isViewOnly) {
+    // Mobile key-downs cannot reach Rust's shortcut matcher without permission.
+    // Keep releases on their original path for keys sent before revocation.
+    if (isViewOnly ||
+        (mobileKeyboardDispatcher != null &&
+            !keyboardPerm &&
+            e is! KeyUpEvent)) {
       if (isWeb && !isInputSourceFlutter) return KeyEventResult.ignored;
       _tryDispatchFlutterShortcut(e, releaseModifiers: false);
       return KeyEventResult.handled;
