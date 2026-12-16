@@ -110,10 +110,21 @@ void _checkUnshiftedText(String text) {
 
 Future<void> submitMobileText(
     MobileInputSession input, PeerInfo peer, String text,
-    {required Future<void> Function(String) sendKey}) {
+    {required VoidCallback resetContext,
+    required Future<void> Function(String) sendKey}) {
   final validate = mobileTextValidator(peer);
-  if (validate == null) return input.submit(text);
+  if (validate == null) {
+    // Windows editors can drop Unicode line feeds. Later IME replacements
+    // must not count them as characters to erase.
+    if (peer.platform == kPeerPlatformWindows && text.contains('\n')) {
+      resetContext();
+    }
+    return input.submit(text);
+  }
   validate(text);
+  // Legacy Wayland sends US key positions that can become dead keys. For
+  // example, UK International combines @ (Shift+2) followed by e into ë.
+  if (text.contains(RegExp(r'''['"`~@^=+\[\]{}\\|]'''))) resetContext();
   return input.submitAsciiKeys(text, (c) => sendKey(c == ' ' ? 'VK_SPACE' : c));
 }
 
@@ -488,7 +499,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
     if (text == ' ') return _mobileKey('VK_SPACE');
     return submitMobileText(_mobileInput, gFFI.ffiModel.pi, text,
-        sendKey: (key) {
+        resetContext: _textController.resetContext, sendKey: (key) {
       // This edit already owns the queue. Awaiting _mobileKey would deadlock.
       _checkMobileTextAllowed();
       return bind.sessionInputKey(

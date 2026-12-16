@@ -1,21 +1,62 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart'
     show mobileTextValidator, submitMobileText;
+import 'package:flutter_hbb/mobile/utils/mobile_ime_input.dart';
 import 'package:flutter_hbb/mobile/utils/mobile_input_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'mobile_ime_input_test.dart' show replacement;
 import 'mobile_shortcut_dispatch_test.dart' show mobileLinuxPeer;
 import 'mobile_text_input_context_test.dart' show currentClient, lateEdit;
 import 'mobile_text_input_test.dart' show InputFixture;
 
 void main() {
+  for (final (platform, text, sample) in [
+    (kPeerPlatformWindows, 'ab\ncd', 'a line break'),
+    (kPeerPlatformLinux, "it's", 'an apostrophe'),
+    (kPeerPlatformLinux, 'a@example.com', 'an email address'),
+  ]) {
+    test(
+        'Gboard replacement after $sample preserves existing text on $platform',
+        () async {
+      final peer = mobileLinuxPeer('1.4.5')..platform = platform;
+      peer.platformAdditions[kPlatformAdditionsIsWayland] =
+          platform == kPeerPlatformLinux;
+      final sent = <String>[];
+      Future<void> send(String value) async => sent.add(value);
+      final session = MobileInputSession(canSend: () => true, sendText: send);
+      final ime = MobileImeInput(forwardComposing: true);
+      final edit = ime.update([
+        replacement(oldText: ' ', start: 1, end: 1, text: text),
+      ]);
+      await submitMobileText(session, peer, edit.text,
+          resetContext: ime.reset, sendKey: send);
+      expect(sent.join(), text);
+
+      final old = ime.value.text;
+      ime.update([
+        TextEditingDeltaNonTextUpdate(
+            oldText: old,
+            selection: TextSelection(baseOffset: 0, extentOffset: old.length),
+            composing: TextRange.empty),
+      ]);
+      final paste = ime.update([
+        ime.backspace(),
+        replacement(oldText: '', start: 0, end: 0, text: 'x'),
+      ]);
+      expect((paste.backspaces, paste.text), (0, 'x'));
+    });
+  }
+
   test('Wayland key fallback follows the receiver character map', () async {
     final sent = <String>[];
     final peer = mobileLinuxPeer('1.2.3');
     final input = MobileInputSession(
         canSend: () => true, sendText: (text) async => sent.add('seq:$text'));
     Future<void> submit(String text) => submitMobileText(input, peer, text,
+        resetContext: () => sent.add('reset'),
         sendKey: (key) async => sent.add(key));
     await submit('x');
     peer.platformAdditions[kPlatformAdditionsIsWayland] = true;
