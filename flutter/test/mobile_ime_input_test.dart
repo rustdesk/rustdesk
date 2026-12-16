@@ -3,6 +3,35 @@ import 'package:flutter_hbb/mobile/utils/mobile_ime_input.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  MobileImeInput atCaret(String text, int offset) {
+    final input = MobileImeInput(forwardComposing: true);
+    input.update([replacement(oldText: ' ', start: 1, end: 1, text: text)]);
+    input.update([
+      TextEditingDeltaNonTextUpdate(
+        oldText: ' $text',
+        selection: TextSelection.collapsed(offset: offset),
+        composing: TextRange.empty,
+      ),
+    ]);
+    return input;
+  }
+
+  test('inserting a Thai tone mark before a suffix sends only the mark', () {
+    final input = atCaret('กิง', 3);
+    final edit = input.update([
+      replacement(oldText: ' กิง', start: 3, end: 3, text: '่'),
+    ]);
+    expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
+        (0, 0, '่', 0));
+  });
+
+  test('Backspace between two hearts leaves the caret before the survivor', () {
+    final input = atCaret('❤️❤️', 3);
+    final edit = input.update([input.backspace()]);
+    expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
+        (0, 1, '', 0));
+  });
+
   test('Backspace at offset zero deletes before the retained remote suffix',
       () {
     for (final composing in [false, true]) {
