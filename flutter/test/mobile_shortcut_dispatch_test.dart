@@ -104,6 +104,38 @@ void _key(InputModel input,
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('peer keyboard permission does not disable mobile shortcuts',
+      (tester) async {
+    final session = _Session();
+    final binding = _Binding(kShortcutActionToggleChat);
+    platformFFI.setBindingForTesting(binding);
+    session.ffiModel.pi.platform = kPeerPlatformLinux;
+    final input = InputModel(WeakReference(session));
+    addTearDown(() => _disposeInput(session, input));
+    input.mobileKeyboardDispatcher =
+        (send, {isKeyRelease = false, preserveContext = false}) => send();
+    var toggles = 0;
+    session.shortcutModel.register(kShortcutActionToggleChat, () => toggles++);
+    await tester.pumpWidget(Focus(
+      autofocus: true,
+      onKeyEvent: (_, event) => input.handleKeyEvent(event),
+      child: const SizedBox.shrink(),
+    ));
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+    session.ffiModel.setPermissions({'keyboard': false});
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.pump();
+    expect(toggles, 1);
+    final a = '${PhysicalKeyboardKey.keyA.usbHidUsage & 0xFFFF}';
+    expect(binding.keys.where((key) => key.$2 || key.$1 == a),
+        [(a, true, false), (a, false, false)]);
+  });
+
   testWidgets('physical Shift preserves whole-word candidate correction',
       verifyShiftContext,
       variant:
