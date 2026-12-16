@@ -114,15 +114,9 @@ fn get_broadcast_port() -> u16 {
     (RENDEZVOUS_PORT + 3) as _
 }
 
-fn get_mac(_ip: &IpAddr) -> String {
-    #[cfg(not(target_os = "ios"))]
-    if let Ok(mac) = get_mac_by_ip(_ip) {
-        mac.to_string()
-    } else {
-        "".to_owned()
-    }
-    #[cfg(target_os = "ios")]
-    "".to_owned()
+#[cfg(not(target_os = "ios"))]
+fn get_mac(ip: &IpAddr) -> String {
+    get_mac_by_ip(ip).unwrap_or_default()
 }
 
 #[cfg(not(target_os = "ios"))]
