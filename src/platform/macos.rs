@@ -925,33 +925,6 @@ pub fn is_logon_screen() -> bool {
     is_prelogin() || is_locked()
 }
 
-/// Like `is_logon_screen()`, but reads only the session on the console: with fast user
-/// switching, a user switched away keeps its own `CGSSessionScreenIsLocked` in `IOConsoleUsers`.
-pub fn is_console_logon_screen() -> bool {
-    if is_prelogin() {
-        return true;
-    }
-    match std::process::Command::new("ioreg")
-        .args(["-n", "Root", "-d1"])
-        .output()
-    {
-        Ok(output) => is_console_session_locked(&String::from_utf8_lossy(&output.stdout)),
-        Err(e) => {
-            log::error!("Failed to query ioreg for the lock state: {}", e);
-            false
-        }
-    }
-}
-
-fn is_console_session_locked(ioreg: &str) -> bool {
-    let is_set = |session: &str, key: &str| {
-        session.contains(&format!("\"{key}\"=Yes")) || session.contains(&format!("\"{key}\"=true"))
-    };
-    ioreg.split('}').any(|session| {
-        is_set(session, "kCGSSessionOnConsoleKey") && is_set(session, "CGSSessionScreenIsLocked")
-    })
-}
-
 pub fn is_root() -> bool {
     crate::username() == "root"
 }
@@ -2255,31 +2228,6 @@ pub(crate) fn get_bundle_id() -> Option<String> {
             .to_string_lossy()
             .to_string();
         Some(bundle_id_str)
-    }
-}
-
-#[cfg(test)]
-mod console_lock_tests {
-    use super::is_console_session_locked;
-
-    #[test]
-    fn only_the_session_on_the_console_counts() {
-        let away_locked = r#"{"kCGSSessionOnConsoleKey"=No,"kCGSSessionUserIDKey"=501,"CGSSessionScreenIsLocked"=Yes}"#;
-        let console_unlocked = r#"{"kCGSSessionOnConsoleKey"=Yes,"kCGSSessionUserIDKey"=502}"#;
-        let console_locked = r#"{"kCGSSessionOnConsoleKey"=Yes,"kCGSSessionUserIDKey"=502,"CGSSessionScreenIsLocked"=Yes}"#;
-        let ioreg = |users: &[&str]| format!("      \"IOConsoleUsers\" = ({})\n", users.join(","));
-        assert!(!is_console_session_locked(&ioreg(&[
-            away_locked,
-            console_unlocked
-        ])));
-        assert!(is_console_session_locked(&ioreg(&[
-            away_locked,
-            console_locked
-        ])));
-        assert!(!is_console_session_locked(&ioreg(&[away_locked])));
-        assert!(is_console_session_locked(&ioreg(&[
-            r#"{"kCGSSessionOnConsoleKey"=true,"CGSSessionScreenIsLocked"=true}"#
-        ])));
     }
 }
 
