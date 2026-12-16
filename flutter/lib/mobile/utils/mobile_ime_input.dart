@@ -240,17 +240,17 @@ class MobileImeInput {
     }
     var text = after.sublist(common, newEnd).join();
     var backspaces = oldEnd - common;
-    // A candidate can add, remove or replace a mark inside an existing word.
-    if (!deletedBoundary && backspaces == 1 && newEnd == common + 1) {
-      final old = before[common];
-      if (text.startsWith(old)) {
-        backspaces = 0;
-        text = text.substring(old.length);
-      } else if (old.runes.length > 1) {
-        final base = old.replaceFirst(RegExp(r'\p{M}$', unicode: true), '');
-        if (text.startsWith(base)) text = text.substring(base.length);
-      }
+    var base = deletedBoundary || backspaces == 0 ? '' : before[common];
+    if (base.isNotEmpty && text.startsWith(base)) {
+      backspaces--;
+    } else if (base.runes.length > 1) {
+      // Only Thai marks are known to leave the base intact in longer edits.
+      final mark = backspaces == 1 && newEnd == common + 1
+          ? r'(?!\p{Variation_Selector})\p{M}$'
+          : r'(?=\p{Script=Thai})\p{M}$';
+      base = base.replaceFirst(RegExp(mark, unicode: true), '');
     }
+    if (text.startsWith(base)) text = text.substring(base.length);
     return MobileImeEdit(
       moveBefore: oldEnd - _sentCursor,
       backspaces: backspaces + (deletedBoundary ? 1 : 0),
