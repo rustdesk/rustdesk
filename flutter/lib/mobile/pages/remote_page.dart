@@ -76,17 +76,27 @@ bool hasMobileTouchCommandModifier(InputModel inputModel) {
       (inputModel.command && !keyboard.isMetaPressed);
 }
 
+const _waylandTextVersion = '1.4.6';
+
+// Older Wayland uinput accepts key events but ignores text sequences.
+bool _needsAsciiKeys(PeerInfo peer) =>
+    peer.platform == kPeerPlatformLinux &&
+    peer.isWayland &&
+    peer.version.isNotEmpty &&
+    versionCmp(peer.version, _waylandTextVersion) < 0;
+
+void checkMobileAsciiText(String text) {
+  if (text.contains(RegExp(r'[^\x20-\x7e]'))) {
+    throw StateError(
+        'upgrade_remote_rustdesk_client_to_{$_waylandTextVersion}_tip');
+  }
+}
+
 Future<void> submitMobileText(
     MobileInputSession input, PeerInfo peer, String text,
     {required Future<void> Function(String) sendKey}) {
-  // Wayland uinput ignored text sequences before 1.4.6.
-  if (peer.platform != kPeerPlatformLinux ||
-      !peer.isWayland ||
-      peer.version.isEmpty ||
-      versionCmp(peer.version, '1.4.6') >= 0 ||
-      text.contains(RegExp(r'[^\x20-\x7e]'))) {
-    return input.submit(text);
-  }
+  if (!_needsAsciiKeys(peer)) return input.submit(text);
+  checkMobileAsciiText(text);
   return input.submitAsciiKeys(text, (c) => sendKey(c == ' ' ? 'VK_SPACE' : c));
 }
 
@@ -502,11 +512,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   Widget _buildMobileTextInput() => Consumer<FfiModel>(
-        builder: (_, __, ___) => MobileTextInput(
+        builder: (_, model, __) => MobileTextInput(
           controller: _textController,
           focusNode: _mobileFocusNode,
           enabled: _mobileInputAllowed && inputModel.keyboardInputAllowed,
           commandMode: hasMobileTouchCommandModifier(inputModel),
+          validateText: _needsAsciiKeys(model.pi) ? checkMobileAsciiText : null,
           onSubmit: _submitMobileText,
           onRemoteBackspace: () => _mobileKey('VK_BACK'),
           onRemoteArrow: (key) => _mobileKey(key, withModifiers: false),

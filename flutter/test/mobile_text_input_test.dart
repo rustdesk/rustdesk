@@ -73,7 +73,8 @@ class InputFixture {
   var remoteText = '';
 
   Future<void> mount(WidgetTester tester,
-      {Future<void> Function(String, bool)? submit,
+      {ValueChanged<String>? validateText,
+      Future<void> Function(String, bool)? submit,
       KeyEventResult Function(KeyEvent)? onRemoteKey}) async {
     addTearDown(controller.dispose);
     addTearDown(focus.dispose);
@@ -82,6 +83,7 @@ class InputFixture {
         body: MobileTextInput(
           controller: controller,
           focusNode: focus,
+          validateText: validateText,
           onSubmit: submit ??
               (text, enter) async {
                 sent.add((text, enter));

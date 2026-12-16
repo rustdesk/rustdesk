@@ -120,8 +120,9 @@ void main() {
     peer.platformAdditions[kPlatformAdditionsIsWayland] = true;
     await submit('a');
     await submit('ow ');
-    await submit('é');
+    await expectLater(() => submit('é'), throwsStateError);
     peer.version = '1.4.6';
+    await submit('é');
     await submit('b');
     expect(sent, ['seq:x', 'a', 'o', 'w', 'VK_SPACE', 'seq:é', 'seq:b']);
   });
