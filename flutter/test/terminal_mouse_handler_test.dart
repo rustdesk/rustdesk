@@ -40,6 +40,48 @@ void main() {
       ..onOutput = output.add;
   });
 
+  testWidgets('Linux inserts each IME commit once across GTK preedit updates',
+      (tester) async {
+    final controller = TerminalController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_terminalHarness(terminal, controller));
+    await tester.tap(find.byType(TerminalView));
+    await tester.pump(kDoubleTapTimeout);
+
+    final input = tester.testTextInput;
+    const channel = SystemChannels.textInput;
+    for (var i = 0; i < 2; i++) {
+      // A commit, an empty preedit change and preedit-end all carry the
+      // same buffer when GTK sends full editing values.
+      for (final start in [0, 2, -1]) {
+        if (input.setClientArgs?['enableDeltaModel'] != true) {
+          input.enterText('你好');
+          continue;
+        }
+        final delta = {
+          'oldText': start == 0 ? '' : '你好',
+          'deltaText': start == 0 ? '你好' : '',
+          'deltaStart': start,
+          'deltaEnd': start,
+          'selectionBase': 2,
+          'selectionExtent': 2,
+        };
+        final update = {
+          'deltas': [delta]
+        };
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          channel.name,
+          channel.codec.encodeMethodCall(MethodCall(
+            'TextInputClient.updateEditingStateWithDeltas',
+            [-1, update],
+          )),
+          null,
+        );
+      }
+    }
+    expect(output, ['你好', '你好']);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
   testWidgets('Linux Ctrl+V is not paste', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     try {
