@@ -3,13 +3,14 @@ import 'package:flutter_hbb/mobile/utils/mobile_ime_input.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  MobileImeInput atCaret(String text, int offset) {
+  MobileImeInput atCaret(String text, int offset, [int? end]) {
     final input = MobileImeInput(forwardComposing: true);
     input.update([replacement(oldText: ' ', start: 1, end: 1, text: text)]);
     input.update([
       TextEditingDeltaNonTextUpdate(
         oldText: ' $text',
-        selection: TextSelection.collapsed(offset: offset),
+        selection:
+            TextSelection(baseOffset: offset, extentOffset: end ?? offset),
         composing: TextRange.empty,
       ),
     ]);
@@ -25,11 +26,28 @@ void main() {
         (0, 0, '่', 0));
   });
 
+  test('deleting a Thai tone before a suffix does not retype the base', () {
+    final input = atCaret('กิ่ง', 4);
+    final edit = input.update([
+      replacement(oldText: ' กิ่ง', start: 3, end: 4, text: ''),
+    ]);
+    expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
+        (0, 1, '', 0));
+  });
+
   test('Backspace between two hearts leaves the caret before the survivor', () {
     final input = atCaret('❤️❤️', 3);
     final edit = input.update([input.backspace()]);
     expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
         (0, 1, '', 0));
+  });
+
+  test('swiping Backspace over the first heart leaves typing before the next',
+      () {
+    final input = atCaret('❤️❤️', 1, 3);
+    final edit = input.update([input.backspace()]);
+    expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
+        (0, 1, '', -1));
   });
 
   test('Backspace at offset zero deletes before the retained remote suffix',
@@ -70,15 +88,7 @@ void main() {
 
   test('batched Backspace crosses the boundary before a retained suffix', () {
     for (final text in ['abc', 'aa']) {
-      final input = MobileImeInput(forwardComposing: true);
-      input.update([replacement(oldText: ' ', start: 1, end: 1, text: text)]);
-      input.update([
-        TextEditingDeltaNonTextUpdate(
-          oldText: ' $text',
-          selection: const TextSelection.collapsed(offset: 2),
-          composing: TextRange.empty,
-        ),
-      ]);
+      final input = atCaret(text, 2);
       final edit = input.update([
         replacement(oldText: ' $text', start: 1, end: 2, text: ''),
         replacement(
