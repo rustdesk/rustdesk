@@ -1,29 +1,34 @@
 name: ThuisIT macOS runtime smoke test
 on:
+  workflow_dispatch:
   push:
     branches: [thuisit-macos-preview]
     paths: [.github/workflows/thuisit-macos-smoke.yml]
 permissions:
   contents: read
-  actions: read
 jobs:
   smoke:
-    if: github.repository == 'scoutr2019/rustdesk'
+    if: github.repository == 'scoutr2019/rustdesk' && github.ref == 'refs/heads/thuisit-macos-preview'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {runner: macos-26-intel, arch: x86_64, cpu: x86_64, build: 49614384877}
-          - {runner: macos-15, arch: aarch64, cpu: arm64, build: 49683060010}
+          - {runner: macos-26-intel, arch: x86_64, cpu: x86_64, sha256: 67a9fd6df2a53921aea231e6af043a4ea6c996edbb54c7ba63e15c86b8faa3e1}
+          - {runner: macos-latest, arch: aarch64, cpu: arm64, sha256: cb76e0b16a176dfc9454bcf465189bc72c0cb049ef5d5389a3a1fe2aa3a86845}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
     steps:
-      - name: Fetch verified test DMG
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: ThuisIT-Support-macOS-${{ matrix.arch }}-preview
-          run-id: ${{ matrix.build }}
-          github-token: ${{ github.token }}
+      - name: Download the exact public test release
+        env:
+          DMG: ThuisIT-Support-${{ matrix.arch }}.dmg
+          EXPECTED_SHA256: ${{ matrix.sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            "https://github.com/scoutr2019/rustdesk/releases/download/thuisit-support-macos-test1/$DMG" \
+            --output "$DMG"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$DMG" > SHA256SUMS.txt
       - name: Verify native startup and visible main window
         env:
           DMG: ThuisIT-Support-${{ matrix.arch }}.dmg
