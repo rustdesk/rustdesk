@@ -1,0 +1,75 @@
+name: ThuisIT macOS runtime smoke test
+on:
+  push:
+    branches: [thuisit-macos-preview]
+    paths: [.github/workflows/thuisit-macos-smoke.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    if: github.repository == 'scoutr2019/rustdesk'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-26-intel, arch: x86_64, cpu: x86_64, build: 49614384877}
+          - {runner: macos-15, arch: aarch64, cpu: arm64, build: 49683060010}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - name: Fetch verified test DMG
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ThuisIT-Support-macOS-${{ matrix.arch }}-preview
+          run-id: ${{ matrix.build }}
+          github-token: ${{ github.token }}
+      - name: Verify native startup and visible main window
+        env:
+          DMG: ThuisIT-Support-${{ matrix.arch }}.dmg
+          EXPECTED_CPU: ${{ matrix.cpu }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_CPU"
+          shasum -a 256 -c SHA256SUMS.txt
+          temp="$(mktemp -d)"
+          mkdir "$temp/mount"
+          app="$temp/ThuisIT-Support.app"
+          cleanup() {
+            if [[ -n "${pid:-}" ]]; then kill "$pid" 2>/dev/null || true; fi
+            hdiutil detach "$temp/mount" -quiet || true
+          }
+          trap cleanup EXIT
+          hdiutil attach "$DMG" -readonly -nobrowse -mountpoint "$temp/mount" -quiet
+          ditto "$temp/mount/ThuisIT-Support.app" "$app"
+          codesign --verify --deep --strict "$app"
+          lipo "$app/Contents/MacOS/ThuisIT-Support" -verify_arch "$EXPECTED_CPU"
+          cat > "$temp/inspect.swift" <<'SWIFT'
+          import AppKit
+          import CoreGraphics
+          let path = CommandLine.arguments[1]
+          for _ in 0..<90 {
+              if let app = NSRunningApplication.runningApplications(withBundleIdentifier: "be.thuisit.support").first(where: {
+                  $0.bundleURL?.resolvingSymlinksInPath().path == URL(fileURLWithPath:path).resolvingSymlinksInPath().path
+              }), !app.isTerminated {
+                  let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
+                  if windows.contains(where: {
+                      guard ($0[kCGWindowOwnerPID as String] as? Int32) == app.processIdentifier,
+                            ($0[kCGWindowLayer as String] as? Int) == 0,
+                            let bounds = $0[kCGWindowBounds as String] as? [String:Double] else { return false }
+                      return (bounds["Width"] ?? 0) > 250 && (bounds["Height"] ?? 0) > 150
+                  }) {
+                      print("PASS: verified the native ThuisIT Support process and an on-screen app window.")
+                      exit(0)
+                  }
+              }
+              Thread.sleep(forTimeInterval: 1)
+          }
+          print("No normal on-screen ThuisIT Support window observed; runtime smoke test not verified.")
+          exit(1)
+          SWIFT
+          xcrun swiftc "$temp/inspect.swift" -o "$temp/inspect"
+          open -n "$app"
+          "$temp/inspect" "$app"
+          # This is an internal CI smoke test, not a Gatekeeper or customer-session test.
