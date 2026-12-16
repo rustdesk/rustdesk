@@ -894,6 +894,7 @@ class _RemotePageState extends State<RemotePage>
     // See [onWindowBlur].
     if (isMacOS) {
       _syncMacOSKeyboardGrab();
+      _ffi.inputModel.interruptEnhancedTrackpadScroll();
     } else if (isWindows) {
       // The pointer can move onto the toolbar while the image keeps keyboard focus.
       _ffi.inputModel.interruptEnhancedTrackpadScroll();
