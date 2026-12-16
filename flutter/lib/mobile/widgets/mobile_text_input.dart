@@ -45,6 +45,7 @@ class MobileTextInput extends StatefulWidget {
     super.key,
     required this.controller,
     required this.focusNode,
+    this.validateText,
     required this.onSubmit,
     required this.onRemoteBackspace,
     this.onClose,
@@ -57,6 +58,7 @@ class MobileTextInput extends StatefulWidget {
 
   final MobileTextInputController controller;
   final FocusNode focusNode;
+  final ValueChanged<String>? validateText;
   final Future<void> Function(String text, bool sendReturn) onSubmit;
   final Future<void> Function() onRemoteBackspace;
   final VoidCallback? onClose;
@@ -190,6 +192,8 @@ class _MobileTextInputState extends State<MobileTextInput>
     final onError = _contextErrorHandler();
     try {
       final edit = _ime.update(deltas);
+      // Reject the whole replacement before moving the caret or deleting text.
+      if (edit.text.isNotEmpty) widget.validateText?.call(edit.text);
       if (edit.resetContext) {
         _reset();
       } else if (!fromPlatform || edit.syncPlatform) {
