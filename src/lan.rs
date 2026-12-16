@@ -78,8 +78,9 @@ pub(super) fn start_listening() -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn discover() -> ResultType<()> {
+    let sockets = create_broadcast_sockets();
     let peers = config::LanPeers::load().peers;
-    let sockets = send_query()?;
+    send_query(&sockets)?;
     let deadline = Instant::now() + discovery::SCAN_DURATION;
     let rx = spawn_wait_responses(sockets, deadline);
     handle_received_peers(rx, deadline, peers).await?;
@@ -196,8 +197,7 @@ fn create_broadcast_sockets() -> BroadcastSockets {
     broadcast
 }
 
-fn send_query() -> ResultType<BroadcastSockets> {
-    let broadcast = create_broadcast_sockets();
+fn send_query(broadcast: &BroadcastSockets) -> ResultType<()> {
     if broadcast.sockets.is_empty() {
         bail!("Found no bindable ipv4 addresses");
     }
@@ -226,7 +226,7 @@ fn send_query() -> ResultType<BroadcastSockets> {
         allow_err!(socket.send_to(&out, maddr));
     }
     log::info!("discover ping sent");
-    Ok(broadcast)
+    Ok(())
 }
 
 fn wait_response(
