@@ -944,9 +944,11 @@ pub fn is_console_logon_screen() -> bool {
 }
 
 fn is_console_session_locked(ioreg: &str) -> bool {
+    let is_set = |session: &str, key: &str| {
+        session.contains(&format!("\"{key}\"=Yes")) || session.contains(&format!("\"{key}\"=true"))
+    };
     ioreg.split('}').any(|session| {
-        session.contains("\"kCGSSessionOnConsoleKey\"=Yes")
-            && session.contains("\"CGSSessionScreenIsLocked\"=Yes")
+        is_set(session, "kCGSSessionOnConsoleKey") && is_set(session, "CGSSessionScreenIsLocked")
     })
 }
 
@@ -2275,6 +2277,9 @@ mod console_lock_tests {
             console_locked
         ])));
         assert!(!is_console_session_locked(&ioreg(&[away_locked])));
+        assert!(is_console_session_locked(&ioreg(&[
+            r#"{"kCGSSessionOnConsoleKey"=true,"CGSSessionScreenIsLocked"=true}"#
+        ])));
     }
 }
 
