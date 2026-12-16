@@ -191,6 +191,19 @@ void showServerSettingsWithValue(
                   ),
                   SizedBox(height: 8),
                   buildField('Key', keyCtrl, ''),
+                  if (isWindows)
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: TextButton(
+                        onPressed: isInProgress ? null : () {
+                          idCtrl.text = '189.12.112.230:21116';
+                          relayCtrl.text = '189.12.112.230:21117';
+                          apiCtrl.clear();
+                          keyCtrl.text = 'dyXkf3R2jT9nHgTdW81z0Z5qjiTR1JFSme5Mbovjrpc=';
+                        },
+                        child: const Text('Preencher servidor ViewScreen'),
+                      ),
+                    ),
                   if (isInProgress)
                     Padding(
                       padding: EdgeInsets.only(top: 8),
