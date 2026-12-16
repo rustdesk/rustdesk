@@ -166,7 +166,14 @@ fn get_ipaddr_by_peer<A: ToSocketAddrs>(peer: A) -> Option<IpAddr> {
     };
 }
 
-fn create_broadcast_sockets() -> Vec<UdpSocket> {
+#[derive(Default)]
+struct BroadcastSockets {
+    sockets: Vec<UdpSocket>,
+    local_macs: HashMap<IpAddr, String>,
+}
+
+fn create_broadcast_sockets() -> BroadcastSockets {
+    let mut broadcast = BroadcastSockets::default();
     let mut ipv4s = Vec::new();
     // TODO: maybe we should use a better way to get ipv4 addresses.
     // But currently, it's ok to use `[Ipv4Addr::UNSPECIFIED]` for discovery.
@@ -175,24 +182,29 @@ fn create_broadcast_sockets() -> Vec<UdpSocket> {
     for interface in default_net::get_interfaces() {
         for ipv4 in &interface.ipv4 {
             ipv4s.push(ipv4.addr.clone());
+            if let Some(mac) = interface.mac_addr {
+                broadcast
+                    .local_macs
+                    .entry(IpAddr::V4(ipv4.addr))
+                    .or_insert_with(|| mac.address());
+            }
         }
     }
     ipv4s.push(Ipv4Addr::UNSPECIFIED); // for robustness
-    let mut sockets = Vec::new();
     for v4_addr in ipv4s {
         // removing v4_addr.is_private() check, https://github.com/rustdesk/rustdesk/issues/4663
         if let Ok(s) = UdpSocket::bind(SocketAddr::from((v4_addr, 0))) {
             if s.set_broadcast(true).is_ok() {
-                sockets.push(s);
+                broadcast.sockets.push(s);
             }
         }
     }
-    sockets
+    broadcast
 }
 
-fn send_query() -> ResultType<Vec<UdpSocket>> {
-    let sockets = create_broadcast_sockets();
-    if sockets.is_empty() {
+fn send_query() -> ResultType<BroadcastSockets> {
+    let broadcast = create_broadcast_sockets();
+    if broadcast.sockets.is_empty() {
         bail!("Found no bindable ipv4 addresses");
     }
 
@@ -216,11 +228,11 @@ fn send_query() -> ResultType<Vec<UdpSocket>> {
     msg_out.set_peer_discovery(peer);
     let out = msg_out.write_to_bytes()?;
     let maddr = SocketAddr::from(([255, 255, 255, 255], get_broadcast_port()));
-    for socket in &sockets {
+    for socket in &broadcast.sockets {
         allow_err!(socket.send_to(&out, maddr));
     }
     log::info!("discover ping sent");
-    Ok(sockets)
+    Ok(broadcast)
 }
 
 fn wait_response(
@@ -228,12 +240,11 @@ fn wait_response(
     timeout: Option<std::time::Duration>,
     scan: Arc<discovery::Scan>,
 ) -> ResultType<()> {
-    let local_addr = socket.local_addr();
-    let try_get_ip_by_peer = match local_addr.as_ref() {
-        Err(..) => true,
-        Ok(addr) => addr.ip().is_unspecified(),
-    };
-    let mut mac: Option<String> = None;
+    let local_ip = socket
+        .local_addr()
+        .ok()
+        .map(|addr| addr.ip())
+        .filter(|ip| !ip.is_unspecified());
 
     socket.set_read_timeout(timeout)?;
     while scan.is_open() {
@@ -247,28 +258,10 @@ fn wait_response(
                                 continue;
                             }
 
-                            let local_mac = if try_get_ip_by_peer {
-                                if let Some(self_addr) = get_ipaddr_by_peer(&addr) {
-                                    get_mac(&self_addr)
-                                } else {
-                                    "".to_owned()
-                                }
-                            } else {
-                                match mac.as_ref() {
-                                    Some(m) => m.clone(),
-                                    None => {
-                                        let m = if let Ok(local_addr) = local_addr {
-                                            get_mac(&local_addr.ip())
-                                        } else {
-                                            "".to_owned()
-                                        };
-                                        mac = Some(m.clone());
-                                        m
-                                    }
-                                }
-                            };
-
-                            if local_mac.is_empty() && p.mac.is_empty() || local_mac != p.mac {
+                            let local_mac = local_ip
+                                .or_else(|| get_ipaddr_by_peer(&addr))
+                                .and_then(|ip| scan.local_macs.get(&ip));
+                            if p.mac.is_empty() || local_mac != Some(&p.mac) {
                                 scan.submit(config::DiscoveryPeer {
                                     id: p.id.clone(),
                                     ip_mac: HashMap::from([(addr.ip().to_string(), p.mac.clone())]),
@@ -289,12 +282,12 @@ fn wait_response(
 }
 
 fn spawn_wait_responses(
-    sockets: Vec<UdpSocket>,
+    broadcast: BroadcastSockets,
     deadline: Instant,
 ) -> Receiver<config::DiscoveryPeer> {
     let (tx, rx) = channel(discovery::MAX_PEERS);
-    let tx = Arc::new(discovery::Scan::new(deadline, tx));
-    for socket in sockets {
+    let tx = Arc::new(discovery::Scan::new(deadline, tx, broadcast.local_macs));
+    for socket in broadcast.sockets {
         let tx_clone = tx.clone();
         std::thread::spawn(move || {
             allow_err!(wait_response(

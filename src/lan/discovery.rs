@@ -23,14 +23,20 @@ struct Budget {
 pub(super) struct Scan {
     deadline: Instant,
     tx: mpsc::Sender<DiscoveryPeer>,
+    pub(super) local_macs: HashMap<IpAddr, String>,
     budget: Mutex<Budget>,
 }
 
 impl Scan {
-    pub(super) fn new(deadline: Instant, tx: mpsc::Sender<DiscoveryPeer>) -> Self {
+    pub(super) fn new(
+        deadline: Instant,
+        tx: mpsc::Sender<DiscoveryPeer>,
+        local_macs: HashMap<IpAddr, String>,
+    ) -> Self {
         Self {
             deadline,
             tx,
+            local_macs,
             budget: Mutex::default(),
         }
     }
