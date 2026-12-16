@@ -174,6 +174,14 @@ class MobileImeInput {
     return target.substring(0, offset).characters.length;
   }
 
+  int _commonPrefix(List<String> before, List<String> after) {
+    var i = 0;
+    while (i < before.length && i < after.length && before[i] == after[i]) {
+      i++;
+    }
+    return i;
+  }
+
   MobileImeEdit _difference(String target,
       {required int cursor,
       required bool deletedBoundary,
@@ -188,29 +196,28 @@ class MobileImeInput {
     final before = _sent.characters.toList();
     final after = target.characters.toList();
     final atEnd = _sentCursor == before.length && cursor == after.length;
+    final prefix = atEnd ? _sent : before.take(_sentCursor).join();
+    final next = atEnd ? target : after.take(cursor).join();
+    final sameSuffix = atEnd ||
+        _sent.substring(prefix.length) == target.substring(next.length);
     // A mark can extend a grapheme that remote Backspace only partly deletes.
-    if (!deletedBoundary && atEnd && target.startsWith(_sent)) {
+    if (!deletedBoundary && sameSuffix && next.startsWith(prefix)) {
       return MobileImeEdit(
-          text: target.substring(_sent.length), syncPlatform: sync);
+          text: next.substring(prefix.length), syncPlatform: sync);
     }
     if (deletedBoundary && target.isNotEmpty) {
       // A crossed boundary has no retained prefix; only a suffix can be shared.
       return _differenceAtCursor(before, after,
           common: 0, cursor: cursor, sync: sync, deletedBoundary: true);
     }
-    var common = 0;
-    while (common < before.length &&
-        common < after.length &&
-        before[common] == after[common]) {
-      common++;
-    }
-    // Native Backspace may remove only part of a grapheme. Its remaining text
-    // cannot safely be mirrored or corrected by this local editor afterward.
+    final common = _commonPrefix(before, after);
+    // Native Backspace may split a grapheme, so retire the local remainder.
     if (!composing &&
         _sent.startsWith(target) &&
         before.skip(common).any((grapheme) => grapheme.runes.length > 1)) {
+      final inPlace = sameSuffix && common == after.length;
       return MobileImeEdit(
-          moveBefore: before.length - _sentCursor,
+          moveBefore: inPlace ? 0 : before.length - _sentCursor,
           backspaces: before.length - common + (deletedBoundary ? 1 : 0),
           resetContext: true);
     }
