@@ -422,12 +422,31 @@ impl<T: InvokeUiSession> Session<T> {
         self.lc.read().unwrap().is_privacy_mode_supported()
     }
 
-    #[cfg(not(target_os = "ios"))]
     pub fn is_text_clipboard_required(&self) -> bool {
         *self.server_clipboard_enabled.read().unwrap()
             && *self.server_keyboard_enabled.read().unwrap()
             && !self.lc.read().unwrap().disable_clipboard.v
             && !self.lc.read().unwrap().view_only.v
+    }
+
+    // iOS has no clipboard listener, so the Flutter side checks the pasteboard
+    // when the app returns to the foreground and passes new text here.
+    #[cfg(target_os = "ios")]
+    pub fn send_clipboard_text(&self, text: String) {
+        if text.is_empty() || !self.is_default() || !self.is_text_clipboard_required() {
+            return;
+        }
+        let content = text.into_bytes();
+        let compressed = hbb_common::compress::compress(&content);
+        let compress = compressed.len() < content.len();
+        let mut msg_out = Message::new();
+        msg_out.set_clipboard(Clipboard {
+            compress,
+            content: if compress { compressed } else { content }.into(),
+            format: ClipboardFormat::Text.into(),
+            ..Default::default()
+        });
+        self.send(Data::Message(msg_out));
     }
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]

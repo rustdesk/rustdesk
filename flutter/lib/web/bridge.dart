@@ -545,6 +545,12 @@ class RustdeskImpl {
         () => js.context.callMethod('setByName', ['input_string', value]));
   }
 
+  // The iOS client clipboard sync is not used on the web.
+  Future<void> sessionSendClipboardText(
+      {required UuidValue sessionId, required String text, dynamic hint}) {
+    return Future.value();
+  }
+
   Future<void> sessionSendChat(
       {required UuidValue sessionId, required String text, dynamic hint}) {
     return Future(
