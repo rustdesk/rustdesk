@@ -13,6 +13,36 @@ void main() {
   testWidgets('native cursor movement edits the remote insertion point',
       verifyNativeCursor,
       variant: TargetPlatformVariant.only(TargetPlatform.android));
+  for (final (word, candidate) in [
+    ('กิง', 'กิ่ง'),
+    ('กิ่ง', 'กิง'),
+    ('ป่า', 'ป้า'),
+    ('เก่ง', 'แก่ง')
+  ]) {
+    testWidgets('correcting $word to $candidate preserves the base and caret',
+        (tester) async {
+      final input = InputFixture();
+      final editor = RemoteEditor();
+      await mount(tester, input, editor);
+      await input.type(tester, word, composing: true);
+      await input.type(tester, candidate);
+      expect(editor.text, candidate);
+      expect(editor.cursor, candidate.length);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
+  testWidgets('Backspace during Thai composition keeps the remaining word',
+      (tester) async {
+    final input = InputFixture();
+    final editor = RemoteEditor();
+    await mount(tester, input, editor);
+    for (final word in ['กิ่', 'กิ', 'ก', 'กิ', 'กิ่', 'กิ่ง']) {
+      await input.type(tester, word, composing: true);
+      expect(editor.text, word);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 }
 
 Future<void> verifyFloatingCursor(WidgetTester tester) async {
@@ -94,7 +124,10 @@ class RemoteEditor {
   }
 
   Future<void> arrow(String key) async {
-    cursor += key == 'VK_LEFT' ? -1 : 1;
+    // GTK moves by grapheme even when Backspace removes a single mark.
+    cursor += key == 'VK_LEFT'
+        ? -text.substring(0, cursor).characters.last.length
+        : text.substring(cursor).characters.first.length;
   }
 
   Future<void> backspace() async {
