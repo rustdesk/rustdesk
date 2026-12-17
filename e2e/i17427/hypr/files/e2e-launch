@@ -1,0 +1,8 @@
+#!/bin/bash
+# Run as alice in her Hyprland session: start one RustDesk client window against
+# the peer on the runner host, with a Wayland protocol trace.
+#   e2e-launch <rustdesk binary> <--connect|--file-transfer|...> <trace file>
+rd=$1 flag=$2 trace=$3
+pw=$(cat /tmp/e2e/pw)
+setsid -f bash -c 'echo $$ > /tmp/e2e/rd.pid; exec env WAYLAND_DEBUG=1 GDK_BACKEND=wayland "$0" "$1" 10.0.2.2:21118 --password "$2"' \
+  "$rd" "$flag" "$pw" > "$trace" 2>&1 < /dev/null

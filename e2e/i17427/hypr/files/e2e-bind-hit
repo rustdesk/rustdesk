@@ -1,0 +1,3 @@
+#!/bin/sh
+# Hyprland runs this for SUPER + W: one line per bind that fired.
+echo "$(date +%s.%N) super+w" >> /tmp/e2e/binds.log

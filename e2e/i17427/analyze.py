@@ -16,20 +16,20 @@ active = defaultdict(int)
 enters = defaultdict(int)
 
 for line in open(sys.argv[1], errors="replace"):
-    if m := re.search(r"get_xdg_surface\(new id xdg_surface#(\d+), wl_surface#(\d+)\)", line):
+    if m := re.search(r"get_xdg_surface\(new id xdg_surface[#@](\d+), wl_surface[#@](\d+)\)", line):
         xdg_surface_of[m[1]] = m[2]
-    elif m := re.search(r"xdg_surface#(\d+)\.get_toplevel\(new id xdg_toplevel#(\d+)\)", line):
+    elif m := re.search(r"xdg_surface[#@](\d+)\.get_toplevel\(new id xdg_toplevel[#@](\d+)\)", line):
         toplevel_surface[m[2]] = xdg_surface_of.get(m[1], "?")
-    elif m := re.search(r'xdg_toplevel#(\d+)\.set_title\("(.*)"\)', line):
+    elif m := re.search(r'xdg_toplevel[#@](\d+)\.set_title\("(.*)"\)', line):
         title[toplevel_surface.get(m[1], "?")] = m[2]
     elif m := re.search(
-        r"inhibit_shortcuts\(new id zwp_keyboard_shortcuts_inhibitor_v1#(\d+), wl_surface#(\d+)", line
+        r"inhibit_shortcuts\(new id zwp_keyboard_shortcuts_inhibitor_v1[#@](\d+), wl_surface[#@](\d+)", line
     ):
         inhibits[m[2]] += 1
         inhibitor_surface[m[1]] = m[2]
-    elif m := re.search(r"zwp_keyboard_shortcuts_inhibitor_v1#(\d+)\.active\(\)", line):
+    elif m := re.search(r"zwp_keyboard_shortcuts_inhibitor_v1[#@](\d+)\.active\(\)", line):
         active[inhibitor_surface.get(m[1], "?")] += 1
-    elif m := re.search(r"wl_keyboard#\d+\.enter\(\d+, wl_surface#(\d+)", line):
+    elif m := re.search(r"wl_keyboard[#@]\d+\.enter\(\d+, wl_surface[#@](\d+)", line):
         enters[m[1]] += 1
 
 surfaces = set(title) | set(inhibits) | set(enters)
