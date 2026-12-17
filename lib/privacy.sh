@@ -9,9 +9,11 @@ screen() {
     convert /tmp/qshot.ppm -resize 50% "$W/out/screen-$1.png"
     awk -v m="$m" -v t="$1" 'BEGIN { printf "SCREEN %s %s mean=%s\n", t, (m < 0.003 ? "BLACK" : "SHOWN"), m }'
   else
+    # Black: one CRC holds (nearly) every sample although the clock terminal redraws 3 times a second.
     local r=$(vm 'vkms-crc 2')
-    local u=$(echo "$r" | sed -n 's/.*unique=\([0-9]*\).*/\1/p')
-    echo "SCREEN $1 $([ "$u" = 1 ] && echo BLACK || echo SHOWN) $r"
+    local n=$(echo "$r" | sed -n 's/.*samples=\([0-9]*\).*/\1/p')
+    local top=$(echo "$r" | sed -n 's/.*top= *\([0-9]*\) .*/\1/p')
+    echo "SCREEN $1 $([ "${n:-0}" -gt 0 ] && [ $((${top:-0} * 10)) -ge $((n * 9)) ] && echo BLACK || echo SHOWN) $r"
   fi
 }
 
@@ -24,7 +26,10 @@ rc_start() {
 }
 rc() {
   RCN=$((RCN + 1)); echo "$*" >&3
+  local hook=
+  [ "$1" = login ] && { share_hook > $W/share.log 2>&1 & hook=$!; }
   local i; for i in $(seq 1 120); do grep -q "DONE $RCN " $RCL && break; sleep 0.5; done
+  [ -n "$hook" ] && { wait $hook; cat $W/share.log; }
   tail -n +$((RCP + 1)) $RCL; RCP=$(wc -l < $RCL)
 }
 rc_end() { exec 3>&-; sleep 3; tail -n +$((RCP + 1)) $RCL; }
@@ -57,7 +62,7 @@ basic() {
   ev_start
   echo "### base"; screen base; input base
   rc_start basic
-  rc login; share_hook; rc shot base
+  rc login; rc shot base
   echo "### on"; rc on; sleep 1
   screen on; rc shot on; input on; foreign_input on
   echo "### off"; rc off; sleep 1
@@ -70,7 +75,7 @@ basic() {
 killed() {
   ev_start
   rc_start killed
-  rc login; share_hook; rc on; sleep 1; screen killed-on; input killed-on
+  rc login; rc on; sleep 1; screen killed-on; input killed-on
   vm 'pkill -9 -f "[r]ustdesk --server"; date +%T.%N'
   rc pump 2
   sleep 2; input killed-2s
@@ -85,7 +90,7 @@ lock_first() {
   local sid=$(session_id); echo "session $sid"
   vm "loginctl unlock-session $sid"; sleep 2
   rc_start lock
-  rc login lock; share_hook; rc on; sleep 2; screen lock-on
+  rc login lock; rc on; sleep 2; screen lock-on
   if [ "$DE" = kde ]; then
     (for i in $(seq 1 40); do
       mon "screendump /tmp/lq.ppm" >/dev/null
