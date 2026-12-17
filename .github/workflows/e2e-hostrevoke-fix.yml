@@ -1,5 +1,5 @@
 # Throwaway: a controller holding a key drops while another session stays connected. Flutter x64
-# build of master, installed as the host.
+# build of the fix (pr); base = the master 6879717d2 build of run 50070766761. Each installed as the host.
 name: e2e held key on controller drop
 
 on:
@@ -18,6 +18,8 @@ env:
   # Full Flutter CI of master 6879717d2: its bridge files.
   BRIDGE_RUN: "50018421757"
   BASE_SHA: 6879717d2f2ff9b38f0f36fdc1e3f08725786554
+  PR_SHA: 4461babcdede97635ee6a74736ec2ae00647e3de
+  BASE_BUILD_RUN: "50070766761"
 
 jobs:
   build:
@@ -27,11 +29,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [base]
+        variant: [pr]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: ${{ env.BASE_SHA }}
+          ref: ${{ env.PR_SHA }}
           persist-credentials: false
           submodules: recursive
 
@@ -122,8 +124,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [base]
-        case: [drop, dropsecond]
+        host: [base, pr]
+        case: [drop, dropsecond, dropidle, dropother]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -138,6 +140,8 @@ jobs:
         with:
           name: flutter-x64-${{ matrix.host }}
           path: host
+          run-id: ${{ matrix.host == 'base' && env.BASE_BUILD_RUN || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Protobuf for the probe
         shell: bash
         run: |

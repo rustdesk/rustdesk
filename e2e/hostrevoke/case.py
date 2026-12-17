@@ -16,6 +16,8 @@ Cases:
            turned off (B keeps its permission)
   drop       one controller A (cursor off) holds LCtrl, then its socket closes (no key-up)
   dropsecond the same with an idle second controller B that stays connected
+  dropidle   A holds LCtrl; B, which never typed, drops; A keeps holding, then releases
+  dropother  A types (the control press), B holds LCtrl, then A drops; B keeps holding
 """
 import argparse
 import ctypes
@@ -381,7 +383,7 @@ def watcher(stop):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--case", choices=["default", "cursor", "second", "other", "drop", "dropsecond"], required=True)
+    ap.add_argument("--case", choices=["default", "cursor", "second", "other", "drop", "dropsecond", "dropidle", "dropother"], required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--watch-timeout", type=int, default=420,
                     help="seconds after the held LCtrl down to wait for a release while still held")
@@ -404,7 +406,7 @@ def main():
     ctls = []
     try:
         b = None
-        if args.case in ("second", "other", "dropsecond"):
+        if args.case in ("second", "other", "dropsecond", "dropidle", "dropother"):
             b = Ctl("e2eB", show_cursor=False)
             ctls.append(b)
             b.log_in()
@@ -426,10 +428,25 @@ def main():
         time.sleep(1)
         check("control_up")
 
+        if args.case == "dropother":
+            holder = b
+            log("holder for the held press: e2eB")
         holder.lctrl(True)
         t_held = time.time()
         time.sleep(1)
         check("held")
+        if args.case in ("dropidle", "dropother"):
+            dropped = b if args.case == "dropidle" else a
+            dropped.sock.close()
+            log(f"{dropped.name}: socket closed while {holder.name} holds LCtrl")
+            time.sleep(2)
+            check("after_drop")
+            time.sleep(20)
+            check("after_drop_20s")
+            holder.lctrl(False)
+            time.sleep(1)
+            check("after_holder_up")
+            return
         if args.case in ("drop", "dropsecond"):
             a.sock.close()
             log("e2eA: socket closed while holding LCtrl")

@@ -7,8 +7,8 @@ summary = json.load(open(sys.argv[1]))
 host, case = sys.argv[2], summary["case"]
 c = summary["checks"]
 ok = c["control_down"]["lctrl_down"] and not c["control_up"]["lctrl_down"] and c["held"]["lctrl_down"]
-for name in ("baseline", "held", "after_drop", "after_drop_20s", "after_long_wait", "after_disconnect",
-             "after_disconnect_20s"):
+for name in ("baseline", "held", "after_drop", "after_drop_20s", "after_holder_up", "after_long_wait",
+             "after_disconnect", "after_disconnect_20s"):
     if name in c:
         print(f"{name:24} t={c[name]['t']:8} LCtrl {'DOWN' if c[name]['lctrl_down'] else 'up'}")
 if "released_after_s" in c:
