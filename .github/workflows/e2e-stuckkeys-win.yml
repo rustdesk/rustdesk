@@ -1,0 +1,57 @@
+# Throwaway: a held key on a portable host elevated through the portable service, after the host
+# turns keyboard permission off. Host = Flutter x64 build of master b8a26b915 from run 49996866704.
+name: e2e stuck keys, Windows portable service
+
+on:
+  push:
+    branches: [e2e/stuckkeys]
+    paths: [e2e/stuckkeys/WIN]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BUILD_RUN: "49996866704"
+  BASE_SHA: b8a26b91551edc2e9a00ebc71a1b239dca9a36e7
+
+jobs:
+  run:
+    name: portable ${{ matrix.host }}, case ${{ matrix.case }}
+    runs-on: windows-2022
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [base]
+        case: [default, cursor, second]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: src
+          sparse-checkout: libs/base/protos
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: flutter-x64-${{ matrix.host }}
+          path: host
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Protobuf for the probe
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check -q protobuf==5.29.3 grpcio-tools==1.71.0
+          python -m grpc_tools.protoc -I src/libs/base/protos --python_out e2e/stuckkeys src/libs/base/protos/message.proto
+      - name: Run
+        shell: powershell
+        run: .\e2e\stuckkeys\run-portable.ps1 -Case ${{ matrix.case }}
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-stuckkeys-portable-${{ matrix.host }}-${{ matrix.case }}
+          path: C:\e2e-out
+          retention-days: 3

@@ -14,9 +14,18 @@ Cases:
   second   controller A plus an idle second controller B (keyboard on, cursor off)
   other    controllers A and B (cursor off); B holds LCtrl while A's keyboard permission is
            turned off (B keeps its permission)
+
+Environment switches for the stuck-key e2e:
+  E2E_KEYS=evdev     read LCtrl from the kernel state of the "RustDesk UInput Keyboard" device
+                     (Wayland host with the installed service; run as root)
+  E2E_CM_UID=<uid>   bind the fake CM socket of that user and hand it over (Linux, run as root)
+  E2E_CM_OPEN=1      create the Windows fake CM pipe with a DACL that lets any account connect
+                     (portable host running as a standard user)
+  E2E_ELEVATE=logon  controller A asks for elevation with BOB_USER/BOB_PW (portable service)
 """
 import argparse
 import ctypes
+import glob
 import hashlib
 import json
 import os
@@ -31,10 +40,21 @@ import message_pb2 as pb
 
 WINDOWS = os.name == "nt"
 MACOS = sys.platform == "darwin"
-# Map mode carries the host's own code: Windows scan code, X11 keycode, macOS virtual key code.
+EVDEV = os.environ.get("E2E_KEYS") == "evdev"
+CM_UID = os.environ.get("E2E_CM_UID")
+CM_OPEN = os.environ.get("E2E_CM_OPEN") == "1"
+ELEVATE = os.environ.get("E2E_ELEVATE")
+# Map mode carries the host's own code: Windows scan code, X11 keycode (evdev + 8), macOS virtual
+# key code.
 SC_LCTRL = 0x1D if WINDOWS else (0x3B if MACOS else 37)
+EV_KEY_LEFTCTRL = 29
+# EVIOCGKEY(96): _IOC(_IOC_READ, 'E', 0x18, 96)
+EVIOCGKEY = (2 << 30) | (96 << 16) | (ord("E") << 8) | 0x18
+EVDEV_NAME = "RustDesk UInput Keyboard"
 
-if MACOS:
+if EVDEV:
+    import fcntl
+elif MACOS:
     cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
     cg.CGEventSourceKeyState.restype = ctypes.c_bool
     cg.CGEventSourceKeyState.argtypes = [ctypes.c_int32, ctypes.c_uint16]
@@ -50,7 +70,7 @@ elif not WINDOWS:
     X_LOCK = threading.Lock()
 
 if not WINDOWS:
-    PIPE = f"/tmp/RustDesk-{os.geteuid()}/ipc_cm"
+    PIPE = f"/tmp/RustDesk-{CM_UID or os.geteuid()}/ipc_cm"
 else:
     import ctypes.wintypes as wt
     PIPE = r"\\.\pipe\RustDesk\query_cm"
@@ -73,6 +93,20 @@ else:
     k32.WriteFile.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
     u32.GetAsyncKeyState.restype = ctypes.c_short
     u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+
+    class SECURITY_ATTRIBUTES(ctypes.Structure):
+        _fields_ = [("nLength", wt.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p),
+                    ("bInheritHandle", wt.BOOL)]
+
+    PIPE_SA = None
+    if CM_OPEN:
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        sd = ctypes.c_void_p()
+        # Everyone: full access, so the standard user's server can connect to the job's pipe.
+        if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                "D:(A;;GA;;;WD)", 1, ctypes.byref(sd), None):
+            raise OSError(ctypes.get_last_error(), "ConvertStringSecurityDescriptorToSecurityDescriptorW")
+        PIPE_SA = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), sd, False)
 
 T0 = time.time()
 EVENTS = []
@@ -117,7 +151,26 @@ class Deframer:
         return out
 
 
+def evdev_path():
+    for name_file in glob.glob("/sys/class/input/event*/device/name"):
+        try:
+            with open(name_file) as f:
+                if f.read().strip() == EVDEV_NAME:
+                    return "/dev/input/" + name_file.split("/")[4]
+        except OSError:
+            pass
+    return None
+
+
 def lctrl_down():
+    if EVDEV:
+        path = evdev_path()
+        if not path:
+            return False
+        buf = bytearray(96)
+        with open(path, "rb") as f:
+            fcntl.ioctl(f.fileno(), EVIOCGKEY, buf, True)
+        return bool(buf[EV_KEY_LEFTCTRL // 8] & (1 << (EV_KEY_LEFTCTRL % 8)))
     if WINDOWS:
         return bool(u32.GetAsyncKeyState(VK_LCONTROL) & 0x8000)
     if MACOS:
@@ -254,6 +307,9 @@ class FakeCm:
                 os.unlink(PIPE)
             srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             srv.bind(PIPE)
+            if CM_UID:
+                os.chown(PIPE, int(CM_UID), -1)
+                os.chmod(PIPE, 0o666)
             srv.listen(16)
             self.ready.set()
             while True:
@@ -262,7 +318,8 @@ class FakeCm:
                 self.clients.append(client)
                 log(f"cm[{client.idx}] server connected to the fake CM")
         while True:
-            h = k32.CreateNamedPipeW(PIPE, 3, 0, 255, 65536, 65536, 0, None)
+            h = k32.CreateNamedPipeW(PIPE, 3, 0, 255, 65536, 65536, 0,
+                                     ctypes.byref(PIPE_SA) if PIPE_SA else None)
             if h in (None, INVALID_HANDLE):
                 log(f"CreateNamedPipeW failed: {ctypes.get_last_error()}")
                 time.sleep(1)
@@ -299,6 +356,9 @@ class Ctl:
         self.frames = 0
         self.permissions = []
         self.closed_reason = None
+        self.elevation = threading.Event()
+        self.elevation_error = None
+        self.portable = None
         threading.Thread(target=self.reader, daemon=True).start()
 
     def send(self, msg):
@@ -340,6 +400,13 @@ class Ctl:
                 elif kind == "misc" and msg.misc.WhichOneof("union") == "close_reason":
                     self.closed_reason = msg.misc.close_reason
                     log(f"{self.name}: close_reason {self.closed_reason}")
+                elif kind == "misc" and msg.misc.WhichOneof("union") == "elevation_response":
+                    self.elevation_error = msg.misc.elevation_response
+                    log(f"{self.name}: elevation_response {self.elevation_error!r}")
+                    self.elevation.set()
+                elif kind == "misc" and msg.misc.WhichOneof("union") == "portable_service_running":
+                    self.portable = msg.misc.portable_service_running
+                    log(f"{self.name}: portable_service_running {self.portable}")
 
     def log_in(self):
         if not self.got_hash.wait(20):
@@ -360,6 +427,22 @@ class Ctl:
         if self.login_error:
             raise RuntimeError(f"{self.name}: login error {self.login_error}")
         log(f"{self.name}: logged in (show_remote_cursor={self.show_cursor})")
+
+    def elevate_logon(self):
+        req = pb.Message()
+        req.misc.elevation_request.logon.username = os.environ["BOB_USER"]
+        req.misc.elevation_request.logon.password = os.environ["BOB_PW"]
+        self.send(req)
+        log(f"{self.name}: sent elevation_request (logon)")
+        if not self.elevation.wait(60):
+            raise TimeoutError(f"{self.name}: no elevation_response")
+        if self.elevation_error:
+            raise RuntimeError(f"{self.name}: elevation failed: {self.elevation_error}")
+        deadline = time.time() + 60
+        while self.portable is not True and time.time() < deadline:
+            time.sleep(0.2)
+        if self.portable is not True:
+            raise RuntimeError(f"{self.name}: portable service not running")
 
     def lctrl(self, down):
         self.send(pb.Message(key_event=pb.KeyEvent(mode=pb.Map, chr=SC_LCTRL, down=down)))
@@ -411,6 +494,10 @@ def main():
         ctls.append(a)
         a.log_in()
         cm_a = cm.by_peer("e2eA")
+        if ELEVATE == "logon":
+            a.elevate_logon()
+            # Let the server switch its input and capture to the helper.
+            time.sleep(5)
         holder = b if args.case == "other" else a
         log(f"holder: {holder.name}; keyboard permission toggled for e2eA")
         time.sleep(3)
@@ -454,6 +541,8 @@ def main():
                 pass
         time.sleep(5)
         check("after_disconnect")
+        time.sleep(20)
+        check("after_disconnect_20s")
         stop.set()
         summary = {
             "case": args.case,
