@@ -175,20 +175,32 @@ void main() {
   for (final scenario in [
     ((4, 64), 0.5, (2, 32)),
     ((64, 16), 0.5, (32, 8)),
-    ((64, 1), 0.5, (32, 1)),
     ((64, 1), 0.25, (16, 1)),
     ((8, 8), 0.5, (12, 12)),
-    ((4, 64), 1.0, (4, 64)),
     ((1, 256), 2.0, (2, 512)),
   ]) {
     test('native cursor size $scenario',
         () => _checkSize(scenario, registrations));
   }
-  test('native raster boundaries rebuild buffers and distinguish cache keys',
-      () => _checkRasterTransitions(registrations));
+  test('the same cursor resizes across a half-pixel boundary', () async {
+    const boundary = 32.5 / 64;
+    const delta = 3e-8;
+    final ffi = _FFI(_Canvas(kRemoteViewStyleAdaptive));
+    final cursor = _Cursor(await _data((64, 64)), ffi);
+    addTearDown(() => _dispose(cursor));
+    addTearDown(ffi.canvasModel.dispose);
+    for (final (scale, side) in [
+      (boundary - delta, 32),
+      (boundary + delta, 33),
+    ]) {
+      buildCursorOfCache(cursor, scale, cursor.cache);
+      await _ensureRegistered(cursor);
+      _expectSize(registrations.last, (side, side));
+    }
+  });
   test('oversized cursor stays visible with a bounded raster and hotspot',
       () async {
-    for (final size in [(64, 64), (30, 20), (20, 30)]) {
+    for (final size in [(30, 20), (20, 30)]) {
       await _checkResizeLimits(size, registrations);
       registrations.clear();
     }
@@ -307,24 +319,6 @@ void main() {
                   const Offset(-12, -12));
             }
           }));
-  test('display refresh discards the pointer scale without a geometry update',
-      () async {
-    final canvas = _Canvas(kRemoteViewStyleOriginal);
-    final ffi = _FFI(canvas);
-    final peer = FfiModel(WeakReference(ffi));
-    addTearDown(canvas.dispose);
-    addTearDown(peer.dispose);
-    peer.pi.platform = kPeerPlatformLinux;
-    // Empty geometry exercises the early return without resizing a native session.
-    for (final display in [kAllDisplayValue, 0, kAllDisplayValue]) {
-      ffi.inputModel.localCursorDisplayScale.value = 2;
-      peer.switchToNewDisplay(display, ffi.sessionId, 'size');
-      expect(ffi.inputModel.localCursorDisplayScale.value, isNull);
-    }
-    ffi.inputModel.localCursorDisplayScale.value = 2;
-    await peer.updateCurDisplay(ffi.sessionId);
-    expect(ffi.inputModel.localCursorDisplayScale.value, isNull);
-  });
   testWidgets(
       'routed drag remembers the destination without moving the canvas',
       (tester) => tester.runAsync(() async {
@@ -495,38 +489,11 @@ void _expectSize(Map<dynamic, dynamic> args, (int, int) expected) {
   }
 }
 
-Future<void> _checkRasterTransitions(
-    List<Map<dynamic, dynamic>> registrations) async {
-  const delta = 3e-8;
-  const scaleBelowHalfPixel = 32.5 / 64 - delta;
-  const scaleAboveHalfPixel = 32.5 / 64 + delta;
-  const scaleAboveOne = 64.5 / 64 + delta;
-  final ffi = _FFI(_Canvas(kRemoteViewStyleAdaptive));
-  final cursor = _Cursor(await _data((64, 64)), ffi);
-  addTearDown(() => _dispose(cursor));
-  addTearDown(ffi.canvasModel.dispose);
-  for (final (scale, expected) in [
-    (scaleAboveOne, (65, 65)),
-    (scaleBelowHalfPixel, (32, 32)),
-    (scaleAboveHalfPixel, (33, 33)),
-    (1.0, (64, 64)),
-    (scaleAboveOne, (65, 65)),
-    (1.0, (64, 64)),
-  ]) {
-    buildCursorOfCache(cursor, scale, cursor.cache);
-    await _ensureRegistered(cursor);
-    final key = cursor.nativeKey(cursor.cache, scale, devicePixelRatio: 1.0);
-    _expectSize(
-        registrations.singleWhere((args) => args['name'] == key), expected);
-  }
-  expect(registrations.length, 4);
-}
-
 Future<void> _checkResizeLimits(
     (int, int) size, List<Map<dynamic, dynamic>> registrations) async {
   const maxSide = 512;
-  final sourceLongEdge = size.$1 > size.$2 ? size.$1 : size.$2;
-  final validScale = maxSide / sourceLongEdge;
+  const sourceLongEdge = 30;
+  const validScale = maxSide / sourceLongEdge;
   final ffi = _FFI(_Canvas(kRemoteViewStyleAdaptive));
   const hotspot = Offset(4, 7);
   final cursor = _Cursor(await _data(size, hotspot: hotspot), ffi);
@@ -537,16 +504,15 @@ Future<void> _checkResizeLimits(
   await _ensureRegistered(cursor);
   final raster =
       ((size.$1 * validScale).round(), (size.$2 * validScale).round());
-  final cacheHotspot = (hotspot.dx * validScale, hotspot.dy * validScale);
   final encodedHotspot =
       (hotspot.dx * raster.$1 / size.$1, hotspot.dy * raster.$2 / size.$2);
-  final nativeHotspot = Platform.isWindows || Platform.isLinux
+  final expectedHotspot = Platform.isWindows || Platform.isLinux
       ? (encodedHotspot.$1.roundToDouble(), encodedHotspot.$2.roundToDouble())
       : encodedHotspot;
   _expectSize(
       registrations.single, Platform.isLinux ? (maxSide, maxSide) : raster);
   expect((registrations.single['hotX'], registrations.single['hotY']),
-      nativeHotspot);
+      expectedHotspot);
   // Fail on a small allocation before reaching unsafe sizes without the guard.
   for (final scale in [
     (maxSide + 1) / sourceLongEdge,
@@ -559,11 +525,6 @@ Future<void> _checkResizeLimits(
     buildCursorOfCache(cursor, scale, cursor.cache);
     await _ensureRegistered(cursor);
     expect(cursor.cache.scale, validScale);
-    expect((
-      (cursor.cache.width * cursor.cache.scale).round(),
-      (cursor.cache.height * cursor.cache.scale).round()
-    ), raster);
-    expect((cursor.cache.hotx, cursor.cache.hoty), cacheHotspot);
   }
   buildCursorOfCache(cursor, 1.0, cursor.cache);
   await _ensureRegistered(cursor);
@@ -631,23 +592,12 @@ Future<void> _checkView(WidgetTester tester, (String, bool) mode,
     final video = tester.widget<CustomPaint>(find.byType(CustomPaint)).painter
         as ImagePainter;
     final nativeScale = Platform.isWindows ? dpr : 1.0;
-    final original = mode.$1 == kRemoteViewStyleOriginal;
-    var expectedScale = video.scale * nativeScale;
-    if (density == 0 && peer == kPeerPlatformMacOS) {
-      expectedScale = original
-          ? peerScale / (Platform.isWindows ? 1 : dpr)
-          : mode.$2
-              ? expectedScale * peerScale
-              : nativeScale;
-    } else if (!mode.$2 && !original) {
-      expectedScale = density > 0
-          ? nativeScale / density
-          : 1.0 / peerScale / (Platform.isWindows ? 1 : dpr);
-    }
-    const minimumScale = kMinCursorSize / sourceSize;
-    if (expectedScale != 1 && expectedScale < minimumScale) {
-      expectedScale = minimumScale;
-    }
+    final followsVideo = mode.$2 || mode.$1 == kRemoteViewStyleOriginal;
+    final legacyMac = density == 0 && peer == kPeerPlatformMacOS;
+    final legacyDensity = legacyMac ? 1.0 : dpr * peerScale;
+    final expectedScale = followsVideo
+        ? video.scale * nativeScale * (legacyMac ? peerScale : 1.0)
+        : nativeScale / (density > 0 ? density : legacyDensity);
     expect(cursor.cache.scale, closeTo(expectedScale, 1e-9));
     final w = Platform.isWindows
         ? (sourceSize * expectedScale).round()

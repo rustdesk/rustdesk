@@ -200,23 +200,15 @@ pub fn cursor_content_id(width: i32, height: i32, hotx: i32, hoty: i32, colors: 
 }
 
 pub(crate) fn cursor_data_content_id(data: &CursorData) -> u64 {
-    let id = cursor_content_id(data.width, data.height, data.hotx, data.hoty, &data.colors);
+    let image_id =
+        |cd: &CursorData| cursor_content_id(cd.width, cd.height, cd.hotx, cd.hoty, &cd.colors);
     if data.scale == 0.0 && data.high_resolution.is_none() {
-        return id;
+        return image_id(data);
     }
     let mut hasher = xxhash_rust::xxh3::Xxh3::new();
-    hasher.update(&id.to_le_bytes());
-    hasher.update(&data.scale.to_le_bytes());
-    if let Some(physical) = data.high_resolution.as_ref() {
-        let id = cursor_content_id(
-            physical.width,
-            physical.height,
-            physical.hotx,
-            physical.hoty,
-            &physical.colors,
-        );
-        hasher.update(&id.to_le_bytes());
-        hasher.update(&physical.scale.to_le_bytes());
+    for image in std::iter::once(data).chain(data.high_resolution.as_ref()) {
+        hasher.update(&image_id(image).to_le_bytes());
+        hasher.update(&image.scale.to_le_bytes());
     }
     hasher.digest() & ((1 << 53) - 1)
 }

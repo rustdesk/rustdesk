@@ -49,28 +49,19 @@ void main() {
     expect(img.decodePng(cursor.png)!.getPixel(31, 22).a, 0);
   });
 
-  test('a cursor without trailing padding keeps its size and edge pixel', () {
-    final image = img.Image(width: 32, height: 48, numChannels: 4)
-      ..setPixelRgba(31, 47, 20, 40, 60, 255);
-    final cursor = encodeWebCursor(image, hotX: 5, hotY: 7);
-
-    expect((cursor.width, cursor.height), (32, 48));
-    expect(img.decodePng(cursor.png)!.getPixel(31, 47).toList(),
-        [20, 40, 60, 255]);
-  });
-
-  test('single-axis padding and one-pixel cursors retain visible pixels', () {
-    for (final size in [(8, 4, 3, 4), (4, 8, 4, 3), (1, 1, 1, 1)]) {
-      final image = img.Image(width: size.$1, height: size.$2, numChannels: 4)
-        ..setPixelRgba(size.$3 - 1, size.$4 - 1, 10, 20, 30, 255);
+  test('CSS cursors retain the last visible pixel with or without padding', () {
+    for (final (width, height, x, y) in [
+      (32, 48, 31, 47),
+      (8, 4, 2, 3),
+      (4, 8, 3, 2),
+      (1, 1, 0, 0),
+    ]) {
+      final image = img.Image(width: width, height: height, numChannels: 4)
+        ..setPixelRgba(x, y, 10, 20, 30, 255);
       final cursor = encodeWebCursor(image, hotX: 0, hotY: 0);
 
-      expect((cursor.width, cursor.height), (size.$3, size.$4));
-      expect(
-          img
-              .decodePng(cursor.png)!
-              .getPixel(size.$3 - 1, size.$4 - 1)
-              .toList(),
+      expect((cursor.width, cursor.height), (x + 1, y + 1));
+      expect(img.decodePng(cursor.png)!.getPixel(x, y).toList(),
           [10, 20, 30, 255]);
     }
   });

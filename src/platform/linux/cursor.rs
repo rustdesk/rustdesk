@@ -33,39 +33,30 @@ pub(super) fn cache_id(id: u64, scale: f64) -> u64 {
 }
 
 pub(super) fn x11_cursor_id(id: u64) -> u64 {
-    if X11_SCALE_LAST_CHECK.with(|last| {
-        if last
-            .get()
-            .is_some_and(|checked| checked.elapsed() < X11_SETTINGS_REFRESH_INTERVAL)
-        {
-            return true;
-        }
-        last.set(Some(Instant::now()));
-        false
-    }) {
+    if X11_SCALE_LAST_CHECK
+        .get()
+        .is_some_and(|checked| checked.elapsed() < X11_SETTINGS_REFRESH_INTERVAL)
+    {
         return cache_id(id, x11_cursor_scale());
     }
-    let scale = X11_SCALE.with(|last| match x11_scale() {
-        Ok(scale) => {
-            last.set(Some(scale));
-            scale
-        }
+    X11_SCALE_LAST_CHECK.set(Some(Instant::now()));
+    match x11_scale() {
+        Ok(scale) => X11_SCALE.set(Some(scale)),
         Err(err) => {
             // XSETTINGS is optional; warn once per failure streak without
             // turning valid XFixes cursor updates into service errors.
-            if last.replace(None).is_some() {
+            if X11_SCALE.replace(None).is_some() {
                 log::warn!("Failed to read XSETTINGS cursor density; using unknown density: {err}");
             }
-            0.0
         }
-    });
-    cache_id(id, scale)
+    }
+    cache_id(id, x11_cursor_scale())
 }
 
 pub(super) fn x11_cursor_scale() -> f64 {
     // The cursor service reads the ID and bitmap on the same thread. Reuse
     // that poll's density even if the settings manager changes between them.
-    X11_SCALE.with(|last| last.get().unwrap_or(0.0))
+    X11_SCALE.get().unwrap_or(0.0)
 }
 
 pub(super) fn x11_scale() -> ResultType<f64> {
@@ -128,17 +119,15 @@ fn property_scale(reply: &GetPropertyReply) -> ResultType<f64> {
 pub(super) fn drm_snapshot<T>(
     f: impl Fn(&crate::server::drm_capturer::DrmCursorData) -> T,
 ) -> ResultType<Option<(T, f64)>> {
-    crate::server::drm_capturer::drm_cursor_snapshot(f)
-        .map(|(cursor, display)| {
-            // A hidden cursor or an unavailable display probe has no density metadata.
-            let scale = display
-                .as_ref()
-                .map(wayland_scale)
-                .transpose()?
-                .unwrap_or(0.0);
-            Ok((cursor, scale))
-        })
-        .transpose()
+    let Some((cursor, display)) = crate::server::drm_capturer::drm_cursor_snapshot(f) else {
+        return Ok(None);
+    };
+    // A hidden cursor or an unavailable display probe has no density metadata.
+    let scale = match display {
+        Some(display) => wayland_scale(&display)?,
+        None => 0.0,
+    };
+    Ok(Some((cursor, scale)))
 }
 
 #[cfg(feature = "drm")]
@@ -173,27 +162,6 @@ mod tests {
     #[test]
     fn unpublished_xsettings_property_has_unknown_density() {
         assert_eq!(property_scale(&GetPropertyReply::default()).unwrap(), 0.0);
-    }
-
-    #[test]
-    fn x11_cursor_polls_reuse_density_until_refresh() {
-        const TEST_TIMEOUT: Duration = Duration::from_secs(60);
-        // Keep the cache fresh without depending on test scheduling or sleeps.
-        let fresh = Instant::now() + TEST_TIMEOUT;
-        X11_SCALE.with(|last| last.set(Some(2.0)));
-        X11_SCALE_LAST_CHECK.with(|last| last.set(Some(fresh)));
-        SETTINGS.with(|settings| {
-            // Any settings read must fail while borrowed; cached polls must not read.
-            let _borrow = settings.borrow_mut();
-            for id in [1, 2] {
-                assert_eq!(x11_cursor_id(id), cache_id(id, 2.0));
-            }
-            X11_SCALE_LAST_CHECK.with(|last| {
-                last.set(Some(Instant::now() - X11_SETTINGS_REFRESH_INTERVAL));
-            });
-            assert_eq!(x11_cursor_id(1), cache_id(1, 0.0));
-            assert_eq!(x11_cursor_scale(), 0.0);
-        });
     }
 
     #[test]

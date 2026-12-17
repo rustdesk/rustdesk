@@ -172,6 +172,19 @@ void main() {
     expect(registered.length, 100);
   });
 
+  test('invalid density clears the cursor until a valid shape arrives',
+      () async {
+    final cursor = ffi.cursorModel;
+    await _feed(ffi, '1');
+    expect(cursor.image, isNotNull);
+    await _feed(ffi, '2', scale: -1);
+    expect(cursor.image, isNull);
+    expect(cursor.cache, isNull);
+    await _feed(ffi, '2', size: 16, scale: 2);
+    expect(cursor.image?.width, 16);
+    expect(cursor.cache?.pixelRatio, 2);
+  });
+
   test('a new raster of a shape without pixels keeps the cursor shown before',
       () async {
     final cursor = ffi.cursorModel;

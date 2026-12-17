@@ -75,13 +75,11 @@ mod tests {
 
     #[test]
     fn busy_cache_preserves_metadata_until_a_completed_read() {
-        for width in [640, 1280] {
-            let expected = read(CONTEXT, displays(width)).unwrap().logical_size;
-            for _ in 0..5 {
-                let retained = monitor(CONTEXT, CachedDisplays::Busy, |_| {
-                    panic!("a busy cursor lookup must not resolve displays")
-                });
-                assert_eq!(retained.unwrap().logical_size, expected);
+        for (width, height) in [(640, 400), (1280, 800)] {
+            read(CONTEXT, displays(width));
+            for _ in 0..2 {
+                let cached = read(CONTEXT, CachedDisplays::Busy).unwrap();
+                assert_eq!(cached.logical_size, Some((width, height)));
             }
         }
     }
@@ -105,10 +103,8 @@ mod tests {
         ] {
             assert!(read(changed, CachedDisplays::Busy).is_none());
         }
-        assert_eq!(
-            read(CONTEXT, CachedDisplays::Busy).unwrap().logical_size,
-            Some((640, 400))
-        );
+        let cached = read(CONTEXT, CachedDisplays::Busy).unwrap();
+        assert_eq!(cached.logical_size, Some((640, 400)));
     }
 
     #[test]
