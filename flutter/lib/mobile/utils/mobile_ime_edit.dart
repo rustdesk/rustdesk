@@ -18,14 +18,11 @@ class MobileImeEdit {
   // forward can instead erase existing text in a right-to-left paragraph.
   static ({int backspaces, bool mayUnindent}) deletion(
       List<String> before, int start, int end) {
-    final count = end - start;
-    if (count == 0 ||
-        before[start] != ' ' ||
-        before.take(start).any((c) => c != ' ')) {
-      return (backspaces: count, mayUnindent: false);
+    final indent = before.take(end).takeWhile((c) => c == ' ' || c == '\t');
+    final indentEnd = indent.length;
+    if (indentEnd <= start || !indent.contains(' ')) {
+      return (backspaces: end - start, mayUnindent: false);
     }
-    final spaces =
-        before.getRange(start, end).takeWhile((c) => c == ' ').length;
-    return (backspaces: count - spaces + 1, mayUnindent: start + spaces > 1);
+    return (backspaces: end - indentEnd + 1, mayUnindent: indentEnd > 1);
   }
 }
