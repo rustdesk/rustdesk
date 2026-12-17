@@ -561,7 +561,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           validateText: mobileTextValidator(model.pi),
           onSubmit: _submitMobileText,
           onRemoteBackspace: () => _mobileKey('VK_BACK'),
-          onRemoteArrow: (key) => _mobileKey(key, withModifiers: false),
+          onRemoteEditKey: (key) => _mobileKey(key, withModifiers: false),
           onClose: _closeMobileTextInput,
           onError: _reportMobileInputError,
           onRemoteKey: (event) =>
