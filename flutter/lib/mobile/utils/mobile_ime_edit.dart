@@ -27,7 +27,8 @@ class MobileImeEdit {
     // An editor can also remove indentation to the right of the caret.
     final moreIndent = indentEnd < before.length && isIndent(before[indentEnd]);
     if (!indent.contains(' ')) {
-      return (backspaces: end - start, mayUnindent: moreIndent);
+      // Unindenting can turn a remaining Tab into spaces.
+      return (backspaces: end - start, mayUnindent: start > 0 || moreIndent);
     }
     return (
       backspaces: end - indentEnd + 1,
