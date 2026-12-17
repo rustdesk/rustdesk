@@ -14,6 +14,8 @@ Cases:
   second   controller A plus an idle second controller B (keyboard on, cursor off)
   other    controllers A and B (cursor off); B holds LCtrl while A's keyboard permission is
            turned off (B keeps its permission)
+  drop       one controller A (cursor off) holds LCtrl, then its socket closes (no key-up)
+  dropsecond the same with an idle second controller B that stays connected
 """
 import argparse
 import ctypes
@@ -379,7 +381,7 @@ def watcher(stop):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--case", choices=["default", "cursor", "second", "other"], required=True)
+    ap.add_argument("--case", choices=["default", "cursor", "second", "other", "drop", "dropsecond"], required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--watch-timeout", type=int, default=420,
                     help="seconds after the held LCtrl down to wait for a release while still held")
@@ -402,7 +404,7 @@ def main():
     ctls = []
     try:
         b = None
-        if args.case in ("second", "other"):
+        if args.case in ("second", "other", "dropsecond"):
             b = Ctl("e2eB", show_cursor=False)
             ctls.append(b)
             b.log_in()
@@ -428,6 +430,20 @@ def main():
         t_held = time.time()
         time.sleep(1)
         check("held")
+        if args.case in ("drop", "dropsecond"):
+            a.sock.close()
+            log("e2eA: socket closed while holding LCtrl")
+            time.sleep(2)
+            check("after_drop")
+            time.sleep(20)
+            check("after_drop_20s")
+            if lctrl_down():
+                log(f"LCtrl still down: waiting up to {args.watch_timeout} s after it went down")
+                while lctrl_down() and time.time() - t_held < args.watch_timeout:
+                    time.sleep(0.5)
+                checks["released_after_s"] = None if lctrl_down() else round(time.time() - t_held, 1)
+                check("after_long_wait")
+            return
         cm_a.send({"t": "SwitchPermission", "c": {"name": "keyboard", "enabled": False}})
         time.sleep(2)
         check("after_revoke")
@@ -454,6 +470,8 @@ def main():
                 pass
         time.sleep(5)
         check("after_disconnect")
+        time.sleep(20)
+        check("after_disconnect_20s")
         stop.set()
         summary = {
             "case": args.case,

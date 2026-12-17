@@ -1,10 +1,10 @@
-# Throwaway: held key after the host turns keyboard permission off. Flutter x64 builds of the fix
-# (pr) and of its master base, then every case against each build installed as the host.
-name: e2e host keyboard revoke fix
+# Throwaway: a controller holding a key drops while another session stays connected. Flutter x64
+# build of master, installed as the host.
+name: e2e held key on controller drop
 
 on:
   push:
-    branches: [e2e/hostrevoke-fix]
+    branches: [e2e/dropsecond]
     paths: [e2e/hostrevoke/WIN]
 
 permissions:
@@ -15,11 +15,9 @@ env:
   LLVM_VERSION: "15.0.6"
   FLUTTER_VERSION: "3.24.5"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
-  # Full Flutter CI of master e1de17b6f. Neither b8a26b915 nor the fix touches src/flutter_ffi.rs,
-  # so its bridge files fit both builds.
-  BRIDGE_RUN: "49969209636"
-  BASE_SHA: b8a26b91551edc2e9a00ebc71a1b239dca9a36e7
-  PR_SHA: d23c3de22a71c9f57d31c922626ad6ae9bb81047
+  # Full Flutter CI of master 6879717d2: its bridge files.
+  BRIDGE_RUN: "50018421757"
+  BASE_SHA: 6879717d2f2ff9b38f0f36fdc1e3f08725786554
 
 jobs:
   build:
@@ -29,11 +27,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [pr, base]
+        variant: [base]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: ${{ matrix.variant == 'pr' && env.PR_SHA || env.BASE_SHA }}
+          ref: ${{ env.BASE_SHA }}
           persist-credentials: false
           submodules: recursive
 
@@ -124,8 +122,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [base, pr]
-        case: [default, cursor, second, other]
+        host: [base]
+        case: [drop, dropsecond]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -154,6 +152,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: e2e-hostrevoke-${{ matrix.host }}-${{ matrix.case }}
+          name: e2e-drop-win-${{ matrix.host }}-${{ matrix.case }}
           path: C:\e2e-out
           retention-days: 3

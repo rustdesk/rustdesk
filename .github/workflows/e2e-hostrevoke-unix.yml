@@ -1,10 +1,10 @@
-# Throwaway: held key after the host turns keyboard permission off, on Linux (X11 on Xvfb) and
-# macOS hosts. Builds of the fix (pr) and of its master base; every case against each.
-name: e2e host keyboard revoke fix (Linux, macOS)
+# Throwaway: a controller holding a key drops while another session stays connected, on Linux
+# (X11 on Xvfb, master CI .deb as is) and macOS (build of master) hosts.
+name: e2e held key on controller drop (Linux, macOS)
 
 on:
   push:
-    branches: [e2e/hostrevoke-fix]
+    branches: [e2e/dropsecond]
     paths: [e2e/hostrevoke/UNIX]
 
 permissions:
@@ -15,57 +15,11 @@ env:
   MAC_RUST_VERSION: "1.81"
   FLUTTER_MACOS_ARM_VERSION: "3.44.9"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
-  # Full Flutter CI of master e1de17b6f: bridge files (neither b8a26b915 nor the fix touches
-  # src/flutter_ffi.rs) and the Linux .deb whose library is replaced by the one under test.
-  BRIDGE_RUN: "49969209636"
-  BASE_SHA: b8a26b91551edc2e9a00ebc71a1b239dca9a36e7
-  PR_SHA: d23c3de22a71c9f57d31c922626ad6ae9bb81047
+  # Full Flutter CI of master 6879717d2: bridge files and the Linux .deb used as the host.
+  BRIDGE_RUN: "50018421757"
+  BASE_SHA: 6879717d2f2ff9b38f0f36fdc1e3f08725786554
 
 jobs:
-  build-linux:
-    name: linux lib ${{ matrix.variant }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [pr, base]
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          ref: ${{ matrix.variant == 'pr' && env.PR_SHA || env.BASE_SHA }}
-          persist-credentials: false
-          submodules: recursive
-      - name: Restore bridge files
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run download "$BRIDGE_RUN" -R "$GITHUB_REPOSITORY" -n bridge-artifact -D .
-      - name: Build dependencies
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q build-essential clang libclang-dev cmake nasm pkg-config \
-            libgtk-3-dev libxdo-dev libpulse-dev libasound2-dev libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev libva-dev libvdpau-dev libxcb-randr0-dev \
-            libxcb-shape0-dev libxcb-xfixes0-dev libxfixes-dev libvpx-dev libyuv-dev libopus-dev \
-            libaom-dev libpam0g-dev libdbus-1-dev libssl-dev libunwind-dev
-          # Ubuntu's libyuv-dev ships no .pc file.
-          mkdir -p "$HOME/pc"
-          printf 'prefix=/usr\nlibdir=/usr/lib/x86_64-linux-gnu\nincludedir=/usr/include\nName: libyuv\nDescription: libyuv\nVersion: 0\nLibs: -L${libdir} -lyuv\nCflags: -I${includedir}\n' > "$HOME/pc/libyuv.pc"
-      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
-        with:
-          toolchain: "1.75"
-      - name: Build the library
-        run: |
-          git log -1 --format='%H %s'
-          export PKG_CONFIG_PATH="$HOME/pc"
-          cargo build --locked --lib --features flutter,linux-pkg-config
-          ls -l target/debug/liblibrustdesk.so
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: linux-lib-${{ matrix.variant }}
-          path: target/debug/liblibrustdesk.so
-          retention-days: 3
-
   build-macos:
     name: macos app ${{ matrix.variant }}
     runs-on: macos-26
@@ -73,11 +27,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [pr, base]
+        variant: [base]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: ${{ matrix.variant == 'pr' && env.PR_SHA || env.BASE_SHA }}
+          ref: ${{ env.BASE_SHA }}
           persist-credentials: false
           submodules: recursive
       - name: Install build runtime
@@ -153,14 +107,13 @@ jobs:
 
   linux:
     name: linux host ${{ matrix.host }}, case ${{ matrix.case }}
-    needs: build-linux
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        host: [base, pr]
-        case: [default, cursor, second, other]
+        host: [base]
+        case: [drop, dropsecond]
     env:
       DISPLAY: ":99"
     steps:
@@ -173,10 +126,6 @@ jobs:
           path: src
           sparse-checkout: libs/base/protos
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: linux-lib-${{ matrix.host }}
-          path: lib
       - name: Prepare the host
         env:
           GH_TOKEN: ${{ github.token }}
@@ -190,7 +139,8 @@ jobs:
             libgstreamer-plugins-base1.0-0 gstreamer1.0-pipewire libegl1 libgles2 libpulse0 \
             libvpx-dev libyuv-dev libopus-dev libaom-dev libvdpau1 libunwind8
           dpkg-deb -x deb/*.deb host
-          cp lib/liblibrustdesk.so host/usr/share/rustdesk/lib/librustdesk.so
+          sha256sum deb/*.deb host/usr/share/rustdesk/lib/librustdesk.so
+          ldd host/usr/share/rustdesk/lib/librustdesk.so | grep "not found" || true
           ldd host/usr/share/rustdesk/lib/librustdesk.so | grep 'not found' || true
           sed "s/@UID@/$(id -u)/g; s/@USER@/$(id -un)/g" e2e/hostrevoke/loginctl | sudo tee /usr/bin/loginctl >/dev/null
           sudo chmod 755 /usr/bin/loginctl
@@ -212,7 +162,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: e2e-hostrevoke-linux-${{ matrix.host }}-${{ matrix.case }}
+          name: e2e-drop-linux-${{ matrix.host }}-${{ matrix.case }}
           path: ~/e2e-out
           retention-days: 3
 
@@ -224,8 +174,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [base, pr]
-        case: [default, cursor, second, other]
+        host: [base]
+        case: [drop, dropsecond]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -258,6 +208,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: e2e-hostrevoke-macos-${{ matrix.host }}-${{ matrix.case }}
+          name: e2e-drop-macos-${{ matrix.host }}-${{ matrix.case }}
           path: ~/e2e-out
           retention-days: 3
