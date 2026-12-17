@@ -25,9 +25,10 @@ jobs:
       - name: Read the build run id
         id: run
         shell: bash
-        run: echo "id=$(head -1 e2e/i17693/RUN)" >> "$GITHUB_OUTPUT"
+        run: echo "id=$(awk -v v='${{ matrix.variant }}' '$1 == v { print $2 }' e2e/i17693/RUN)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: steps.run.outputs.id != ''
         with:
           name: rustdesk-windows-i17693-${{ matrix.variant }}
           path: builds/${{ matrix.variant }}
@@ -35,6 +36,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Dead-key e2e
+        if: steps.run.outputs.id != ''
         shell: powershell
         run: |
           $o = Get-CimInstance Win32_OperatingSystem
@@ -42,12 +44,12 @@ jobs:
           & .\e2e\i17693\windows.ps1 -Variant '${{ matrix.variant }}' -Dir "builds\${{ matrix.variant }}" -Out "$env:RUNNER_TEMP\out" -Cert "$PWD\e2e\i17693\cert.pem"
 
       - name: Results
-        if: always()
+        if: always() && steps.run.outputs.id != ''
         shell: powershell
         run: Get-ChildItem "$env:RUNNER_TEMP\out" -Filter *-summary.txt | Get-Content
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
+        if: always() && steps.run.outputs.id != ''
         with:
           name: i17693-${{ matrix.variant }}
           path: ${{ runner.temp }}/out

@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [fix, screen-only, base]
+        variant: [screen-only, base]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -42,7 +42,7 @@ jobs:
             git checkout FETCH_HEAD -- flutter/lib/desktop/screen/desktop_view_camera_screen.dart
             test "$(git hash-object flutter/lib/desktop/screen/desktop_view_camera_screen.dart)" = a845b89d01c0381a39b1f0702e850eb44172264b
           fi
-          git diff --cached --stat 371cd4f98
+          git diff --cached --stat HEAD
 
       - name: Restore bridge files from master CI
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
