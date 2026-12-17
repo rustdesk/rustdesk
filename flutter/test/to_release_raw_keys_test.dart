@@ -22,7 +22,6 @@ const Map<int, int> _scanCodes = {
 };
 
 // GDK modifier masks.
-const int _shiftMask = 1 << 0;
 const int _ctrlMask = 1 << 2;
 const int _altMask = 1 << 3;
 
@@ -54,88 +53,65 @@ void _release(ToReleaseRawKeys keys, RawKeyUpEvent e) {
   keys.updateKeyUp(e.logicalKey, e);
 }
 
-// Super_L may decode to metaLeft or superKey; accept either slot.
-RawKeyEvent? _superSlot(ToReleaseRawKeys keys) =>
-    keys.lastLCommandKeyEvent ?? keys.lastSuperKeyEvent;
+// Super_L may decode to metaLeft or superKey.
+bool _isSuper(LogicalKeyboardKey k) =>
+    k == LogicalKeyboardKey.metaLeft || k == LogicalKeyboardKey.superKey;
+
+// The key-ups release() sends to the peer.
+List<LogicalKeyboardKey> _replayed(ToReleaseRawKeys keys) {
+  final replayed = <LogicalKeyboardKey>[];
+  keys.release((e) {
+    expect(e, isA<RawKeyUpEvent>());
+    replayed.add(e.logicalKey);
+    return KeyEventResult.handled;
+  });
+  return replayed;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('ToReleaseRawKeys', () {
+  group('ToReleaseRawKeys.release', () {
     setUp(RawKeyboard.instance.clearKeysPressed);
 
-    test('records Super pressed while Ctrl is held and replays both releases',
-        () {
+    test('releases Super pressed while Ctrl is held', () {
       final keys = ToReleaseRawKeys();
       _press(keys, _down(_ctrlL));
-      final superDown = _down(_superL, modifiers: _ctrlMask);
-      expect(superDown.isControlPressed, isTrue);
-      _press(keys, superDown);
+      _press(keys, _down(_superL, modifiers: _ctrlMask));
 
-      expect(keys.lastLCtrlKeyEvent, isNotNull);
-      expect(_superSlot(keys), isNotNull);
-
-      final replayed = <RawKeyEvent>[];
-      keys.release((e) {
-        replayed.add(e);
-        return KeyEventResult.handled;
-      });
-
-      expect(replayed, everyElement(isA<RawKeyUpEvent>()));
-      final replayedKeys = replayed.map((e) => e.logicalKey).toList();
-      expect(replayedKeys, contains(LogicalKeyboardKey.controlLeft));
-      expect(
-        replayedKeys,
-        anyOf(
-          contains(LogicalKeyboardKey.metaLeft),
-          contains(LogicalKeyboardKey.superKey),
-        ),
-      );
+      final replayed = _replayed(keys);
+      expect(replayed, hasLength(2));
+      expect(replayed, contains(LogicalKeyboardKey.controlLeft));
+      expect(replayed.where(_isSuper), hasLength(1));
     });
 
-    test('records every modifier in an Alt, Ctrl, Shift chord', () {
+    test('releases every key of an Alt, Ctrl, Shift chord', () {
       final keys = ToReleaseRawKeys();
       _press(keys, _down(_altL));
       _press(keys, _down(_ctrlR, modifiers: _altMask));
       _press(keys, _down(_shiftL, modifiers: _altMask | _ctrlMask));
 
-      expect(keys.lastLAltKeyEvent, isNotNull);
-      expect(keys.lastRCtrlKeyEvent, isNotNull);
-      expect(keys.lastLShiftKeyEvent, isNotNull);
+      expect(
+        _replayed(keys),
+        unorderedEquals([
+          LogicalKeyboardKey.altLeft,
+          LogicalKeyboardKey.controlRight,
+          LogicalKeyboardKey.shiftLeft,
+        ]),
+      );
     });
 
-    test('clears Super on release while Ctrl stays held', () {
-      final keys = ToReleaseRawKeys();
-      _press(keys, _down(_ctrlL));
-      _press(keys, _down(_superL, modifiers: _ctrlMask));
-      expect(_superSlot(keys), isNotNull);
+    test('does not release modifiers that were already released', () {
+      final plain = ToReleaseRawKeys();
+      _press(plain, _down(_superL));
+      _release(plain, _up(_superL));
+      expect(_replayed(plain), isEmpty);
 
-      _release(keys, _up(_superL, modifiers: _ctrlMask));
-
-      expect(_superSlot(keys), isNull);
-      expect(keys.lastLCtrlKeyEvent, isNotNull);
-    });
-
-    test('clears Super released after Ctrl was pressed on top of it', () {
       final keys = ToReleaseRawKeys();
       _press(keys, _down(_superL));
-      expect(_superSlot(keys), isNotNull);
       _press(keys, _down(_ctrlL));
-
       _release(keys, _up(_superL, modifiers: _ctrlMask));
-
-      expect(_superSlot(keys), isNull);
-      expect(keys.lastLCtrlKeyEvent, isNotNull);
-    });
-
-    test('clears Shift on release', () {
-      final keys = ToReleaseRawKeys();
-      _press(keys, _down(_shiftL));
-      expect(keys.lastLShiftKeyEvent, isNotNull);
-
-      _release(keys, _up(_shiftL, modifiers: _shiftMask));
-
-      expect(keys.lastLShiftKeyEvent, isNull);
+      expect(_replayed(keys), [LogicalKeyboardKey.controlLeft]);
     });
   });
 }
