@@ -1,0 +1,360 @@
+"""Host turns keyboard permission off while a controller holds Left Ctrl (map mode).
+
+One process plays three parts:
+- a fake connection manager listening on the _cm pipe, so the server connects to it instead of
+  starting `rustdesk --cm`; it sends SwitchPermission exactly as the CM's keyboard toggle does;
+- one or two direct-IP controllers (127.0.0.1:21118, permanent password from RD_PW);
+- a watcher of Left Ctrl's async key state on this desktop, where the host injects input.
+
+Cases:
+  default  one controller, "show remote cursor" off
+  cursor   one controller, "show remote cursor" on
+  second   controller A plus an idle second controller B (keyboard on, cursor off)
+"""
+import argparse
+import ctypes
+import ctypes.wintypes as wt
+import hashlib
+import json
+import os
+import queue
+import secrets
+import socket
+import threading
+import time
+
+import message_pb2 as pb
+
+PIPE = r"\\.\pipe\RustDesk\query_cm"
+VK_LCONTROL = 0xA2
+SC_LCTRL = 0x1D
+INVALID_HANDLE = ctypes.c_void_p(-1).value
+ERROR_PIPE_CONNECTED = 535
+
+k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+u32 = ctypes.WinDLL("user32", use_last_error=True)
+k32.CreateNamedPipeW.restype = wt.HANDLE
+k32.CreateNamedPipeW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD,
+                                 ctypes.c_void_p]
+k32.ConnectNamedPipe.restype = wt.BOOL
+k32.ConnectNamedPipe.argtypes = [wt.HANDLE, ctypes.c_void_p]
+k32.PeekNamedPipe.restype = wt.BOOL
+k32.PeekNamedPipe.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD),
+                              ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD)]
+k32.ReadFile.restype = wt.BOOL
+k32.ReadFile.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
+k32.WriteFile.restype = wt.BOOL
+k32.WriteFile.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
+u32.GetAsyncKeyState.restype = ctypes.c_short
+u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+
+T0 = time.time()
+EVENTS = []
+
+
+def now():
+    return round(time.time() - T0, 3)
+
+
+def log(text):
+    EVENTS.append((now(), text))
+    print(f"{now():9.3f} {text}", flush=True)
+
+
+def frame(data):
+    n = len(data)
+    if n <= 0x3F:
+        return (n << 2).to_bytes(1, "little") + data
+    if n <= 0x3FFF:
+        return ((n << 2) | 1).to_bytes(2, "little") + data
+    if n <= 0x3FFFFF:
+        return ((n << 2) | 2).to_bytes(3, "little") + data
+    return ((n << 2) | 3).to_bytes(4, "little") + data
+
+
+class Deframer:
+    def __init__(self):
+        self.buf = b""
+
+    def feed(self, chunk):
+        self.buf += chunk
+        out = []
+        while self.buf:
+            head = (self.buf[0] & 3) + 1
+            if len(self.buf) < head:
+                break
+            n = int.from_bytes(self.buf[:head], "little") >> 2
+            if len(self.buf) < head + n:
+                break
+            out.append(self.buf[head:head + n])
+            self.buf = self.buf[head + n:]
+        return out
+
+
+def lctrl_down():
+    return bool(u32.GetAsyncKeyState(VK_LCONTROL) & 0x8000)
+
+
+class CmClient:
+    """One server connection to the fake CM (one per RustDesk session)."""
+
+    def __init__(self, handle, idx):
+        self.h = handle
+        self.idx = idx
+        self.peer_id = None
+        self.out = queue.Queue()
+        self.alive = True
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def send(self, data):
+        text = json.dumps(data, separators=(",", ":"))
+        log(f"cm[{self.idx}] queue -> {text}")
+        self.out.put(frame(text.encode()))
+
+    def loop(self):
+        deframer = Deframer()
+        avail = wt.DWORD()
+        while self.alive:
+            if not k32.PeekNamedPipe(self.h, None, 0, None, ctypes.byref(avail), None):
+                log(f"cm[{self.idx}] pipe closed (error {ctypes.get_last_error()})")
+                self.alive = False
+                return
+            if avail.value:
+                buf = ctypes.create_string_buffer(avail.value)
+                got = wt.DWORD()
+                if not k32.ReadFile(self.h, buf, avail.value, ctypes.byref(got), None):
+                    log(f"cm[{self.idx}] ReadFile error {ctypes.get_last_error()}")
+                    self.alive = False
+                    return
+                for f in deframer.feed(buf.raw[:got.value]):
+                    try:
+                        data = json.loads(f)
+                    except ValueError:
+                        log(f"cm[{self.idx}] <- {len(f)} bytes, not JSON")
+                        continue
+                    kind = data.get("t") if isinstance(data, dict) else None
+                    if kind == "Login":
+                        c = data["c"]
+                        self.peer_id = c.get("peer_id")
+                        log(f"cm[{self.idx}] <- Login peer_id={self.peer_id} keyboard={c.get('keyboard')} "
+                            f"authorized={c.get('authorized')}")
+                    else:
+                        log(f"cm[{self.idx}] <- {kind}")
+            while not self.out.empty():
+                b = self.out.get()
+                written = wt.DWORD()
+                ok = k32.WriteFile(self.h, b, len(b), ctypes.byref(written), None)
+                log(f"cm[{self.idx}] wrote {written.value}/{len(b)} bytes (ok={bool(ok)})")
+            time.sleep(0.01)
+
+
+class FakeCm:
+    def __init__(self):
+        self.clients = []
+        self.ready = threading.Event()
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            h = k32.CreateNamedPipeW(PIPE, 3, 0, 255, 65536, 65536, 0, None)
+            if h in (None, INVALID_HANDLE):
+                log(f"CreateNamedPipeW failed: {ctypes.get_last_error()}")
+                time.sleep(1)
+                continue
+            self.ready.set()
+            if not k32.ConnectNamedPipe(h, None) and ctypes.get_last_error() != ERROR_PIPE_CONNECTED:
+                log(f"ConnectNamedPipe failed: {ctypes.get_last_error()}")
+                continue
+            client = CmClient(h, len(self.clients))
+            self.clients.append(client)
+            log(f"cm[{client.idx}] server connected to the fake CM")
+
+    def by_peer(self, peer_id, timeout=30):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for c in self.clients:
+                if c.peer_id == peer_id and c.alive:
+                    return c
+            time.sleep(0.05)
+        raise TimeoutError(f"no CM Login from {peer_id}")
+
+
+class Ctl:
+    def __init__(self, name, show_cursor):
+        self.name = name
+        self.show_cursor = show_cursor
+        self.sock = socket.create_connection(("127.0.0.1", 21118), timeout=10)
+        self.sock.settimeout(None)
+        self.lock = threading.Lock()
+        self.hash = None
+        self.got_hash = threading.Event()
+        self.login = threading.Event()
+        self.login_error = None
+        self.frames = 0
+        self.permissions = []
+        self.closed_reason = None
+        threading.Thread(target=self.reader, daemon=True).start()
+
+    def send(self, msg):
+        with self.lock:
+            self.sock.sendall(frame(msg.SerializeToString()))
+
+    def reader(self):
+        deframer = Deframer()
+        while True:
+            try:
+                chunk = self.sock.recv(1 << 20)
+            except OSError as e:
+                log(f"{self.name}: recv ended ({e.__class__.__name__})")
+                return
+            if not chunk:
+                log(f"{self.name}: peer closed the connection")
+                return
+            for f in deframer.feed(chunk):
+                msg = pb.Message()
+                msg.ParseFromString(f)
+                kind = msg.WhichOneof("union")
+                if kind == "hash":
+                    self.hash = msg.hash
+                    self.got_hash.set()
+                elif kind == "login_response":
+                    lr = msg.login_response
+                    if lr.WhichOneof("union") == "error":
+                        self.login_error = lr.error
+                    self.login.set()
+                elif kind == "video_frame":
+                    self.frames += 1
+                elif kind == "test_delay" and not msg.test_delay.from_client:
+                    self.send(msg)
+                elif kind == "permission_info":
+                    p = msg.permission_info
+                    name = pb.PermissionInfo.Permission.Name(p.permission)
+                    self.permissions.append((now(), name, p.enabled))
+                    log(f"{self.name}: permission_info {name} enabled={p.enabled}")
+                elif kind == "misc" and msg.misc.WhichOneof("union") == "close_reason":
+                    self.closed_reason = msg.misc.close_reason
+                    log(f"{self.name}: close_reason {self.closed_reason}")
+
+    def log_in(self):
+        if not self.got_hash.wait(20):
+            raise TimeoutError(f"{self.name}: no hash")
+        first = hashlib.sha256(os.environ["RD_PW"].encode() + self.hash.salt.encode()).digest()
+        opt = pb.OptionMessage(
+            supported_decoding=pb.SupportedDecoding(ability_vp8=1, prefer=pb.SupportedDecoding.VP8),
+            disable_audio=pb.OptionMessage.Yes)
+        if self.show_cursor:
+            opt.show_remote_cursor = pb.OptionMessage.Yes
+        self.send(pb.Message(login_request=pb.LoginRequest(
+            username="127.0.0.1",
+            password=hashlib.sha256(first + self.hash.challenge.encode()).digest(),
+            my_id=self.name, my_name=self.name, session_id=secrets.randbits(63) + 1,
+            version="1.5.5", my_platform="Windows", option=opt)))
+        if not self.login.wait(30):
+            raise TimeoutError(f"{self.name}: no login_response")
+        if self.login_error:
+            raise RuntimeError(f"{self.name}: login error {self.login_error}")
+        log(f"{self.name}: logged in (show_remote_cursor={self.show_cursor})")
+
+    def lctrl(self, down):
+        self.send(pb.Message(key_event=pb.KeyEvent(mode=pb.Map, chr=SC_LCTRL, down=down)))
+        log(f"{self.name}: sent LCtrl {'down' if down else 'up'} (map mode, scan code 0x1D)")
+
+
+def watcher(stop):
+    last = lctrl_down()
+    log(f"watcher: LCtrl async state {'DOWN' if last else 'up'} at start")
+    while not stop.is_set():
+        cur = lctrl_down()
+        if cur != last:
+            log(f"watcher: LCtrl async state -> {'DOWN' if cur else 'up'}")
+            last = cur
+        time.sleep(0.02)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--case", choices=["default", "cursor", "second"], required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--watch-timeout", type=int, default=420,
+                    help="seconds after the held LCtrl down to wait for a release while still held")
+    args = ap.parse_args()
+    checks = {}
+
+    def check(name):
+        checks[name] = {"t": now(), "lctrl_down": lctrl_down()}
+        log(f"check {name}: LCtrl {'DOWN' if checks[name]['lctrl_down'] else 'up'}")
+
+    stop = threading.Event()
+    threading.Thread(target=watcher, args=(stop,), daemon=True).start()
+    cm = FakeCm()
+    if not cm.ready.wait(10):
+        raise RuntimeError("fake CM pipe not created")
+    log(f"fake CM listening on {PIPE}")
+
+    ctls = []
+    try:
+        if args.case == "second":
+            b = Ctl("e2eB", show_cursor=False)
+            ctls.append(b)
+            b.log_in()
+            cm.by_peer("e2eB")
+        a = Ctl("e2eA", show_cursor=args.case == "cursor")
+        ctls.append(a)
+        a.log_in()
+        cm_a = cm.by_peer("e2eA")
+        time.sleep(3)
+        check("baseline")
+
+        # Control: map-mode LCtrl reaches the host and its release works while permission is on.
+        a.lctrl(True)
+        time.sleep(1)
+        check("control_down")
+        a.lctrl(False)
+        time.sleep(1)
+        check("control_up")
+
+        a.lctrl(True)
+        t_held = time.time()
+        time.sleep(1)
+        check("held")
+        cm_a.send({"t": "SwitchPermission", "c": {"name": "keyboard", "enabled": False}})
+        time.sleep(2)
+        check("after_revoke")
+        a.lctrl(False)
+        time.sleep(1)
+        check("after_up_while_revoked")
+        cm_a.send({"t": "SwitchPermission", "c": {"name": "keyboard", "enabled": True}})
+        time.sleep(2)
+        check("after_restore")
+        time.sleep(20)
+        check("after_restore_20s")
+
+        if lctrl_down():
+            log(f"LCtrl still down: waiting up to {args.watch_timeout} s after it went down")
+            while lctrl_down() and time.time() - t_held < args.watch_timeout:
+                time.sleep(0.5)
+            checks["released_after_s"] = None if lctrl_down() else round(time.time() - t_held, 1)
+            check("after_long_wait")
+    finally:
+        for c in ctls:
+            try:
+                c.sock.close()
+            except OSError:
+                pass
+        time.sleep(5)
+        check("after_disconnect")
+        stop.set()
+        summary = {
+            "case": args.case,
+            "checks": checks,
+            "permissions": {c.name: c.permissions for c in ctls},
+            "frames": {c.name: c.frames for c in ctls},
+            "cm_clients": [{"idx": c.idx, "peer_id": c.peer_id} for c in cm.clients],
+            "events": EVENTS,
+        }
+        with open(args.out, "w") as f:
+            json.dump(summary, f, indent=1)
+
+
+if __name__ == "__main__":
+    main()
