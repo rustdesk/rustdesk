@@ -1,0 +1,50 @@
+# Throwaway e2e for issue #17427 (not for merge): Arch + Hyprland VM on the runner,
+# driven by e2e/i17427/hypr/cmd/*.sh pushed to this branch; output goes to <branch>-out.
+name: e2e-i17427-hypr
+on:
+  push:
+    branches: ['e2e/i17427-hyprland']
+    paths: ['.github/workflows/e2e-i17427-hypr.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: command loop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BR: e2e/i17427-hyprland
+        run: |
+          set -u
+          export W=$HOME/w; mkdir -p $W/out; cd $W
+          REPO="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git config --global user.name e2e; git config --global user.email e2e@localhost
+          git init -q src && git -C src remote add origin "$REPO"
+          git init -q outrepo && git -C outrepo remote add origin "$REPO"
+          touch done.txt
+          push_out() {
+            rsync -a --delete --exclude .git $W/out/ $W/outrepo/
+            git -C $W/outrepo add -A
+            git -C $W/outrepo commit -qm "out $(date -u +%T)" --allow-empty
+            git -C $W/outrepo push -qf origin HEAD:refs/heads/${BR}-out || true
+          }
+          end=$((SECONDS + 290*60))
+          while [ $SECONDS -lt $end ]; do
+            git -C src fetch -q origin "$BR" && git -C src checkout -q -f FETCH_HEAD
+            for f in $(ls src/e2e/i17427/hypr/cmd/*.sh 2>/dev/null | sort); do
+              n=$(basename "$f" .sh)
+              grep -qx "$n" done.txt && continue
+              echo "$n" >> done.txt
+              echo "== $n start $(date -u +%T)" >> out/loop.log
+              timeout 3000 bash "$f" > "out/$n.log" 2>&1
+              echo "exit=$? $(date -u +%T)" >> "out/$n.log"
+              echo "== $n end $(date -u +%T)" >> out/loop.log
+              push_out
+            done
+            [ -f src/e2e/i17427/hypr/cmd/STOP ] && break
+            sleep 10
+          done
+          push_out
