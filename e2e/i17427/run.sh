@@ -89,8 +89,8 @@ echo "control window before the cases: Super+W fired $c0/3" | tee "$OUT/control-
 {
   echo "### variant \`$V\`"
   echo
-  echo "| window | title (from trace) | inhibit_shortcuts requests | inhibitor active | Super+W reached sway (of 3) | control window after (of 1) |"
-  echo "|---|---|---|---|---|---|"
+  echo "| window | title (from trace) | inhibit_shortcuts requests | inhibitor active | Super+W reached sway (of 3) | control window after (of 1) | Dart exceptions in log |"
+  echo "|---|---|---|---|---|---|---|"
 } > "$OUT/results.md"
 
 for c in remote:--connect file-transfer:--file-transfer port-forward:--port-forward view-camera:--view-camera terminal:--terminal; do
@@ -106,7 +106,7 @@ for c in remote:--connect file-transfer:--file-transfer port-forward:--port-forw
   cid=$(newest_con_of_pid $P)
   tree | jq -r --argjson p $P '.. | objects | select(.pid? == $p) | "\(.id)\t\(.name)"' > "$OUT/windows-$name.txt"
   if [ -z "$cid" ]; then
-    echo "| $name | (no window) | | | | |" >> "$OUT/results.md"
+    echo "| $name | (no window) | | | | | |" >> "$OUT/results.md"
   else
     focus "$CTRL"; sleep 1; focus "$cid"; sleep 1.5
     n=$(press_n 3)
@@ -123,7 +123,8 @@ for c in remote:--connect file-transfer:--file-transfer port-forward:--port-forw
     ttl=$(grep -o "title='[^']*'" "$OUT/analysis-$name.txt" | grep -v "^title=''$" | sed "s/^title='//; s/'$//" | paste -sd ';' - || true)
     inh=$(grep -c 'inhibit_shortcuts(' "$T" || true)
     act=$(grep -c 'zwp_keyboard_shortcuts_inhibitor_v1#[0-9]*\.active()' "$T" || true)
-    echo "| $name | $ttl | $inh | $act | $n | $post |" >> "$OUT/results.md"
+    exc=$(grep -c 'Unhandled Exception\|MissingPluginException' "$T" || true)
+    echo "| $name | $ttl | $inh | $act | $n | $post | $exc |" >> "$OUT/results.md"
   fi
   sleep 2
 done

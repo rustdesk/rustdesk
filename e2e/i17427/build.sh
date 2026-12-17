@@ -17,11 +17,16 @@ fi
 # Only the fix's files may differ from master, and only in the pr variant.
 changed=$(git diff --name-only "$BASE" -- . ':!e2e' ':!.github/workflows/e2e-i17427-*' | sort | tr '\n' ' ')
 want=""
-[ "$VARIANT" = pr ] && want=$(echo $FILES | tr ' ' '\n' | sort | tr '\n' ' ')
+[ "$VARIANT" != base ] && want=$(echo $FILES | tr ' ' '\n' | sort | tr '\n' ' ')
 echo "variant=$VARIANT changed=[$changed]"
 [ "$changed" = "$want" ] || { echo "::error::unexpected tree diff for $VARIANT"; exit 1; }
 for f in $FILES; do echo "$(git hash-object $f) $f"; done | tee "$OUT/blobs.txt"
 git rev-parse HEAD > "$OUT/head.txt"
+if [ "$VARIANT" = pr-noinhibit ]; then
+  # Same code as pr, built as when wayland-protocols or wayland-scanner is missing.
+  sed -i 's/^if(WAYLAND_CLIENT_FOUND AND WAYLAND_PROTOCOLS_DIR AND WAYLAND_SCANNER)$/if(FALSE)/' flutter/linux/CMakeLists.txt
+  grep -n '^if(FALSE)$' flutter/linux/CMakeLists.txt
+fi
 
 sudo apt-get update -q
 # Only what the Flutter runner and its plugins need: librustdesk.so comes prebuilt.
