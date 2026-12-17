@@ -960,6 +960,10 @@ pub fn fix_key_down_timeout_at_exit() {
     log::info!("fix_key_down_timeout_at_exit");
 }
 
+pub fn release_pressed_keys() {
+    fix_key_down_timeout(true);
+}
+
 #[inline]
 #[cfg(target_os = "linux")]
 pub fn clear_remapped_keycode() {
