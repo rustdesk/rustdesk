@@ -13,6 +13,37 @@ void main() {
   testWidgets('native cursor movement edits the remote insertion point',
       verifyNativeCursor,
       variant: TargetPlatformVariant.only(TargetPlatform.android));
+  testWidgets('swiping away an indented line preserves surrounding text',
+      (tester) async {
+    final input = InputFixture();
+    final editor = RemoteEditor()
+      ..text = 'test\n.\nnext'
+      ..cursor = 'test\n'.length;
+    await mount(tester, input, editor);
+    await input.type(tester, '    return 1');
+    await input.type(tester, '');
+    await input.type(tester, 'x');
+    expect(editor.text, 'test\nx.\nnext');
+    expect(input.errors, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  testWidgets('swiping a word after unindenting preserves the next line',
+      (tester) async {
+    final input = InputFixture();
+    final editor = RemoteEditor()..text = '\nprint(2)';
+    await mount(tester, input, editor);
+    await input.type(tester, '    ');
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    expect(editor.text, '\nprint(2)');
+    final text = tester.testTextInput.editingState!['text'] as String;
+    await input.type(tester, '${text.substring(1)}pass', composing: true);
+    expect(editor.text, 'pass\nprint(2)');
+    await input.type(tester, '');
+    await input.type(tester, 'x');
+    expect(editor.text, 'x\nprint(2)');
+    expect(input.errors, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   for (final (word, candidate) in [
     ('กิง', 'กิ่ง'),
     ('กิง', 'กิ่งไม้'),
@@ -129,7 +160,12 @@ class RemoteEditor {
     cursor += value.length;
   }
 
-  Future<void> arrow(String key) async {
+  Future<void> editKey(String key) async {
+    if (key == 'VK_LEFT' && cursor == 0) return;
+    if (key == 'VK_DELETE') {
+      text = text.replaceRange(cursor, cursor + 1, '');
+      return;
+    }
     // GTK moves by grapheme even when Backspace removes a single mark.
     cursor += key == 'VK_LEFT'
         ? -text.substring(0, cursor).characters.last.length
@@ -137,9 +173,17 @@ class RemoteEditor {
   }
 
   Future<void> backspace() async {
+    // VS Code deletes an indentation level in a single Backspace.
+    const indent = '    ';
+    final prefix = text.substring(0, cursor);
+    if (prefix == indent || prefix.endsWith('\n$indent')) {
+      text = text.replaceRange(cursor - indent.length, cursor, '');
+      cursor -= indent.length;
+      return;
+    }
     // NSTextView removes the Thai mark alone but deletes a whole accented
     // Latin letter or emoji with a single Backspace.
-    final last = text.substring(0, cursor).characters.last;
+    final last = prefix.characters.last;
     final start = cursor - (RegExp(r'[ก-ฮ]').hasMatch(last) ? 1 : last.length);
     text = text.replaceRange(start, cursor, '');
     cursor = start;
@@ -156,7 +200,7 @@ Future<void> mount(
       focusNode: input.focus,
       onSubmit: editor.insert,
       onRemoteBackspace: editor.backspace,
-      onRemoteArrow: editor.arrow,
+      onRemoteEditKey: editor.editKey,
       onError: (error, _) => input.errors.add(error),
     ),
   ));

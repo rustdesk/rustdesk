@@ -1,22 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show StringCharacters;
 
-class MobileImeEdit {
-  const MobileImeEdit(
-      {this.text = '',
-      this.backspaces = 0,
-      this.moveBefore = 0,
-      this.moveAfter = 0,
-      this.syncPlatform = false,
-      this.resetContext = false});
-
-  final String text;
-  final int backspaces;
-  final int moveBefore;
-  final int moveAfter;
-  final bool syncPlatform;
-  final bool resetContext;
-}
+import 'mobile_ime_edit.dart';
 
 class MobileImeInput {
   MobileImeInput({this.forwardComposing = false});
@@ -209,9 +194,11 @@ class MobileImeInput {
     if (canSplit &&
         (!deletedBoundary || target.isEmpty) &&
         (sameSuffix ? prefix.startsWith(next) : _sent.startsWith(target))) {
+      final indent = MobileImeEdit.deletedIndent(before, start, end);
       return MobileImeEdit(
           moveBefore: end - _sentCursor,
-          backspaces: end - start + (deletedBoundary ? 1 : 0),
+          backspaces: end - start - indent + (deletedBoundary ? 1 : 0),
+          forwardDeletes: indent,
           moveAfter: sameSuffix ? 0 : cursor - after.length,
           syncPlatform: sync,
           resetContext: !composing);
@@ -251,14 +238,26 @@ class MobileImeInput {
       base = base.replaceFirst(RegExp(mark, unicode: true), '');
     }
     if (text.startsWith(base)) text = text.substring(base.length);
+    final indent =
+        MobileImeEdit.deletedIndent(before, oldEnd - backspaces, oldEnd);
     return MobileImeEdit(
       moveBefore: oldEnd - _sentCursor,
-      backspaces: backspaces + (deletedBoundary ? 1 : 0),
+      backspaces: backspaces - indent + (deletedBoundary ? 1 : 0),
+      forwardDeletes: indent,
       text: text,
       moveAfter: cursor - newEnd,
       syncPlatform: sync,
+      resetContext: text.isEmpty && _mayUnindent(before, oldEnd, backspaces),
     );
   }
+
+  // A single Backspace may have erased the entire indent on the peer.
+  // A later swipe must not delete those spaces again.
+  bool _mayUnindent(List<String> before, int end, int backspaces) =>
+      !composing &&
+      backspaces == 1 &&
+      end > 1 &&
+      before.take(end).every((c) => c == ' ');
 
   TextEditingValue _withBoundary(TextEditingValue next) {
     final selection = next.selection;

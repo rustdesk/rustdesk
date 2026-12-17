@@ -51,7 +51,7 @@ class MobileTextInput extends StatefulWidget {
     this.onClose,
     required this.onError,
     this.onRemoteKey,
-    this.onRemoteArrow,
+    this.onRemoteEditKey,
     this.enabled = true,
     this.commandMode = false,
   });
@@ -64,7 +64,7 @@ class MobileTextInput extends StatefulWidget {
   final VoidCallback? onClose;
   final void Function(Object, StackTrace) onError;
   final KeyEventResult Function(KeyEvent)? onRemoteKey;
-  final Future<void> Function(String key)? onRemoteArrow;
+  final Future<void> Function(String key)? onRemoteEditKey;
   final bool enabled;
   final bool commandMode;
 
@@ -203,6 +203,9 @@ class _MobileTextInputState extends State<MobileTextInput>
         ..._moveCursor(edit.moveBefore),
         for (var index = 0; index < edit.backspaces; index++)
           widget.onRemoteBackspace(),
+        ..._moveCursor(-edit.forwardDeletes),
+        for (var index = 0; index < edit.forwardDeletes; index++)
+          _editKey('VK_DELETE'),
         if (edit.text.isNotEmpty) widget.onSubmit(edit.text, false),
         ..._moveCursor(edit.moveAfter),
       ];
@@ -214,13 +217,13 @@ class _MobileTextInputState extends State<MobileTextInput>
 
   Iterable<Future<void>> _moveCursor(int steps) sync* {
     for (var index = 0; index < steps.abs(); index++) {
-      yield _arrow(steps < 0 ? 'VK_LEFT' : 'VK_RIGHT');
+      yield _editKey(steps < 0 ? 'VK_LEFT' : 'VK_RIGHT');
     }
   }
 
-  Future<void> _arrow(String key) =>
-      widget.onRemoteArrow?.call(key) ??
-      Future.error(StateError('Remote cursor input is unavailable'));
+  Future<void> _editKey(String key) =>
+      widget.onRemoteEditKey?.call(key) ??
+      Future.error(StateError('Remote editing key input is unavailable'));
 
   void _reportError(Object error, StackTrace stack,
       {bool resetContext = true}) {
@@ -332,7 +335,7 @@ class _MobileTextInputState extends State<MobileTextInput>
     if (!widget.enabled || !widget.focusNode.hasFocus || _ime.composing) return;
     final onError = _contextErrorHandler();
     final pending = [
-      for (final key in _floatingCursor.update(point)) _arrow(key)
+      for (final key in _floatingCursor.update(point)) _editKey(key)
     ];
     unawaited(Future.wait(pending).then<void>((_) {}).catchError(onError));
     if (point.state == FloatingCursorDragState.End) _reset();
