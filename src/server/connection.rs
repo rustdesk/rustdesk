@@ -868,7 +868,7 @@ impl Connection<'_> {
                             if &name == "keyboard" {
                                 conn.keyboard = enabled;
                                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                                if !enabled {
+                                if !enabled && conn.authorized {
                                     input_service::release_pressed_keys();
                                 }
                                 conn.send_permission(Permission::Keyboard, enabled).await;
