@@ -820,13 +820,7 @@ pub(super) async fn setup_wayland_input_for_login() -> serde_json::Map<String, s
             None
         })
     } else {
-        // Keyboard LED synchronization can hold ENIGO while waiting for uinput.
-        tokio::task::spawn_blocking(scroll_mode)
-            .await
-            .unwrap_or_else(|err| {
-                log::error!("Failed to query uinput scroll mode: {err}");
-                None
-            })
+        uinput_scroll_mode_for_login()
     };
     scroll_capabilities(mode)
 }
@@ -862,8 +856,14 @@ pub async fn setup_rdp_input() -> ResultType<Option<ScrollMode>, Box<dyn std::er
 }
 
 #[cfg(target_os = "linux")]
-fn scroll_mode() -> Option<ScrollMode> {
-    mouse_scroll_mode(&mut ENIGO.lock().unwrap())
+fn uinput_scroll_mode_for_login() -> Option<ScrollMode> {
+    // LED synchronization can hold ENIGO. The display service may not send
+    // another update if the mode it last published is still current.
+    try_scroll_mode().unwrap_or_else(|| {
+        let mode = super::display_service::cached_scroll_mode();
+        log::trace!("Could not sample ENIGO at login, using cached scroll mode {mode:?}");
+        mode
+    })
 }
 
 // No sample leaves the client's flags alone. Some(None) withdraws both modes.
@@ -1687,14 +1687,17 @@ mod high_resolution_scroll_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn display_poll_skips_a_busy_input_lock() {
+    fn login_and_display_poll_skip_a_busy_input_lock() {
         let input = super::ENIGO.lock().unwrap();
         let (tx, rx) = super::mpsc::channel();
-        let poll = std::thread::spawn(move || tx.send(super::try_scroll_mode()).unwrap());
+        let poll = std::thread::spawn(move || {
+            let login = super::uinput_scroll_mode_for_login();
+            tx.send((login, super::try_scroll_mode())).unwrap();
+        });
         let result = rx.recv_timeout(std::time::Duration::from_secs(1));
         drop(input);
         poll.join().unwrap();
-        assert_eq!(result, Ok(None));
+        assert_eq!(result, Ok((None, None)));
     }
 
     #[test]

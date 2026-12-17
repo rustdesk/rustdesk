@@ -702,6 +702,11 @@ pub fn check_displays_changed() -> ResultType<()> {
 }
 
 #[cfg(target_os = "linux")]
+pub(super) fn cached_scroll_mode() -> Option<input_service::ScrollMode> {
+    SYNC_DISPLAYS.lock().unwrap().scroll_mode
+}
+
+#[cfg(target_os = "linux")]
 fn get_wayland_displays_msg(mode: Option<input_service::ScrollMode>) -> Option<Message> {
     let mut sync = SYNC_DISPLAYS.lock().unwrap();
     if sync.scroll_mode != mode {
