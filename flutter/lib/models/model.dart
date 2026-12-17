@@ -1394,6 +1394,18 @@ class FfiModel with ChangeNotifier {
     }
 
     final connType = parent.target?.connType;
+    if (connType == ConnType.defaultConn || connType == ConnType.viewCamera) {
+      // Apply the peer snapshot before any await so later sync events cannot be overwritten.
+      _pi.platformAdditions = {};
+      final platformAdditions = evt['platform_additions'];
+      if (platformAdditions != null && platformAdditions != '') {
+        try {
+          _pi.platformAdditions = json.decode(platformAdditions);
+        } catch (e) {
+          debugPrint('Failed to decode platformAdditions $e');
+        }
+      }
+    }
     if (isPeerAndroid) {
       _touchMode = true;
     } else {
@@ -1477,17 +1489,6 @@ class FfiModel with ChangeNotifier {
       setShowMyCursor(bind.sessionGetToggleOptionSync(
           sessionId: sessionId, arg: kOptionToggleShowMyCursor));
     }
-    if (connType == ConnType.defaultConn || connType == ConnType.viewCamera) {
-      final platformAdditions = evt['platform_additions'];
-      if (platformAdditions != null && platformAdditions != '') {
-        try {
-          _pi.platformAdditions = json.decode(platformAdditions);
-        } catch (e) {
-          debugPrint('Failed to decode platformAdditions $e');
-        }
-      }
-    }
-
     _pi.isSet.value = true;
     stateGlobal.resetLastResolutionGroupValues(peerId);
 
@@ -1681,9 +1682,32 @@ class FfiModel with ChangeNotifier {
         .updateCursorData(id, hotx, hoty, width, height, colors);
   }
 
+  // Wayland scroll capability updates can repeat the current display list.
+  bool _shouldKeepScrollPosition(List<Display> displays) {
+    if (isWeb || !isPeerLinux || !_pi.isWayland) return false;
+    final additions = _pi.platformAdditions;
+    if (additions[kPlatformAdditionsSupportsHighResolutionScroll] is! bool &&
+        additions[kPlatformAdditionsSupportsSmoothScroll] is! bool) {
+      return false;
+    }
+    if (displays.length != _pi.displays.length) return false;
+
+    bool sameDisplay(Display a, Display b) =>
+        a == b &&
+        a.scale == b.scale &&
+        a.originalWidth == b.originalWidth &&
+        a.originalHeight == b.originalHeight;
+
+    for (var i = 0; i < displays.length; ++i) {
+      if (!sameDisplay(_pi.displays[i], displays[i])) return false;
+    }
+    return true;
+  }
+
   /// Handle the peer info synchronization event based on [evt].
   handleSyncPeerInfo(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) async {
+    var keepScrollPosition = false;
     if (evt['displays'] != null) {
       cachedPeerData.peerInfo['displays'] = evt['displays'];
       List<dynamic> displays = json.decode(evt['displays']);
@@ -1691,6 +1715,7 @@ class FfiModel with ChangeNotifier {
       for (int i = 0; i < displays.length; ++i) {
         newDisplays.add(evtToDisplay(displays[i]));
       }
+      keepScrollPosition = _shouldKeepScrollPosition(newDisplays);
       _pi.displays.value = newDisplays;
       _pi.displaysCount.value = _pi.displays.length;
 
@@ -1729,8 +1754,10 @@ class FfiModel with ChangeNotifier {
         }
       }
     }
-    parent.target!.canvasModel
-        .tryUpdateScrollStyle(Duration(milliseconds: 300), null);
+    if (!keepScrollPosition) {
+      parent.target!.canvasModel
+          .tryUpdateScrollStyle(Duration(milliseconds: 300), null);
+    }
     notifyListeners();
   }
 

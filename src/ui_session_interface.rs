@@ -2,7 +2,8 @@ use crate::{
     common::{get_supported_keyboard_modes, is_keyboard_mode_supported},
     input::{
         MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_TYPE_DOWN, MOUSE_TYPE_MASK,
-        MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_UP, MOUSE_TYPE_WHEEL,
+        MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_TRACKPAD_HIGH_RESOLUTION, MOUSE_TYPE_TRACKPAD_SMOOTH,
+        MOUSE_TYPE_UP, MOUSE_TYPE_WHEEL,
     },
     ui_interface::use_texture_render,
 };
@@ -57,6 +58,16 @@ use crate::{client::Data, client::Interface};
 mod mobile_wheel;
 
 const CHANGE_RESOLUTION_VALID_TIMEOUT_SECS: u64 = 15;
+
+fn is_scroll_event_type(event_type: i32) -> bool {
+    matches!(
+        event_type,
+        MOUSE_TYPE_WHEEL
+            | MOUSE_TYPE_TRACKPAD
+            | MOUSE_TYPE_TRACKPAD_HIGH_RESOLUTION
+            | MOUSE_TYPE_TRACKPAD_SMOOTH
+    )
+}
 
 #[derive(Clone, Default)]
 pub struct Session<T: InvokeUiSession> {
@@ -1257,13 +1268,13 @@ impl<T: InvokeUiSession> Session<T> {
 
         // Compute event type once using MOUSE_TYPE_MASK for reuse
         let event_type = mask & MOUSE_TYPE_MASK;
-        let (x, y) = if event_type == MOUSE_TYPE_WHEEL || event_type == MOUSE_TYPE_TRACKPAD {
+        let (x, y) = if is_scroll_event_type(event_type) {
             self.get_scroll_xy((x, y))
         } else {
             (x, y)
         };
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        let (x, y) = if event_type == MOUSE_TYPE_WHEEL || event_type == MOUSE_TYPE_TRACKPAD {
+        let (x, y) = if is_scroll_event_type(event_type) {
             mobile_wheel::mobile_wheel_delta((x, y), &self.lc.read().unwrap().reverse_mouse_wheel)
         } else {
             (x, y)
@@ -2112,4 +2123,31 @@ async fn start_one_port_forward<T: InvokeUiSession>(
 async fn send_note(url: String, id: String, sid: u64, note: String) {
     let body = serde_json::json!({ "id": id, "session_id": sid, "note": note });
     allow_err!(crate::post_request(url, body.to_string(), "").await);
+}
+
+#[cfg(all(
+    test,
+    any(target_os = "android", target_os = "ios", feature = "flutter")
+))]
+mod scroll_tests {
+    use super::*;
+
+    #[test]
+    fn reverses_enhanced_trackpad_events() {
+        let session = crate::flutter::FlutterSession::default();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        *session.sender.write().unwrap() = Some(tx);
+        session.lc.write().unwrap().get_config().reverse_mouse_wheel = "Y".into();
+        for mask in [
+            MOUSE_TYPE_TRACKPAD_HIGH_RESOLUTION,
+            MOUSE_TYPE_TRACKPAD_SMOOTH,
+        ] {
+            session.send_mouse(mask, 2, -3, false, false, false, false);
+            let Data::Message(msg) = rx.try_recv().unwrap() else {
+                panic!("expected a mouse event");
+            };
+            let event = msg.mouse_event();
+            assert_eq!((event.x, event.y), (-2, 3), "mask {mask}");
+        }
+    }
 }

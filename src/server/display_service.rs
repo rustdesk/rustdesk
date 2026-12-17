@@ -501,6 +501,8 @@ static TEMP_IGNORE_DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
 struct SyncDisplaysInfo {
     displays: Vec<DisplayInfo>,
     is_synced: bool,
+    #[cfg(target_os = "linux")]
+    scroll_mode: Option<input_service::ScrollMode>,
 }
 
 impl SyncDisplaysInfo {
@@ -699,7 +701,38 @@ pub fn check_displays_changed() -> ResultType<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn cached_scroll_mode() -> Option<input_service::ScrollMode> {
+    SYNC_DISPLAYS.lock().unwrap().scroll_mode
+}
+
+#[cfg(target_os = "linux")]
+fn get_wayland_displays_msg(mode: Option<input_service::ScrollMode>) -> Option<Message> {
+    let mut sync = SYNC_DISPLAYS.lock().unwrap();
+    if sync.scroll_mode != mode {
+        log::info!("Linux trackpad scroll mode changed to {mode:?}");
+        sync.scroll_mode = mode;
+        sync.is_synced = false;
+    }
+    let displays = sync.get_update_sync_displays()?;
+    drop(sync);
+    let mut msg = displays_to_msg(displays);
+    msg.mut_peer_info().platform_additions =
+        serde_json::Value::Object(input_service::scroll_capabilities(mode)).to_string();
+    Some(msg)
+}
+
 fn get_displays_msg() -> Option<Message> {
+    #[cfg(target_os = "linux")]
+    if !is_x11() {
+        // Some(None) is a successful read. It clears both scroll flags in the update.
+        if let Some(mode) = input_service::try_scroll_mode() {
+            return get_wayland_displays_msg(mode);
+        }
+        // If ENIGO is busy, send any pending layout now and retry the lookup next poll.
+        // Leaving `platform_additions` empty preserves the client's scroll flags.
+        // The flags received at login may be newer than our cached mode.
+    }
     let displays = SYNC_DISPLAYS.lock().unwrap().get_update_sync_displays()?;
     Some(displays_to_msg(displays))
 }
@@ -721,7 +754,7 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
 
         if let Some(msg_out) = check_get_displays_changed_msg() {
             sp.send(msg_out);
-            log::info!("Displays changed");
+            log::info!("Display information changed");
         }
 
         #[cfg(target_os = "linux")]

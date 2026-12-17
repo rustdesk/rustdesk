@@ -1,6 +1,9 @@
-#[cfg(target_os = "linux")]
-use super::rdp_input::client::{RdpInputKeyboard, RdpInputMouse};
 use super::*;
+#[cfg(target_os = "linux")]
+use super::{
+    rdp_input::client::{detect_portal_scroll_mode, RdpInputKeyboard, RdpInputMouse},
+    uinput::client::{ScrollCompletion, UInputMouse},
+};
 use crate::input::*;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::whiteboard;
@@ -17,7 +20,7 @@ use rdev::{CGEventSourceStateID, CGEventTapLocation, VirtualInput};
 #[cfg(target_os = "linux")]
 use scrap::wayland::pipewire::RDP_SESSION_INFO;
 #[cfg(target_os = "linux")]
-use std::sync::mpsc;
+use std::sync::{mpsc, TryLockError};
 use std::{
     convert::TryFrom,
     ops::{Deref, DerefMut},
@@ -600,9 +603,20 @@ pub fn cursor_data_message(id: u64) -> Option<Arc<Message>> {
 }
 
 #[cfg(target_os = "linux")]
+pub(super) const SCROLL_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(5);
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollMode {
+    HighResolution,
+    Smooth,
+}
+
+#[cfg(target_os = "linux")]
 lazy_static::lazy_static! {
     static ref WAYLAND_CLIPBOARD_INPUT_RECORDS: Arc<Mutex<Vec<(Instant, String)>>> =
         Default::default();
+    static ref SCROLL_SEQUENCE_OWNER: Mutex<Option<(i32, ScrollMode)>> = Default::default();
 }
 
 #[inline]
@@ -628,6 +642,19 @@ fn is_relative_mouse_active(conn: i32) -> bool {
 #[inline]
 pub(crate) fn clear_relative_mouse_active(conn: i32) {
     set_relative_mouse_active(conn, false);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn clear_scroll_sequence(conn: i32) {
+    let mut owner = SCROLL_SEQUENCE_OWNER.lock().unwrap();
+    let Some((active_conn, kind)) = *owner else {
+        return;
+    };
+    if active_conn != conn {
+        return;
+    }
+    finish_scroll_sequence(kind);
+    *owner = None;
 }
 
 static EXITING: AtomicBool = AtomicBool::new(false);
@@ -761,7 +788,7 @@ pub async fn setup_uinput(minx: i32, maxx: i32, miny: i32, maxy: i32) -> ResultT
 
     let keyboard = super::uinput::client::UInputKeyboard::new().await?;
     log::info!("UInput keyboard created");
-    let mouse = match super::uinput::client::UInputMouse::new().await {
+    let mut mouse = match super::uinput::client::UInputMouse::new().await {
         Ok(mouse) => mouse,
         Err(err) => {
             // Dropping the keyboard's idle runtime in this async context would panic.
@@ -769,6 +796,9 @@ pub async fn setup_uinput(minx: i32, maxx: i32, miny: i32, maxy: i32) -> ResultT
             return Err(err);
         }
     };
+    if let Err(err) = mouse.enable_high_resolution_scroll().await {
+        log::warn!("High-resolution uinput scrolling is unavailable: {err}");
+    }
     log::info!("UInput mouse created");
 
     let mut en = ENIGO.lock().unwrap();
@@ -783,7 +813,28 @@ pub async fn setup_uinput(minx: i32, maxx: i32, miny: i32, maxy: i32) -> ResultT
 }
 
 #[cfg(target_os = "linux")]
-pub async fn setup_rdp_input() -> ResultType<(), Box<dyn std::error::Error>> {
+pub(super) async fn setup_wayland_input_for_login() -> serde_json::Map<String, serde_json::Value> {
+    let mode = if wayland_use_rdp_input() {
+        setup_rdp_input().await.unwrap_or_else(|err| {
+            log::error!("Failed to initialize RDP input: {err}");
+            None
+        })
+    } else {
+        uinput_scroll_mode_for_login()
+    };
+    scroll_capabilities(mode)
+}
+
+#[cfg(target_os = "linux")]
+pub async fn setup_rdp_input() -> ResultType<Option<ScrollMode>, Box<dyn std::error::Error>> {
+    // ShellVersion is desktop-wide. Use the current stream after the D-Bus call.
+    let conn = RDP_SESSION_INFO
+        .lock()?
+        .as_ref()
+        .ok_or("RDP session is None")?
+        .conn
+        .clone();
+    let scroll_mode = tokio::task::spawn_blocking(move || detect_portal_scroll_mode(&conn)).await?;
     let mut en = ENIGO.lock()?;
     // Same as `setup_uinput`: the caller is gated on `wayland_use_rdp_input()`.
     en.set_is_x11(false);
@@ -794,23 +845,68 @@ pub async fn setup_rdp_input() -> ResultType<(), Box<dyn std::error::Error>> {
     en.set_custom_keyboard(Box::new(keyboard));
     log::info!("RdpInput keyboard created");
 
-    if let Some(stream) = rdp_info.streams.clone().into_iter().next() {
-        let resolution = rdp_info
-            .resolution
-            .lock()
-            .unwrap()
-            .unwrap_or(stream.get_size());
-        let mouse = RdpInputMouse::new(
-            rdp_info.conn.clone(),
-            rdp_info.session.clone(),
-            stream,
-            resolution,
-        )?;
+    if let Some(stream) = rdp_info.streams.first().cloned() {
+        let mouse = RdpInputMouse::new(rdp_info, stream, scroll_mode)?;
         en.set_custom_mouse(Box::new(mouse));
         log::info!("RdpInput mouse created");
+        return Ok(scroll_mode);
     }
 
-    Ok(())
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
+fn uinput_scroll_mode_for_login() -> Option<ScrollMode> {
+    // LED synchronization can hold ENIGO. The display service may not send
+    // another update if the mode it last published is still current.
+    try_scroll_mode().unwrap_or_else(|| {
+        let mode = super::display_service::cached_scroll_mode();
+        log::trace!("Could not sample ENIGO at login, using cached scroll mode {mode:?}");
+        mode
+    })
+}
+
+// No sample leaves the client's flags alone. Some(None) withdraws both modes.
+#[cfg(target_os = "linux")]
+pub(super) fn try_scroll_mode() -> Option<Option<ScrollMode>> {
+    match ENIGO.try_lock() {
+        Ok(mut en) => Some(mouse_scroll_mode(&mut en)),
+        Err(TryLockError::WouldBlock) => None,
+        Err(TryLockError::Poisoned(err)) => {
+            hbb_common::throttled_log!(
+                SCROLL_ERROR_LOG_INTERVAL,
+                error,
+                "Cannot query scroll mode: ENIGO lock is poisoned: {err}"
+            );
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mouse_scroll_mode(en: &mut Enigo) -> Option<ScrollMode> {
+    let mouse = en.get_custom_mouse().as_ref()?.as_any();
+    if let Some(wheel) = mouse.downcast_ref::<UInputMouse>() {
+        return wheel.scroll_mode();
+    }
+    mouse.downcast_ref::<RdpInputMouse>()?.scroll_mode()
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn scroll_capabilities(
+    mode: Option<ScrollMode>,
+) -> serde_json::Map<String, serde_json::Value> {
+    // Explicit false values withdraw the previous mode from connected clients.
+    [
+        (
+            "supports_high_resolution_scroll",
+            ScrollMode::HighResolution,
+        ),
+        ("supports_smooth_scroll", ScrollMode::Smooth),
+    ]
+    .into_iter()
+    .map(|(key, candidate)| (key.into(), (mode == Some(candidate)).into()))
+    .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -1298,6 +1394,14 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     crate::platform::windows::try_change_desktop();
     let buttons = evt.mask >> 3;
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
+    #[cfg(target_os = "linux")]
+    if evt_type == MOUSE_TYPE_TRACKPAD_HIGH_RESOLUTION {
+        handle_scroll_sequence(evt, conn, ScrollMode::HighResolution);
+        return;
+    } else if evt_type == MOUSE_TYPE_TRACKPAD_SMOOTH {
+        handle_scroll_sequence(evt, conn, ScrollMode::Smooth);
+        return;
+    }
     let mut en = ENIGO.lock().unwrap();
     #[cfg(target_os = "macos")]
     en.set_ignore_flags(enigo_ignore_flags());
@@ -1475,6 +1579,147 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     #[cfg(not(target_os = "macos"))]
     for key in to_release {
         en.key_up(key.clone());
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn inverted_scroll_delta(x: i32, y: i32) -> Option<(i32, i32)> {
+    Some((x.checked_neg()?, y.checked_neg()?))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn dispatch_inverted_scroll<T>(
+    x: i32,
+    y: i32,
+    dispatch: impl FnOnce(i32, i32) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let (x, y) = inverted_scroll_delta(x, y).ok_or("scroll delta overflow")?;
+    dispatch(x, y)
+}
+
+#[cfg(target_os = "linux")]
+fn inject_scroll_sequence(
+    kind: ScrollMode,
+    x: i32,
+    y: i32,
+) -> Result<Option<ScrollCompletion>, Box<dyn std::error::Error>> {
+    let mut en = ENIGO.lock().unwrap();
+    let mouse = en
+        .get_custom_mouse()
+        .as_mut()
+        .ok_or("Wayland mouse is not configured")?
+        .as_mut_any();
+    match kind {
+        ScrollMode::HighResolution => mouse
+            .downcast_mut::<UInputMouse>()
+            .ok_or("high-resolution uinput scroll is not configured")?
+            .queue_high_resolution_scroll(x, y),
+        ScrollMode::Smooth => {
+            mouse
+                .downcast_ref::<RdpInputMouse>()
+                .ok_or("smooth scroll mouse is not configured")?
+                .mouse_scroll_smooth(x, y)?;
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn handle_scroll_sequence(evt: &MouseEvent, conn: i32, kind: ScrollMode) {
+    let is_finish = evt.x == 0 && evt.y == 0;
+    // Serialize scroll backends while allowing unrelated input during a finish acknowledgement.
+    let mut owner = SCROLL_SEQUENCE_OWNER.lock().unwrap();
+    if *owner != Some((conn, kind)) {
+        if is_finish {
+            return;
+        }
+        if let Some((_, active_kind)) = *owner {
+            finish_scroll_sequence(active_kind);
+        }
+        *owner = Some((conn, kind));
+    }
+    match dispatch_inverted_scroll(evt.x, evt.y, |x, y| inject_scroll_sequence(kind, x, y)) {
+        Err(err) => {
+            if !is_finish {
+                finish_scroll_sequence(kind);
+            }
+            *owner = None;
+            hbb_common::throttled_log!(
+                SCROLL_ERROR_LOG_INTERVAL,
+                error,
+                "Failed to inject {kind:?} scroll: {err}"
+            );
+        }
+        Ok(completion) if is_finish => {
+            wait_for_scroll_completion(completion, kind);
+            *owner = None;
+        }
+        Ok(_) => {}
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn finish_scroll_sequence(kind: ScrollMode) {
+    match inject_scroll_sequence(kind, 0, 0) {
+        Ok(completion) => wait_for_scroll_completion(completion, kind),
+        Err(err) => hbb_common::throttled_log!(
+            SCROLL_ERROR_LOG_INTERVAL,
+            error,
+            "Failed to finish {kind:?} scroll: {err}"
+        ),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_scroll_completion(completion: Option<ScrollCompletion>, kind: ScrollMode) {
+    if let Some(completion) = completion {
+        if let Err(err) = completion.wait() {
+            hbb_common::throttled_log!(
+                SCROLL_ERROR_LOG_INTERVAL,
+                error,
+                "Failed to receive {kind:?} scroll finish acknowledgement: {err}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod high_resolution_scroll_tests {
+    use super::{dispatch_inverted_scroll, inverted_scroll_delta};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn login_and_display_poll_skip_a_busy_input_lock() {
+        let input = super::ENIGO.lock().unwrap();
+        let (tx, rx) = super::mpsc::channel();
+        let poll = std::thread::spawn(move || {
+            let login = super::uinput_scroll_mode_for_login();
+            tx.send((login, super::try_scroll_mode())).unwrap();
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(1));
+        drop(input);
+        poll.join().unwrap();
+        assert_eq!(result, Ok((None, None)));
+    }
+
+    #[test]
+    fn inverts_scroll_axes_without_overflow() {
+        let invert = inverted_scroll_delta;
+        assert_eq!(invert(12, -34), Some((-12, 34)));
+        assert_eq!(invert(i32::MIN, 0), None);
+        assert_eq!(invert(0, i32::MIN), None);
+    }
+
+    #[test]
+    fn dispatches_zero_delta() {
+        let mut dispatched = None;
+        let result = dispatch_inverted_scroll(0, 0, |x, y| {
+            dispatched = Some((x, y));
+            Ok(())
+        });
+
+        result.unwrap();
+        assert_eq!(dispatched, Some((0, 0)));
     }
 }
 

@@ -1,9 +1,9 @@
-use super::input_service::set_clipboard_for_paste_sync;
+use super::input_service::{set_clipboard_for_paste_sync, ScrollMode};
 use crate::uinput::service::{can_input_via_keysym, char_to_keysym, map_key};
-use dbus::{blocking::SyncConnection, Path};
+use dbus::{arg, blocking::SyncConnection, Path};
 use enigo::{Key, KeyboardControllable, MouseButton, MouseControllable};
 use hbb_common::{log, ResultType};
-use scrap::wayland::pipewire::{get_portal, PwStreamInfo};
+use scrap::wayland::pipewire::{get_portal, PwStreamInfo, RdpSessionInfo};
 use scrap::wayland::remote_desktop_portal::OrgFreedesktopPortalRemoteDesktop as remote_desktop_portal;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -308,6 +308,53 @@ pub mod client {
             .any(|name| name.eq_ignore_ascii_case("niri"))
     }
 
+    fn portal_scroll_mode(
+        desktop: &str,
+        gnome_shell_version: impl FnOnce() -> Option<String>,
+    ) -> Option<ScrollMode> {
+        for name in desktop.split(':') {
+            if name.eq_ignore_ascii_case("GNOME") {
+                // Mutter 46/47 only forward finger stops with a backport. Shell's
+                // major version identifies releases that all include the fix.
+                const FIRST_GNOME_WITH_FINGER_STOPS: u32 = 48;
+                let version = gnome_shell_version()?;
+                let major = version.split('.').next()?.parse::<u32>().ok()?;
+                return (major >= FIRST_GNOME_WITH_FINGER_STOPS).then_some(ScrollMode::Smooth);
+            }
+            if name.eq_ignore_ascii_case(DISPLAY_DESKTOP_KDE)
+                || name.eq_ignore_ascii_case("kwin_wayland")
+                || name.eq_ignore_ascii_case("COSMIC")
+            {
+                break;
+            }
+        }
+        None
+    }
+
+    pub(crate) fn detect_portal_scroll_mode(conn: &SyncConnection) -> Option<ScrollMode> {
+        portal_scroll_mode(
+            &std::env::var(XDG_CURRENT_DESKTOP).unwrap_or_default(),
+            || gnome_shell_version(conn),
+        )
+    }
+
+    fn gnome_shell_version(conn: &SyncConnection) -> Option<String> {
+        use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
+        const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+        let proxy = conn.with_proxy(
+            "org.gnome.Mutter.RemoteDesktop",
+            "/org/gnome/Shell",
+            VERSION_TIMEOUT,
+        );
+        match proxy.get("org.gnome.Shell", "ShellVersion") {
+            Ok(version) => Some(version),
+            Err(err) => {
+                log::debug!("Cannot read GNOME Shell version for portal scrolling: {err}");
+                None
+            }
+        }
+    }
+
     lazy_static::lazy_static! {
         static ref SHOULD_SCALE_POINTER_COORDINATES: bool =
             std::env::var(XDG_CURRENT_DESKTOP)
@@ -380,15 +427,20 @@ pub mod client {
         resolution: (usize, usize),
         scale: Option<f64>,
         position: (f64, f64),
+        scroll_mode: Option<ScrollMode>,
     }
 
     impl RdpInputMouse {
         pub fn new(
-            conn: Arc<SyncConnection>,
-            session: Path<'static>,
+            rdp_info: &RdpSessionInfo,
             stream: PwStreamInfo,
-            resolution: (usize, usize),
+            scroll_mode: Option<ScrollMode>,
         ) -> ResultType<Self> {
+            let resolution = rdp_info
+                .resolution
+                .lock()
+                .unwrap()
+                .unwrap_or(stream.get_size());
             // https://github.com/rustdesk/rustdesk/pull/9019#issuecomment-2295252388
             // There may be a bug in Rdp input on Gnome util Ubuntu 24.04 (Gnome 46)
             //
@@ -409,19 +461,79 @@ pub mod client {
             };
             let pos = stream.get_position();
             Ok(Self {
-                conn,
-                session,
+                conn: rdp_info.conn.clone(),
+                session: rdp_info.session.clone(),
                 stream,
                 resolution,
                 scale,
                 position: (pos.0 as f64, pos.1 as f64),
+                scroll_mode,
             })
         }
+
+        pub(crate) fn scroll_mode(&self) -> Option<ScrollMode> {
+            self.scroll_mode
+        }
+
+        pub(crate) fn mouse_scroll_smooth(&self, x: i32, y: i32) -> enigo::ResultType {
+            if self.scroll_mode != Some(ScrollMode::Smooth) {
+                return Err("smooth scrolling is not supported".into());
+            }
+            let portal = get_portal(&self.conn);
+            remote_desktop_portal::notify_pointer_axis(
+                &portal,
+                &self.session,
+                scroll_axis_options(x, y),
+                smooth_axis_delta(x),
+                smooth_axis_delta(y),
+            )?;
+            Ok(())
+        }
+    }
+
+    const SMOOTH_SCROLL_UNITS_PER_POINT: i32 = 120;
+
+    fn smooth_axis_delta(length: i32) -> f64 {
+        length as f64 / SMOOTH_SCROLL_UNITS_PER_POINT as f64
+    }
+
+    fn scroll_axis_options(x: i32, y: i32) -> arg::PropMap {
+        let mut options = arg::PropMap::new();
+        if x == 0 && y == 0 {
+            options.insert("finish".into(), arg::Variant(Box::new(true)));
+        }
+        options
     }
 
     #[cfg(test)]
     mod tests {
-        use super::desktop_is_niri;
+        use super::{
+            desktop_is_niri, portal_scroll_mode, scroll_axis_options, smooth_axis_delta, ScrollMode,
+        };
+
+        #[test]
+        fn portals_without_finger_finish_use_discrete_wheel_steps() {
+            for (desktop, version) in [
+                ("ubuntu:GNOME", Some("46.0")),
+                ("GNOME", Some("47.1")),
+                ("GNOME", None),
+                ("KDE:GNOME", Some("48.0")),
+                ("COSMIC", None),
+                ("niri", None),
+                ("", None),
+            ] {
+                let mode = portal_scroll_mode(desktop, || version.map(str::to_owned));
+                let flags = crate::server::input_service::scroll_capabilities(mode);
+                assert_eq!(flags["supports_high_resolution_scroll"], false, "{desktop}");
+                assert_eq!(flags["supports_smooth_scroll"], false, "{desktop}");
+            }
+        }
+
+        #[test]
+        fn gnome_with_finger_finish_advertises_smooth_scrolling() {
+            let mode = portal_scroll_mode("ubuntu:GNOME", || Some("48.0".into()));
+            assert_eq!(mode, Some(ScrollMode::Smooth));
+        }
 
         #[test]
         fn detects_niri_in_desktop_list() {
@@ -429,6 +541,26 @@ pub mod client {
             assert!(desktop_is_niri("NIRI"));
             assert!(desktop_is_niri("GNOME:niri"));
             assert!(!desktop_is_niri("GNOME"));
+        }
+
+        #[test]
+        fn sends_smooth_motion_in_logical_points() {
+            let point = super::SMOOTH_SCROLL_UNITS_PER_POINT;
+
+            assert_eq!(smooth_axis_delta(point), 1.0);
+            assert_eq!(smooth_axis_delta(-(point / 4)), -0.25);
+        }
+
+        #[test]
+        fn marks_zero_delta_as_scroll_sequence_end() {
+            let finish_options = scroll_axis_options(0, 0);
+            let scroll_options = scroll_axis_options(1, 0);
+
+            assert_eq!(
+                dbus::arg::prop_cast::<bool>(&finish_options, "finish"),
+                Some(&true)
+            );
+            assert!(dbus::arg::prop_cast::<bool>(&scroll_options, "finish").is_none());
         }
 
         #[test]

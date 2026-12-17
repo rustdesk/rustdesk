@@ -23,6 +23,7 @@ import 'local_flutter_shortcuts.dart';
 import 'wheel_page_scroll.dart';
 import 'relative_mouse_model.dart';
 import 'wheel_notch_accumulator.dart';
+import 'trackpad_scroll_accumulator.dart';
 import '../common.dart';
 import '../consts.dart';
 
@@ -432,8 +433,11 @@ class InputModel {
 
   // trackpad
   var _trackpadLastDelta = Offset.zero;
+  var _lastTrackpadUpdateTime = Duration.zero;
   var _stopFling = true;
   var _fling = false;
+  String? _activeTrackpadScrollEventType;
+  Future<void>? _pendingTrackpadSend;
   Timer? _flingTimer;
   final _flingBaseDelay = 30;
   final _trackpadAdjustPeerLinux = 0.06;
@@ -448,6 +452,7 @@ class InputModel {
   int _trackpadSpeed = kDefaultTrackpadSpeed;
   double _trackpadSpeedInner = kDefaultTrackpadSpeed / 100.0;
   var _trackpadScrollUnsent = Offset.zero;
+  TrackpadScrollAccumulator? _enhancedScroll;
 
   // Mobile relative mouse delta accumulators (for slow/fine movements).
   double _mobileDeltaRemainderX = 0.0;
@@ -510,6 +515,24 @@ class InputModel {
   double get devicePixelRatio => parent.target!.canvasModel.devicePixelRatio;
   bool get isViewCamera => parent.target!.connType == ConnType.viewCamera;
   int get trackpadSpeed => _trackpadSpeed;
+  LinuxTrackpadScrollMode get _activeTrackpadScrollMode =>
+      _enhancedScroll?.mode ?? LinuxTrackpadScrollMode.legacy;
+
+  LinuxTrackpadScrollMode get _linuxTrackpadScrollMode {
+    final peer = parent.target?.ffiModel.pi;
+    if (peer == null || peer.platform != kPeerPlatformLinux) {
+      return LinuxTrackpadScrollMode.legacy;
+    }
+    final caps = peer.platformAdditions;
+    if (caps[kPlatformAdditionsSupportsSmoothScroll] == true) {
+      return LinuxTrackpadScrollMode.smooth;
+    }
+    if (caps[kPlatformAdditionsSupportsHighResolutionScroll] == true) {
+      return LinuxTrackpadScrollMode.highResolutionWheel;
+    }
+    return LinuxTrackpadScrollMode.legacy;
+  }
+
   bool get useEdgeScroll =>
       parent.target!.canvasModel.scrollStyle == ScrollStyle.scrolledge;
 
@@ -1491,7 +1514,7 @@ class InputModel {
       resetModifiers();
     }
     _relativeMouse.onEnterOrLeaveImage(enter);
-    _flingTimer?.cancel();
+    _interruptFling(finishScroll: true);
     if (!isInputSourceFlutter) {
       bind.sessionEnterOrLeave(sessionId: sessionId, enter: enter);
     }
@@ -1613,6 +1636,7 @@ class InputModel {
   }
 
   void onWindowBlur() {
+    interruptEnhancedTrackpadScroll();
     _relativeMouse.onWindowBlur();
   }
 
@@ -1621,7 +1645,7 @@ class InputModel {
   }
 
   void onPointHoverImage(PointerHoverEvent e) {
-    _stopFling = true;
+    _interruptFling();
     if (isViewOnly && !showMyCursor) return;
     if (e.kind != ui.PointerDeviceKind.mouse) return;
 
@@ -1653,9 +1677,19 @@ class InputModel {
 
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
     _lastScale = 1.0;
-    _stopFling = true;
+    _interruptFling(finishScroll: true);
     if (isViewOnly) return;
     if (isViewCamera) return;
+    final mode = _linuxTrackpadScrollMode;
+    if (mode != _activeTrackpadScrollMode) {
+      _trackpadScrollUnsent = Offset.zero;
+      _enhancedScroll = switch (mode) {
+        LinuxTrackpadScrollMode.legacy => null,
+        LinuxTrackpadScrollMode.highResolutionWheel =>
+          TrackpadScrollAccumulator.highResolution(_trackpadAdjustPeerLinux),
+        LinuxTrackpadScrollMode.smooth => TrackpadScrollAccumulator.smooth(),
+      };
+    }
     if (peerPlatform == kPeerPlatformAndroid) {
       handlePointerEvent('touch', kMouseEventTypePanStart, e.position);
     }
@@ -1663,13 +1697,17 @@ class InputModel {
 
   // https://docs.flutter.dev/release/breaking-changes/trackpad-gestures
   void onPointerPanZoomUpdate(PointerPanZoomUpdateEvent e) {
-    if (isViewOnly) return;
-    if (isViewCamera) return;
+    if (isViewOnly || isViewCamera) {
+      _interruptFling(finishScroll: true);
+      _trackpadLastDelta = Offset.zero;
+      return;
+    }
     if (peerPlatform != kPeerPlatformAndroid) {
       final scale = ((e.scale - _lastScale) * 1000).toInt();
       _lastScale = e.scale;
 
       if (scale != 0) {
+        interruptEnhancedTrackpadScroll();
         bind.sessionSendPointer(
             sessionId: sessionId,
             msg: json.encode(
@@ -1685,10 +1723,16 @@ class InputModel {
     }
     delta = _filterTrackpadDeltaAxis(delta);
     _trackpadLastDelta = delta;
+    _lastTrackpadUpdateTime = e.timeStamp;
 
     var x = delta.dx.toInt();
     var y = delta.dy.toInt();
-    if (peerPlatform == kPeerPlatformLinux) {
+    final scroll = _enhancedScroll;
+    if (scroll != null) {
+      final emitted = scroll.take(delta);
+      x = emitted.dx.toInt();
+      y = emitted.dy.toInt();
+    } else if (peerPlatform == kPeerPlatformLinux) {
       _trackpadScrollUnsent += (delta * _trackpadAdjustPeerLinux);
       x = _trackpadScrollUnsent.dx.truncate();
       y = _trackpadScrollUnsent.dy.truncate();
@@ -1709,10 +1753,67 @@ class InputModel {
             Offset(x.toDouble(), y.toDouble()));
       } else {
         if (isViewCamera) return;
-        bind.sessionSendMouse(
-            sessionId: sessionId,
-            msg: '{"type": "trackpad", "x": "$x", "y": "$y"}');
+        _sendTrackpadScroll(x, y);
       }
+    }
+  }
+
+  void _sendTrackpadScroll(int x, int y) {
+    final scrollMode = _activeTrackpadScrollMode;
+    final eventType = switch (scrollMode) {
+      LinuxTrackpadScrollMode.legacy => 'trackpad',
+      LinuxTrackpadScrollMode.highResolutionWheel => 'trackpad_high_resolution',
+      LinuxTrackpadScrollMode.smooth => 'trackpad_smooth',
+    };
+    final msg = '{"type": "$eventType", "x": "$x", "y": "$y"}';
+    if (scrollMode == LinuxTrackpadScrollMode.legacy) {
+      bind.sessionSendMouse(sessionId: sessionId, msg: msg);
+      return;
+    }
+    _activeTrackpadScrollEventType = eventType;
+    unawaited(_sendEnhancedTrackpadScroll(msg));
+  }
+
+  // Bridge workers can enqueue a finish before the preceding motion.
+  Future<void> _sendEnhancedTrackpadScroll(String msg) async {
+    final previous = _pendingTrackpadSend;
+    final done = Completer<void>();
+    _pendingTrackpadSend = done.future;
+    try {
+      if (previous != null) await previous;
+      await bind.sessionSendMouse(sessionId: sessionId, msg: msg);
+    } finally {
+      if (identical(_pendingTrackpadSend, done.future)) {
+        _pendingTrackpadSend = null;
+      }
+      done.complete();
+    }
+  }
+
+  void _finishTrackpadScroll() {
+    final eventType = _activeTrackpadScrollEventType;
+    if (eventType == null) return;
+    unawaited(_sendEnhancedTrackpadScroll(
+        '{"type": "$eventType", "x": "0", "y": "0"}'));
+    _activeTrackpadScrollEventType = null;
+  }
+
+  void _interruptFling({bool finishScroll = false}) {
+    final shouldFinishScroll = finishScroll || _fling;
+    _stopFling = true;
+    _flingTimer?.cancel();
+    _fling = false;
+    if (finishScroll && _enhancedScroll != null) {
+      _trackpadLastDelta = Offset.zero;
+    }
+    if (shouldFinishScroll) {
+      _finishTrackpadScroll();
+    }
+  }
+
+  void interruptEnhancedTrackpadScroll() {
+    if (_enhancedScroll != null) {
+      _interruptFling(finishScroll: true);
     }
   }
 
@@ -1736,7 +1837,12 @@ class InputModel {
 
   void _scheduleFling(double x, double y, int delay) {
     if (isViewCamera) return;
-    if ((x == 0 && y == 0) || _stopFling) {
+    if (x == 0 && y == 0) {
+      _fling = false;
+      _finishTrackpadScroll();
+      return;
+    }
+    if (_stopFling) {
       _fling = false;
       return;
     }
@@ -1754,7 +1860,12 @@ class InputModel {
       // Try set delta (x,y) and delay.
       var dx = x.toInt();
       var dy = y.toInt();
-      if (parent.target?.ffiModel.pi.platform == kPeerPlatformLinux) {
+      final scroll = _enhancedScroll;
+      if (scroll != null) {
+        final emitted = scroll.takeHighResolutionFling(Offset(x, y));
+        dx = emitted.dx.toInt();
+        dy = emitted.dy.toInt();
+      } else if (parent.target?.ffiModel.pi.platform == kPeerPlatformLinux) {
         dx = (x * _trackpadAdjustPeerLinux).toInt();
         dy = (y * _trackpadAdjustPeerLinux).toInt();
       }
@@ -1763,12 +1874,11 @@ class InputModel {
 
       if (dx == 0 && dy == 0) {
         _fling = false;
+        _finishTrackpadScroll();
         return;
       }
 
-      bind.sessionSendMouse(
-          sessionId: sessionId,
-          msg: '{"type": "trackpad", "x": "$dx", "y": "$dy"}');
+      _sendTrackpadScroll(dx, dy);
       _scheduleFling(x, y, delay);
     });
   }
@@ -1787,7 +1897,11 @@ class InputModel {
   }
 
   void onPointerPanZoomEnd(PointerPanZoomEndEvent e) {
-    if (isViewCamera) return;
+    if (isViewCamera) {
+      _interruptFling(finishScroll: true);
+      _trackpadLastDelta = Offset.zero;
+      return;
+    }
     if (peerPlatform == kPeerPlatformAndroid) {
       handlePointerEvent('touch', kMouseEventTypePanEnd, e.position);
       return;
@@ -1806,11 +1920,17 @@ class InputModel {
     if (isMacOS && peerPlatform == kPeerPlatformWindows) {
       minFlingValue *= _trackpadAdjustMacToWin;
     }
-    if (_trackpadLastDelta.dx.abs() > minFlingValue ||
-        _trackpadLastDelta.dy.abs() > minFlingValue) {
+    if (shouldStartTrackpadFling(
+        scrollMode: _activeTrackpadScrollMode,
+        isViewOnly: isViewOnly,
+        delta: _trackpadLastDelta,
+        minimumDelta: minFlingValue,
+        timeSinceLastUpdate: e.timeStamp - _lastTrackpadUpdateTime)) {
       _fling = true;
       _scheduleFling(
           _trackpadLastDelta.dx, _trackpadLastDelta.dy, _flingBaseDelay);
+    } else {
+      _finishTrackpadScroll();
     }
     _trackpadLastDelta = Offset.zero;
   }
@@ -1849,7 +1969,7 @@ class InputModel {
 
   void onPointDownImage(PointerDownEvent e) {
     debugPrint("onPointDownImage ${e.kind}");
-    _stopFling = true;
+    _interruptFling(finishScroll: true);
     if (isDesktop) _queryOtherWindowCoords = true;
     _remoteWindowCoords = [];
     _windowRect = null;
@@ -1992,6 +2112,13 @@ class InputModel {
   /// scroll deltas that are independent of cursor position. Games and 3D applications
   /// handle scroll events the same way regardless of mouse mode.
   void onPointerSignalImage(PointerSignalEvent e) {
+    if (e is PointerScrollInertiaCancelEvent &&
+        _fling &&
+        _activeTrackpadScrollMode ==
+            LinuxTrackpadScrollMode.highResolutionWheel) {
+      _interruptFling();
+      return;
+    }
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (e is PointerScrollEvent) {

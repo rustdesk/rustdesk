@@ -1,3 +1,4 @@
+use super::input_service::ScrollMode;
 use crate::ipc::{self, new_listener, Connection, Data, DataKeyboard, DataMouse};
 use enigo::{Key, KeyboardControllable, MouseButton, MouseControllable};
 use evdev::{
@@ -6,10 +7,11 @@ use evdev::{
 };
 use hbb_common::{
     allow_err, bail, log,
-    tokio::{self, runtime::Runtime},
+    tokio::{self, runtime::Runtime, task::JoinHandle},
     ResultType,
 };
 
+mod high_resolution_scroll;
 mod layout;
 pub(crate) mod session;
 
@@ -18,14 +20,23 @@ pub(super) fn prepare_layout(event: &base::message_proto::KeyEvent) {
 }
 
 static IPC_CONN_TIMEOUT: u64 = 1000;
-static IPC_REQUEST_TIMEOUT: u64 = 1000;
 static IPC_POSTFIX_KEYBOARD: &str = "_uinput_keyboard";
 static IPC_POSTFIX_MOUSE: &str = "_uinput_mouse";
+static IPC_POSTFIX_HIGH_RESOLUTION_SCROLL: &str = "_uinput_high_resolution_scroll";
 static IPC_POSTFIX_CONTROL: &str = "_uinput_control";
+const IPC_REQUEST_TIMEOUT: u64 = 1000;
+const SCROLL_IPC_QUEUE_CAPACITY: usize = 256;
+const SCROLL_FINISH_RESPONSE_TIMEOUT_MS: u64 = IPC_REQUEST_TIMEOUT + 500;
 
 pub mod client {
     use super::{layout::LayoutKey, *};
-    use std::{collections::HashMap, time::Duration};
+    use hbb_common::tokio::sync::mpsc::{channel, error::TrySendError, Sender};
+    use std::{
+        collections::HashMap,
+        io::{Error, ErrorKind},
+        sync::mpsc as std_mpsc,
+        time::Duration,
+    };
 
     const LAYOUT_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -299,20 +310,133 @@ pub mod client {
         }
     }
 
+    struct ScrollRequest {
+        data: Data,
+        completion: Option<std_mpsc::SyncSender<Result<(), String>>>,
+    }
+
+    impl ScrollRequest {
+        fn acknowledge(self, result: Result<(), String>) {
+            if let Some(completion) = self.completion {
+                let _ = completion.send(result);
+            }
+        }
+    }
+
+    struct ScrollConnection {
+        tx: Sender<ScrollRequest>,
+        task: JoinHandle<()>,
+    }
+
+    impl ScrollConnection {
+        fn scroll_mode(&self) -> Option<ScrollMode> {
+            (!self.tx.is_closed()).then_some(ScrollMode::HighResolution)
+        }
+
+        fn queue(
+            &self,
+            x: i32,
+            y: i32,
+        ) -> Result<Option<ScrollCompletion>, Box<dyn std::error::Error>> {
+            let (completion, receiver) = (x == 0 && y == 0)
+                .then(|| std_mpsc::sync_channel(1))
+                .unzip();
+            let request = ScrollRequest {
+                data: Data::Mouse(DataMouse::ScrollHighResolution(x, y)),
+                completion,
+            };
+            self.tx.try_send(request).map_err(|err| match err {
+                TrySendError::Full(_) => Error::new(
+                    ErrorKind::WouldBlock,
+                    "high-resolution uinput scroll queue is full; disconnected",
+                ),
+                TrySendError::Closed(_) => Error::new(
+                    ErrorKind::BrokenPipe,
+                    "high-resolution uinput scroll service is closed",
+                ),
+            })?;
+            Ok(receiver.map(|receiver| ScrollCompletion {
+                receiver,
+                task: self.task.abort_handle(),
+            }))
+        }
+    }
+
+    pub(crate) struct ScrollCompletion {
+        receiver: std_mpsc::Receiver<Result<(), String>>,
+        task: tokio::task::AbortHandle,
+    }
+
+    impl ScrollCompletion {
+        pub(crate) fn wait(self) -> enigo::ResultType {
+            let result = wait_for_scroll_completion(self.receiver);
+            if result.is_err() {
+                // Cancel this connection's queued events, even if the mouse backend was replaced.
+                self.task.abort();
+            }
+            result
+        }
+    }
+
+    impl Drop for ScrollConnection {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
     pub struct UInputMouse {
         conn: Connection,
         rt: Runtime,
+        high_resolution: Option<ScrollConnection>,
     }
 
     impl UInputMouse {
         pub async fn new() -> ResultType<Self> {
             let conn = ipc::connect(IPC_CONN_TIMEOUT, IPC_POSTFIX_MOUSE).await?;
             let rt = Runtime::new()?;
-            Ok(Self { conn, rt })
+            Ok(Self {
+                conn,
+                rt,
+                high_resolution: None,
+            })
         }
 
         fn send(&mut self, data: Data) -> ResultType<()> {
             self.rt.block_on(self.conn.send(&data))
+        }
+
+        pub(crate) fn scroll_mode(&self) -> Option<ScrollMode> {
+            self.high_resolution
+                .as_ref()
+                .and_then(ScrollConnection::scroll_mode)
+        }
+
+        pub(crate) fn queue_high_resolution_scroll(
+            &mut self,
+            x: i32,
+            y: i32,
+        ) -> Result<Option<ScrollCompletion>, Box<dyn std::error::Error>> {
+            let active = self.high_resolution.as_ref().ok_or_else(|| {
+                Error::new(
+                    ErrorKind::NotConnected,
+                    "high-resolution uinput scroll service is not connected",
+                )
+            })?;
+            let result = active.queue(x, y);
+            if result.is_err() {
+                self.high_resolution.take();
+            }
+            result
+        }
+
+        pub async fn enable_high_resolution_scroll(&mut self) -> ResultType<()> {
+            let mut conn =
+                ipc::connect(IPC_CONN_TIMEOUT, IPC_POSTFIX_HIGH_RESOLUTION_SCROLL).await?;
+            receive_scroll_ack(&mut conn).await?;
+            let (tx, rx) = channel(SCROLL_IPC_QUEUE_CAPACITY);
+            let task = tokio::spawn(forward_scroll_requests(conn, rx));
+            self.high_resolution = Some(ScrollConnection { tx, task });
+            Ok(())
         }
 
         pub fn send_refresh(&mut self) -> ResultType<()> {
@@ -363,6 +487,51 @@ pub mod client {
         }
     }
 
+    fn wait_for_scroll_completion(
+        completion: std_mpsc::Receiver<Result<(), String>>,
+    ) -> enigo::ResultType {
+        match completion.recv_timeout(Duration::from_millis(SCROLL_FINISH_RESPONSE_TIMEOUT_MS)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(Error::new(ErrorKind::BrokenPipe, err).into()),
+            Err(std_mpsc::RecvTimeoutError::Timeout) => Err(Error::new(
+                ErrorKind::TimedOut,
+                "high-resolution uinput scroll finish acknowledgement timed out",
+            )
+            .into()),
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => Err(Error::new(
+                ErrorKind::BrokenPipe,
+                "high-resolution uinput scroll sender stopped before acknowledgement",
+            )
+            .into()),
+        }
+    }
+
+    async fn forward_scroll_requests(
+        mut conn: Connection,
+        mut rx: hbb_common::tokio::sync::mpsc::Receiver<ScrollRequest>,
+    ) {
+        while let Some(request) = rx.recv().await {
+            let mut result = conn.send(&request.data).await;
+            if result.is_ok() && request.completion.is_some() {
+                result = receive_scroll_ack(&mut conn).await;
+            }
+            if let Err(err) = result {
+                log::error!("Failed to send high-resolution uinput scroll: {err}");
+                request.acknowledge(Err(err.to_string()));
+                return;
+            }
+            request.acknowledge(Ok(()));
+        }
+    }
+
+    async fn receive_scroll_ack(conn: &mut Connection) -> ResultType<()> {
+        match conn.next_timeout(IPC_REQUEST_TIMEOUT).await? {
+            Some(Data::Empty) => Ok(()),
+            Some(response) => bail!("unexpected high-resolution scroll reply: {response:?}"),
+            None => bail!("high-resolution scroll service closed before acknowledgement"),
+        }
+    }
+
     pub async fn set_resolution(minx: i32, maxx: i32, miny: i32, maxy: i32) -> ResultType<()> {
         let mut conn = ipc::connect(IPC_CONN_TIMEOUT, IPC_POSTFIX_CONTROL).await?;
         conn.send(&Data::Control(ipc::DataControl::Resolution {
@@ -375,10 +544,62 @@ pub mod client {
         let _ = conn.next().await?;
         Ok(())
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{ScrollConnection, ScrollMode, ScrollRequest};
+        use hbb_common::tokio::{runtime::Runtime, sync::mpsc::channel};
+        use std::{sync::mpsc as std_mpsc, thread, time::Duration};
+
+        #[test]
+        fn advertises_high_resolution_only_while_the_wheel_is_connected() {
+            let runtime = Runtime::new().unwrap();
+            let (tx, wheel_rx) = channel(super::super::SCROLL_IPC_QUEUE_CAPACITY);
+            let task = runtime.spawn(std::future::pending::<()>());
+            let wheel = ScrollConnection { tx, task };
+
+            assert_eq!(wheel.scroll_mode(), Some(ScrollMode::HighResolution));
+
+            drop(wheel_rx);
+            assert_eq!(wheel.scroll_mode(), None);
+        }
+
+        #[test]
+        fn finish_waits_for_service_acknowledgement() {
+            let runtime = Runtime::new().unwrap();
+            let (tx, mut rx) = channel(super::super::SCROLL_IPC_QUEUE_CAPACITY);
+            let (request_seen_tx, request_seen_rx) = std_mpsc::channel();
+            let (release_tx, release_rx) = hbb_common::tokio::sync::oneshot::channel();
+            let task = runtime.spawn(async move {
+                let request: ScrollRequest = rx.recv().await.unwrap();
+                request_seen_tx.send(()).unwrap();
+                release_rx.await.unwrap();
+                request.acknowledge(Ok(()));
+            });
+            let wheel = ScrollConnection { tx, task };
+            let completion = wheel.queue(0, 0).unwrap().unwrap();
+            let (result_tx, result_rx) = std_mpsc::channel();
+
+            thread::spawn(move || {
+                let result = completion.wait().map_err(|err| err.to_string());
+                result_tx.send(result).unwrap();
+            });
+            request_seen_rx
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap();
+            assert!(result_rx.recv_timeout(Duration::from_millis(20)).is_err());
+            release_tx.send(()).unwrap();
+            assert!(result_rx
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap()
+                .is_ok());
+        }
+    }
 }
 
 pub mod service {
     use super::{
+        high_resolution_scroll::spawn_high_resolution_scroll_handler,
         session::{Connection, SessionChanges},
         *,
     };
@@ -1000,6 +1221,9 @@ pub mod service {
                     allow_err!(mouse.scroll_wheel(&scroll))
                 }
             }
+            DataMouse::ScrollHighResolution(_, _) => {
+                log::trace!("High-resolution scroll event sent to regular uinput service")
+            }
             DataMouse::Refresh => {
                 // unreachable!()
             }
@@ -1229,6 +1453,18 @@ pub mod service {
     pub(crate) async fn start_service_mouse(changes: SessionChanges) {
         log::info!("start uinput mouse service");
         start_service(IPC_POSTFIX_MOUSE, changes, spawn_mouse_handler).await;
+    }
+
+    /// Start the high-resolution uinput scroll service.
+    #[tokio::main(flavor = "current_thread")]
+    pub(crate) async fn start_service_high_resolution_scroll(changes: SessionChanges) {
+        log::info!("start high-resolution uinput scroll service");
+        start_service(
+            IPC_POSTFIX_HIGH_RESOLUTION_SCROLL,
+            changes,
+            spawn_high_resolution_scroll_handler,
+        )
+        .await;
     }
 
     /// Start uinput mouse service.
