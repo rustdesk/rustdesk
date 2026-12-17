@@ -39,6 +39,7 @@ void main() {
     ('between two hearts', '❤️❤️', 3, 3, 0),
     ('over the selected first heart', '❤️❤️', 1, 3, -1),
     ('between two spaces', '  ', 2, 2, 0),
+    ('after a leading Tab', '\t pass', 2, 2, 0),
     ('inside four spaces', '    ', 3, 3, 0),
   ]) {
     test('Backspace $name leaves the caret before the suffix', () {
@@ -49,7 +50,6 @@ void main() {
       expect(edit.resetContext, isTrue);
     });
   }
-
   test('Backspace at offset zero deletes before the retained remote suffix',
       () {
     for (final composing in [false, true]) {
