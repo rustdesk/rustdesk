@@ -41,6 +41,19 @@ void main() {
     expect(input.errors, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  testWidgets('replacing mixed indentation preserves the preceding line',
+      (tester) async {
+    final input = InputFixture();
+    final editor = RemoteEditor()
+      ..text = 'test\n.\nnext'
+      ..cursor = 'test\n'.length;
+    await mount(tester, input, editor);
+    await input.type(tester, '\t    pass');
+    await input.type(tester, 'x');
+    expect(editor.text, 'test\n    x.\nnext');
+    expect(input.errors, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   testWidgets('swiping a word after unindenting preserves the next line',
       (tester) async {
     final input = InputFixture();
@@ -187,12 +200,14 @@ class RemoteEditor {
   }
 
   Future<void> backspace() async {
-    // VS Code deletes an indentation level in a single Backspace.
+    // QGIS converts the remaining tab to spaces when unindenting.
     const indent = '    ';
     final prefix = text.substring(0, cursor);
-    if (prefix == indent || prefix.endsWith('\n$indent')) {
-      text = text.replaceRange(cursor - indent.length, cursor, '');
-      cursor -= indent.length;
+    final line = prefix.substring(prefix.lastIndexOf('\n') + 1);
+    if (line == indent || line == '\t$indent') {
+      final remaining = line == indent ? '' : indent;
+      text = text.replaceRange(cursor - line.length, cursor, remaining);
+      cursor -= line.length - remaining.length;
       return;
     }
     // NSTextView removes the Thai mark alone but deletes a whole accented
