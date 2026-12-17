@@ -186,6 +186,8 @@ jobs:
     name: ${{ matrix.job.target }}
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: ${{ matrix.job.os }}
+    env:
+      MSI_PLATFORM: ${{ matrix.job.arch == 'aarch64' && 'ARM64' || 'x64' }}
     strategy:
       fail-fast: false
       matrix:
@@ -543,7 +545,23 @@ jobs:
           # Keep the action's default x86 MSBuild for the existing x64 MSI job.
           msbuild-architecture: ${{ matrix.job.arch == 'aarch64' && 'arm64' || 'x86' }}
 
+      - name: Build MSI custom actions
+        if: env.UPLOAD_ARTIFACT == 'true'
+        working-directory: res/msi
+        run: |
+          nuget restore msi.sln
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild CustomActions/CustomActions.vcxproj -p:Configuration=Release -p:Platform=$env:MSI_PLATFORM /p:TargetVersion=Windows10
+
+      - name: Sign MSI custom actions
+        if: env.UPLOAD_ARTIFACT == 'true' && env.SIGN_BASE_URL != '-2'
+        env:
+          BASE_URL: ${{ env.SIGN_BASE_URL }}
+          SECRET_KEY: ${{ secrets.SIGN_SECRET_KEY }}
+        run: python res/job.py sign_files "./res/msi/CustomActions/$env:MSI_PLATFORM/Release" .dll
+
       - name: Build msi
+        # Both packages must embed the same signed DLL. Rebuilding the project reference would replace it.
         # Builds the MSI for the matrix arch. res/msi (WiX v4 + native CustomActions) carries
         # both x64 and ARM64 platform configs; WcaUtil/DUtil ship arm64 libs. msbuild platform
         # is x64 / ARM64; the produced Package.msi is globbed since its bin/<platform>/ dir varies.
@@ -551,9 +569,8 @@ jobs:
         run: |
           pushd ./res/msi
           python preprocess.py --arp -d ../../rustdesk
-          nuget restore msi.sln
-          $msiPlatform = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'ARM64' } else { 'x64' }
-          msbuild msi.sln -p:Configuration=Release -p:Platform=$msiPlatform /p:TargetVersion=Windows10
+          msbuild Package/Package.wixproj -p:BuildProjectReferences=false -p:Configuration=Release -p:Platform=$env:MSI_PLATFORM /p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
           mv $msi.FullName ../../SignOutput/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.msi
           sha256sum ../../SignOutput/rustdesk-*.msi
@@ -589,15 +606,35 @@ jobs:
           }
           pushd ./res/msi
           python preprocess.py --arp --template --revision-version 0 -d ../../rustdesk-msi-template --app-name RDAPPNAM
-          $msiPlatform = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'ARM64' } else { 'x64' }
-          msbuild msi.sln -t:clean -p:Configuration=Release -p:Platform=$msiPlatform
-          msbuild msi.sln -p:Configuration=Release -p:Platform=$msiPlatform /p:TargetVersion=Windows10
+          msbuild Package/Package.wixproj -t:Rebuild -p:BuildProjectReferences=false -p:Configuration=Release -p:Platform=$env:MSI_PLATFORM /p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
           popd
           mkdir ./msi-template
           mv $msi.FullName ./msi-template/rustdesk-template-${{ matrix.job.arch }}.msi
           git checkout -- res/msi
           rm -r -fo ./rustdesk-msi-template
+
+      - name: Verify embedded MSI custom action signatures
+        if: env.UPLOAD_ARTIFACT == 'true' && env.SIGN_BASE_URL != '-2'
+        run: |
+          $packages = @(
+            './SignOutput/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.msi'
+            './msi-template/rustdesk-template-${{ matrix.job.arch }}.msi'
+          )
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          foreach ($msi in $packages) {
+            $database = $installer.OpenDatabase((Resolve-Path -LiteralPath $msi).Path, 0)
+            $view = $database.OpenView("SELECT Data FROM Binary WHERE Name = 'Custom_Actions_Dll'")
+            $view.Execute()
+            $record = $view.Fetch()
+            # ReadStream in byte mode returns one character per byte. Latin1 preserves all 256 values.
+            $bytes = [Text.Encoding]::Latin1.GetBytes($record.ReadStream(1, $record.DataSize(1), 1))
+            $dll = Join-Path $env:RUNNER_TEMP "$([IO.Path]::GetFileName($msi)).dll"
+            [IO.File]::WriteAllBytes($dll, $bytes)
+            $signature = Get-AuthenticodeSignature -LiteralPath $dll -ErrorAction Stop
+            if ($signature.Status -ne 'Valid') { throw "Invalid CustomActions.dll signature in $msi ($($signature.Status))" }
+          }
 
       - name: Upload unsigned msi template
         if: env.UPLOAD_ARTIFACT == 'true'
