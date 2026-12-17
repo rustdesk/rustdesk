@@ -1,0 +1,5 @@
+hl.config({ misc = { disable_hyprland_logo = true, disable_splash_rendering = true } })
+hl.on("hyprland.start", function()
+    hl.exec_cmd("dbus-update-activation-environment --systemd --all")
+    hl.exec_cmd("foot -e watch -n 0.3 date")
+end)

@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+# uinput-type <device name> <text>: create a uinput keyboard with that name and type text.
+import sys, time
+from evdev import UInput, ecodes as e
+keys = {c: getattr(e, 'KEY_' + c.upper()) for c in 'abcdefghijklmnopqrstuvwxyz'}
+keys[' '] = e.KEY_SPACE
+keys['\n'] = e.KEY_ENTER
+ui = UInput({e.EV_KEY: sorted(set(keys.values()))}, name=sys.argv[1])
+time.sleep(2.5)
+for ch in sys.argv[2].replace('\\n', '\n'):
+    k = keys[ch]
+    ui.write(e.EV_KEY, k, 1); ui.syn(); time.sleep(0.02)
+    ui.write(e.EV_KEY, k, 0); ui.syn(); time.sleep(0.03)
+time.sleep(1)
+ui.close()
