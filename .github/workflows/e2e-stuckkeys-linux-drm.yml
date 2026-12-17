@@ -13,7 +13,7 @@ permissions:
 
 env:
   BRIDGE_RUN: "49969209636"
-  PR_SHA: 6e66f4ff06fd4b2beebd8cda15d2008ed97e78b5
+  PR_SHA: 0e032a542fe221101c0007ad92029ac038e198dc
   BASE_SHA: 2b9ff2a81e4e0ea71e86c72bc2c0a7798c4be1f3
 
 jobs:
