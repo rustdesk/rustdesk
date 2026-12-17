@@ -245,7 +245,7 @@ void main() {
           Entry()
             ..name = 'f$i'
             ..size = i
-            ..modifiedTime = i,
+            ..modifiedTime = 9999 - i,
       ];
     final stopwatch = Stopwatch()..start();
     directory.changeSortStyle(SortBy.size);
