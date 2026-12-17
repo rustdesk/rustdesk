@@ -187,7 +187,7 @@ class MobileImeInput {
           text: next.substring(prefix.length), syncPlatform: sync);
     }
     final common = deletedBoundary ? 0 : _commonPrefix(before, after);
-    // Exclude the suffix when checking whether Backspace can split a grapheme.
+    // Repeated characters in the suffix can extend the common prefix past the caret.
     final start = sameSuffix && cursor < common ? cursor : common;
     final end = sameSuffix ? _sentCursor : before.length;
     final canSplit = before.getRange(start, end).any((g) => g.runes.length > 1);
@@ -202,7 +202,7 @@ class MobileImeInput {
           syncPlatform: sync,
           resetContext: !composing);
     }
-    return _differenceAtCursor(before, after, common,
+    return _differenceAtCursor(before, after, start,
         keepSuffix: !atEnd || deletedBoundary || canSplit,
         cursor: cursor,
         sync: sync,

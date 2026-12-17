@@ -35,20 +35,18 @@ void main() {
         (0, 1, '', 0));
   });
 
-  test('Backspace between two hearts leaves the caret before the survivor', () {
-    final input = atCaret('❤️❤️', 3);
-    final edit = input.update([input.backspace()]);
-    expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
-        (0, 1, '', 0));
-  });
-
-  test('swiping Backspace over the first heart leaves typing before the next',
-      () {
-    final input = atCaret('❤️❤️', 1, 3);
-    final edit = input.update([input.backspace()]);
-    expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
-        (0, 1, '', -1));
-  });
+  for (final (name, text, start, end, moveAfter) in [
+    ('between two hearts', '❤️❤️', 3, 3, 0),
+    ('over the selected first heart', '❤️❤️', 1, 3, -1),
+    ('inside four spaces', '    ', 3, 3, 0),
+  ]) {
+    test('Backspace $name leaves the caret before the suffix', () {
+      final input = atCaret(text, start, end);
+      final edit = input.update([input.backspace()]);
+      expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
+          (0, 1, '', moveAfter));
+    });
+  }
 
   test('Backspace at offset zero deletes before the retained remote suffix',
       () {
