@@ -38,6 +38,7 @@ void main() {
   for (final (name, text, start, end, moveAfter) in [
     ('between two hearts', '❤️❤️', 3, 3, 0),
     ('over the selected first heart', '❤️❤️', 1, 3, -1),
+    ('between two spaces', '  ', 2, 2, 0),
     ('inside four spaces', '    ', 3, 3, 0),
   ]) {
     test('Backspace $name leaves the caret before the suffix', () {
@@ -45,6 +46,7 @@ void main() {
       final edit = input.update([input.backspace()]);
       expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
           (0, 1, '', moveAfter));
+      expect(edit.resetContext, isTrue);
     });
   }
 
