@@ -15,4 +15,4 @@ share_hook() {
 # A locked or blanked session would make every screen check meaningless (KDE locks after 5 min idle).
 vm 'loginctl unlock-sessions'
 sess_bg inhib 'python3 -c "import dbus,time; b=dbus.SessionBus(); s=b.get_object(\"org.freedesktop.ScreenSaver\",\"/ScreenSaver\"); print(\"inhibit\", s.Inhibit(\"e2e\",\"test\",dbus_interface=\"org.freedesktop.ScreenSaver\"), flush=True); time.sleep(100000)"' 2>/dev/null
-mon "mouse_move 5 5" >/dev/null; sleep 2
+mon "mouse_move 5 5" >/dev/null; mon "sendkey shift" >/dev/null; sleep 3

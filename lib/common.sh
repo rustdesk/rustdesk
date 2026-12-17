@@ -110,6 +110,23 @@ vm_rd_pr() {
   vm 'systemctl restart rustdesk; sleep 12; systemctl is-active rustdesk; pgrep -a -f "[r]ustdesk --"; ss -ltnp | grep -c 21118; ls /tmp/RustDesk-service/'
 }
 
+# Second round: the updated patch, built incrementally in the first round's tree.
+rebuild_pr() {
+  vmcp $F/rebuild.sh $F/lp.diff root@127.0.0.1:/root/
+  vm "chmod +x /root/rebuild.sh; rm -f /root/rebuild.log; systemd-run --unit=rdrebuild -p Nice=10 /root/rebuild.sh"
+  for i in $(seq 1 300); do vm 'grep -qE "BUILD-DONE|FAILED" /root/rebuild.log' && break; sleep 10; done
+  vm 'grep -E "^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) |FAILED|BUILD-DONE|Finished|^error|[0-9a-f]{64} " /root/rebuild.log | tail -20'
+  vm 'grep -q BUILD-DONE /root/rebuild.log'
+}
+
+# Headless outputs left by an earlier hotplug scenario: privacy mode refuses outputs without gamma.
+unplug_headless() {
+  case $DE in
+    sway) sess 'for o in $(swaymsg -t get_outputs | grep -o "\"HEADLESS-[0-9]*\"" | tr -d "\""); do swaymsg output $o unplug; done; swaymsg -t get_outputs | grep -E "\"name\""' ;;
+    hyprland) sess 'for o in $(hyprctl monitors | grep -o "HEADLESS-[0-9]*"); do hyprctl output remove $o; done; hyprctl monitors | grep -E "^Monitor"' ;;
+  esac
+}
+
 rdlogs() { # Privacy mode lines from the service and the user server
   vm "grep -h -E \"${1:-Privacy mode|privacy|uinput control|Locking|lock}\" /root/.local/share/logs/RustDesk/service/*.log /home/alice/.local/share/logs/RustDesk/server/*.log /root/.local/share/logs/RustDesk/server/*.log 2>/dev/null | grep -v -i 'privacy_mode_impl\\|DEBUG' | tail -${2:-25}"
 }

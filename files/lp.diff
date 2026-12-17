@@ -166,10 +166,10 @@ index e73cb2ec6..c44a04aeb 100644
      }
 diff --git a/src/privacy_mode/linux.rs b/src/privacy_mode/linux.rs
 new file mode 100644
-index 000000000..b21687c31
+index 000000000..b14c08980
 --- /dev/null
 +++ b/src/privacy_mode/linux.rs
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,351 @@
 +//! Linux privacy mode. `--server` blacks out every local output through the session's display
 +//! server, and the root service holds the local keyboards and pointers
 +//! (`server::uinput::privacy`) for as long as the worker keeps its connection open.
@@ -311,7 +311,11 @@ index 000000000..b21687c31
 +        }
 +        tokio::time::sleep(Duration::from_millis(100)).await;
 +    }
-+    log::warn!("Privacy mode: the session did not report a lock in time");
++    hbb_common::throttled_log!(
++        Duration::from_secs(60),
++        warn,
++        "Privacy mode: the session did not report a lock in time"
++    );
 +}
 +
 +pub struct PrivacyModeImpl {
@@ -376,8 +380,14 @@ index 000000000..b21687c31
 +                Ok(true)
 +            }
 +            Ok(Err(err)) => Err(err),
-+            // The worker undoes whatever it did once it sees that nobody waits for it.
-+            Err(_) => Err(anyhow!("Timed out turning on privacy mode")),
++            // The worker undoes whatever it did once it sees the stop, or that nobody waits.
++            Err(_) => {
++                if let Some(worker) = self.worker.as_mut() {
++                    let (stop, _) = oneshot::channel();
++                    std::mem::replace(&mut worker.stop, stop).send(()).ok();
++                }
++                Err(anyhow!("Timed out turning on privacy mode"))
++            }
 +        }
 +    }
 +
@@ -437,7 +447,12 @@ index 000000000..b21687c31
 +    drop(blackout);
 +    drop(input);
 +    if let Some(reason) = lost {
-+        log::error!("Privacy mode turned off: {}", reason);
++        hbb_common::throttled_log!(
++            Duration::from_secs(60),
++            error,
++            "Privacy mode turned off: {}",
++            reason
++        );
 +        notify_lost(owner);
 +    }
 +}
@@ -508,10 +523,10 @@ index 000000000..b21687c31
 +}
 diff --git a/src/privacy_mode/linux/kwin.rs b/src/privacy_mode/linux/kwin.rs
 new file mode 100644
-index 000000000..8b98af869
+index 000000000..363ac8283
 --- /dev/null
 +++ b/src/privacy_mode/linux/kwin.rs
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,296 @@
 +//! KDE Plasma (KWin 6.6 and later): KWin offers clients no gamma, so every output gets a black
 +//! overlay surface (`wayland.rs`). A KWin script hides those surfaces from screen casts
 +//! (`excludeFromCapture`) and keeps every other window under them. The effects that draw their
@@ -629,6 +644,13 @@ index 000000000..8b98af869
 +    Ok(result)
 +}
 +
++/// `unloadEffect` returns nothing.
++fn unload_effect(bus: &Connection, effect: &str) -> ResultType<()> {
++    bus.with_proxy(BUS_NAME, "/Effects", TIMEOUT)
++        .method_call::<(), _, _, _>(EFFECTS, "unloadEffect", (effect,))?;
++    Ok(())
++}
++
 +pub(super) struct KWin {
 +    bus: Connection,
 +    outputs: Option<wayland::Outputs>,
@@ -654,7 +676,13 @@ index 000000000..8b98af869
 +            script,
 +            unloaded: Vec::new(),
 +        };
-+        kwin.unload_effects()?;
++        // The script reloads these when its last overlay goes away, so they are unloaded only
++        // once the overlays exist: a crash at any point leaves them loaded again.
++        for effect in SCENE_EFFECTS {
++            if effect_call(&kwin.bus, "isEffectLoaded", effect)? {
++                kwin.unloaded.push(effect);
++            }
++        }
 +        let acks = kwin.load_script()?;
 +        let outputs = wayland::start_overlay()?;
 +        let expected = outputs.count();
@@ -666,13 +694,16 @@ index 000000000..8b98af869
 +            }
 +            kwin.bus.process(Duration::from_millis(50))?;
 +        }
++        // KWin has read it: the script runs.
++        std::fs::remove_file(&kwin.script).ok();
++        kwin.unload_effects()?;
 +        Ok(kwin)
 +    }
 +
 +    fn unload_effects(&mut self) -> ResultType<()> {
 +        for effect in SCENE_EFFECTS {
 +            if effect_call(&self.bus, "isEffectLoaded", effect)? {
-+                effect_call(&self.bus, "unloadEffect", effect)?;
++                unload_effect(&self.bus, effect)?;
 +                if !self.unloaded.contains(effect) {
 +                    self.unloaded.push(effect);
 +                }
@@ -794,10 +825,10 @@ index 000000000..8b98af869
 +}
 diff --git a/src/privacy_mode/linux/mutter.rs b/src/privacy_mode/linux/mutter.rs
 new file mode 100644
-index 000000000..3f9e64f1f
+index 000000000..c44075144
 --- /dev/null
 +++ b/src/privacy_mode/linux/mutter.rs
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,227 @@
 +//! GNOME Wayland: a black LUT on every monitor through Mutter. GNOME 49 and later have colour
 +//! calibration sessions, which Mutter keeps applied and ends when this process goes away. Older
 +//! versions only have `SetCrtcGamma`, which Night Light and profile changes overwrite, so each
@@ -830,7 +861,13 @@ index 000000000..3f9e64f1f
 +    let (xml,): (String,) = bus
 +        .with_proxy(COLOR_MANAGER, COLOR_MANAGER_PATH, TIMEOUT)
 +        .method_call("org.freedesktop.DBus.Introspectable", "Introspect", ())
-+        .unwrap_or_default();
++        .unwrap_or_else(|err| {
++            log::info!(
++                "Privacy mode: no Mutter color manager ({}), using SetCrtcGamma",
++                err
++            );
++            Default::default()
++        });
 +    Ok(if xml.contains("CalibrateMonitor") {
 +        let mut calibration = Calibration {
 +            bus,
@@ -910,12 +947,24 @@ index 000000000..3f9e64f1f
 +        for output in outputs.iter().filter(|output| output.2 != -1) {
 +            let connector = &output.4;
 +            if let Some((path, _)) = self.sessions.get(connector) {
-+                let alive: Result<u32, _> = self
++                let alive: Result<u32, dbus::Error> = self
 +                    .bus
 +                    .with_proxy(COLOR_MANAGER, path, TIMEOUT)
 +                    .get(CALIBRATION, "GammaLutSize");
-+                if alive.is_ok() {
-+                    continue;
++                match alive {
++                    Ok(_) => continue,
++                    // Gone with its monitor. Any other error keeps the session, so that the
++                    // restore still resets and stops it.
++                    Err(err)
++                        if matches!(
++                            err.name(),
++                            Some(
++                                "org.freedesktop.DBus.Error.UnknownObject"
++                                    | "org.freedesktop.DBus.Error.UnknownMethod"
++                                    | "org.freedesktop.DBus.Error.UnknownInterface"
++                            )
++                        ) => {}
++                    Err(err) => return Err(err.into()),
 +                }
 +                self.sessions.remove(connector);
 +            }
@@ -991,16 +1040,19 @@ index 000000000..3f9e64f1f
 +
 +impl Drop for Legacy {
 +    fn drop(&mut self) {
-+        let restored = resources(&self.bus).and_then(|(serial, crtcs, ..)| {
-+            for crtc in crtcs.iter().filter(|crtc| crtc.6 != -1) {
-+                if let Some((red, green, blue)) = self.saved.get(&crtc.1) {
-+                    set_gamma(&self.bus, serial, crtc.0, (red, green, blue))?;
++        let (serial, crtcs, ..) = match resources(&self.bus) {
++            Ok(resources) => resources,
++            Err(err) => {
++                log::error!("Privacy mode: failed to restore the gamma: {}", err);
++                return;
++            }
++        };
++        for crtc in crtcs.iter().filter(|crtc| crtc.6 != -1) {
++            if let Some((red, green, blue)) = self.saved.get(&crtc.1) {
++                if let Err(err) = set_gamma(&self.bus, serial, crtc.0, (red, green, blue)) {
++                    log::error!("Privacy mode: failed to restore CRTC {}: {}", crtc.1, err);
 +                }
 +            }
-+            Ok(())
-+        });
-+        if let Err(err) = restored {
-+            log::error!("Privacy mode: failed to restore the gamma: {}", err);
 +        }
 +    }
 +}
@@ -1502,11 +1554,12 @@ index 000000000..efb155859
 +delegate_noop!(State: ignore wp_viewport::WpViewport);
 diff --git a/src/privacy_mode/linux/x11.rs b/src/privacy_mode/linux/x11.rs
 new file mode 100644
-index 000000000..f2215e290
+index 000000000..d590e5fda
 --- /dev/null
 +++ b/src/privacy_mode/linux/x11.rs
-@@ -0,0 +1,175 @@
-+//! Xorg: a black gamma ramp on every active CRTC. Capture reads the framebuffer, before the ramp.
+@@ -0,0 +1,185 @@
++//! Xorg: a black gamma ramp on every active CRTC of every screen. Capture reads the framebuffer,
++//! before the ramp.
 +
 +use super::{identity, is_black, zeros, Blackout};
 +use hbb_common::{bail, log, ResultType};
@@ -1521,7 +1574,7 @@ index 000000000..f2215e290
 +
 +pub(super) struct X11 {
 +    conn: RustConnection,
-+    root: u32,
++    roots: Vec<u32>,
 +    saved: HashMap<randr::Crtc, Ramp>,
 +}
 +
@@ -1538,8 +1591,8 @@ index 000000000..f2215e290
 +
 +/// Resets ramps this privacy mode left black when `--server` died with it on.
 +pub(super) fn repair() -> ResultType<()> {
-+    let (conn, root) = connect()?;
-+    for crtc in active_crtcs(&conn, root)? {
++    let (conn, roots) = connect()?;
++    for crtc in active_crtcs(&conn, &roots)? {
 +        let ramp = conn.randr_get_crtc_gamma(crtc)?.reply()?;
 +        if is_black(&ramp.red) && is_black(&ramp.green) && is_black(&ramp.blue) {
 +            let id = identity(ramp.red.len());
@@ -1550,32 +1603,41 @@ index 000000000..f2215e290
 +    Ok(())
 +}
 +
-+fn connect() -> ResultType<(RustConnection, u32)> {
-+    let (conn, screen) = x11rb_randr::connect(None)?;
++/// Every screen of the display: capture can show any of them.
++fn connect() -> ResultType<(RustConnection, Vec<u32>)> {
++    let (conn, _) = x11rb_randr::connect(None)?;
 +    if conn.extension_information("XWAYLAND")?.is_some() {
 +        bail!("XWayland has no gamma");
 +    }
-+    let version = conn.randr_query_version(1, 2)?.reply()?;
-+    if (version.major_version, version.minor_version) < (1, 2) {
++    // 1.3 for GetScreenResourcesCurrent.
++    let version = conn.randr_query_version(1, 3)?.reply()?;
++    if (version.major_version, version.minor_version) < (1, 3) {
 +        bail!(
-+            "RandR {}.{} has no CRTC gamma",
++            "RandR {}.{} is older than 1.3",
 +            version.major_version,
 +            version.minor_version
 +        );
 +    }
-+    let root = conn.setup().roots[screen].root;
-+    Ok((conn, root))
++    let roots = conn
++        .setup()
++        .roots
++        .iter()
++        .map(|screen| screen.root)
++        .collect();
++    Ok((conn, roots))
 +}
 +
-+fn active_crtcs(conn: &RustConnection, root: u32) -> ResultType<Vec<randr::Crtc>> {
-+    let resources = conn.randr_get_screen_resources_current(root)?.reply()?;
++fn active_crtcs(conn: &RustConnection, roots: &[u32]) -> ResultType<Vec<randr::Crtc>> {
 +    let mut active = Vec::new();
-+    for crtc in resources.crtcs {
-+        let info = conn
-+            .randr_get_crtc_info(crtc, resources.config_timestamp)?
-+            .reply()?;
-+        if info.mode != 0 {
-+            active.push(crtc);
++    for root in roots {
++        let resources = conn.randr_get_screen_resources_current(*root)?.reply()?;
++        for crtc in resources.crtcs {
++            let info = conn
++                .randr_get_crtc_info(crtc, resources.config_timestamp)?
++                .reply()?;
++            if info.mode != 0 {
++                active.push(crtc);
++            }
 +        }
 +    }
 +    Ok(active)
@@ -1583,10 +1645,10 @@ index 000000000..f2215e290
 +
 +impl X11 {
 +    pub(super) fn start() -> ResultType<Self> {
-+        let (conn, root) = connect()?;
++        let (conn, roots) = connect()?;
 +        let mut x11 = Self {
 +            conn,
-+            root,
++            roots,
 +            saved: HashMap::new(),
 +        };
 +        x11.tick()?;
@@ -1598,7 +1660,7 @@ index 000000000..f2215e290
 +    /// Also blacks out CRTCs turned on since the last tick and ramps other programs rewrote.
 +    fn tick(&mut self) -> ResultType<()> {
 +        let mut kms_checked = false;
-+        for crtc in active_crtcs(&self.conn, self.root)? {
++        for crtc in active_crtcs(&self.conn, &self.roots)? {
 +            let size = self.conn.randr_get_crtc_gamma_size(crtc)?.reply()?.size as usize;
 +            if size == 0 {
 +                bail!("CRTC {} has no gamma", crtc);
@@ -1754,25 +1816,34 @@ index 41999716c..a9bc9c8ff 100644
                                      }
 diff --git a/src/server/uinput/privacy.rs b/src/server/uinput/privacy.rs
 new file mode 100644
-index 000000000..39ae104dd
+index 000000000..cff279892
 --- /dev/null
 +++ b/src/server/uinput/privacy.rs
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,195 @@
 +//! Local input blocking for Linux privacy mode. `--server` asks the root service on the control
 +//! channel; the service grabs every local keyboard and pointer until that connection closes.
 +
 +use super::{session::Connection, IPC_CONN_TIMEOUT, IPC_POSTFIX_CONTROL};
 +use crate::ipc::{self, Data};
-+use evdev::{AbsoluteAxisType, Device, EventType, InputEvent, Key, RelativeAxisType};
-+use hbb_common::{bail, log, tokio, ResultType};
++use evdev::{Device, EventType, InputEvent, Key};
++use hbb_common::{bail, log, throttled_log, tokio, ResultType};
 +use std::{
 +    collections::HashMap,
 +    path::{Path, PathBuf},
-+    time::Duration,
++    time::{Duration, SystemTime},
 +};
 +
 +const GRAB_TIMEOUT_MS: u64 = 3_000;
 +const RESCAN_INTERVAL: Duration = Duration::from_secs(1);
++/// A toggle at a time: the peer sets the pace.
++const LOG_INTERVAL: Duration = Duration::from_secs(60);
++/// Left to logind.
++const SYSTEM_KEYS: &[Key] = &[
++    Key::KEY_POWER,
++    Key::KEY_SLEEP,
++    Key::KEY_WAKEUP,
++    Key::KEY_SUSPEND,
++];
 +/// The devices RustDesk creates to inject remote input.
 +const OWN_DEVICES: &[&str] = &[
 +    "RustDesk UInput Keyboard",
@@ -1797,14 +1868,26 @@ index 000000000..39ae104dd
 +pub(super) async fn hold(stream: &mut Connection) {
 +    let mut grab = Grab::default();
 +    if let Err(err) = grab.scan() {
-+        log::error!("Privacy mode: failed to block local input: {}", err);
++        throttled_log!(
++            LOG_INTERVAL,
++            error,
++            "Privacy mode: failed to block local input: {}",
++            err
++        );
 +        return;
 +    }
 +    if let Err(err) = stream.send(&Data::Empty).await {
-+        log::error!("Privacy mode: failed to confirm blocked input: {}", err);
++        throttled_log!(
++            LOG_INTERVAL,
++            error,
++            "Privacy mode: failed to confirm blocked input: {}",
++            err
++        );
 +        return;
 +    }
-+    log::info!(
++    throttled_log!(
++        LOG_INTERVAL,
++        info,
 +        "Privacy mode: blocked {} local input devices",
 +        grab.devices.len()
 +    );
@@ -1814,18 +1897,21 @@ index 000000000..39ae104dd
 +            _ = stream.next() => break,
 +            _ = rescan.tick() => {
 +                if let Err(err) = grab.scan() {
-+                    log::error!("Privacy mode: stopped blocking local input: {}", err);
++                    throttled_log!(LOG_INTERVAL, error, "Privacy mode: stopped blocking local input: {}", err);
 +                    break;
 +                }
 +            }
 +        }
 +    }
-+    log::info!("Privacy mode: released local input");
++    throttled_log!(LOG_INTERVAL, info, "Privacy mode: released local input");
 +}
 +
 +#[derive(Default)]
 +struct Grab {
 +    devices: HashMap<PathBuf, Device>,
++    /// `/dev/input` when it was last listed. Listing opens every input device, which would wake
++    /// suspended ones each second; a new device changes the directory.
++    listed: Option<SystemTime>,
 +}
 +
 +impl Grab {
@@ -1836,6 +1922,12 @@ index 000000000..39ae104dd
 +        // A grabbed device that was unplugged fails here; its node name may come back as another.
 +        self.devices
 +            .retain(|_, device| device.get_key_state().is_ok());
++        let modified = std::fs::metadata("/dev/input")
++            .and_then(|dir| dir.modified())
++            .ok();
++        if modified.is_some() && modified == self.listed {
++            return Ok(());
++        }
 +        let mut busy = None;
 +        let mut foreign_virtual = false;
 +        for (path, mut device) in evdev::enumerate() {
@@ -1849,7 +1941,7 @@ index 000000000..39ae104dd
 +            release_pressed(&mut device);
 +            match device.grab() {
 +                Ok(()) => {
-+                    log::debug!("Privacy mode: grabbed {:?} {:?}", path, device.name());
++                    log::trace!("Privacy mode: grabbed {:?} {:?}", path, device.name());
 +                    foreign_virtual |= is_virtual(&path);
 +                    self.devices.insert(path, device);
 +                }
@@ -1865,6 +1957,7 @@ index 000000000..39ae104dd
 +                bail!("{:?} is held by another program", path);
 +            }
 +        }
++        self.listed = modified;
 +        Ok(())
 +    }
 +}
@@ -1877,21 +1970,17 @@ index 000000000..39ae104dd
 +    }
 +}
 +
++/// Anything with a key, button or axis: keyboards and pointers, but also keypads, media keys and
++/// laptop hotkeys, which can type or change the display. Power and lid stay with the system.
 +fn is_local_input(device: &Device) -> bool {
-+    let has_key = |key| {
-+        device
-+            .supported_keys()
-+            .map_or(false, |keys| keys.contains(key))
-+    };
-+    has_key(Key::KEY_A)
-+        || has_key(Key::BTN_LEFT)
-+        || has_key(Key::BTN_TOUCH)
-+        || device
-+            .supported_relative_axes()
-+            .map_or(false, |axes| axes.contains(RelativeAxisType::REL_X))
++    device.supported_keys().map_or(false, |keys| {
++        keys.iter().any(|key| !SYSTEM_KEYS.contains(&key))
++    }) || device
++        .supported_relative_axes()
++        .map_or(false, |axes| axes.iter().next().is_some())
 +        || device
 +            .supported_absolute_axes()
-+            .map_or(false, |axes| axes.contains(AbsoluteAxisType::ABS_X))
++            .map_or(false, |axes| axes.iter().next().is_some())
 +}
 +
 +fn is_own(path: &Path, device: &Device) -> bool {
