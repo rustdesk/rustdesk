@@ -44,39 +44,6 @@ index 6dd89e91c..741d4ac63 100644
  
  [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
  # Cargo.lock holds openssl at 0.10.78 / openssl-sys 0.9.114, the last releases that build on
-diff --git a/flutter/lib/common/widgets/toolbar.dart b/flutter/lib/common/widgets/toolbar.dart
-index 179d9ee67..24e2fcd3e 100644
---- a/flutter/lib/common/widgets/toolbar.dart
-+++ b/flutter/lib/common/widgets/toolbar.dart
-@@ -78,7 +78,7 @@ bool _isWindowsMode1PrivacyImpl(String privacyModeImpl) {
-       privacyModeImpl == kPrivacyModeImplExcludeFromCapture;
- }
- 
--// macOS privacy mode blacks out all online displays. Windows Mode 1 also
-+// macOS and Linux privacy modes black out all online displays. Windows Mode 1 also
- // covers every local monitor with privacy overlay windows, so remote display
- // switching does not weaken local privacy protection.
- //
-@@ -88,6 +88,7 @@ bool _isWindowsMode1PrivacyImpl(String privacyModeImpl) {
- // https://webrtc.googlesource.com/src/+/1845922d5a1bf9c27deeffb4a8c8daea124434c1/modules/desktop_capture/win/screen_capturer_win_magnifier.cc
- bool allowDisplaySwitchInPrivacyMode(PeerInfo pi, String privacyModeImpl) {
-   return pi.platform == kPeerPlatformMacOS ||
-+      privacyModeImpl == kPrivacyModeImplLinux ||
-       (pi.platform == kPeerPlatformWindows &&
-           _isWindowsMode1PrivacyImpl(privacyModeImpl) &&
-           versionCmp(pi.version, '1.4.8') >= 0);
-diff --git a/flutter/lib/consts.dart b/flutter/lib/consts.dart
-index 3064a91a6..c66015d8e 100644
---- a/flutter/lib/consts.dart
-+++ b/flutter/lib/consts.dart
-@@ -31,6 +31,7 @@ const String kPlatformAdditionsSupportedPrivacyModeImpl =
-     "supported_privacy_mode_impl";
- 
- const String kPrivacyModeImplMag = 'privacy_mode_impl_mag';
-+const String kPrivacyModeImplLinux = 'privacy_mode_impl_linux';
- const String kPrivacyModeImplExcludeFromCapture =
-     'privacy_mode_impl_exclude_from_capture';
- 
 diff --git a/src/core_main.rs b/src/core_main.rs
 index b919b52a4..48fb24fc8 100644
 --- a/src/core_main.rs
@@ -166,10 +133,10 @@ index e73cb2ec6..c44a04aeb 100644
      }
 diff --git a/src/privacy_mode/linux.rs b/src/privacy_mode/linux.rs
 new file mode 100644
-index 000000000..b14c08980
+index 000000000..e67b741ba
 --- /dev/null
 +++ b/src/privacy_mode/linux.rs
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,358 @@
 +//! Linux privacy mode. `--server` blacks out every local output through the session's display
 +//! server, and the root service holds the local keyboards and pointers
 +//! (`server::uinput::privacy`) for as long as the worker keeps its connection open.
@@ -201,6 +168,8 @@ index 000000000..b14c08980
 +/// Below the 7.5 s that `turn_on_privacy_async` waits.
 +const TURN_ON_TIMEOUT: Duration = Duration::from_secs(6);
 +const LOCK_WAIT: Duration = Duration::from_secs(2);
++/// For logs a peer can repeat by turning privacy mode on and off.
++const LOG_INTERVAL: Duration = Duration::from_secs(60);
 +
 +/// Blacks out the local outputs while it lives; dropping it restores them.
 +trait Blackout {
@@ -305,14 +274,18 @@ index 000000000..b14c08980
 +    }
 +    let deadline = tokio::time::Instant::now() + LOCK_WAIT;
 +    while tokio::time::Instant::now() < deadline {
-+        let locked = tokio::task::spawn_blocking(crate::platform::linux::is_locked).await;
-+        if locked.unwrap_or(false) {
++        let locked = tokio::time::timeout_at(
++            deadline,
++            tokio::task::spawn_blocking(crate::platform::linux::is_locked),
++        )
++        .await;
++        if matches!(locked, Ok(Ok(true))) {
 +            return;
 +        }
 +        tokio::time::sleep(Duration::from_millis(100)).await;
 +    }
 +    hbb_common::throttled_log!(
-+        Duration::from_secs(60),
++        LOG_INTERVAL,
 +        warn,
 +        "Privacy mode: the session did not report a lock in time"
 +    );
@@ -343,7 +316,11 @@ index 000000000..b14c08980
 +        if let Some(worker) = self.worker.take() {
 +            worker.stop.send(()).ok();
 +            if worker.thread.join().is_err() {
-+                log::error!("Privacy mode: the worker panicked");
++                hbb_common::throttled_log!(
++                    LOG_INTERVAL,
++                    error,
++                    "Privacy mode: the worker panicked"
++                );
 +            }
 +        }
 +        self.conn_id = INVALID_PRIVACY_MODE_CONN_ID;
@@ -447,12 +424,7 @@ index 000000000..b14c08980
 +    drop(blackout);
 +    drop(input);
 +    if let Some(reason) = lost {
-+        hbb_common::throttled_log!(
-+            Duration::from_secs(60),
-+            error,
-+            "Privacy mode turned off: {}",
-+            reason
-+        );
++        hbb_common::throttled_log!(LOG_INTERVAL, error, "Privacy mode turned off: {}", reason);
 +        notify_lost(owner);
 +    }
 +}
@@ -481,7 +453,9 @@ index 000000000..b14c08980
 +        .sender
 +        .send(crate::ipc::Data::PrivacyModeState(state))
 +    {
-+        log::error!(
++        hbb_common::throttled_log!(
++            LOG_INTERVAL,
++            error,
 +            "Privacy mode: failed to notify connection {}: {}",
 +            owner,
 +            err
@@ -523,10 +497,10 @@ index 000000000..b14c08980
 +}
 diff --git a/src/privacy_mode/linux/kwin.rs b/src/privacy_mode/linux/kwin.rs
 new file mode 100644
-index 000000000..363ac8283
+index 000000000..3b34b0208
 --- /dev/null
 +++ b/src/privacy_mode/linux/kwin.rs
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,303 @@
 +//! KDE Plasma (KWin 6.6 and later): KWin offers clients no gamma, so every output gets a black
 +//! overlay surface (`wayland.rs`). A KWin script hides those surfaces from screen casts
 +//! (`excludeFromCapture`) and keeps every other window under them. The effects that draw their
@@ -810,7 +784,9 @@ index 000000000..363ac8283
 +        drop(self.outputs.take());
 +        for effect in &self.unloaded {
 +            if let Err(err) = effect_call(&self.bus, "loadEffect", effect) {
-+                log::warn!(
++                hbb_common::throttled_log!(
++                    super::LOG_INTERVAL,
++                    warn,
 +                    "Privacy mode: failed to load the {} effect again: {}",
 +                    effect,
 +                    err
@@ -818,17 +794,22 @@ index 000000000..363ac8283
 +            }
 +        }
 +        if let Err(err) = unload_script(&self.bus) {
-+            log::warn!("Privacy mode: failed to unload the KWin script: {}", err);
++            hbb_common::throttled_log!(
++                super::LOG_INTERVAL,
++                warn,
++                "Privacy mode: failed to unload the KWin script: {}",
++                err
++            );
 +        }
 +        std::fs::remove_file(&self.script).ok();
 +    }
 +}
 diff --git a/src/privacy_mode/linux/mutter.rs b/src/privacy_mode/linux/mutter.rs
 new file mode 100644
-index 000000000..c44075144
+index 000000000..dbd123577
 --- /dev/null
 +++ b/src/privacy_mode/linux/mutter.rs
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,256 @@
 +//! GNOME Wayland: a black LUT on every monitor through Mutter. GNOME 49 and later have colour
 +//! calibration sessions, which Mutter keeps applied and ends when this process goes away. Older
 +//! versions only have `SetCrtcGamma`, which Night Light and profile changes overwrite, so each
@@ -862,7 +843,9 @@ index 000000000..c44075144
 +        .with_proxy(COLOR_MANAGER, COLOR_MANAGER_PATH, TIMEOUT)
 +        .method_call("org.freedesktop.DBus.Introspectable", "Introspect", ())
 +        .unwrap_or_else(|err| {
-+            log::info!(
++            hbb_common::throttled_log!(
++                super::LOG_INTERVAL,
++                info,
 +                "Privacy mode: no Mutter color manager ({}), using SetCrtcGamma",
 +                err
 +            );
@@ -891,11 +874,19 @@ index 000000000..c44075144
 +    let bus = Connection::new_session()?;
 +    let (serial, crtcs, ..) = resources(&bus)?;
 +    for crtc in crtcs.iter().filter(|crtc| crtc.6 != -1) {
-+        let (red, green, blue) = get_gamma(&bus, serial, crtc.0)?;
-+        if is_black(&red) && is_black(&green) && is_black(&blue) {
++        let repaired = || -> ResultType<bool> {
++            let (red, green, blue) = get_gamma(&bus, serial, crtc.0)?;
++            if !(is_black(&red) && is_black(&green) && is_black(&blue)) {
++                return Ok(false);
++            }
 +            let id = identity(red.len());
 +            set_gamma(&bus, serial, crtc.0, (&id, &id, &id))?;
-+            log::info!("Privacy mode: restored the gamma of CRTC {}", crtc.1);
++            Ok(true)
++        };
++        match repaired() {
++            Ok(true) => log::info!("Privacy mode: restored the gamma of CRTC {}", crtc.1),
++            Ok(false) => {}
++            Err(err) => log::warn!("Privacy mode: failed to repair CRTC {}: {}", crtc.1, err),
 +        }
 +    }
 +    Ok(())
@@ -995,7 +986,13 @@ index 000000000..c44075144
 +        for (connector, (path, size)) in &self.sessions {
 +            if *size > 0 {
 +                if let Err(err) = self.set_lut(path, &identity(*size as usize)) {
-+                    log::warn!("Privacy mode: failed to reset {}: {}", connector, err);
++                    hbb_common::throttled_log!(
++                        super::LOG_INTERVAL,
++                        warn,
++                        "Privacy mode: failed to reset {}: {}",
++                        connector,
++                        err
++                    );
 +                }
 +            }
 +            let stopped = self
@@ -1003,7 +1000,9 @@ index 000000000..c44075144
 +                .with_proxy(COLOR_MANAGER, path, TIMEOUT)
 +                .method_call::<(), _, _, _>(CALIBRATION, "Stop", ());
 +            if let Err(err) = stopped {
-+                log::warn!(
++                hbb_common::throttled_log!(
++                    super::LOG_INTERVAL,
++                    warn,
 +                    "Privacy mode: failed to end calibration of {}: {}",
 +                    connector,
 +                    err
@@ -1043,14 +1042,25 @@ index 000000000..c44075144
 +        let (serial, crtcs, ..) = match resources(&self.bus) {
 +            Ok(resources) => resources,
 +            Err(err) => {
-+                log::error!("Privacy mode: failed to restore the gamma: {}", err);
++                hbb_common::throttled_log!(
++                    super::LOG_INTERVAL,
++                    error,
++                    "Privacy mode: failed to restore the gamma: {}",
++                    err
++                );
 +                return;
 +            }
 +        };
 +        for crtc in crtcs.iter().filter(|crtc| crtc.6 != -1) {
 +            if let Some((red, green, blue)) = self.saved.get(&crtc.1) {
 +                if let Err(err) = set_gamma(&self.bus, serial, crtc.0, (red, green, blue)) {
-+                    log::error!("Privacy mode: failed to restore CRTC {}: {}", crtc.1, err);
++                    hbb_common::throttled_log!(
++                        super::LOG_INTERVAL,
++                        error,
++                        "Privacy mode: failed to restore CRTC {}: {}",
++                        crtc.1,
++                        err
++                    );
 +                }
 +            }
 +        }
@@ -1058,10 +1068,10 @@ index 000000000..c44075144
 +}
 diff --git a/src/privacy_mode/linux/wayland.rs b/src/privacy_mode/linux/wayland.rs
 new file mode 100644
-index 000000000..efb155859
+index 000000000..11c81e8da
 --- /dev/null
 +++ b/src/privacy_mode/linux/wayland.rs
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,495 @@
 +//! Wayland outputs. wlroots compositors (sway, Hyprland, niri) take a black gamma ramp per
 +//! output, which they undo when this process goes away. KWin has no client gamma, so it gets a
 +//! black layer-shell surface per output instead, hidden from screen casts by `kwin.rs`.
@@ -1359,7 +1369,12 @@ index 000000000..efb155859
 +            output.destroy();
 +        }
 +        if let Err(err) = self.conn.flush() {
-+            log::warn!("Privacy mode: failed to release the outputs: {}", err);
++            hbb_common::throttled_log!(
++                super::LOG_INTERVAL,
++                warn,
++                "Privacy mode: failed to release the outputs: {}",
++                err
++            );
 +        }
 +    }
 +}
@@ -1554,10 +1569,10 @@ index 000000000..efb155859
 +delegate_noop!(State: ignore wp_viewport::WpViewport);
 diff --git a/src/privacy_mode/linux/x11.rs b/src/privacy_mode/linux/x11.rs
 new file mode 100644
-index 000000000..d590e5fda
+index 000000000..5c48c7fe5
 --- /dev/null
 +++ b/src/privacy_mode/linux/x11.rs
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,199 @@
 +//! Xorg: a black gamma ramp on every active CRTC of every screen. Capture reads the framebuffer,
 +//! before the ramp.
 +
@@ -1593,11 +1608,19 @@ index 000000000..d590e5fda
 +pub(super) fn repair() -> ResultType<()> {
 +    let (conn, roots) = connect()?;
 +    for crtc in active_crtcs(&conn, &roots)? {
-+        let ramp = conn.randr_get_crtc_gamma(crtc)?.reply()?;
-+        if is_black(&ramp.red) && is_black(&ramp.green) && is_black(&ramp.blue) {
++        let repaired = || -> ResultType<bool> {
++            let ramp = conn.randr_get_crtc_gamma(crtc)?.reply()?;
++            if !(is_black(&ramp.red) && is_black(&ramp.green) && is_black(&ramp.blue)) {
++                return Ok(false);
++            }
 +            let id = identity(ramp.red.len());
 +            conn.randr_set_crtc_gamma(crtc, &id, &id, &id)?.check()?;
-+            log::info!("Privacy mode: restored the gamma ramp of CRTC {}", crtc);
++            Ok(true)
++        };
++        match repaired() {
++            Ok(true) => log::info!("Privacy mode: restored the gamma ramp of CRTC {}", crtc),
++            Ok(false) => {}
++            Err(err) => log::warn!("Privacy mode: failed to repair CRTC {}: {}", crtc, err),
 +        }
 +    }
 +    Ok(())
@@ -1696,7 +1719,13 @@ index 000000000..d590e5fda
 +                .map_err(|err| err.to_string())
 +                .and_then(|cookie| cookie.check().map_err(|err| err.to_string()));
 +            if let Err(err) = restored {
-+                log::error!("Privacy mode: failed to restore CRTC {}: {}", crtc, err);
++                hbb_common::throttled_log!(
++                    super::LOG_INTERVAL,
++                    error,
++                    "Privacy mode: failed to restore CRTC {}: {}",
++                    crtc,
++                    err
++                );
 +            }
 +        }
 +    }
@@ -1723,7 +1752,7 @@ index 000000000..d590e5fda
 +            continue;
 +        }
 +        let driver = std::fs::read_link(entry.path().join("device/driver")).ok();
-+        if driver.map_or(false, |driver| driver.ends_with("nvidia-drm")) {
++        if driver.map_or(false, |driver| driver.ends_with("nvidia")) {
 +            continue;
 +        }
 +        let Ok(file) = std::fs::File::open(format!("/dev/dri/{}", name)) else {
@@ -1816,10 +1845,10 @@ index 41999716c..a9bc9c8ff 100644
                                      }
 diff --git a/src/server/uinput/privacy.rs b/src/server/uinput/privacy.rs
 new file mode 100644
-index 000000000..cff279892
+index 000000000..a95495d0e
 --- /dev/null
 +++ b/src/server/uinput/privacy.rs
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,199 @@
 +//! Local input blocking for Linux privacy mode. `--server` asks the root service on the control
 +//! channel; the service grabs every local keyboard and pointer until that connection closes.
 +
@@ -1830,14 +1859,14 @@ index 000000000..cff279892
 +use std::{
 +    collections::HashMap,
 +    path::{Path, PathBuf},
-+    time::{Duration, SystemTime},
++    time::Duration,
 +};
 +
 +const GRAB_TIMEOUT_MS: u64 = 3_000;
 +const RESCAN_INTERVAL: Duration = Duration::from_secs(1);
 +/// A toggle at a time: the peer sets the pace.
 +const LOG_INTERVAL: Duration = Duration::from_secs(60);
-+/// Left to logind.
++/// Handled by logind.
 +const SYSTEM_KEYS: &[Key] = &[
 +    Key::KEY_POWER,
 +    Key::KEY_SLEEP,
@@ -1909,9 +1938,6 @@ index 000000000..cff279892
 +#[derive(Default)]
 +struct Grab {
 +    devices: HashMap<PathBuf, Device>,
-+    /// `/dev/input` when it was last listed. Listing opens every input device, which would wake
-+    /// suspended ones each second; a new device changes the directory.
-+    listed: Option<SystemTime>,
 +}
 +
 +impl Grab {
@@ -1922,12 +1948,6 @@ index 000000000..cff279892
 +        // A grabbed device that was unplugged fails here; its node name may come back as another.
 +        self.devices
 +            .retain(|_, device| device.get_key_state().is_ok());
-+        let modified = std::fs::metadata("/dev/input")
-+            .and_then(|dir| dir.modified())
-+            .ok();
-+        if modified.is_some() && modified == self.listed {
-+            return Ok(());
-+        }
 +        let mut busy = None;
 +        let mut foreign_virtual = false;
 +        for (path, mut device) in evdev::enumerate() {
@@ -1957,7 +1977,6 @@ index 000000000..cff279892
 +                bail!("{:?} is held by another program", path);
 +            }
 +        }
-+        self.listed = modified;
 +        Ok(())
 +    }
 +}
@@ -1970,17 +1989,26 @@ index 000000000..cff279892
 +    }
 +}
 +
-+/// Anything with a key, button or axis: keyboards and pointers, but also keypads, media keys and
-+/// laptop hotkeys, which can type or change the display. Power and lid stay with the system.
++/// Keyboards and pointers, but also keypads, media keys and laptop hotkeys, which can type or
++/// change the display. A power button array is left alone: its grab would also take the power and
++/// sleep keys from logind.
 +fn is_local_input(device: &Device) -> bool {
-+    device.supported_keys().map_or(false, |keys| {
-+        keys.iter().any(|key| !SYSTEM_KEYS.contains(&key))
-+    }) || device
-+        .supported_relative_axes()
-+        .map_or(false, |axes| axes.iter().next().is_some())
++    let keys = device.supported_keys();
++    let has_key = |key| keys.map_or(false, |keys| keys.contains(key));
++    if has_key(Key::KEY_A)
++        || device
++            .supported_relative_axes()
++            .map_or(false, |axes| axes.iter().next().is_some())
 +        || device
 +            .supported_absolute_axes()
 +            .map_or(false, |axes| axes.iter().next().is_some())
++    {
++        return true;
++    }
++    if SYSTEM_KEYS.iter().any(|key| has_key(*key)) {
++        return false;
++    }
++    keys.map_or(false, |keys| keys.iter().next().is_some())
 +}
 +
 +fn is_own(path: &Path, device: &Device) -> bool {
@@ -2012,7 +2040,12 @@ index 000000000..cff279892
 +    }
 +    events.push(InputEvent::new(EventType::SYNCHRONIZATION, 0, 0));
 +    if let Err(err) = device.send_events(&events) {
-+        log::warn!("Privacy mode: failed to release pressed keys: {}", err);
++        hbb_common::throttled_log!(
++            LOG_INTERVAL,
++            warn,
++            "Privacy mode: failed to release pressed keys: {}",
++            err
++        );
 +    }
 +}
 diff --git a/src/server/video_service.rs b/src/server/video_service.rs
