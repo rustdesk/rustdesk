@@ -1002,7 +1002,6 @@ class _RemotePageState extends State<RemotePage>
               ? Offstage()
               : CursorPaint(
                   id: widget.id,
-                  zoomCursor: _zoomCursor,
                 )));
     }
     paints.add(
@@ -1439,12 +1438,10 @@ class _ImagePaintState extends State<ImagePaint> {
 
 class CursorPaint extends StatelessWidget {
   final String id;
-  final RxBool zoomCursor;
 
   const CursorPaint({
     Key? key,
     required this.id,
-    required this.zoomCursor,
   }) : super(key: key);
 
   @override

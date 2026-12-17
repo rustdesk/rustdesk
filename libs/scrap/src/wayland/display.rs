@@ -695,5 +695,4 @@ mod tests {
         assert_eq!(updated.displays[0].logical_size, live[0].logical_size);
         assert_eq!(updated.displays[0].scale_factor, live[0].scale_factor);
     }
-
 }

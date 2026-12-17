@@ -271,7 +271,7 @@ void main() {
                 child: MultiProvider(providers: [
                   ChangeNotifierProvider<CanvasModel>.value(value: canvas),
                   ChangeNotifierProvider<CursorModel>.value(value: cursor),
-                ], child: CursorPaint(id: 'overlay', zoomCursor: false.obs)),
+                ], child: const CursorPaint(id: 'overlay')),
               ));
               final overlay = find.byType(CustomPaint);
               final paint =
