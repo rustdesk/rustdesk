@@ -55,7 +55,7 @@ boot_vm() { # $1 = display device args
 
 # Common guest setup: vkms, probe, tools. $1 = extra packages.
 guest_base() {
-  vm "pacman -Syu --noconfirm --needed $1 sddm libinput python python-evdev drm_info imagemagick > /tmp/pacman.log 2>&1; echo pacman=\$?; tail -3 /tmp/pacman.log"
+  vm "pacman -Syu --noconfirm --needed $1 sddm libinput python python-evdev imagemagick > /tmp/pacman.log 2>&1; echo pacman=\$?; tail -3 /tmp/pacman.log"
   vm 'echo vkms > /etc/modules-load.d/vkms.conf; mkdir -p /etc/sddm.conf.d'
   vmcp $F/privacy-probe $F/vkms-crc $F/uinput-type $F/mutter-cast.py root@127.0.0.1:/usr/local/bin/
   vm 'chmod 755 /usr/local/bin/privacy-probe /usr/local/bin/vkms-crc /usr/local/bin/uinput-type /usr/local/bin/mutter-cast.py'
