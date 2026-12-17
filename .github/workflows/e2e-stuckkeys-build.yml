@@ -1,0 +1,153 @@
+# Throwaway: builds of the two stuck-key fixes. Windows: Flutter x64 of the portable-service fix.
+# Linux: debug librustdesk.so of the Wayland fix, to swap into a master CI deb.
+name: e2e stuck keys, builds
+
+on:
+  push:
+    branches: [e2e/stuckkeys]
+    paths: [e2e/stuckkeys/BUILD]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  # Full Flutter CI of master e1de17b6f; src/flutter_ffi.rs is unchanged up to 2b9ff2a81.
+  BRIDGE_RUN: "49969209636"
+  WIN_SHA: 904c68b95454a6a3ac3e8187fad771b635db83de
+  WL_SHA: c5b17523d1bf677b97f80f545946aae480cc5970
+
+jobs:
+  build-win:
+    name: flutter-x64 pr
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ env.WIN_SHA }}
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Restore bridge files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh run download "$BRIDGE_RUN" -R "$GITHUB_REPOSITORY" -n bridge-artifact -D .
+
+      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Ensure unzip is available for Flutter
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            choco install unzip --yes --no-progress
+            echo "C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
+          fi
+
+      - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      - name: Replace engine with rustdesk custom flutter engine
+        run: |
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Patch flutter
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - name: Get Flutter packages
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: "1.75"
+          targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
+
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: x86_64-pc-windows-msvc
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources }}
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        shell: bash
+        run: $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+
+      - name: Build rustdesk (release features as in flutter-build.yml)
+        run: |
+          git log -1 --format='%H %s'
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          mv ./flutter/build/windows/x64/runner/Release ./Release
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flutter-x64-pr
+          path: Release
+          retention-days: 3
+
+  build-linux:
+    name: linux lib pr
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ env.WL_SHA }}
+          persist-credentials: false
+          submodules: recursive
+      - name: Restore bridge files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$BRIDGE_RUN" -R "$GITHUB_REPOSITORY" -n bridge-artifact -D .
+      - name: Build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential clang libclang-dev cmake nasm pkg-config \
+            libgtk-3-dev libxdo-dev libpulse-dev libasound2-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev libva-dev libvdpau-dev libxcb-randr0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxfixes-dev libvpx-dev libyuv-dev libopus-dev \
+            libaom-dev libpam0g-dev libdbus-1-dev libssl-dev libunwind-dev
+          # Ubuntu's libyuv-dev ships no .pc file.
+          mkdir -p "$HOME/pc"
+          printf 'prefix=/usr\nlibdir=/usr/lib/x86_64-linux-gnu\nincludedir=/usr/include\nName: libyuv\nDescription: libyuv\nVersion: 0\nLibs: -L${libdir} -lyuv\nCflags: -I${includedir}\n' > "$HOME/pc/libyuv.pc"
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: "1.75"
+      - name: Build the library
+        run: |
+          git log -1 --format='%H %s'
+          export PKG_CONFIG_PATH="$HOME/pc"
+          cargo build --locked --lib --features flutter,linux-pkg-config
+          ls -l target/debug/liblibrustdesk.so
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-lib-pr
+          path: target/debug/liblibrustdesk.so
+          retention-days: 3
+
