@@ -95,7 +95,7 @@ static void side_buttons_init_for_window(GtkWindow* window, FlMethodChannel* cha
 
 static void on_subwindow_created(FlPluginRegistry* registry) {
 #if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
-  wayland_shortcuts_inhibit_init_for_subwindow(registry);
+  wayland_shortcuts_inhibit_register_channel(FL_VIEW(registry));
 #endif
   // Set up side button forwarding for sub-windows.
   if (registry == NULL || !FL_IS_VIEW(registry)) return;
