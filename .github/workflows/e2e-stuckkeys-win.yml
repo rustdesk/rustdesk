@@ -1,5 +1,7 @@
 # Throwaway: a held key on a portable host elevated through the portable service, after the host
-# turns keyboard permission off. Host = Flutter x64 build of master b8a26b915 from run 49996866704.
+# turns keyboard permission off or the controller drops. base = Flutter x64 build of master b8a26b915
+# (run 49996866704); pr = fix/portable-service-release-keys 904c68b95 on master 2b9ff2a81
+# (run 50015249353).
 name: e2e stuck keys, Windows portable service
 
 on:
@@ -13,6 +15,7 @@ permissions:
 
 env:
   BUILD_RUN: "49996866704"
+  PR_BUILD_RUN: "50015249353"
   BASE_SHA: b8a26b91551edc2e9a00ebc71a1b239dca9a36e7
 
 jobs:
@@ -23,8 +26,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [base]
-        case: [default, cursor, second]
+        host: [base, pr]
+        case: [default, cursor, second, drop]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -39,7 +42,7 @@ jobs:
         with:
           name: flutter-x64-${{ matrix.host }}
           path: host
-          run-id: ${{ env.BUILD_RUN }}
+          run-id: ${{ matrix.host == 'pr' && env.PR_BUILD_RUN || env.BUILD_RUN }}
           github-token: ${{ github.token }}
       - name: Protobuf for the probe
         shell: bash

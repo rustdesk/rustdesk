@@ -462,7 +462,7 @@ def watcher(stop):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--case", choices=["default", "cursor", "second", "other"], required=True)
+    ap.add_argument("--case", choices=["default", "cursor", "second", "other", "drop"], required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--watch-timeout", type=int, default=420,
                     help="seconds after the held LCtrl down to wait for a release while still held")
@@ -515,6 +515,20 @@ def main():
         t_held = time.time()
         time.sleep(1)
         check("held")
+        if args.case == "drop":
+            # The controller goes away while holding the key (no key-up, no close message).
+            a.sock.close()
+            log("e2eA: socket closed while holding LCtrl")
+            time.sleep(2)
+            check("after_drop")
+            time.sleep(20)
+            check("after_drop_20s")
+            if lctrl_down():
+                while lctrl_down() and time.time() - t_held < args.watch_timeout:
+                    time.sleep(0.5)
+                checks["released_after_s"] = None if lctrl_down() else round(time.time() - t_held, 1)
+                check("after_long_wait")
+            return
         cm_a.send({"t": "SwitchPermission", "c": {"name": "keyboard", "enabled": False}})
         time.sleep(2)
         check("after_revoke")
