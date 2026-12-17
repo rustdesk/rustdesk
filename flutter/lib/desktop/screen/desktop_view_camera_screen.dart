@@ -10,7 +10,12 @@ class DesktopViewCameraScreen extends StatelessWidget {
   final Map<String, dynamic> params;
 
   DesktopViewCameraScreen({Key? key, required this.params}) : super(key: key) {
-      bind.mainInitInputSource();
+      // On Windows a camera view never grabs the keyboard, and the hook started
+      // here can translate key presses system-wide, which doubles dead keys
+      // typed in other apps (#17693).
+      if (!isWindows) {
+        bind.mainInitInputSource();
+      }
       stateGlobal.getInputSource(force: true);
   }
 
