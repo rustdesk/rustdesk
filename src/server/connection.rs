@@ -287,6 +287,8 @@ enum MessageInput {
     Key((KeyEvent, bool)),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Pointer((PointerDeviceEvent, i32)),
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    ReleaseKeys,
     BlockOn,
     BlockOff,
 }
@@ -867,6 +869,10 @@ impl Connection<'_> {
                             }
                             if &name == "keyboard" {
                                 conn.keyboard = enabled;
+                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                if !enabled && conn.authorized {
+                                    conn.tx_input.send(MessageInput::ReleaseKeys).ok();
+                                }
                                 conn.send_permission(Permission::Keyboard, enabled).await;
                                 // Until authorized, only record the value; try_sub_monitor_services subscribes from it.
                                 if let Some(s) = conn.server.upgrade().filter(|_| conn.authorized) {
@@ -1387,6 +1393,7 @@ impl Connection<'_> {
                     MessageInput::Pointer((msg, id)) => {
                         handle_pointer(&msg, id);
                     }
+                    MessageInput::ReleaseKeys => release_pressed_keys(),
                     MessageInput::BlockOn => {
                         let (ok, msg) = crate::platform::block_input(true);
                         if ok {
