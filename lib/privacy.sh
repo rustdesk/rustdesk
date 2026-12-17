@@ -100,7 +100,7 @@ lock_first() {
     sleep 1; rc close; wait $poll
     awk '{ shown = ($2 >= 0.003); printf "%s mean=%s locked=%s%s\n", $1, $2, $3, (shown && !seen++ ? "  <- first SHOWN" : "") }' $W/out/lock-kde.txt | head -40
   else
-    vm "rm -f /tmp/lock.log; systemd-run -q --unit=lockw -p StandardOutput=append:/tmp/lock.log python3 -u /usr/local/bin/lockwatch.py $sid 12"
+    vm "systemctl stop lockw 2>/dev/null; systemctl reset-failed lockw 2>/dev/null; rm -f /tmp/lock.log; systemd-run -q --unit=lockw -p StandardOutput=append:/tmp/lock.log python3 -u /usr/local/bin/lockwatch.py $sid 12"
     sleep 1; rc close; sleep 12
     vm 'cat /tmp/lock.log'
   fi
