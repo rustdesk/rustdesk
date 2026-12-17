@@ -1,6 +1,7 @@
 set -x
 source $HOME/w/src/e2e/stuckkeys/wl/common.sh
 cd $W
+vm 'systemctl stop rustdesk; cp /root/drm-base.so /usr/share/rustdesk/lib/librustdesk.so; sha256sum /usr/share/rustdesk/lib/librustdesk.so'
 # The debug librustdesk.so was built on ubuntu-24.04 against its shared libvpx/libyuv/libaom/libopus;
 # Ubuntu 26.04 ships other sonames. Copy the missing ones from this runner into the VM.
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq libvpx9 libyuv0 libaom3 libopus0 > $W/apt-libs.log 2>&1; echo apt=$?
@@ -16,3 +17,6 @@ for round in 1 2 3 4 5; do
   vm ldconfig
 done
 vm 'ldd /usr/share/rustdesk/lib/librustdesk.so | grep -c "not found"; ls /usr/local/lib/rdcompat'
+vm 'systemctl start rustdesk; sleep 15; systemctl is-active rustdesk; ss -ltn | grep 21118'
+rd_procs
+vm 'for f in /sys/class/input/event*/device/name; do echo "$f: $(cat $f)"; done'

@@ -13,12 +13,15 @@ vm_state() {
   vm 'loginctl list-sessions --no-legend; for s in $(loginctl list-sessions --no-legend | awk "{print \$1}"); do echo "-- $s"; loginctl show-session $s -p Name -p Class -p Type -p State -p Active; done'
 }
 rd_procs() { vm 'ps -eo pid,user,args | grep -E "[r]ustdesk" | sed -E "s/--password [^ ]+/--password <x>/"'; }
-# $1 = case, $2 = tag. Runs case.py in the VM as root (evdev key state, fake CM handed to alice).
+# $1 = case, $2 = tag, $3 = extra env for case.py (optional). Runs case.py in the VM as root
+# (evdev key state, fake CM handed to alice).
 run_case() {
   vm "systemctl is-active rustdesk; ss -ltn | grep -c 21118"
-  vm "cd /root/e2e && E2E_KEYS=evdev E2E_CM_UID=\$(id -u alice) RD_PW=$RDPW timeout 900 python3 case.py --case $1 --out /root/e2e/$2-$1.json" > $W/out/$2-$1.txt 2>&1
+  vm "cd /root/e2e && ${3:-} E2E_KEYS=evdev E2E_CM_UID=\$(id -u alice) RD_PW=$RDPW timeout 900 python3 case.py --case $1 --out /root/e2e/$2-$1.json" > $W/out/$2-$1.txt 2>&1
   echo "case exit=$?"
   vmcp root@127.0.0.1:/root/e2e/$2-$1.json $W/out/ || true
+  echo "RESULT $2-$1:"
+  grep -E ' (check |e2eA: socket closed|sent Close|LCtrl still)|SwitchPermission|sent LCtrl' $W/out/$2-$1.txt | sed "s/^/RESULT $2-$1 /"
   tail -25 $W/out/$2-$1.txt
 }
 log_lines() { # $1 = tag

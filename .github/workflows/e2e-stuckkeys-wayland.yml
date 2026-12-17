@@ -1,11 +1,12 @@
 # Throwaway command loop: an Ubuntu 26.04 GNOME (Wayland) VM on the runner, RustDesk installed as a
 # service. Runs every new e2e/stuckkeys/wl/cmd/*.sh on the branch and pushes $W/out to
-# e2e/stuckkeys-out after each one.
+# e2e/stuckkeys2-out after each one. Each check of each case is printed to this log (RESULT lines) and
+# the table of all cases goes to the job summary.
 name: e2e stuck keys, Wayland VM
 
 on:
   push:
-    branches: [e2e/stuckkeys]
+    branches: [e2e/stuckkeys2]
     paths: [.github/workflows/e2e-stuckkeys-wayland.yml]
 
 permissions:
@@ -20,7 +21,7 @@ jobs:
       - name: command loop
         env:
           GH_TOKEN: ${{ github.token }}
-          BR: e2e/stuckkeys
+          BR: e2e/stuckkeys2
         run: |
           set -u
           export W=$HOME/w; mkdir -p $W/out; cd $W
@@ -46,9 +47,12 @@ jobs:
               timeout 3000 bash "$f" > "out/$n.log" 2>&1
               echo "exit=$? $(date -u +%T)" >> "out/$n.log"
               echo "== $n end $(date -u +%T)" >> out/loop.log
+              echo "== $n"; grep -hE '^(RESULT|case exit|exit=)' "out/$n.log" || true
               push_out
             done
             [ -f src/e2e/stuckkeys/wl/cmd/STOP ] && break
             sleep 10
           done
           push_out
+          cat $W/out/results.md 2>/dev/null || true
+          cat $W/out/results.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true

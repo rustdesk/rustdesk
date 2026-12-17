@@ -4,7 +4,7 @@ name: e2e stuck keys, Linux libs with drm
 
 on:
   push:
-    branches: [e2e/stuckkeys]
+    branches: [e2e/stuckkeys2]
     paths: [e2e/stuckkeys/BUILD-LINUX]
 
 permissions:
@@ -12,9 +12,9 @@ permissions:
   actions: read
 
 env:
-  BRIDGE_RUN: "49969209636"
-  PR_SHA: 0e032a542fe221101c0007ad92029ac038e198dc
-  BASE_SHA: 2b9ff2a81e4e0ea71e86c72bc2c0a7798c4be1f3
+  BRIDGE_RUN: "50071777313"
+  PR_SHA: 97cdb2ee710f80dd793371ccc737acf50cfe5612
+  BASE_SHA: dff642df15a7cbb21da025bd2c08879df464c8a9
 
 jobs:
   build-linux:
@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [pr]
+        variant: [pr, base]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:

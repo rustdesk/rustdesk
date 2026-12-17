@@ -22,6 +22,7 @@ Environment switches for the stuck-key e2e:
   E2E_CM_OPEN=1      create the Windows fake CM pipe with a DACL that lets any account connect
                      (portable host running as a standard user)
   E2E_ELEVATE=logon  controller A asks for elevation with BOB_USER/BOB_PW (portable service)
+  E2E_MODE=translate send LCtrl in translate mode (same chr) instead of map mode
 """
 import argparse
 import ctypes
@@ -41,6 +42,7 @@ import message_pb2 as pb
 WINDOWS = os.name == "nt"
 MACOS = sys.platform == "darwin"
 EVDEV = os.environ.get("E2E_KEYS") == "evdev"
+TRANSLATE = os.environ.get("E2E_MODE") == "translate"
 CM_UID = os.environ.get("E2E_CM_UID")
 CM_OPEN = os.environ.get("E2E_CM_OPEN") == "1"
 ELEVATE = os.environ.get("E2E_ELEVATE")
@@ -445,8 +447,10 @@ class Ctl:
             raise RuntimeError(f"{self.name}: portable service not running")
 
     def lctrl(self, down):
-        self.send(pb.Message(key_event=pb.KeyEvent(mode=pb.Map, chr=SC_LCTRL, down=down)))
-        log(f"{self.name}: sent LCtrl {'down' if down else 'up'} (map mode, scan code 0x1D)")
+        mode = pb.Translate if TRANSLATE else pb.Map
+        self.send(pb.Message(key_event=pb.KeyEvent(mode=mode, chr=SC_LCTRL, down=down)))
+        log(f"{self.name}: sent LCtrl {'down' if down else 'up'} "
+            f"({'translate' if TRANSLATE else 'map'} mode, chr {SC_LCTRL:#x})")
 
 
 def watcher(stop):
