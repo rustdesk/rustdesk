@@ -31,7 +31,7 @@ if mode == 'focus':
     if cards:
         print('focus', cards[-1][2], cards[-1][3], cards[-1][1].get_component_iface().grab_focus())
 if mode == 'share':
-    btn = [x for x in nodes if x[2] == 'button' and x[3].strip('&') in ('Share', 'OK', 'Allow')]
+    btn = [x for x in nodes if x[2] == 'button' and (x[3].strip('&') in ('Share', 'OK', 'Allow') or '(Virtual-1)' in x[3])]
     print('buttons', [(r, n) for _, _, r, n in nodes if r == 'button'])
     if btn:
         print('press', btn[0][3], btn[0][1].get_action_iface().do_action(0))
