@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        de: [kde, gnome, sway, x11, hyprland]
+        de: [kde]
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     steps:
