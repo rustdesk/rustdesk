@@ -1,0 +1,58 @@
+# Throwaway: a portable host elevated through the portable service; controller A holds LCtrl and drops
+# while controller B stays connected. base = master dff642df1, pr = 326031f78 (the drop fix rebased on
+# it), both Flutter x64 builds of run 50105013610.
+name: e2e held key on controller drop, Windows portable service
+
+on:
+  push:
+    branches: [e2e/dropsecond]
+    paths: [e2e/stuckkeys/WIN]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BUILD_RUN: "50105013610"
+  BASE_SHA: dff642df15a7cbb21da025bd2c08879df464c8a9
+
+jobs:
+  run:
+    name: portable ${{ matrix.host }}, case ${{ matrix.case }}
+    runs-on: windows-2022
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [base, pr]
+        case: [drop, dropsecond]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: src
+          sparse-checkout: libs/base/protos
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: flutter-x64-${{ matrix.host }}
+          path: host
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Protobuf for the probe
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check -q protobuf==5.29.3 grpcio-tools==1.71.0
+          python -m grpc_tools.protoc -I src/libs/base/protos --python_out e2e/stuckkeys src/libs/base/protos/message.proto
+      - name: Run
+        shell: powershell
+        run: .\e2e\stuckkeys\run-portable.ps1 -Case ${{ matrix.case }}
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-drop-portable-${{ matrix.host }}-${{ matrix.case }}
+          path: C:\e2e-out
+          retention-days: 3
