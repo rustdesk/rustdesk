@@ -1,6 +1,6 @@
 # Throwaway: a controller holding a key drops while another session stays connected, on Linux
 # (X11 on Xvfb; master CI .deb with the library under test, base and pr built alike) and macOS
-# (build of the fix; base = the master 6879717d2 app of run 50070766698) hosts.
+# (builds of master dff642df1 and of the fix rebased onto it) hosts.
 name: e2e held key on controller drop (Linux, macOS)
 
 on:
@@ -17,9 +17,9 @@ env:
   FLUTTER_MACOS_ARM_VERSION: "3.44.9"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   # Full Flutter CI of master 6879717d2: bridge files and the Linux .deb used as the host.
-  BRIDGE_RUN: "50018421757"
-  BASE_SHA: 6879717d2f2ff9b38f0f36fdc1e3f08725786554
-  PR_SHA: 4461babcdede97635ee6a74736ec2ae00647e3de
+  BRIDGE_RUN: "50071777313"
+  BASE_SHA: dff642df15a7cbb21da025bd2c08879df464c8a9
+  PR_SHA: 326031f789cf4250c2a0d62f597b27bc2fc9010b
   BASE_BUILD_RUN: "50070766698"
 
 jobs:
@@ -74,11 +74,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [pr]
+        variant: [pr, base]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: ${{ env.PR_SHA }}
+          ref: ${{ matrix.variant == 'pr' && env.PR_SHA || env.BASE_SHA }}
           persist-credentials: false
           submodules: recursive
       - name: Install build runtime
@@ -243,7 +243,7 @@ jobs:
         with:
           name: macos-app-${{ matrix.host }}
           path: app
-          run-id: ${{ matrix.host == 'base' && env.BASE_BUILD_RUN || github.run_id }}
+          run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
       - name: Unpack the app
         run: |

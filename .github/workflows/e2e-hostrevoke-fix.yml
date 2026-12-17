@@ -1,5 +1,5 @@
 # Throwaway: a controller holding a key drops while another session stays connected. Flutter x64
-# build of the fix (pr); base = the master 6879717d2 build of run 50070766761. Each installed as the host.
+# builds of master dff642df1 (base) and of the fix rebased onto it (pr), each installed as the host.
 name: e2e held key on controller drop
 
 on:
@@ -15,10 +15,10 @@ env:
   LLVM_VERSION: "15.0.6"
   FLUTTER_VERSION: "3.24.5"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
-  # Full Flutter CI of master 6879717d2: its bridge files.
-  BRIDGE_RUN: "50018421757"
-  BASE_SHA: 6879717d2f2ff9b38f0f36fdc1e3f08725786554
-  PR_SHA: 4461babcdede97635ee6a74736ec2ae00647e3de
+  # Full Flutter CI of master d5cec7d4a: its bridge files (flutter_ffi.rs unchanged up to the fix).
+  BRIDGE_RUN: "50071777313"
+  BASE_SHA: dff642df15a7cbb21da025bd2c08879df464c8a9
+  PR_SHA: 326031f789cf4250c2a0d62f597b27bc2fc9010b
   BASE_BUILD_RUN: "50070766761"
 
 jobs:
@@ -29,11 +29,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [pr]
+        variant: [pr, base]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          ref: ${{ env.PR_SHA }}
+          ref: ${{ matrix.variant == 'pr' && env.PR_SHA || env.BASE_SHA }}
           persist-credentials: false
           submodules: recursive
 
@@ -140,7 +140,7 @@ jobs:
         with:
           name: flutter-x64-${{ matrix.host }}
           path: host
-          run-id: ${{ matrix.host == 'base' && env.BASE_BUILD_RUN || github.run_id }}
+          run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
       - name: Protobuf for the probe
         shell: bash
