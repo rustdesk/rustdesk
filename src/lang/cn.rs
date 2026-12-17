@@ -834,5 +834,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "启用 Unicode 输入"),
         ("unicode-input-tip", "捕获 KeePassXC 自动输入等工具发送的 Unicode 文本。需要使用输入源 1。"),
         ("Remote terminal access requires an active desktop session", "访问远程终端需要一个活动的桌面会话"),
+        ("IP blacklisting", "IP 黑名单"),
+        ("ip_blacklist_tip", "黑名单中的 IP 和 CIDR 网段即使在白名单中也会被拒绝访问。"),
+        ("Use IP blacklisting", "阻止黑名单上的 IP 访问"),
     ].iter().cloned().collect();
 }

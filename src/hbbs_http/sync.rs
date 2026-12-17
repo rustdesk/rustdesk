@@ -651,6 +651,7 @@ mod strategy_tests {
             "direct-server",
             "direct-access-port",
             "whitelist",
+            "ip-blacklist",
             "id-whitelist",
             "allow-auto-disconnect",
             "auto-disconnect-timeout",

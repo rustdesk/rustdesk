@@ -186,18 +186,19 @@ void changeIdDialog() {
   });
 }
 
-void changeWhiteList({Function()? callback}) async {
-  final curWhiteList = await bind.mainGetOption(key: kOptionWhitelist);
-  var newWhiteListField = curWhiteList == defaultOptionWhitelist
+void changeIpList(String option, {Function()? callback}) async {
+  final currentList = await bind.mainGetOption(key: option);
+  var listField = currentList == defaultOptionWhitelist
       ? ''
-      : curWhiteList.split(',').join('\n');
-  var controller = TextEditingController(text: newWhiteListField);
+      : currentList.split(',').join('\n');
+  var controller = TextEditingController(text: listField);
   var msg = "";
   var isInProgress = false;
-  final isOptFixed = isOptionFixed(kOptionWhitelist);
+  final isOptFixed = isOptionFixed(option);
   gFFI.dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
-      title: Text(translate("IP Whitelisting")),
+      title: Text(translate(
+          option == kOptionIpBlacklist ? 'IP blacklisting' : 'IP Whitelisting')),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -236,7 +237,7 @@ void changeWhiteList({Function()? callback}) async {
         if (!isOptFixed)
           dialogButton("Clear", onPressed: () async {
             await bind.mainSetOption(
-                key: kOptionWhitelist, value: defaultOptionWhitelist);
+                key: option, value: defaultOptionWhitelist);
             callback?.call();
             close();
           }, isOutline: true),
@@ -248,13 +249,12 @@ void changeWhiteList({Function()? callback}) async {
                 msg = "";
                 isInProgress = true;
               });
-              newWhiteListField = controller.text.trim();
-              var newWhiteList = "";
-              if (newWhiteListField.isEmpty) {
+              listField = controller.text.trim();
+              var newList = "";
+              if (listField.isEmpty) {
                 // pass
               } else {
-                final ips =
-                    newWhiteListField.trim().split(RegExp(r"[\s,;\n]+"));
+                final ips = listField.trim().split(RegExp(r"[\s,;\n]+"));
                 // test ip
                 final ipMatch = RegExp(
                     r"^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]?|0)\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]?|0)\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]?|0)\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]?|0)(\/([1-9]|[1-2][0-9]|3[0-2])){0,1}$");
@@ -269,13 +269,12 @@ void changeWhiteList({Function()? callback}) async {
                     return;
                   }
                 }
-                newWhiteList = ips.join(',');
+                newList = ips.join(',');
               }
-              if (newWhiteList.trim().isEmpty) {
-                newWhiteList = defaultOptionWhitelist;
+              if (newList.trim().isEmpty) {
+                newList = defaultOptionWhitelist;
               }
-              await bind.mainSetOption(
-                  key: kOptionWhitelist, value: newWhiteList);
+              await bind.mainSetOption(key: option, value: newList);
               callback?.call();
               close();
             },

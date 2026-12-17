@@ -1466,7 +1466,8 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
       _OptionCheckBox(context, 'Deny LAN discovery', 'enable-lan-discovery',
           reverse: true, enabled: enabled),
       ...directIp(context),
-      whitelist(),
+      ipList(kOptionIpBlacklist),
+      ipList(kOptionWhitelist),
       idWhitelist(),
       ...autoDisconnect(context),
       _OptionCheckBox(context, 'keep-awake-during-incoming-sessions-label',
@@ -1573,31 +1574,33 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
     ];
   }
 
-  Widget whitelist() {
+  Widget ipList(String option) {
+    final isBlacklist = option == kOptionIpBlacklist;
     bool enabled = !locked;
     // Simple temp wrapper for PR check
     tmpWrapper() {
-      RxBool hasWhitelist = whitelistNotEmpty().obs;
+      RxBool hasEntries = ipListNotEmpty(option).obs;
       update() async {
-        hasWhitelist.value = whitelistNotEmpty();
+        hasEntries.value = ipListNotEmpty(option);
       }
 
       onChanged(bool? checked) async {
-        changeWhiteList(callback: update);
+        changeIpList(option, callback: update);
       }
 
-      final isOptFixed = isOptionFixed(kOptionWhitelist);
+      final isOptFixed = isOptionFixed(option);
       return GestureDetector(
         child: Tooltip(
-          message: translate('whitelist_tip'),
+          message:
+              translate(isBlacklist ? 'ip_blacklist_tip' : 'whitelist_tip'),
           child: Obx(() => Row(
                 children: [
                   Checkbox(
-                          value: hasWhitelist.value,
+                          value: hasEntries.value,
                           onChanged: enabled && !isOptFixed ? onChanged : null)
                       .marginOnly(right: 5),
                   Offstage(
-                    offstage: !hasWhitelist.value,
+                    offstage: !hasEntries.value,
                     child: MouseRegion(
                       child: const Icon(Icons.warning_amber_rounded,
                               color: Color.fromARGB(255, 255, 204, 0))
@@ -1607,7 +1610,9 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
                   ),
                   Expanded(
                       child: Text(
-                    translate('Use IP Whitelisting'),
+                    translate(isBlacklist
+                        ? 'Use IP blacklisting'
+                        : 'Use IP Whitelisting'),
                     style:
                         TextStyle(color: disabledTextColor(context, enabled)),
                   ))
@@ -1616,7 +1621,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
         ),
         onTap: enabled
             ? () {
-                onChanged(!hasWhitelist.value);
+                onChanged(!hasEntries.value);
               }
             : null,
       ).marginOnly(left: _kCheckBoxLeftMargin);

@@ -113,6 +113,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Unlock Network Settings", "Unlock network settings"),
         ("Direct IP Access", "Direct IP access"),
         ("Audio Input Device", "Audio input device"),
+        ("IP Whitelisting", "IP whitelisting"),
         ("Use IP Whitelisting", "Use IP whitelisting"),
         ("Pin Toolbar", "Pin toolbar"),
         ("Unpin Toolbar", "Unpin toolbar"),
@@ -296,5 +297,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("wayland-drm-tip", "For unattended access on Wayland, try DRM screen capture, or use X11 if it does not work."),
         ("login-wayland-drm-tip", "To access the Wayland login screen, try DRM screen capture or switch it to X11."),
         ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type. Requires input source 1."),
+        ("ip_blacklist_tip", "Blocked IPs and CIDR subnets are denied even if whitelisted."),
     ].iter().cloned().collect();
 }
