@@ -462,7 +462,7 @@ def watcher(stop):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--case", choices=["default", "cursor", "second", "other", "drop"], required=True)
+    ap.add_argument("--case", choices=["default", "cursor", "second", "other", "drop", "close"], required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--watch-timeout", type=int, default=420,
                     help="seconds after the held LCtrl down to wait for a release while still held")
@@ -515,6 +515,18 @@ def main():
         t_held = time.time()
         time.sleep(1)
         check("held")
+        if args.case == "close":
+            # What a second --server's takeover does: Close on the running server's main IPC.
+            ipc = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            ipc.connect(os.path.join(os.path.dirname(PIPE), "ipc"))
+            ipc.sendall(frame(b'{"t":"Close"}'))
+            log("sent Close to the server's main IPC")
+            time.sleep(2)
+            check("after_close")
+            time.sleep(10)
+            check("after_close_10s")
+            ipc.close()
+            return
         if args.case == "drop":
             # The controller goes away while holding the key (no key-up, no close message).
             a.sock.close()

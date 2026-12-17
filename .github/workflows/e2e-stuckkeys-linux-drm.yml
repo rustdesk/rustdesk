@@ -1,5 +1,5 @@
 # Throwaway: debug librustdesk.so with the deb's DRM capture features, for the Wayland VM host.
-# pr = fix/wayland-release-raw-keys c5b17523d, base = its master parent 2b9ff2a81.
+# pr = fix/wayland-release-raw-keys head, base = its master parent 2b9ff2a81.
 name: e2e stuck keys, Linux libs with drm
 
 on:
@@ -13,7 +13,7 @@ permissions:
 
 env:
   BRIDGE_RUN: "49969209636"
-  PR_SHA: c5b17523d1bf677b97f80f545946aae480cc5970
+  PR_SHA: 6e66f4ff06fd4b2beebd8cda15d2008ed97e78b5
   BASE_SHA: 2b9ff2a81e4e0ea71e86c72bc2c0a7798c4be1f3
 
 jobs:
@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [pr, base]
+        variant: [pr]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
