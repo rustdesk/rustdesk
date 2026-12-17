@@ -21,11 +21,14 @@ class MobileImeEdit {
     bool isIndent(String c) => c == ' ' || c == '\t';
     final indent = before.take(end).takeWhile(isIndent);
     final indentEnd = indent.length;
-    if (indentEnd <= start || !indent.contains(' ')) {
+    if (indentEnd <= start) {
       return (backspaces: end - start, mayUnindent: false);
     }
     // An editor can also remove indentation to the right of the caret.
     final moreIndent = indentEnd < before.length && isIndent(before[indentEnd]);
+    if (!indent.contains(' ')) {
+      return (backspaces: end - start, mayUnindent: moreIndent);
+    }
     return (
       backspaces: end - indentEnd + 1,
       mayUnindent: indentEnd > 1 || moreIndent,
