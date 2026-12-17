@@ -110,3 +110,19 @@ lock_first() {
   rdlogs "Privacy mode|lock" 10
   vm "loginctl unlock-session $sid"
 }
+
+# 6: which devices the grab takes: a power button array stays with logind, a hotkey device with a
+# power key is grabbed with it.
+filter() {
+  vmcp $F/uinput-keys.py $F/grab-probe.py root@127.0.0.1:/usr/local/bin/; vm 'chmod 755 /usr/local/bin/uinput-keys.py /usr/local/bin/grab-probe.py'
+  vm 'systemctl stop ukeys 2>/dev/null; systemctl reset-failed ukeys 2>/dev/null; systemd-run -q --unit=ukeys -p StandardOutput=append:/tmp/ukeys.log python3 -u /usr/local/bin/uinput-keys.py 60'
+  sleep 2
+  echo "### before"; vm 'grab-probe.py "E2E Power Array" "E2E Hotkeys"'
+  rc_start filter
+  rc login; rc on; sleep 2
+  echo "### on"; vm 'grab-probe.py "E2E Power Array" "E2E Hotkeys"'; input filter-on
+  rc off; sleep 1
+  echo "### off"; vm 'grab-probe.py "E2E Power Array" "E2E Hotkeys"'
+  rc_end
+  vm 'systemctl stop ukeys'
+}

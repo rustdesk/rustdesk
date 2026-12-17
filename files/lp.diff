@@ -58,7 +58,7 @@ index b919b52a4..48fb24fc8 100644
              {
                  crate::start_server(true, false);
 diff --git a/src/ipc.rs b/src/ipc.rs
-index 1e561a978..7fd1f07e7 100644
+index 9ec65d99f..3e31a867a 100644
 --- a/src/ipc.rs
 +++ b/src/ipc.rs
 @@ -323,6 +323,7 @@ pub enum DataControl {
@@ -1569,10 +1569,10 @@ index 000000000..11c81e8da
 +delegate_noop!(State: ignore wp_viewport::WpViewport);
 diff --git a/src/privacy_mode/linux/x11.rs b/src/privacy_mode/linux/x11.rs
 new file mode 100644
-index 000000000..5c48c7fe5
+index 000000000..253e7d39c
 --- /dev/null
 +++ b/src/privacy_mode/linux/x11.rs
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,194 @@
 +//! Xorg: a black gamma ramp on every active CRTC of every screen. Capture reads the framebuffer,
 +//! before the ramp.
 +
@@ -1732,8 +1732,7 @@ index 000000000..5c48c7fe5
 +}
 +
 +/// The modesetting driver accepts a RandR ramp even when the kernel driver has no gamma
-+/// (virtual GPUs, DisplayLink), so ask the kernel. A card this user cannot open is skipped;
-+/// NVIDIA's own X driver applies gamma without KMS.
++/// (virtual GPUs, DisplayLink), so ask the kernel. A card this user cannot open is skipped.
 +fn kms_crtc_without_gamma() -> Option<String> {
 +    use drm::control::Device as _;
 +    struct Card(std::fs::File);
@@ -1749,10 +1748,6 @@ index 000000000..5c48c7fe5
 +    for entry in entries.flatten() {
 +        let name = entry.file_name().to_string_lossy().into_owned();
 +        if !name.starts_with("card") || name.contains('-') {
-+            continue;
-+        }
-+        let driver = std::fs::read_link(entry.path().join("device/driver")).ok();
-+        if driver.map_or(false, |driver| driver.ends_with("nvidia")) {
 +            continue;
 +        }
 +        let Ok(file) = std::fs::File::open(format!("/dev/dri/{}", name)) else {
@@ -1773,10 +1768,10 @@ index 000000000..5c48c7fe5
 +    None
 +}
 diff --git a/src/server/connection.rs b/src/server/connection.rs
-index 2b95889a2..a6396e2bd 100644
+index bc8d33b9a..76ecf437e 100644
 --- a/src/server/connection.rs
 +++ b/src/server/connection.rs
-@@ -1245,6 +1245,15 @@ impl Connection<'_> {
+@@ -1251,6 +1251,15 @@ impl Connection<'_> {
                                  )).await;
                              }
                          }
@@ -1792,7 +1787,7 @@ index 2b95889a2..a6396e2bd 100644
                          #[cfg(all(target_os = "windows", feature = "flutter"))]
                          ipc::Data::PrinterData(data) => {
                              if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {
-@@ -1320,6 +1329,9 @@ impl Connection<'_> {
+@@ -1326,6 +1335,9 @@ impl Connection<'_> {
  
          if let Some(video_privacy_conn_id) = privacy_mode::get_privacy_mode_conn_id() {
              if video_privacy_conn_id == id {
@@ -1802,7 +1797,7 @@ index 2b95889a2..a6396e2bd 100644
                  let _ = Self::turn_off_privacy_to_msg(id, String::new());
              }
          }
-@@ -2094,7 +2106,7 @@ impl Connection<'_> {
+@@ -2101,7 +2113,7 @@ impl Connection<'_> {
                  json!(privacy_mode::get_supported_privacy_mode_impl()),
              );
          }
@@ -1811,7 +1806,7 @@ index 2b95889a2..a6396e2bd 100644
          {
              platform_additions.insert(
                  "supported_privacy_mode_impl".into(),
-@@ -5575,6 +5587,8 @@ impl Connection<'_> {
+@@ -5582,6 +5594,8 @@ impl Connection<'_> {
              privacy_mode::macos::turn_off_before_lock(self.inner.id());
              #[cfg(not(any(target_os = "android", target_os = "ios")))]
              lock_screen().await;
@@ -1845,10 +1840,10 @@ index 41999716c..a9bc9c8ff 100644
                                      }
 diff --git a/src/server/uinput/privacy.rs b/src/server/uinput/privacy.rs
 new file mode 100644
-index 000000000..a95495d0e
+index 000000000..5ed295e11
 --- /dev/null
 +++ b/src/server/uinput/privacy.rs
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,211 @@
 +//! Local input blocking for Linux privacy mode. `--server` asks the root service on the control
 +//! channel; the service grabs every local keyboard and pointer until that connection closes.
 +
@@ -1950,7 +1945,27 @@ index 000000000..a95495d0e
 +            .retain(|_, device| device.get_key_state().is_ok());
 +        let mut busy = None;
 +        let mut foreign_virtual = false;
-+        for (path, mut device) in evdev::enumerate() {
++        // Not `evdev::enumerate`, which skips a device it fails to open.
++        for entry in std::fs::read_dir("/dev/input")? {
++            let path = entry?.path();
++            if !path
++                .file_name()
++                .map_or(false, |name| name.to_string_lossy().starts_with("event"))
++            {
++                continue;
++            }
++            let mut device = match Device::open(&path) {
++                Ok(device) => device,
++                Err(err)
++                    if matches!(
++                        err.raw_os_error(),
++                        Some(hbb_common::libc::ENOENT | hbb_common::libc::ENODEV)
++                    ) =>
++                {
++                    continue
++                }
++                Err(err) => bail!("{:?}: {}", path, err),
++            };
 +            if self.devices.contains_key(&path) {
 +                foreign_virtual |= is_virtual(&path);
 +                continue;
@@ -1989,26 +2004,18 @@ index 000000000..a95495d0e
 +    }
 +}
 +
-+/// Keyboards and pointers, but also keypads, media keys and laptop hotkeys, which can type or
-+/// change the display. A power button array is left alone: its grab would also take the power and
-+/// sleep keys from logind.
++/// Anything with a key, button or axis: keyboards and pointers, but also keypads, media keys and
++/// laptop hotkeys, which can type or change the display. A device with only power, sleep or wake
++/// keys stays with logind; a power key on a device with other keys is grabbed with it.
 +fn is_local_input(device: &Device) -> bool {
-+    let keys = device.supported_keys();
-+    let has_key = |key| keys.map_or(false, |keys| keys.contains(key));
-+    if has_key(Key::KEY_A)
-+        || device
-+            .supported_relative_axes()
-+            .map_or(false, |axes| axes.iter().next().is_some())
++    device.supported_keys().map_or(false, |keys| {
++        keys.iter().any(|key| !SYSTEM_KEYS.contains(&key))
++    }) || device
++        .supported_relative_axes()
++        .map_or(false, |axes| axes.iter().next().is_some())
 +        || device
 +            .supported_absolute_axes()
 +            .map_or(false, |axes| axes.iter().next().is_some())
-+    {
-+        return true;
-+    }
-+    if SYSTEM_KEYS.iter().any(|key| has_key(*key)) {
-+        return false;
-+    }
-+    keys.map_or(false, |keys| keys.iter().next().is_some())
 +}
 +
 +fn is_own(path: &Path, device: &Device) -> bool {
