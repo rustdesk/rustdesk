@@ -90,7 +90,39 @@ fn install_android_deps() {
     println!("cargo:rustc-link-lib=OpenSLES");
 }
 
+/// Checks the HDMTI build variables. `src/hdmti.rs` reads them with `option_env!`.
+/// Messages name the variable only, never its value.
+fn check_hdmti_env() {
+    for name in [
+        "HDMTI_VARIANT",
+        "HDMTI_ID_SERVER",
+        "HDMTI_RELAY_SERVER",
+        "HDMTI_API_SERVER",
+        "HDMTI_SERVER_KEY",
+        "HDMTI_PASSWORD_HASH",
+        "HDMTI_PASSWORD_SALT",
+    ] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let is_set = |name: &str| std::env::var(name).map_or(false, |v| !v.trim().is_empty());
+    let variant = std::env::var("HDMTI_VARIANT").unwrap_or_default();
+    // The other platforms are not HDMTI products and still build without a variant.
+    if variant.is_empty() && std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    if variant != "cliente" && variant != "suporte" {
+        panic!("HDMTI_VARIANT must be 'cliente' or 'suporte'");
+    }
+    if !is_set("HDMTI_SERVER_KEY") {
+        panic!("HDMTI_SERVER_KEY is not set");
+    }
+    if variant == "cliente" && !(is_set("HDMTI_PASSWORD_HASH") && is_set("HDMTI_PASSWORD_SALT")) {
+        panic!("No default password: set HDMTI_DEFAULT_PASSWORD and build with build.py");
+    }
+}
+
 fn main() {
+    check_hdmti_env();
     hbb_common::gen_version();
     install_android_deps();
     #[cfg(all(windows, feature = "inline"))]

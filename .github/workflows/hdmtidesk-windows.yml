@@ -1,6 +1,6 @@
-# Builds HdmtiDesk for Windows x64: a self-extracting exe and an MSI.
+# Builds the two HDMTIDesk programs for Windows x64, each one an installer exe: Cliente and Suporte.
 # Steps follow the Windows Flutter job of flutter-build.yml, without the RustDesk signing
-# and update-metadata steps.
+# and update-metadata steps. See docs/HDMTI-BUILD.md for the secrets it needs.
 #
 # - Actions > HdmtiDesk Windows > Run workflow: builds the chosen branch, files in the run's artifacts.
 # - Push to a branch named build/<anything>: same, for testing a combination of branches.
@@ -19,7 +19,6 @@ permissions:
   contents: write
 
 env:
-  APP_NAME: "HdmtiDesk"
   SCITER_RUST_VERSION: "1.75"
   LLVM_VERSION: "15.0.6"
   FLUTTER_VERSION: "3.24.5"
@@ -42,10 +41,41 @@ jobs:
       target_version: Windows10
 
   build-windows:
-    name: Windows x64
+    name: Windows x64 (${{ matrix.variant }})
     needs: [generate-bridge, build-topmost-window]
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        # app_name must match app_name() in src/hdmti.rs.
+        include:
+          - variant: cliente
+            app_name: HdmtiDesk
+            file_name: HDMTIDesk-Cliente
+          - variant: suporte
+            app_name: HdmtiDeskSuporte
+            file_name: HDMTIDesk-Suporte
+    env:
+      APP_NAME: ${{ matrix.app_name }}
+      FILE_NAME: ${{ matrix.file_name }}
+      HDMTI_VARIANT: ${{ matrix.variant }}
     steps:
+      # Anyone can download what a public repository publishes, and the Cliente installer carries the
+      # hash of the default password, which is enough to log in. So it only leaves here encrypted.
+      - name: Check the secrets
+        env:
+          HDMTI_SERVER_KEY: ${{ secrets.HDMTI_SERVER_KEY }}
+          HDMTI_DEFAULT_PASSWORD: ${{ secrets.HDMTI_DEFAULT_PASSWORD }}
+          HDMTI_PACKAGE_PASSWORD: ${{ secrets.HDMTI_PACKAGE_PASSWORD }}
+        run: |
+          if (-not $env:HDMTI_SERVER_KEY) { throw 'Secret HDMTI_SERVER_KEY is not set' }
+          if ($env:HDMTI_VARIANT -eq 'cliente') {
+            if (-not $env:HDMTI_DEFAULT_PASSWORD) { throw 'Secret HDMTI_DEFAULT_PASSWORD is not set' }
+            if ("$env:HDMTI_PACKAGE_PASSWORD".Length -lt 16) { throw 'Secret HDMTI_PACKAGE_PASSWORD needs at least 16 characters' }
+            if ($env:HDMTI_PACKAGE_PASSWORD -notmatch '^[A-Za-z0-9_-]+$') { throw 'Secret HDMTI_PACKAGE_PASSWORD accepts only letters, digits, - and _' }
+            if ($env:HDMTI_PACKAGE_PASSWORD -eq $env:HDMTI_DEFAULT_PASSWORD) { throw 'HDMTI_PACKAGE_PASSWORD must differ from HDMTI_DEFAULT_PASSWORD' }
+          }
+
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -135,8 +165,12 @@ jobs:
           name: hdmtidesk-x86_64-pc-windows-msvc
 
       - name: Build
+        env:
+          HDMTI_SERVER_KEY: ${{ secrets.HDMTI_SERVER_KEY }}
+          HDMTI_DEFAULT_PASSWORD: ${{ matrix.variant == 'cliente' && secrets.HDMTI_DEFAULT_PASSWORD || '' }}
         run: |
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           mv ./flutter/build/windows/x64/runner/Release ./rustdesk
 
           Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
@@ -158,8 +192,11 @@ jobs:
 
       # A failing test is reported on the run but does not hold back the installers.
       - name: Run the Rust tests
+        if: matrix.variant == 'suporte'
         continue-on-error: true
         shell: bash
+        env:
+          HDMTI_SERVER_KEY: "test"
         run: |
           FEATURES=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features)
           cargo test --locked --release --lib --features "$FEATURES"
@@ -176,15 +213,9 @@ jobs:
           name: topmostwindow-artifacts-x64
           path: "./rustdesk"
 
-      # The installer and the MSI look for <app name>.exe in the dist folder.
+      # The installer looks for <app name>.exe in the dist folder.
       - name: Name the executable after the app
         run: mv ./rustdesk/rustdesk.exe ./rustdesk/${{ env.APP_NAME }}.exe
-
-      - name: Upload files
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ${{ env.APP_NAME }}-${{ env.VERSION }}-windows-x86_64-files
-          path: rustdesk
 
       - name: Build self-extracting executable
         shell: bash
@@ -195,25 +226,23 @@ jobs:
           python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/${{ env.APP_NAME }}.exe
           popd
           mkdir -p ./output
-          mv ./target/release/rustdesk-portable-packer.exe ./output/${{ env.APP_NAME }}-${{ env.VERSION }}-x86_64.exe
+          mv ./target/release/rustdesk-portable-packer.exe ./output/${{ env.FILE_NAME }}-${{ env.VERSION }}-x64-install.exe
 
-      - name: Add MSBuild to PATH
-        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
-
-      - name: Build msi
+      - name: Encrypt the Cliente installer
+        if: matrix.variant == 'cliente'
+        env:
+          HDMTI_PACKAGE_PASSWORD: ${{ secrets.HDMTI_PACKAGE_PASSWORD }}
         run: |
-          pushd ./res/msi
-          python preprocess.py --arp -d ../../rustdesk --app-name ${{ env.APP_NAME }}
-          nuget restore msi.sln
-          msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
-          $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
-          popd
-          mv $msi.FullName ./output/${{ env.APP_NAME }}-${{ env.VERSION }}-x86_64.msi
+          $exe = Get-Item ./output/*.exe
+          7z a -t7z -mhe=on "-p$env:HDMTI_PACKAGE_PASSWORD" "./output/$($exe.BaseName).7z" $exe.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Encryption failed' }
+          Remove-Item $exe.FullName
+          if (Get-ChildItem ./output -Exclude *.7z) { throw 'Unencrypted file left in the output' }
 
       - name: Upload installers
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ${{ env.APP_NAME }}-${{ env.VERSION }}-windows-x86_64
+          name: ${{ env.FILE_NAME }}-${{ env.VERSION }}-windows-x64
           path: ./output
           if-no-files-found: error
 
@@ -224,4 +253,4 @@ jobs:
           tag_name: ${{ github.ref_name }}
           files: |
             ./output/*.exe
-            ./output/*.msi
+            ./output/*.7z

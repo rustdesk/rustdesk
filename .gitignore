@@ -61,3 +61,12 @@ flutter/web/
 # Local git worktrees
 .worktrees/
 flutter/*.sh
+# HDMTIDesk: local configuration and secrets
+.env.*
+*.pfx
+*.pem
+*.key
+id_ed25519*
+custom.txt
+RustDesk*.toml
+HdmtiDesk*.toml

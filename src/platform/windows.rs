@@ -2211,6 +2211,9 @@ pub fn prepare_custom_client_update() -> ResultType<bool> {
 }
 
 pub fn get_license_from_exe_name() -> ResultType<CustomServer> {
+    if crate::hdmti::is_locked() {
+        bail!("The servers are fixed by this build");
+    }
     let mut exe = std::env::current_exe()?.to_str().unwrap_or("").to_owned();
     // if defined portable appname entry, replace original executable name with it.
     if let Ok(portable_exe) = std::env::var(PORTABLE_APPNAME_RUNTIME_ENV_KEY) {
@@ -4258,6 +4261,9 @@ pub fn alloc_console() {
 }
 
 fn get_license() -> Option<CustomServer> {
+    if crate::hdmti::is_locked() {
+        return None;
+    }
     let mut lic: CustomServer = Default::default();
     if let Ok(tmp) = get_license_from_exe_name() {
         lic = tmp;

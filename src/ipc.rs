@@ -2141,6 +2141,10 @@ pub async fn get_option_async(key: &str) -> String {
 }
 
 pub fn set_option(key: &str, value: &str) {
+    if crate::hdmti::is_locked_option(key) {
+        log::warn!("Option {key} is fixed by this build");
+        return;
+    }
     let mut options = get_options();
     if value.is_empty() {
         options.remove(key);

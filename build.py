@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import base64
 import os
 import glob
 import contextlib
@@ -10,6 +11,7 @@ import urllib.request
 import shutil
 import hashlib
 import re
+import secrets
 import subprocess
 import argparse
 import sys
@@ -312,6 +314,30 @@ def linux_packaging_branch():
     if os.path.isfile('/usr/bin/zypper'):
         return 'zypper'
     return 'deb'
+
+
+def prepare_hdmti_env():
+    """Turn HDMTI_DEFAULT_PASSWORD into the salted hash the app stores as its preset password.
+
+    The plain password leaves the environment here, before any child process starts: cargo keeps
+    the variables a build script watches in target/ in plain text.
+    """
+    password = os.environ.pop('HDMTI_DEFAULT_PASSWORD', '').rstrip('\r\n')
+    # A line break pasted with the secret would end up inside the app.
+    for name in ('HDMTI_SERVER_KEY', 'HDMTI_ID_SERVER', 'HDMTI_RELAY_SERVER', 'HDMTI_API_SERVER'):
+        if name in os.environ:
+            os.environ[name] = os.environ[name].strip()
+    if os.environ.get('HDMTI_VARIANT') != 'cliente':
+        os.environ.pop('HDMTI_PASSWORD_HASH', None)
+        os.environ.pop('HDMTI_PASSWORD_SALT', None)
+        return
+    if not password:
+        sys.exit('HDMTI_DEFAULT_PASSWORD is not set')
+    salt = secrets.token_hex(16)
+    # Same format as encode_permanent_password_storage_from_h1 in hbb_common.
+    h1 = hashlib.sha256((password + salt).encode('utf-8')).digest()
+    os.environ['HDMTI_PASSWORD_HASH'] = '00' + base64.b64encode(h1).decode('ascii')
+    os.environ['HDMTI_PASSWORD_SALT'] = salt
 
 
 def get_features(args):
@@ -915,6 +941,7 @@ def main():
         print(feats)
         return
 
+    prepare_hdmti_env()
     if os.path.exists(exe_path):
         os.unlink(exe_path)
     if os.path.isfile('/usr/bin/pacman'):

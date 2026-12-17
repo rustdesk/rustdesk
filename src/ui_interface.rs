@@ -240,6 +240,9 @@ pub fn get_local_option(key: String) -> String {
 #[inline]
 #[cfg(feature = "flutter")]
 pub fn get_hard_option(key: String) -> String {
+    if crate::hdmti::is_secret_hard_option(&key) {
+        return String::new();
+    }
     config::HARD_SETTINGS
         .read()
         .unwrap()
@@ -361,6 +364,9 @@ pub fn get_options() -> String {
     };
     let mut m = serde_json::Map::new();
     for (k, v) in options.iter() {
+        if crate::hdmti::is_hidden_from_ui(k) {
+            continue;
+        }
         m.insert(k.into(), v.to_owned().into());
     }
     serde_json::to_string(&m).unwrap_or_default()
@@ -426,7 +432,8 @@ pub fn set_options(m: HashMap<String, String>) {
     hbb_common::allow_err!(try_set_options(m));
 }
 
-pub fn try_set_options(m: HashMap<String, String>) -> hbb_common::ResultType<()> {
+pub fn try_set_options(mut m: HashMap<String, String>) -> hbb_common::ResultType<()> {
+    crate::hdmti::restore_locked_options(&mut m);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         if !crate::trusted_devices::config::changes_authentication(&m) {
@@ -462,6 +469,10 @@ pub fn set_auth_option(key: String, value: String) -> hbb_common::ResultType<()>
 
 #[inline]
 pub fn set_option(key: String, value: String) {
+    if crate::hdmti::is_locked_option(&key) {
+        log::warn!("Option {key} is fixed by this build");
+        return;
+    }
     if key == "2fa"
         || key == keys::OPTION_ENABLE_TRUSTED_DEVICES
         || key == keys::OPTION_TRUSTED_DEVICE_EXPIRATION

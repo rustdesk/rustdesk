@@ -321,6 +321,19 @@ class ChatModel with ChangeNotifier {
   var _togglingCMSidePage = false; // protect order for await
   toggleCMSidePage() async {
     if (_togglingCMSidePage) return false;
+    if (isHdmtiCliente) {
+      // The session panel resizes its own window.
+      _isShowCMSidePage = !_isShowCMSidePage;
+      if (_isShowCMSidePage) {
+        parent.target?.serverModel.clients
+            .firstWhereOrNull((c) => c.id == _currentKey.connId)
+            ?.unreadChatMessageCount
+            .value = 0;
+        requestChatInputFocus();
+      }
+      notifyListeners();
+      return;
+    }
     _togglingCMSidePage = true;
     if (_isShowCMSidePage) {
       _isShowCMSidePage = !_isShowCMSidePage;

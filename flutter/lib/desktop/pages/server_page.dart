@@ -21,6 +21,7 @@ import '../../common/widgets/chat_page.dart';
 import '../../models/file_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
+import 'hdmti_session_panel.dart';
 
 /// Set only by this window's own close control, and only once the user has confirmed. Any other
 /// way the window can go - a session logout closing every window, the window manager, a native
@@ -174,6 +175,17 @@ class ConnectionManagerState extends State<ConnectionManager>
 
   @override
   Widget build(BuildContext context) {
+    if (isHdmtiCliente) {
+      return HdmtiSessionPanel(
+        buildSidePage: (client) => client.type_() == ClientType.file
+            ? _FileTransferLogPage()
+            : ChatPage(type: ChatPageType.desktopCM),
+        onEndSession: () {
+          _cmClosedByOperator = true;
+          windowManager.close();
+        },
+      );
+    }
     final serverModel = Provider.of<ServerModel>(context);
     pointerHandler(PointerEvent e) {
       if (serverModel.cmHiddenTimer != null) {

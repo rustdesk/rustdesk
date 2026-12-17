@@ -381,6 +381,15 @@ extension StringExtension on String {
 
 const Size kConnectionManagerWindowSizeClosedChat = Size(300, 490);
 const Size kConnectionManagerWindowSizeOpenChat = Size(700, 490);
+
+/// Builtin option with the HDMTIDesk variant, see src/hdmti.rs.
+const String kOptionHdmtiVariant = "hdmti-variant";
+
+/// Session panel of HDMTIDesk Cliente, with one connection.
+const double kHdmtiPanelFrame = 10;
+const Size kHdmtiPanelSize = Size(276, 164 + kHdmtiPanelFrame);
+const double kHdmtiPanelSidePageWidth = 356;
+const double kHdmtiPanelSidePageHeight = 320;
 // Tabbar transition duration, now we remove the duration
 const Duration kTabTransitionDuration = Duration.zero;
 const double kEmptyMarginTop = 50;

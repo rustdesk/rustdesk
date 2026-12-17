@@ -3635,6 +3635,9 @@ Future<bool> setServerConfig(
   List<RxString>? errMsgs,
   ServerConfig config,
 ) async {
+  if (bind.mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y') {
+    return false;
+  }
   String removeEndSlash(String input) {
     if (input.endsWith('/')) {
       return input.substring(0, input.length - 1);
@@ -4038,6 +4041,12 @@ bool isChangeIdDisabled() =>
 
 bool isUnlockPinDisabled() =>
     bind.mainGetBuildinOption(key: kOptionDisableUnlockPin) == 'Y';
+
+bool? _isHdmtiCliente;
+
+/// HDMTIDesk Cliente, the variant installed on customers' computers.
+bool get isHdmtiCliente => _isHdmtiCliente ??= isWindows &&
+    bind.mainGetBuildinOption(key: kOptionHdmtiVariant) == 'cliente';
 
 bool? _isCustomClient;
 bool get isCustomClient {

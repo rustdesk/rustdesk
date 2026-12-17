@@ -1013,11 +1013,14 @@ pub fn main_get_http_status(url: String) -> Option<String> {
 }
 
 pub fn main_get_option(key: String) -> String {
+    if crate::hdmti::is_hidden_from_ui(&key) {
+        return String::new();
+    }
     get_option(key)
 }
 
 pub fn main_get_option_sync(key: String) -> SyncReturn<String> {
-    SyncReturn(get_option(key))
+    SyncReturn(main_get_option(key))
 }
 
 pub fn main_get_error() -> String {

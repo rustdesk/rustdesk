@@ -498,6 +498,10 @@ pub fn core_main() -> Option<CoreMainAction> {
             }
             return None;
         } else if args[0] == "--config" {
+            if crate::hdmti::is_locked() {
+                println!("The servers are fixed by this build!");
+                return None;
+            }
             if args.len() == 2 && !args[0].contains("host=") {
                 if crate::platform::is_installed() && is_root() {
                     // encrypted string used in renaming exe.
@@ -525,6 +529,10 @@ pub fn core_main() -> Option<CoreMainAction> {
         } else if args[0] == "--option" {
             if is_cli_setting_change_disabled() {
                 println!("Settings are disabled!");
+                return None;
+            }
+            if args.len() > 1 && crate::hdmti::is_locked_option(&args[1]) {
+                println!("The servers are fixed by this build!");
                 return None;
             }
             if crate::platform::is_installed() && is_root() {
@@ -757,7 +765,10 @@ fn import_config(path: &str) {
             log::info!("config written");
         }
     }
-    let config2: Config2 = load_path(path2.into());
+    let mut config2: Config2 = load_path(path2.into());
+    config2
+        .options
+        .retain(|k, _| !crate::hdmti::is_locked_option(k));
     if get_modified_time(&path2) > get_modified_time(&Config2::file()) {
         if store_path(Config2::file(), config2).is_err() {
             log::info!("config2 written");
