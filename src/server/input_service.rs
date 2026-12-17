@@ -1640,7 +1640,9 @@ fn handle_scroll_sequence(evt: &MouseEvent, conn: i32, kind: ScrollMode) {
     }
     match dispatch_inverted_scroll(evt.x, evt.y, |x, y| inject_scroll_sequence(kind, x, y)) {
         Err(err) => {
-            finish_scroll_sequence(kind);
+            if !is_finish {
+                finish_scroll_sequence(kind);
+            }
             *owner = None;
             hbb_common::throttled_log!(
                 SCROLL_ERROR_LOG_INTERVAL,
