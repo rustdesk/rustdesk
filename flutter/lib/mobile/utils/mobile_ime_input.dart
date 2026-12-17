@@ -239,13 +239,16 @@ class MobileImeInput {
     if (text.startsWith(base)) text = text.substring(base.length);
     final deletion =
         MobileImeEdit.deletion(before, oldEnd - backspaces, oldEnd);
+    final resetContext = !composing && deletion.mayUnindent;
+    // After unindenting, another Left can enter the previous line.
+    final skipLeft = resetContext && text.isEmpty && cursor < newEnd;
     return MobileImeEdit(
       moveBefore: oldEnd - _sentCursor,
       backspaces: deletion.backspaces + (deletedBoundary ? 1 : 0),
       text: text,
-      moveAfter: cursor - newEnd,
+      moveAfter: skipLeft ? 0 : cursor - newEnd,
       syncPlatform: sync,
-      resetContext: !composing && deletion.mayUnindent,
+      resetContext: resetContext,
     );
   }
 
