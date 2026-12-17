@@ -8,7 +8,7 @@ sess_bg x1 "$P x11 --secs 20"; sleep 4; vm 'cat /tmp/x1.log; vkms-crc 3'; cap ca
 echo "other gamma writer mid-way:"; sess 'xrandr --output $(xrandr | awk "/ connected/{print \$1; exit}") --gamma 1:1:1'; vm 'vkms-crc 1'; sleep 1; vm 'vkms-crc 2'
 sleep 16; vm 'cat /tmp/x1.log; vkms-crc 3'
 echo "### B: kill -9 then repair"
-sess_bg x2 "$P x11 --secs 60"; sleep 4; vm 'pkill -9 -f "privacy-probe x11"'; sleep 2; vm 'vkms-crc 3'; sess "$P x11-dump"
+sess_bg x2 "$P x11 --secs 60"; sleep 4; vm 'pkill -9 -f "[p]rivacy-probe x11"'; sleep 2; vm 'vkms-crc 3'; sess "$P x11-dump"
 sess "$P x11-repair"; vm 'vkms-crc 3'
 echo "### C: input grab"
 grab_test

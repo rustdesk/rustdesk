@@ -20,7 +20,7 @@ jobs:
           BR: e2e/linux-privacy-exp
           DE: ${{ matrix.de }}
         run: |
-          set -u
+          set +e -u
           export W=$HOME/w; mkdir -p $W/out; cd $W
           REPO="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git config --global user.name e2e; git config --global user.email e2e@localhost

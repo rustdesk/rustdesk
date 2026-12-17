@@ -57,8 +57,8 @@ boot_vm() { # $1 = display device args
 guest_base() {
   vm "pacman -Syu --noconfirm --needed $1 sddm libinput python python-evdev imagemagick > /tmp/pacman.log 2>&1; echo pacman=\$?; tail -3 /tmp/pacman.log"
   vm 'echo vkms > /etc/modules-load.d/vkms.conf; mkdir -p /etc/sddm.conf.d'
-  vmcp $F/privacy-probe $F/vkms-crc $F/uinput-type $F/mutter-cast.py root@127.0.0.1:/usr/local/bin/
-  vm 'chmod 755 /usr/local/bin/privacy-probe /usr/local/bin/vkms-crc /usr/local/bin/uinput-type /usr/local/bin/mutter-cast.py'
+  vmcp $F/privacy-probe $F/vkms-crc $F/uinput-type $F/mutter-cast.py $F/evwatch.py $F/portal-cast.py $F/kde-picker.py root@127.0.0.1:/usr/local/bin/
+  vm 'chmod 755 /usr/local/bin/privacy-probe /usr/local/bin/vkms-crc /usr/local/bin/uinput-type /usr/local/bin/*.py'
 }
 
 autologin_reboot() { # $1 = session name, $2 = extra sddm lines
@@ -76,16 +76,17 @@ fetch() { vmcp root@127.0.0.1:$1 $W/out/$2 >/dev/null 2>&1 && echo "$2 mean=$(me
 
 # Local input blocking: physical (QEMU PS/2) input must vanish, RustDesk's own uinput must pass.
 grab_test() {
-  vm 'systemctl stop libin grab 2>/dev/null; rm -f /tmp/libin.log /tmp/grab.log; systemd-run -q --unit=libin -p StandardOutput=append:/tmp/libin.log stdbuf -oL libinput debug-events --show-keycodes'
+  vm 'systemctl stop evw grab 2>/dev/null; rm -f /tmp/ev.log /tmp/grab.log; systemd-run -q --unit=evw -p StandardOutput=append:/tmp/ev.log python3 -u /usr/local/bin/evwatch.py'
   sleep 3
-  cnt() { vm 'grep -cE "KEYBOARD_KEY|POINTER_MOTION" /tmp/libin.log'; }
-  mon sendkey a >/dev/null; sleep 1; local c0=$(cnt); echo "GRAB physical before grab: $c0 events (expect >0)"
+  phys() { vm "grep '^EV' /tmp/ev.log | grep -vc \"'RustDesk UInput Keyboard'\\|'Some Other Keyboard'\""; }
+  named() { vm "grep -c \"^EV '$1'\" /tmp/ev.log"; }
+  mon sendkey a >/dev/null; mon mouse_move 15 15 >/dev/null; sleep 1; local p0=$(phys); echo "GRAB physical before grab: $p0 events (expect >0)"
   mon "sendkey shift 4000" >/dev/null; sleep 1
   vm 'systemd-run -q --unit=grab -p StandardOutput=append:/tmp/grab.log /usr/local/bin/privacy-probe grab --secs 25'; sleep 4
-  local c1=$(cnt)
-  mon sendkey b >/dev/null; mon mouse_move 20 20 >/dev/null; sleep 1; local c2=$(cnt); echo "GRAB physical while grabbed: $((c2-c1)) new (expect 0)"
-  vm 'uinput-type "RustDesk UInput Keyboard" "zz"'; sleep 1; local c3=$(cnt); echo "GRAB own uinput while grabbed: $((c3-c2)) new (expect 4)"
-  vm 'uinput-type "Some Other Keyboard" "yy"'; sleep 1; local c4=$(cnt); echo "GRAB foreign uinput while grabbed: $((c4-c3)) new (expect 0)"
-  sleep 18; local c5=$(cnt); mon sendkey c >/dev/null; sleep 1; local c6=$(cnt); echo "GRAB physical after release: $((c6-c5)) new (expect >0)"
-  vm 'cat /tmp/grab.log; grep -E "KEYBOARD_KEY|DEVICE_ADDED" /tmp/libin.log | tail -40'
+  local p1=$(phys)
+  mon sendkey b >/dev/null; mon mouse_move 20 20 >/dev/null; sleep 1; local p2=$(phys); echo "GRAB physical while grabbed: $((p2-p1)) new (expect 0)"
+  vm 'uinput-type "RustDesk UInput Keyboard" "zz"'; sleep 1; echo "GRAB own uinput while grabbed: $(named 'RustDesk UInput Keyboard') (expect 4)"
+  vm 'uinput-type "Some Other Keyboard" "yy"'; sleep 1; echo "GRAB foreign uinput while grabbed: $(named 'Some Other Keyboard') (expect 0)"
+  sleep 18; local p5=$(phys); mon sendkey c >/dev/null; mon mouse_move 10 10 >/dev/null; sleep 1; local p6=$(phys); echo "GRAB physical after release: $((p6-p5)) new (expect >0)"
+  vm 'cat /tmp/grab.log; grep -E "^(ADD|DEL)" /tmp/ev.log; grep "^EV" /tmp/ev.log | cut -d" " -f2- | sort | uniq -c | sort -rn | head -20'
 }
