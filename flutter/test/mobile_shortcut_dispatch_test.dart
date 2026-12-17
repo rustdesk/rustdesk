@@ -154,7 +154,7 @@ void main() {
     ('enter', LogicalKeyboardKey.enter),
     ('backspace', LogicalKeyboardKey.backspace),
   ]) {
-    testWidgets('bound Shift+$name reaches the shortcut handler before the IME',
+    testWidgets('bound Shift+$name stays a shortcut until key-up',
         (tester) async {
       final session = _Session();
       final binding =
@@ -167,12 +167,20 @@ void main() {
           onRemoteKey: (e) => handleMobileCommandKey(e, inputModel: input));
       await editor.type(tester, 'a', composing: true);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-      await tester.sendKeyEvent(key);
+      await tester.sendKeyDownEvent(key);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyRepeatEvent(key);
+      await tester.sendKeyUpEvent(key);
       await tester.pump();
       expect(editor.sent, [('a', false)]);
       expect(editor.backspaces, 0);
       expect(binding.keys.map((key) => key.$2), [true, true, false, false]);
+      if (key == LogicalKeyboardKey.backspace) {
+        await tester.sendKeyDownEvent(key);
+        await tester.sendKeyRepeatEvent(key);
+        await tester.sendKeyUpEvent(key);
+        expect(editor.backspaces, 2);
+      }
       await tester.pumpWidget(const SizedBox.shrink());
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   }
