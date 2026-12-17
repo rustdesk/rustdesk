@@ -1,0 +1,139 @@
+# Throwaway: builds the #17693 fix, the fix without its Rust half, and master (2b9ff2a81). Nothing is signed or published.
+name: i17693 camera dead keys builds
+
+on:
+  push:
+    branches: [e2e/i17693]
+    paths: [e2e/i17693/BUILD]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  # Master CI run at d6ccda5da; src/flutter_ffi.rs is unchanged up to this branch's base.
+  BRIDGE_RUN: "49995090980"
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fix, screen-only, base]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Revert to master where the variant says so
+        if: matrix.variant != 'fix'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 2b9ff2a81e4e0ea71e86c72bc2c0a7798c4be1f3
+          git checkout FETCH_HEAD -- src/flutter_ffi.rs
+          test "$(git hash-object src/flutter_ffi.rs)" = 6969ace0ceba18566287330c2684d64eb6b1e550
+          if [ "${{ matrix.variant }}" = base ]; then
+            git checkout FETCH_HEAD -- flutter/lib/desktop/screen/desktop_view_camera_screen.dart
+            test "$(git hash-object flutter/lib/desktop/screen/desktop_view_camera_screen.dart)" = a845b89d01c0381a39b1f0702e850eb44172264b
+          fi
+          git diff --cached --stat 371cd4f98
+
+      - name: Restore bridge files from master CI
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+          run-id: ${{ env.BRIDGE_RUN }}
+          github-token: ${{ github.token }}
+
+      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Provide unzip for flutter-action
+        shell: bash
+        run: |
+          if command -v unzip >/dev/null; then exit 0; fi
+          mkdir -p "$RUNNER_TEMP/unzip-shim"
+          cat > "$RUNNER_TEMP/unzip-shim/unzip" <<'SHIM'
+          #!/usr/bin/env bash
+          dest=.; zip=
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -d) dest=$2; shift 2 ;;
+              -*) shift ;;
+              *) zip=$1; shift ;;
+            esac
+          done
+          exec 7z x -y "-o$dest" "$zip" >/dev/null
+          SHIM
+          chmod +x "$RUNNER_TEMP/unzip-shim/unzip"
+          echo "$RUNNER_TEMP/unzip-shim" >> "$GITHUB_PATH"
+
+      - name: Install flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      - name: Replace engine with rustdesk custom flutter engine
+        run: |
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Patch flutter
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: "1.75"
+          targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
+
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: x86_64-pc-windows-msvc
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources }}
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        shell: bash
+        run: $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+
+      - name: Build rustdesk
+        run: |
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          mv ./flutter/build/windows/x64/runner/Release ./rustdesk
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rustdesk-windows-i17693-${{ matrix.variant }}
+          path: rustdesk
+          retention-days: 3

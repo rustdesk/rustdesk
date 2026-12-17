@@ -1,0 +1,47 @@
+# Throwaway: runs the #17693 dead-key e2e against the official 1.5.5 MSI, unpacked without installing.
+name: i17693 camera dead keys on 1.5.5
+
+on:
+  push:
+    branches: [e2e/i17693]
+    paths: [e2e/i17693/RELEASE]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Unpack the 1.5.5 MSI
+        shell: powershell
+        run: |
+          $msi = "$env:RUNNER_TEMP\rustdesk-1.5.5-x86_64.msi"
+          Invoke-WebRequest -Uri https://github.com/rustdesk/rustdesk/releases/download/1.5.5/rustdesk-1.5.5-x86_64.msi -OutFile $msi
+          if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne 'CE62A2B8A9071C295EB7A8661854005CAECA502A27D99FEE377EBC5E775EFA8B') { throw 'MSI SHA-256 mismatch' }
+          $p = Start-Process msiexec -ArgumentList '/a', "`"$msi`"", '/qn', "TARGETDIR=`"$env:RUNNER_TEMP\rd155`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /a exit $($p.ExitCode)" }
+          Get-ChildItem "$env:RUNNER_TEMP\rd155" -Recurse -Filter rustdesk.exe | ForEach-Object { "$($_.FullName) $($_.VersionInfo.FileVersion)" }
+
+      - name: Dead-key e2e
+        shell: powershell
+        run: |
+          $o = Get-CimInstance Win32_OperatingSystem
+          Write-Host "image $env:ImageOS $env:ImageVersion, $($o.Caption) $($o.Version)"
+          & .\e2e\i17693\windows.ps1 -Variant 'release-1.5.5' -Dir "$env:RUNNER_TEMP\rd155" -Out "$env:RUNNER_TEMP\out" -Cert "$PWD\e2e\i17693\cert.pem"
+
+      - name: Results
+        if: always()
+        shell: powershell
+        run: Get-ChildItem "$env:RUNNER_TEMP\out" -Filter *-summary.txt | Get-Content
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: i17693-release-1.5.5
+          path: ${{ runner.temp }}/out
+          retention-days: 3
