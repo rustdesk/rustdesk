@@ -23,11 +23,10 @@ echo "variant=$VARIANT changed=[$changed]"
 for f in $FILES; do echo "$(git hash-object $f) $f"; done | tee "$OUT/blobs.txt"
 git rev-parse HEAD > "$OUT/head.txt"
 
-sudo apt-get update -qq
-sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
-  libayatana-appindicator3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-  libxdo-dev libpulse-dev libasound2-dev libva-dev libxcb-randr0-dev libxcb-shape0-dev \
-  libxcb-xfixes0-dev libxfixes-dev libwayland-dev wayland-protocols >/dev/null
+sudo apt-get update -q
+# Only what the Flutter runner and its plugins need: librustdesk.so comes prebuilt.
+sudo apt-get install -y -q clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+  libstdc++-12-dev libayatana-appindicator3-dev libwayland-dev wayland-protocols
 
 pushd /opt >/dev/null
 sudo chown "$(id -u)" /opt
