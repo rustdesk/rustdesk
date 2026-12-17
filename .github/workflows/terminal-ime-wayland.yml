@@ -1,0 +1,84 @@
+name: Terminal IME on Wayland
+on:
+  push:
+    branches: ['e2e/17612-wayland']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  fcitx:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          run-id: 49833174640
+          name: rustdesk-1.5.5-x86_64.deb
+          github-token: ${{ github.token }}
+          path: /tmp/pkg
+      - name: Prepare sway, GTK and fcitx5
+        run: |
+          set -eu
+          echo "$ImageOS $ImageVersion"
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends sway wtype wlrctl wl-clipboard grim jq xvfb dbus-x11 fcitx5 fcitx5-frontend-gtk3 fcitx5-chinese-addons fonts-noto-cjk libxdo3 libgtk-3-0t64 libasound2t64 libxcb-randr0 libxcb-shape0 libxcb-xfixes0 libva2 libva-drm2 libva-x11-2 libgstreamer-plugins-base1.0-0 gstreamer1.0-pipewire libayatana-appindicator3-1 libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 libglu1-mesa clang ninja-build libgtk-3-dev libayatana-appindicator3-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxdo-dev libxfixes-dev libssl-dev liblzma-dev > /tmp/apt.txt
+          dpkg-query -W sway wtype wlrctl fcitx5 fcitx5-frontend-gtk3 fcitx5-chinese-addons libgtk-3-0t64
+          dpkg -L fcitx5-modules | grep -i wayland || true
+          dpkg-deb -x /tmp/pkg/*.deb /tmp/installed
+          cd /tmp/installed/usr/share/rustdesk
+          ldd ./rustdesk lib/librustdesk.so | grep 'not found' && exit 1 || true
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          run-id: 49833174640
+          name: bridge-artifact
+          github-token: ${{ github.token }}
+      - name: Build the baseline (master's xterm 4.0.0 from pub.dev) on Flutter 3.24.5
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD~1)" = 0331e7b09f8f548bebc47e52e23d279a48f3bf97
+          test "$(git rev-parse HEAD~2)" = 0ecb288fd10273fc3e5d789ad8cfe6af181aec13
+          git checkout HEAD~2 -- flutter/pubspec.yaml flutter/pubspec.lock
+          git diff --stat HEAD~1 -- flutter
+          curl --retry 3 -fsSL https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.24.5-stable.tar.xz -o /tmp/sdk.tar.xz
+          echo 'a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae  /tmp/sdk.tar.xz' | sha256sum -c -
+          tar -C /tmp -xf /tmp/sdk.tar.xz
+          export PATH="/tmp/flutter/bin:$PATH"
+          git -C /tmp/flutter apply "$PWD/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          mkdir -p target/release
+          cp /tmp/installed/usr/share/rustdesk/lib/librustdesk.so target/release/liblibrustdesk.so
+          cd flutter
+          flutter pub get --enforce-lockfile > /tmp/pub.log || { tail -30 /tmp/pub.log; exit 1; }
+          grep -A3 '"name": "xterm"' .dart_tool/package_config.json
+          if grep -q 748de2261d03a402ff6d7b753cda22c136ef79b4 .dart_tool/package_config.json; then exit 1; fi
+          flutter build linux --no-pub --release
+      - name: Run the four sessions
+        run: |
+          status=0
+          for im in fcitx wayland; do
+            for label in baseline fixed; do
+              if [ "$label" = baseline ]; then bundle="$PWD/flutter/build/linux/x64/release/bundle"; else bundle=/tmp/installed/usr/share/rustdesk; fi
+              echo "::group::$im $label"
+              dbus-run-session -- bash .github/terminal-ime-wayland.sh "$bundle" "$label" "$im" || { echo "RESULT $im $label failed"; status=1; }
+              echo "::endgroup::"
+              pkill -x rustdesk || true
+              pkill -x fcitx5 || true
+              pkill -x wtype || true
+              pkill -x wl-copy || true
+              pkill -x sway || true
+              pkill -x Xvfb || true
+              sleep 3
+            done
+          done
+          exit "$status"
+      - name: Save encrypted screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: terminal-wayland-images
+          path: /tmp/rd-wl-*.enc
+          retention-days: 1
+          if-no-files-found: warn
