@@ -1,6 +1,26 @@
 const String mcpHumanControlMessage =
-    'This session is under human control, so the agent may only read it. '
-    'Call request_control and wait for the user to approve first.';
+    'This session is under human control. Call request_control and wait for '
+    'the user to approve first.';
+
+const String mcpUnverifiedMessage =
+    'The connection to this peer is not verified end to end (for example a '
+    'direct IP address, or a server without a key), so the agent may not use '
+    'it. Connect through an ID server with a key.';
+
+final List<RegExp> _kMcpDirectAddress = [
+  RegExp(
+      r'^(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(:\d+)?$'),
+  RegExp(
+      r'^((([a-fA-F0-9]{1,4}:{1,2})+[a-fA-F0-9]{1,4})|(\[([a-fA-F0-9]{1,4}:{1,2})+[a-fA-F0-9]{1,4}\]:\d+))$'),
+  RegExp(
+      r'^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z-]{0,61}[a-z]:\d{1,5}$',
+      caseSensitive: false),
+];
+
+/// Ids RustDesk dials directly instead of through the ID server, as
+/// `is_direct_ip_access` in src/common.rs decides.
+bool mcpIsDirectAddress(String id) =>
+    _kMcpDirectAddress.any((r) => r.hasMatch(id));
 
 const String mcpNotReadyMessage =
     'The session is not ready yet: it is still connecting or waiting for '
@@ -123,6 +143,7 @@ const Set<String> kMcpBlockedStates = {
   'wrong_password',
   'needs_2fa',
   'error',
+  'unverified',
 };
 
 typedef McpConnectionStatus = ({String state, String? message});
@@ -155,17 +176,19 @@ McpConnectionStatus? mcpConnectionDialog(Map<String, dynamic> evt) {
 String? mcpNextStep(String state) {
   switch (state) {
     case 'needs_password':
-      return 'Call authenticate with the password, or ask the user to type '
-          'it in the RustDesk window.';
+      return 'Ask the user to type the password in the RustDesk window. When '
+          'they have, call get_session.';
     case 'wrong_password':
-      return 'The password was rejected. Call authenticate with the correct '
-          'password, or ask the user to type it in the RustDesk window.';
+      return 'The password was rejected. Ask the user to type the correct '
+          'password in the RustDesk window. When they have, call get_session.';
     case 'needs_2fa':
-      return 'Call authenticate with two_factor_code, or ask the user to '
-          'enter it in the RustDesk window.';
+      return 'Ask the user to enter the two-factor code in the RustDesk '
+          'window. When they have, call get_session.';
+    case 'unverified':
+      return 'The agent may not use this session; it stays open for the user.';
     case 'error':
-      return 'The connection failed. Call disconnect to close the window, '
-          'then try again later.';
+      return 'The connection failed. The user can retry or close it in the '
+          'RustDesk window; call get_session to see the result.';
     case 'waiting_for_remote_accept':
       return 'Waiting for the person at the remote computer to accept the '
           'request. Ask them to accept it, then call get_session with wait_ms.';

@@ -170,6 +170,7 @@ pub const OPTION_ALLOW_HTTPS_21114: &str = "allow-https-21114";
 pub const OPTION_USE_RAW_TCP_FOR_API: &str = "use-raw-tcp-for-api";
 pub const OPTION_HIDE_POWERED_BY_ME: &str = "hide-powered-by-me";
 pub const OPTION_MAIN_WINDOW_ALWAYS_ON_TOP: &str = "main-window-always-on-top";
+pub const OPTION_ALLOW_MCP_SERVER: &str = "allow-mcp-server";
 
 // flutter local options
 pub const OPTION_FLUTTER_REMOTE_MENUBAR_STATE: &str = "remoteMenubarState";

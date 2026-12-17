@@ -392,24 +392,6 @@ pub fn mcp_release_input(connection_id: String, grant_id: String, revoke: bool) 
 }
 
 #[allow(unused_variables)]
-pub fn session_mcp_authenticate(
-    session_id: SessionID,
-    grant_id: String,
-    password: Option<String>,
-    two_factor_code: Option<String>,
-) -> SyncReturn<bool> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    return SyncReturn(crate::flutter_mcp::authenticate(
-        session_id,
-        &grant_id,
-        password,
-        two_factor_code,
-    ));
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    SyncReturn(false)
-}
-
-#[allow(unused_variables)]
 pub fn session_try_set_agent_control(
     session_id: SessionID,
     connection_id: String,
@@ -704,27 +686,23 @@ pub fn session_set_trackpad_speed(session_id: SessionID, value: i32) {
 }
 
 pub fn session_lock_screen(session_id: SessionID) {
-    let send = || {
-        if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-            session.lock_screen();
-        }
-    };
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    crate::flutter_mcp::with_human_input(session_id, send);
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    send();
+    if crate::flutter_mcp::enabled() {
+        return crate::flutter_mcp::with_human_session(session_id, |s| s.lock_screen());
+    }
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.lock_screen();
+    }
 }
 
 pub fn session_ctrl_alt_del(session_id: SessionID) {
-    let send = || {
-        if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-            session.ctrl_alt_del();
-        }
-    };
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    crate::flutter_mcp::with_human_input(session_id, send);
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    send();
+    if crate::flutter_mcp::enabled() {
+        return crate::flutter_mcp::with_human_session(session_id, |s| s.ctrl_alt_del());
+    }
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.ctrl_alt_del();
+    }
 }
 
 pub fn session_switch_display(is_desktop: bool, session_id: SessionID, value: Vec<i32>) {
@@ -738,8 +716,9 @@ pub fn session_handle_flutter_key_event(
     lock_modes: i32,
     down_or_up: bool,
 ) {
-    let send = || {
-        if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if crate::flutter_mcp::enabled() {
+        return crate::flutter_mcp::with_human_session(session_id, |session| {
             let keyboard_mode = session.get_keyboard_mode();
             session.handle_flutter_key_event(
                 session_id,
@@ -749,12 +728,19 @@ pub fn session_handle_flutter_key_event(
                 lock_modes,
                 down_or_up,
             );
-        }
-    };
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    crate::flutter_mcp::with_human_input(session_id, send);
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    send();
+        });
+    }
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        let keyboard_mode = session.get_keyboard_mode();
+        session.handle_flutter_key_event(
+            session_id,
+            &keyboard_mode,
+            &character,
+            usb_hid,
+            lock_modes,
+            down_or_up,
+        );
+    }
 }
 
 pub fn session_handle_flutter_raw_key_event(
@@ -765,8 +751,9 @@ pub fn session_handle_flutter_raw_key_event(
     lock_modes: i32,
     down_or_up: bool,
 ) {
-    let send = || {
-        if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if crate::flutter_mcp::enabled() {
+        return crate::flutter_mcp::with_human_session(session_id, |session| {
             let keyboard_mode = session.get_keyboard_mode();
             session.handle_flutter_raw_key_event(
                 session_id,
@@ -777,12 +764,20 @@ pub fn session_handle_flutter_raw_key_event(
                 lock_modes,
                 down_or_up,
             );
-        }
-    };
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    crate::flutter_mcp::with_human_input(session_id, send);
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    send();
+        });
+    }
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        let keyboard_mode = session.get_keyboard_mode();
+        session.handle_flutter_raw_key_event(
+            session_id,
+            &keyboard_mode,
+            &name,
+            platform_code,
+            position_code,
+            lock_modes,
+            down_or_up,
+        );
+    }
 }
 
 // If the cursor jumps between remote page of two connections, leave view and enter view will be called.
@@ -824,29 +819,27 @@ pub fn session_input_key(
     shift: bool,
     command: bool,
 ) {
-    let send = || {
-        if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-            // #[cfg(any(target_os = "android", target_os = "ios"))]
-            session.input_key(&name, down, press, alt, ctrl, shift, command);
-        }
-    };
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    crate::flutter_mcp::with_human_key_input(session_id, &name, down, press, send);
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    send();
+    if crate::flutter_mcp::enabled() {
+        return crate::flutter_mcp::with_human_key_input(session_id, &name, down, press, |s| {
+            s.input_key(&name, down, press, alt, ctrl, shift, command)
+        });
+    }
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        // #[cfg(any(target_os = "android", target_os = "ios"))]
+        session.input_key(&name, down, press, alt, ctrl, shift, command);
+    }
 }
 
 pub fn session_input_string(session_id: SessionID, value: String) {
-    let send = || {
-        if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-            // #[cfg(any(target_os = "android", target_os = "ios"))]
-            session.input_string(&value);
-        }
-    };
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    crate::flutter_mcp::with_human_input(session_id, send);
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    send();
+    if crate::flutter_mcp::enabled() {
+        return crate::flutter_mcp::with_human_session(session_id, |s| s.input_string(&value));
+    }
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        // #[cfg(any(target_os = "android", target_os = "ios"))]
+        session.input_string(&value);
+    }
 }
 
 #[allow(unused_variables)]
@@ -949,8 +942,9 @@ pub fn session_get_peer_option(session_id: SessionID, name: String) -> String {
 
 pub fn session_input_os_password(session_id: SessionID, value: String) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    crate::flutter_mcp::input_os_password(session_id, value);
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if crate::flutter_mcp::enabled() {
+        return crate::flutter_mcp::input_os_password(session_id, value);
+    }
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.input_os_password(value, true);
     }
@@ -2162,13 +2156,11 @@ pub fn main_load_group() -> String {
 
 pub fn session_send_pointer(session_id: SessionID, msg: String) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        crate::flutter_mcp::send_human_pointer(session_id, &msg, || {
+    if crate::flutter_mcp::enabled() {
+        return crate::flutter_mcp::send_human_pointer(session_id, &msg, || {
             super::flutter::session_send_pointer(session_id, msg.clone());
         });
-        return;
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
     super::flutter::session_send_pointer(session_id, msg);
 }
 
@@ -2308,7 +2300,7 @@ fn send_mouse(session_id: SessionID, msg: String, _grant_id: Option<&str>) {
         }
         if let Some(session) = sessions::get_session_by_session_id(&session_id) {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            {
+            if _grant_id.is_some() || crate::flutter_mcp::enabled() {
                 crate::flutter_mcp::send_mouse(session_id, _grant_id, mask, || {
                     if _grant_id.is_some() {
                         crate::flutter_mcp::send_agent_mouse(
@@ -2320,7 +2312,6 @@ fn send_mouse(session_id: SessionID, msg: String, _grant_id: Option<&str>) {
                 });
                 return;
             }
-            #[cfg(any(target_os = "android", target_os = "ios"))]
             session.send_mouse(mask, x, y, alt, ctrl, shift, command);
         }
     }

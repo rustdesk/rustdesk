@@ -18,7 +18,6 @@ import 'mcp_utils.dart';
 const Duration _kSessionWaitTimeout = Duration(seconds: 20);
 const Duration _kWindowCallTimeout = Duration(seconds: 3);
 const Duration _kControlRequestTimeout = Duration(seconds: 70);
-const Duration _kAuthWaitTimeout = Duration(seconds: 20);
 // Longest a tool call blocks, kept under common MCP client request timeouts.
 // Approvals that take longer keep running and later calls pick them up.
 const Duration _kCallBudget = Duration(seconds: 25);
@@ -31,7 +30,7 @@ class McpWindowBusy extends McpToolException {
             'try again in a moment.');
 }
 
-enum _ControlApproval { newConnection, prompt, autoTakeover }
+enum _ControlApproval { newConnection, prompt }
 
 class RustDeskMcpBackend implements McpBackend {
   /// True grants initial control too; false denies, null means approval expired.
@@ -122,7 +121,7 @@ class RustDeskMcpBackend implements McpBackend {
             bind.sessionMcpConnectionId(sessionId: UuidValue(id));
         final session = _withNextStep({
           ...s,
-          'mode': _input[connection]?.active == true ? 'agent' : 'human',
+          'mode': _holds(id, _input[connection]) ? 'agent' : 'human',
         });
         sessions.add(session);
         if (connection.isNotEmpty && session['ready'] == true) {
@@ -132,6 +131,8 @@ class RustDeskMcpBackend implements McpBackend {
     }
     byConnection.values.forEach(mcpShareScreenshotDisplays);
     _input.removeWhere((id, _) => bind.mcpSessionId(connectionId: id).isEmpty);
+    _controlRequests
+        .removeWhere((id, _) => bind.mcpSessionId(connectionId: id).isEmpty);
     return sessions;
   }
 
@@ -190,6 +191,13 @@ class RustDeskMcpBackend implements McpBackend {
 
   McpInputState? _inputFor(String sessionId) =>
       _input[bind.sessionMcpConnectionId(sessionId: UuidValue(sessionId))];
+
+  // RustDesk can end a grant on its own, e.g. when a reconnect is not verified.
+  bool _holds(String sessionId, McpInputState? input) =>
+      input != null &&
+      input.active &&
+      bind.sessionGetAgentControl(sessionId: UuidValue(sessionId)) ==
+          input.grantId;
 
   void _checkGrant(String sessionId, McpInputState input) {
     _checkRunning();
@@ -271,8 +279,7 @@ class RustDeskMcpBackend implements McpBackend {
   }
 
   @override
-  Future<Map<String, dynamic>> connect(String peerId,
-      {String? password}) async {
+  Future<Map<String, dynamic>> connect(String peerId) async {
     peerId = peerId.replaceAll(' ', '');
     final deadline = DateTime.now().add(_kCallBudget);
     var opening = _opening.pending(peerId);
@@ -305,30 +312,34 @@ class RustDeskMcpBackend implements McpBackend {
     _checkGrant(sessionId, input);
     final settled = await _waitForSettled(
         sessionId, deadline.difference(DateTime.now()),
-        input: input, closeOnError: true);
+        input: input);
     _checkGrant(sessionId, input);
-    final state = settled['state'];
-    if (password != null &&
-        password.isNotEmpty &&
-        (state == 'needs_password' || state == 'wrong_password')) {
-      return _authenticate(sessionId, input, password, null,
-          deadline.difference(DateTime.now()));
-    }
     return settled;
   }
 
   Future<({String sessionId, McpInputState input})> _open(String peerId) async {
     _checkRunning();
-    final autoApprove =
-        mainGetLocalBoolOptionSync(kOptionMcpAutoApproveConnect);
-    if (!autoApprove) {
-      final allowed = await approveConnect(peerId);
-      if (allowed == null) {
-        throw McpToolException('Connection approval timed out for $peerId.');
-      }
-      if (!allowed) {
-        throw McpToolException('The user denied the connection to $peerId.');
-      }
+    // RustDesk rewrites `id/r` and `id@server` before it loads the peer's
+    // settings, so the checks below would read another peer's.
+    if (peerId.contains(RegExp(r'[@/\\]'))) {
+      throw McpToolException('Use the plain RustDesk ID, without "/r" or '
+          '"@server".');
+    }
+    if (mcpIsDirectAddress(peerId)) {
+      throw McpToolException(mcpUnverifiedMessage);
+    }
+    // Automatic OS login may type the saved OS password when the session starts.
+    if (bind.mainGetPeerOptionSync(id: peerId, key: 'auto-login').isNotEmpty) {
+      throw McpToolException('Automatic OS login is set for $peerId, so the '
+          'agent may not open it. Ask the user to connect it in RustDesk, '
+          'then call request_control.');
+    }
+    final allowed = await approveConnect(peerId);
+    if (allowed == null) {
+      throw McpToolException('Connection approval timed out for $peerId.');
+    }
+    if (!allowed) {
+      throw McpToolException('The user denied the connection to $peerId.');
     }
     // The human may have opened this peer while the prompt was up. That
     // session stays theirs; the next connect call returns it unchanged.
@@ -344,8 +355,6 @@ class RustDeskMcpBackend implements McpBackend {
           'connect again to get that session.');
     }
     _checkRunning();
-    // The password is not passed to the new window: its arguments are
-    // printed to the debug log. It is submitted once asked for.
     final sessionId = Uuid().v4();
     await rustDeskWinManager
         .newRemoteDesktop(peerId, sessionId: sessionId)
@@ -378,13 +387,12 @@ class RustDeskMcpBackend implements McpBackend {
 
   @override
   Future<String> requestControl(String sessionId) async {
-    await _find(sessionId);
+    final s = await _find(sessionId);
+    if (s['state'] == 'unverified') {
+      throw McpToolException(mcpUnverifiedMessage);
+    }
     try {
-      await _requestControl(
-          sessionId,
-          mainGetLocalBoolOptionSync(kOptionMcpAutoApproveControl)
-              ? _ControlApproval.autoTakeover
-              : _ControlApproval.prompt);
+      await _requestControl(sessionId, _ControlApproval.prompt);
       return 'Granted. The connection is now under agent control.';
     } on TimeoutException {
       return 'Not granted yet: the user has not answered the request in the '
@@ -403,7 +411,7 @@ class RustDeskMcpBackend implements McpBackend {
       throw McpToolException('Control has already been requested for this '
           'connection. Call connect again to get its current state.');
     }
-    if (request == null && current != null && current.active) return current;
+    if (request == null && _holds(sessionId, current)) return current!;
     if (request == null) {
       final id = Uuid().v4();
       request = (
@@ -480,7 +488,7 @@ class RustDeskMcpBackend implements McpBackend {
 
   Future<Map<String, dynamic>> _waitForSettled(
       String sessionId, Duration timeout,
-      {McpInputState? input, bool closeOnError = false}) async {
+      {McpInputState? input}) async {
     final deadline = DateTime.now().add(timeout);
     while (true) {
       Map<String, dynamic> s;
@@ -491,19 +499,12 @@ class RustDeskMcpBackend implements McpBackend {
         await Future.delayed(const Duration(milliseconds: 500));
         continue;
       }
-      if (input != null) _checkGrant(sessionId, input);
       final state = s['state'] as String;
+      // RustDesk has ended any agent control of an unverified connection.
+      if (state == 'unverified') throw McpToolException(mcpUnverifiedMessage);
+      if (input != null) _checkGrant(sessionId, input);
       if (state == 'error') {
         final reason = s['message'] ?? 'unknown error';
-        if (closeOnError && input != null) {
-          final result = await _callWindow(kWindowEventMcpClose,
-              {'session_id': sessionId, 'grant_id': input.grantId});
-          if (result is String) {
-            await takeOver(sessionId, input.grantId);
-            throw McpToolException('Connection failed: $reason. $result');
-          }
-          throw McpToolException('Connection failed: $reason.');
-        }
         throw McpToolException('Connection failed: $reason. ${s['next_step']}');
       }
       if (s['ready'] == true ||
@@ -525,74 +526,20 @@ class RustDeskMcpBackend implements McpBackend {
   }
 
   @override
-  Future<Map<String, dynamic>> authenticate(String sessionId,
-      {String? password, String? twoFactorCode}) async {
-    final input = _inputFor(sessionId);
-    if (input == null) throw McpToolException(mcpHumanControlMessage);
-    _checkGrant(sessionId, input);
-    final s = await _find(sessionId);
-    _checkGrant(sessionId, input);
-    final state = s['state'];
-    final wantsPassword =
-        state == 'needs_password' || state == 'wrong_password';
-    if (!wantsPassword && state != 'needs_2fa') {
-      throw McpToolException(state == 'ready'
-          ? 'The session is already authenticated.'
-          : 'The session is not waiting for credentials (state: $state).');
-    }
-    if (wantsPassword && password == null) {
-      throw McpToolException('This session needs a password.');
-    }
-    if (state == 'needs_2fa' && twoFactorCode == null) {
-      throw McpToolException('This session needs a two_factor_code.');
-    }
-    return _authenticate(sessionId, input, wantsPassword ? password : null,
-        wantsPassword ? null : twoFactorCode, _kAuthWaitTimeout);
-  }
-
-  Future<Map<String, dynamic>> _authenticate(
-      String sessionId,
-      McpInputState input,
-      String? password,
-      String? twoFactorCode,
-      Duration wait) async {
-    _checkGrant(sessionId, input);
-    await _callWindow(kWindowEventMcpAuthenticate,
-        {'session_id': sessionId, 'grant_id': input.grantId});
-    _checkGrant(sessionId, input);
-    // Native validation and credential emission hold the same ownership lock.
-    final sent = bind.sessionMcpAuthenticate(
-        sessionId: UuidValue(sessionId),
-        grantId: input.grantId,
-        password: password,
-        twoFactorCode: twoFactorCode);
-    if (!sent) {
-      throw McpToolException('Control changed; authentication was cancelled.');
-    }
-    final settled = await _waitForSettled(sessionId, wait, input: input);
-    if (settled['state'] == 'wrong_password') {
-      throw McpToolException(
-          'The password was rejected. ${settled['next_step']}');
-    }
-    if (twoFactorCode != null &&
-        settled['state'] == 'needs_2fa' &&
-        settled['message'] != null) {
-      throw McpToolException('${settled['message']} ${settled['next_step']}');
-    }
-    return settled;
-  }
-
-  @override
   Future<String> releaseControl(String sessionId) async {
     await _find(sessionId);
     final cancelled = _controlRequests.remove(_connectionId(sessionId));
     await releaseHeld(sessionId);
     await _refreshControl(cancelledRequest: cancelled?.id);
-    return 'Released. The human is in control; you can only read this session.';
+    return 'Released. The human is in control; call request_control to '
+        'continue.';
   }
 
   @override
   Future<McpImage> screenshot(String sessionId, {int display = 0}) async {
+    final input = _inputFor(sessionId);
+    if (input == null) throw McpToolException(mcpHumanControlMessage);
+    _checkGrant(sessionId, input);
     Future<void> checkDisplay() async =>
         mcpCheckScreenshotDisplay(await _ready(sessionId), display);
     await checkDisplay();
@@ -604,7 +551,11 @@ class RustDeskMcpBackend implements McpBackend {
         await previous;
         await checkDisplay();
       }
-      return await _screenshot(sessionId, display);
+      _checkGrant(sessionId, input);
+      final image = await _screenshot(sessionId, display);
+      // The human may have taken over while the peer was capturing.
+      _checkGrant(sessionId, input);
+      return image;
     } finally {
       done.complete();
       if (_lastScreenshot == done.future) _lastScreenshot = null;
@@ -879,10 +830,8 @@ class RustDeskMcpBackend implements McpBackend {
       }
     });
     final result = await closing;
-    if (result is String) {
-      await _refreshControl();
-      throw McpToolException(result);
-    }
+    await _refreshControl();
+    if (result is String) throw McpToolException(result);
     if (result != true) {
       throw McpToolException('Control changed or the session was closed.');
     }

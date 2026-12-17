@@ -10,16 +10,21 @@ The Bearer token is stored as a plain-text local option, `mcp-server-token`, in 
 
 ## Connection and takeover approval
 
-Two settings control separate prompts:
-
-- **Automatically approve new connections and initial agent control** (`allow-mcp-auto-approve-connect`): skip the controller's prompt when opening a new remote session. Approval includes the new session's initial agent control; the connection is not read-only. The peer's password, two-factor authentication and incoming acceptance requirements still apply.
-- **Automatically approve agent takeover of existing sessions** (`allow-mcp-auto-approve`): skip the prompt for `request_control` on a session already open under human control. It does not approve new connections.
-
-Both default to off. For existing installations, the original `allow-mcp-auto-approve` value continues to govern takeover only; the new connection setting remains off until explicitly enabled. New-connection approval can therefore reappear after an upgrade even if the old combined setting was enabled. Taking control back always cancels the agent grant; these settings do not prevent human takeover.
+Every new connection and every takeover of a session already open under human control needs your approval in RustDesk; there is no automatic approval. Taking control back always cancels the agent grant.
 
 An unanswered connection or takeover prompt expires after 60 seconds and reports an approval timeout, distinct from an explicit denial. Tool calls wait for at most about 25 seconds at a time; if approval is still pending, call the same tool again to keep waiting on that request.
 
+## Credentials
+
+The server has no tool or argument that accepts a password or a two-factor code. When a session asks for one, type it in the RustDesk window; the agent sees only the session state. The agent cannot send the OS password saved for a peer, and it does not open peers set to log in to the OS automatically: connect those yourself, then approve a takeover.
+
+## Verified connections
+
+The agent uses only sessions whose peer identity RustDesk verified, so the encryption is end to end. Direct IP or `domain:port` addresses, and servers without a key, report the state `unverified` and are refused. `connect` takes only a plain RustDesk ID, not `id/r` or `id@server`. If a connection turns out not to be verified, including after a reconnect, RustDesk ends agent control of it and grants none until a verified connection replaces it; the window stays open for the user.
+
 ## Screenshots and pointer coordinates
+
+Screenshots need agent control, like input: a session under human control returns no screen.
 
 `get_session` and `list_sessions` report `screenshot_supported` and `screenshot_displays` for each ready session. Choose a display index from `screenshot_displays` for `screenshot` or `screenshot_after_ms`. These indices include the monitors shown in other windows of the same connection. To capture another monitor, select it in a remote window. The default display index is `0`. On older peers, the controller relies on the monitor selections reported by the windows. If a monitor is added or capture changes during a request, a screenshot may still time out. Reselect the monitor and retry.
 
@@ -31,13 +36,12 @@ RustDesk maps those original pixels to the selected monitor's input coordinates,
 
 ## Remote session actions
 
-`remote_action` runs `ctrl_alt_del`, `lock_screen` or `os_password`. It requires current agent control, keyboard permission and a non-view-only session, and shares the input queue and native grant checks with the input tools. Taking control back cancels queued actions.
+`remote_action` runs `ctrl_alt_del` or `lock_screen`. It requires current agent control, keyboard permission and a non-view-only session, and shares the input queue and native grant checks with the input tools. Taking control back cancels queued actions.
 
 - `ctrl_alt_del`: Windows requires the peer's reported SAS support (normally an installed/elevated service); on Linux this is the desktop's Ctrl+Alt+Del shortcut, not Windows SAS.
 - `lock_screen`: request the existing Windows, macOS or Linux lock action.
-- `os_password`: use the OS password already saved for this peer in the session toolbar. It is not accepted as a tool argument or returned to the agent. Windows/macOS peers version 1.5.1 or newer, or Linux peers version 1.5.6 or newer, are required; older and other platforms are refused. It sends the existing `OSLogin` message, whose peer handler checks the login/lock screen before input. It never falls back to typing a password into an arbitrary focused application. Show the sign-in/unlock UI first; this action does not wake or click it for you.
 
-An `ok` result means the action was sent, not that locking or login succeeded. The OSLogin handler silently ignores the request when the peer is not locked, and a fork reporting a supported version but lacking that handler may ignore it too. Check the resulting screen. The saved-password operation reuses the existing peer handler and its input scheduling; it does not add a new execution acknowledgement.
+An `ok` result means the action was sent, not that it succeeded. Check the resulting screen.
 
 ## Text input
 

@@ -8,6 +8,7 @@ import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/mcp/mcp_backend.dart';
 import 'package:flutter_hbb/mcp/mcp_dispatcher.dart';
 import 'package:flutter_hbb/mcp/mcp_remote_window.dart';
+import 'package:flutter_hbb/mcp/mcp_utils.dart';
 import 'package:flutter_hbb/main.dart' show kWindowId;
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -17,6 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _Binding extends Fake implements RustdeskImpl {
   final options = <String, String>{};
+  final peerOptions = <String, String>{};
 
   @override
   String translate(
@@ -36,7 +38,7 @@ class _Binding extends Fake implements RustdeskImpl {
   @override
   String mainGetPeerOptionSync(
           {required String id, required String key, dynamic hint}) =>
-      '';
+      peerOptions['$id/$key'] ?? '';
 
   @override
   String mainGetPeerSync({required String id, dynamic hint}) => '{"info":{}}';
@@ -90,6 +92,26 @@ class _Backend extends RustDeskMcpBackend {
           : [];
 }
 
+class _HumanSession extends RustDeskMcpBackend {
+  _HumanSession() : super(approveConnect: (_) async => false);
+
+  @override
+  Future<List<Map<String, dynamic>>> listSessions() async => [
+        {
+          'peer_id': '123',
+          'session_id': '00000000-0000-4000-8000-000000000001',
+          'mode': 'human',
+          'ready': true,
+          'state': 'ready',
+          'screenshot_supported': true,
+          'screenshot_displays': [0],
+          'displays': [
+            {'index': 0, 'x': 0, 'y': 0, 'width': 800, 'height': 600}
+          ],
+        }
+      ];
+}
+
 Matcher toolError(String message) => throwsA(isA<McpToolException>()
     .having((error) => error.message, 'message', message));
 
@@ -102,34 +124,40 @@ void main() {
     platformFFI.setBindingForTesting(binding);
   });
 
-  test('legacy control autoapproval still asks before a new connection',
+  test('connect refuses direct addresses and automatic OS login unasked',
       () async {
-    binding.options[kOptionMcpAutoApproveControl] = 'Y';
-    var asked = 0;
-    final backend = _Backend((peerId) async {
-      asked++;
-      expect(peerId, '123');
-      return false;
-    });
-    await expectLater(backend.connect('123'),
-        toolError('The user denied the connection to 123.'));
-    expect(asked, 1);
-    expect(kOptionMcpAutoApproveControl, 'allow-mcp-auto-approve');
-  });
-
-  test('connection autoapproval does not require control autoapproval',
-      () async {
-    binding.options[kOptionMcpAutoApproveConnect] = 'Y';
+    binding.peerOptions['123/auto-login'] = 'Y';
     final backend = _Backend((_) async {
-      fail('New connection autoapproval must skip its prompt.');
-    })
-      ..openedMeanwhile = true;
-    // Stop at the existing-session guard; no native session is opened.
+      fail('A refused peer must not ask the user.');
+    });
+    for (final peer in [
+      '192.168.1.2',
+      '192.168.1.2:21118',
+      'host.example:21118'
+    ]) {
+      await expectLater(backend.connect(peer), toolError(mcpUnverifiedMessage));
+    }
     await expectLater(
         backend.connect('123'),
-        toolError('The user opened 123 meanwhile. Call '
-            'connect again to get that session.'));
-    expect(binding.options[kOptionMcpAutoApproveControl], isNull);
+        toolError('Automatic OS login is set for 123, so the agent may not '
+            'open it. Ask the user to connect it in RustDesk, then call '
+            'request_control.'));
+    for (final peer in [
+      '123/r',
+      r'123\r',
+      '192.168.1.2/r',
+      '123@host.example'
+    ]) {
+      await expectLater(backend.connect(peer),
+          toolError('Use the plain RustDesk ID, without "/r" or "@server".'));
+    }
+  });
+
+  test('a session under human control returns no screenshot', () async {
+    binding.tab = '00000000-0000-4000-8000-000000000001';
+    final backend = _HumanSession();
+    await expectLater(
+        backend.screenshot(binding.tab), toolError(mcpHumanControlMessage));
   });
 
   for (final reuse in [false, true]) {
@@ -183,6 +211,9 @@ void main() {
         expect(session['session_id'], binding.tab);
         expect(session['mode'], 'agent');
         expect(binding.grant, isNotEmpty);
+        // RustDesk ended the grant, e.g. after an unverified reconnect.
+        binding.grant = '';
+        expect((await backend.connect('123'))['mode'], 'human');
       }
     });
   }

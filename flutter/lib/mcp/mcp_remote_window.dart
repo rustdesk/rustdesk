@@ -11,6 +11,8 @@ import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 
+import 'mcp_utils.dart';
+
 const Duration _kControlRequestTimeout = Duration(seconds: 60);
 
 /// Handles the MCP calls the main window sends to a remote window. [pages]
@@ -51,15 +53,6 @@ Future<dynamic> handleMcpWindowCall(
         ffi.ffiModel.refreshAgentControl();
       }
       return true;
-    case kWindowEventMcpAuthenticate:
-      final args = jsonDecode(arguments as String);
-      final ffi = _bySessionId(sessions, args['session_id']);
-      if (ffi == null || ffi.ffiModel.agentControlGrant != args['grant_id']) {
-        return false;
-      }
-      ffi.dialogManager.dismissAll();
-      ffi.ffiModel.mcpPendingStatus = (state: 'connecting', message: null);
-      return true;
     case kWindowEventMcpClose:
       final args = jsonDecode(arguments as String);
       final entry = sessions.entries
@@ -94,8 +87,15 @@ Future<dynamic> handleMcpWindowCall(
 Map<String, dynamic> _describe(String peerId, FFI ffi) {
   final pi = ffi.ffiModel.pi;
   final pending = ffi.ffiModel.mcpPendingStatus;
+  // Unknown until the connection is up. Agents only use connections whose
+  // peer identity was verified.
+  final unverified = ffi.ffiModel.secure == false;
   final ready = pending == null &&
+      !unverified &&
+      ffi.ffiModel.secure == true &&
       pi.isSet.value &&
+      // The window still shows "waiting for image", or a Windows session picker.
+      !ffi.ffiModel.waitForFirstImage.value &&
       bind.sessionGetCommonSync(
               sessionId: ffi.sessionId, key: 'is_desktop_ready', param: '') ==
           'true';
@@ -111,8 +111,13 @@ Map<String, dynamic> _describe(String peerId, FFI ffi) {
     'mode': ffi.ffiModel.agentControl ? 'agent' : 'human',
     'ready': ready,
     'is_wayland': pi.isWayland,
-    'state': pending?.state ?? (ready ? 'ready' : 'connecting'),
-    if (pending?.message != null) 'message': pending!.message,
+    'state': unverified
+        ? 'unverified'
+        : pending?.state ?? (ready ? 'ready' : 'connecting'),
+    if (unverified)
+      'message': mcpUnverifiedMessage
+    else if (pending?.message != null)
+      'message': pending!.message,
     if (ready) ...{
       'screenshot_supported': screenshots,
       'screenshot_displays': [
@@ -136,11 +141,6 @@ Map<String, dynamic> _describe(String peerId, FFI ffi) {
     },
   };
 }
-
-FFI? _bySessionId(Map<String, FFI> sessions, Object? sessionId) =>
-    sessions.values
-        .where((f) => f.sessionId.toString() == sessionId)
-        .firstOrNull;
 
 Future<bool?> _askAgentControl(String peerId, FFI ffi, String requestId) async {
   final window = WindowController.fromWindowId(kWindowId!);

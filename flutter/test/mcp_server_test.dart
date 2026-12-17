@@ -45,9 +45,8 @@ class _FakeBackend implements McpBackend {
       ];
 
   @override
-  Future<Map<String, dynamic>> connect(String peerId,
-      {String? password}) async {
-    calls.add('connect $peerId $password');
+  Future<Map<String, dynamic>> connect(String peerId) async {
+    calls.add('connect $peerId');
     return {'session_id': 'abc', 'peer_id': peerId};
   }
 
@@ -69,13 +68,6 @@ class _FakeBackend implements McpBackend {
   Future<Map<String, dynamic>> getSession(String sessionId,
       {int waitMs = 0}) async {
     calls.add('get_session $sessionId $waitMs');
-    return {'session_id': sessionId, 'state': 'ready'};
-  }
-
-  @override
-  Future<Map<String, dynamic>> authenticate(String sessionId,
-      {String? password, String? twoFactorCode}) async {
-    calls.add('authenticate $sessionId $password $twoFactorCode');
     return {'session_id': sessionId, 'state': 'ready'};
   }
 
@@ -215,7 +207,6 @@ void main() {
         'request_control',
         'release_control',
         'get_session',
-        'authenticate',
         'screenshot',
         'mouse',
         'scroll',
@@ -337,21 +328,6 @@ void main() {
       expect(r['result']['isError'], true);
       expect(r['result']['content'][0]['text'], contains('VK_RETURN'));
       expect(backend.calls, isEmpty);
-    });
-
-    test('authenticate needs a credential and forwards it', () async {
-      var r =
-          await _rpc(dispatcher, _call('authenticate', {'session_id': 's'}));
-      expect(r['result']['isError'], true);
-      r = await _rpc(dispatcher,
-          _call('authenticate', {'session_id': 's', 'password': 1234}));
-      expect(r['result']['isError'], true);
-      expect(backend.calls, isEmpty);
-      r = await _rpc(dispatcher,
-          _call('authenticate', {'session_id': 's', 'password': 'pw'}));
-      expect(r['result']['isError'], false);
-      expect(backend.calls, ['authenticate s pw null']);
-      expect(jsonEncode(r), isNot(contains('pw"')));
     });
 
     test('get_session passes the wait', () async {
@@ -685,8 +661,8 @@ void main() {
             'screenshot_after_ms': 0,
           }));
       expect(shot['result']['content'][1]['type'], 'image');
-      expect(
-          backend.calls.sublist(3), ['action s lock_screen', 'screenshot s 1']);
+      expect(backend.calls.sublist(kMcpRemoteActions.length),
+          ['action s lock_screen', 'screenshot s 1']);
     });
 
     test('backend failures become tool errors', () async {

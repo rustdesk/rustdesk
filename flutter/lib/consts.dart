@@ -85,7 +85,6 @@ const String kWindowEventOpenMonitorSession = "open_monitor_session";
 const String kWindowEventMcpListSessions = "mcp_list_sessions";
 const String kWindowEventMcpRefreshControl = "mcp_refresh_control";
 const String kWindowEventMcpRequestControl = "mcp_request_control";
-const String kWindowEventMcpAuthenticate = "mcp_authenticate";
 const String kWindowEventMcpClose = "mcp_close_session";
 const String kWindowEventMcpControlTakenOver = "mcp_control_taken_over";
 const String kWindowEventMcpStop = "mcp_stop";
@@ -107,10 +106,6 @@ const String kOptionEnableLanDiscovery = "enable-lan-discovery";
 const String kOptionEnableMcpServer = "allow-mcp-server";
 const String kOptionMcpServerPort = "mcp-server-port";
 const String kOptionMcpServerToken = "mcp-server-token";
-// Keep the existing key for control only; upgrading must not auto-approve
-// new connections without an explicit opt-in. Both allow-* options default off.
-const String kOptionMcpAutoApproveControl = "allow-mcp-auto-approve";
-const String kOptionMcpAutoApproveConnect = "allow-mcp-auto-approve-connect";
 const String kOptionWhitelist = "whitelist";
 const String kOptionIpBlacklist = "ip-blacklist";
 const String kOptionIdWhitelist = "id-whitelist";

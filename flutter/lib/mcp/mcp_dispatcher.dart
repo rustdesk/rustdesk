@@ -35,7 +35,7 @@ abstract class McpBackend {
   /// Opens a remote desktop session and returns its description. While the
   /// user has not answered or the window is still opening, returns a
   /// description with state `opening` and no `session_id`.
-  Future<Map<String, dynamic>> connect(String peerId, {String? password});
+  Future<Map<String, dynamic>> connect(String peerId);
 
   /// Lists every open session with its `mode`: `agent` or `human`.
   Future<List<Map<String, dynamic>>> listSessions();
@@ -47,9 +47,6 @@ abstract class McpBackend {
   /// Returns one session's status. With [waitMs] > 0, waits until it is ready
   /// or needs credentials, and throws if the connection failed.
   Future<Map<String, dynamic>> getSession(String sessionId, {int waitMs = 0});
-
-  Future<Map<String, dynamic>> authenticate(String sessionId,
-      {String? password, String? twoFactorCode});
 
   Future<McpImage> screenshot(String sessionId, {int display = 0});
 
@@ -176,6 +173,7 @@ const _sessionSchema = {
         'needs_2fa',
         'waiting_for_remote_accept',
         'error',
+        'unverified',
       ],
     },
     'message': {'type': 'string'},
@@ -246,11 +244,11 @@ class McpDispatcher {
         try {
           final image = await backend.screenshot(sid(a), display: display);
           (result['content'] as List).addAll(_imageContent(image, display));
-        } on McpToolException catch (e) {
+        } catch (e) {
           (result['content'] as List).add({
             'type': 'text',
             'text': 'The input was sent, but the screenshot failed: '
-                '${e.message}',
+                '${e is McpToolException ? e.message : e}',
           });
         }
       }
@@ -290,15 +288,15 @@ class McpDispatcher {
       _Tool(
         'connect',
         'Open a remote desktop session to a peer. The user approves the '
-            'new connection and its initial agent control unless automatic '
-            'approval of new connections is enabled. The separate takeover '
-            'setting applies to sessions that are already open. Returns a '
+            'new connection and its initial agent control. Returns a '
             '`session_id` for the other tools. A new session starts under '
             'agent control. If the peer is already open, that session is '
             'returned unchanged. Waits up to about 25 seconds: returns once '
             'the session is ready, fails with the reason if the connection '
             'fails, or returns early with a `state` such as `needs_password` '
-            'and a `next_step`. State `opening` means the user has not '
+            'and a `next_step`. Passwords and two-factor codes are entered by '
+            'the user in the RustDesk window, never through this server. '
+            'State `opening` means the user has not '
             'answered yet or the window is still opening; call connect again '
             'with the same peer_id to keep waiting.',
         {
@@ -306,26 +304,21 @@ class McpDispatcher {
             'type': 'string',
             'description': 'RustDesk ID of the peer.'
           },
-          'password': {
-            'type': 'string',
-            'description': 'Optional password. Omit to use a saved one.',
-          },
         },
         ['peer_id'],
         {..._safeWrite, 'idempotentHint': true},
-        (a) async => structured(await backend.connect(
-            _requireString(a, 'peer_id'),
-            password: _optionalString(a, 'password'))),
+        (a) async =>
+            structured(await backend.connect(_requireString(a, 'peer_id'))),
         outputSchema: _sessionSchema,
       ),
       _Tool(
         'list_sessions',
         'List all open remote desktop sessions with their mode. `agent` means '
             'you have exclusive control and the human is blocked. `human` means '
-            'the human is in control: you may only read (screenshot) until '
-            'request_control is granted. `state` is `connecting`, `ready`, '
+            'the human is in control: you cannot use it until request_control '
+            'is granted. `state` is `connecting`, `ready`, '
             '`needs_password`, `wrong_password`, `needs_2fa`, '
-            '`waiting_for_remote_accept` or `error`, with a '
+            '`waiting_for_remote_accept`, `unverified` or `error`, with a '
             '`next_step` when it is not ready. `displays` gives each '
             'display\'s size and position.',
         {},
@@ -360,36 +353,9 @@ class McpDispatcher {
         outputSchema: _sessionSchema,
       ),
       _Tool(
-        'authenticate',
-        'Submit a password or two-factor code to a session whose state is '
-            '`needs_password`, `wrong_password` or `needs_2fa`. Needs agent '
-            'control. Credentials are used once and never saved. Prefer asking '
-            'the user to type secrets in the RustDesk window.',
-        {
-          'session_id': _sessionIdProp,
-          'password': {'type': 'string'},
-          'two_factor_code': {'type': 'string'},
-        },
-        ['session_id'],
-        _safeWrite,
-        (a) async {
-          final password = _optionalString(a, 'password');
-          final code = _optionalString(a, 'two_factor_code');
-          if ((password == null || password.isEmpty) &&
-              (code == null || code.isEmpty)) {
-            throw McpToolException('Provide password or two_factor_code.');
-          }
-          return structured(await backend.authenticate(sid(a),
-              password: password, twoFactorCode: code));
-        },
-        outputSchema: _sessionSchema,
-      ),
-      _Tool(
         'request_control',
         'Ask for exclusive control of a session that is under human control. '
-            'The user must approve unless automatic takeover of existing '
-            'sessions is enabled; this is separate from new-connection '
-            'approval. Waits up '
+            'The user must approve. Waits up '
             'to about 25 seconds for the answer; if the user has not answered '
             'by then, says so, and calling request_control again keeps '
             'waiting for the same request. The human can take control back '
@@ -402,7 +368,7 @@ class McpDispatcher {
       _Tool(
         'release_control',
         'Hand a session back to the human, for example when your task is '
-            'done or you need them to act. Afterwards you can only read it. '
+            'done or you need them to act. Afterwards you cannot use it. '
             'Call request_control to get control again.',
         {'session_id': _sessionIdProp},
         ['session_id'],
@@ -416,7 +382,7 @@ class McpDispatcher {
             'Mouse coordinates always use original remote display pixels: '
             'multiply image coordinates by coordinate_scale_x/y from the '
             'result before clicking. Scaling reduces returned image bytes, '
-            'not the peer capture time. Allowed in either mode. Take one before '
+            'not the peer capture time. Needs agent control. Take one before '
             'clicking and another afterwards to check the result, or pass '
             '`screenshot_after_ms` to an input tool.',
         {
@@ -754,14 +720,8 @@ class McpDispatcher {
         'Send a session toolbar action that ordinary keys cannot express. '
             '`ctrl_alt_del` sends Ctrl+Alt+Del (the secure attention '
             'sequence), e.g. to reach the Windows sign-in screen. '
-            '`lock_screen` locks the remote session. `os_password` sends the '
-            'OS password saved for this peer through its guarded OS login '
-            'path; you never see the password. Requires Windows or macOS '
-            '1.5.1 or newer, or Linux 1.5.6 or newer; older and other peers '
-            'are refused. The peer '
-            'types it and presses Enter only at its login or lock screen. '
-            'Show the sign-in screen first. Success means the action was '
-            'sent, not that the OS accepted it; check a screenshot. '
+            '`lock_screen` locks the remote session. Success means the action '
+            'was sent, not that the OS accepted it; check a screenshot. '
             'Ctrl+Alt+Del requires Windows secure attention support or Linux. '
             'Needs agent control and remote keyboard permission.',
         {
@@ -957,7 +917,6 @@ const Set<String> kMcpKeyActions = {'press', 'down', 'up'};
 const Set<String> kMcpRemoteActions = {
   'ctrl_alt_del',
   'lock_screen',
-  'os_password',
 };
 
 const Map<String, String> kMcpModifierKeyNames = {
@@ -1012,12 +971,6 @@ class _RpcError implements Exception {
 
 int _optionalInt(Map<String, dynamic> args, String key) =>
     args[key] == null ? 0 : _requireInt(args, key);
-
-String? _optionalString(Map<String, dynamic> args, String key) {
-  final v = args[key];
-  if (v == null || v is String) return v as String?;
-  throw McpToolException('Missing or invalid argument: $key');
-}
 
 String _requireString(Map<String, dynamic> args, String key) {
   final v = args[key];

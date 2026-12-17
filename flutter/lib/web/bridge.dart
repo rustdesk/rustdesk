@@ -2053,14 +2053,6 @@ class RustdeskImpl {
           dynamic hint}) async =>
       'Not supported';
 
-  bool sessionMcpAuthenticate(
-          {required UuidValue sessionId,
-          required String grantId,
-          String? password,
-          String? twoFactorCode,
-          dynamic hint}) =>
-      false;
-
   bool sessionTrySetAgentControl(
           {required UuidValue sessionId,
           required String connectionId,

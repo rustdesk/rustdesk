@@ -4404,12 +4404,40 @@ pub fn send_pointer_device_event(
 /// * `interface` - The interface for sending data.
 /// * `send_left_click` - Whether to send a click event.
 fn activate_os(interface: &impl Interface, send_left_click: bool) {
-    activate_os_while(interface, send_left_click, |send| {
-        send();
-        true
-    });
+    let left_down = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_DOWN;
+    let left_up = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_UP;
+    let right_down = MOUSE_BUTTON_RIGHT << 3 | MOUSE_TYPE_DOWN;
+    let right_up = MOUSE_BUTTON_RIGHT << 3 | MOUSE_TYPE_UP;
+    send_mouse(left_up, 0, 0, false, false, false, false, interface);
+    std::thread::sleep(Duration::from_millis(50));
+    send_mouse(0, 0, 0, false, false, false, false, interface);
+    std::thread::sleep(Duration::from_millis(50));
+    send_mouse(0, 3, 3, false, false, false, false, interface);
+    let (click_down, click_up) = if send_left_click {
+        (left_down, left_up)
+    } else {
+        (right_down, right_up)
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    send_mouse(click_down, 0, 0, false, false, false, false, interface);
+    send_mouse(click_up, 0, 0, false, false, false, false, interface);
+    /*
+    let mut key_event = KeyEvent::new();
+    // do not use Esc, which has problem with Linux
+    key_event.set_control_key(ControlKey::RightArrow);
+    key_event.press = true;
+    let mut msg_out = Message::new();
+    msg_out.set_key_event(key_event.clone());
+    interface.send(Data::Message(msg_out.clone()));
+    */
 }
 
+/// [`activate_os`] that sends each step only while `allow` lets it, so agent
+/// control taken in between stops the rest. Returns whether every step was sent.
+#[cfg(all(
+    feature = "flutter",
+    not(any(target_os = "android", target_os = "ios"))
+))]
 pub(crate) fn activate_os_while(
     interface: &impl Interface,
     send_left_click: bool,
@@ -4434,6 +4462,10 @@ pub(crate) fn activate_os_while(
     })
 }
 
+#[cfg(all(
+    feature = "flutter",
+    not(any(target_os = "android", target_os = "ios"))
+))]
 pub(crate) const OS_PASSWORD_PROMPT_DELAY: Duration = Duration::from_millis(1200);
 
 /// Input the OS's password.
@@ -4461,7 +4493,7 @@ pub(crate) fn _input_os_password(p: String, activate: bool, interface: impl Inte
     if activate {
         // Click event is used to bring up the password input box.
         activate_os(&interface, input_password);
-        std::thread::sleep(OS_PASSWORD_PROMPT_DELAY);
+        std::thread::sleep(Duration::from_millis(1200));
     }
     if !input_password {
         return;
@@ -4488,7 +4520,7 @@ pub fn auto_login(p: String, pi: &PeerInfo, interface: impl Interface) {
     }
     std::thread::spawn(move || {
         activate_os(&interface, true);
-        std::thread::sleep(OS_PASSWORD_PROMPT_DELAY);
+        std::thread::sleep(Duration::from_millis(1200));
         let mut msg_out = Message::new();
         msg_out.set_os_login(OSLogin {
             password: p,
@@ -4499,7 +4531,7 @@ pub fn auto_login(p: String, pi: &PeerInfo, interface: impl Interface) {
 }
 
 /// Windows and macOS peers from the 1.5.1 release, and Linux peers from 1.5.6, handle `os_login`.
-pub(crate) fn is_peer_handling_os_login(pi: &PeerInfo) -> bool {
+fn is_peer_handling_os_login(pi: &PeerInfo) -> bool {
     if pi.platform == crate::common::PLATFORM_LINUX {
         return hbb_common::get_version_number(&pi.version)
             >= hbb_common::get_version_number("1.5.6");

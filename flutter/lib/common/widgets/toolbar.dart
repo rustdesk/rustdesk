@@ -497,7 +497,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
             icon: Icon(Icons.edit, color: isMobile ? MyTheme.accent : null),
           ),
         ),
-        onPressed: ffi.ffiModel.viewOnly
+        onPressed: ffi.ffiModel.agentControl
             ? null
             : () => handleOsPasswordAction(sessionId, ffi.dialogManager),
       ),
@@ -511,7 +511,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
           'Y') {
     v.add(TTextMenu(
         child: Text(translate('Send clipboard keystrokes')),
-        onPressed: ffi.ffiModel.viewOnly
+        onPressed: ffi.ffiModel.agentControl
             ? null
             : () async {
                 Future<void> sendClipboardKeystrokes() async {

@@ -62,6 +62,13 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late _Binding binding;
   late _Session session;
+  Future<Map> describe() async => (jsonDecode(await handleMcpWindowCall(
+          kWindowEventMcpListSessions,
+          null,
+          {'peer': () => session},
+          (_) {},
+          (_) {})) as List)
+      .single;
   setUp(() {
     binding = _Binding();
     platformFFI.setBindingForTesting(binding);
@@ -72,14 +79,7 @@ void main() {
       'list_sessions keeps cached displays unavailable until this round logs in',
       () async {
     session.ffiModel.pi.isSet.value = true;
-    Future<Map> describe() async => (jsonDecode(await handleMcpWindowCall(
-            kWindowEventMcpListSessions,
-            null,
-            {'peer': () => session},
-            (_) {},
-            (_) {})) as List)
-        .single;
-
+    session.ffiModel.setConnectionType('peer', true, false, 'TCP');
     final event =
         session.ffiModel.startEventListener(session.sessionId, 'peer');
     expect(await describe(), containsPair('ready', false));
@@ -98,7 +98,22 @@ void main() {
     await event({'name': 'peer_info'});
     await event(
         {'name': 'msgbox', 'type': 'custom-error', 'title': 'Privacy mode'});
+    // The window still shows "waiting for image".
+    expect(await describe(), containsPair('ready', false));
+    session.ffiModel.waitForFirstImage.value = false;
     expect(await describe(), containsPair('ready', true));
+  });
+
+  test('a connection without a verified peer identity is never ready',
+      () async {
+    session.ffiModel.pi.isSet.value = true;
+    binding.ready = true;
+    expect(await describe(), containsPair('state', 'connecting'));
+    session.ffiModel.setConnectionType('peer', false, true, 'TCP');
+    final s = await describe();
+    expect(s['state'], 'unverified');
+    expect(s['ready'], isFalse);
+    expect(s.containsKey('displays'), isFalse);
   });
 
   test('closing the final tab of an audited peer leaves it for the user',

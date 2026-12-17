@@ -744,6 +744,8 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        crate::flutter_mcp::set_connection_verified(&self.mcp, is_secured);
         self.push_event(
             "connection_ready",
             &[
