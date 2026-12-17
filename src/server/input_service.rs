@@ -1026,7 +1026,9 @@ fn release_record_key(record_key: KeysDown) {
     func();
 }
 
-fn fix_key_down_timeout(force: bool) {
+pub(crate) fn fix_key_down_timeout(force: bool) {
+    #[cfg(windows)]
+    crate::portable_service::client::release_keys(force);
     let key_down = KEYS_DOWN.lock().unwrap();
     if key_down.is_empty() {
         return;

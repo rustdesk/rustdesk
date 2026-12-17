@@ -339,6 +339,7 @@ pub enum DataPortableService {
     RequestStart,
     WillClose,
     CmShowElevation(bool),
+    ReleaseKeys(bool),
 }
 
 #[cfg(feature = "flutter")]
