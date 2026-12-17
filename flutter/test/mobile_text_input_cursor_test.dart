@@ -13,6 +13,20 @@ void main() {
   testWidgets('native cursor movement edits the remote insertion point',
       verifyNativeCursor,
       variant: TargetPlatformVariant.only(TargetPlatform.android));
+  testWidgets('swiping two spaces preserves the RTL paragraph after the caret',
+      (tester) async {
+    final input = InputFixture();
+    const paragraph = 'שלום לכולם';
+    final editor = RemoteEditor(rtl: true)..text = paragraph;
+    await mount(tester, input, editor);
+    await input.type(tester, '  ');
+    await input.type(tester, '');
+    expect(editor.text, ' $paragraph');
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    expect(editor.text, paragraph);
+    expect(input.errors, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   testWidgets('swiping away an indented line preserves surrounding text',
       (tester) async {
     final input = InputFixture();
@@ -152,6 +166,9 @@ Future<void> floating(WidgetTester tester, String state, Offset offset) async {
 }
 
 class RemoteEditor {
+  RemoteEditor({this.rtl = false});
+
+  final bool rtl;
   String text = '';
   int cursor = 0;
 
@@ -160,14 +177,11 @@ class RemoteEditor {
     cursor += value.length;
   }
 
-  Future<void> editKey(String key) async {
-    if (key == 'VK_LEFT' && cursor == 0) return;
-    if (key == 'VK_DELETE') {
-      text = text.replaceRange(cursor, cursor + 1, '');
-      return;
-    }
+  Future<void> arrow(String key) async {
+    final backwards = (key == 'VK_LEFT') != rtl;
+    if (backwards && cursor == 0) return;
     // GTK moves by grapheme even when Backspace removes a single mark.
-    cursor += key == 'VK_LEFT'
+    cursor += backwards
         ? -text.substring(0, cursor).characters.last.length
         : text.substring(cursor).characters.first.length;
   }
@@ -200,7 +214,7 @@ Future<void> mount(
       focusNode: input.focus,
       onSubmit: editor.insert,
       onRemoteBackspace: editor.backspace,
-      onRemoteEditKey: editor.editKey,
+      onRemoteArrow: editor.arrow,
       onError: (error, _) => input.errors.add(error),
     ),
   ));
