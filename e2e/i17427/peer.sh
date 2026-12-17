@@ -3,9 +3,11 @@
 # `rustdesk --server` on Xvfb that accepts direct IP access on 127.0.0.1:21118.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get satisfy -y -qq "$(cat /e2e-out/depends.txt)" >/dev/null
-apt-get install -y -qq xvfb dbus-x11 x11-utils procps libgl1-mesa-dri libegl1 libgles2 libgl1 >/dev/null
+for try in 1 2 3 4 5; do
+  apt-get update -qq && apt-get satisfy -y -qq "$(cat /e2e-out/depends.txt)" >/dev/null &&
+    apt-get install -y -qq xvfb dbus-x11 x11-utils procps libgl1-mesa-dri libegl1 libgles2 libgl1 >/dev/null && break
+  echo "apt attempt $try failed"; sleep 20
+done
 install -m 755 /e2e/fake-loginctl /usr/bin/loginctl
 ln -sf /opt/rd/usr/share/rustdesk/rustdesk /usr/bin/rustdesk
 H=/home/ubuntu

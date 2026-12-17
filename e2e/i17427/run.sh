@@ -94,7 +94,7 @@ echo "control window before the cases: Super+W fired $c0/3" | tee "$OUT/control-
 {
   echo "### variant \`$V\`"
   echo
-  echo "| window | title (from trace) | inhibit_shortcuts requests | inhibitor active | Super+W reached sway (of 3) | control window after (of 1) | MissingPluginException / shortcuts_inhibit errors in log |"
+  echo "| window | title (from trace) | inhibit_shortcuts requests | inhibitor active | Super+W reached sway (of 3) | control window after (of 1) | MissingPluginException or channel errors in log |"
   echo "|---|---|---|---|---|---|---|"
 } > "$OUT/results.md"
 
@@ -128,7 +128,7 @@ for c in remote:--connect file-transfer:--file-transfer port-forward:--port-forw
     ttl=$(grep -o "title='[^']*'" "$OUT/analysis-$name.txt" | grep -v "^title=''$" | sed "s/^title='//; s/'$//" | paste -sd ';' - || true)
     inh=$(grep -c 'inhibit_shortcuts(' "$T" || true)
     act=$(grep -c 'zwp_keyboard_shortcuts_inhibitor_v1[#@][0-9]*\.active()' "$T" || true)
-    exc=$(grep -c 'MissingPluginException\|shortcuts_inhibit' "$T" || true)
+    exc=$(grep -c 'MissingPluginException\|org.rustdesk.rustdesk/shortcuts_inhibit' "$T" || true)
     echo "| $name | $ttl | $inh | $act | $n | $post | $exc |" >> "$OUT/results.md"
   fi
   sleep 2
