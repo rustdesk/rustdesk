@@ -1,5 +1,6 @@
 source $HOME/w/src/lib/common.sh
 setup_host
+host_rd
 boot_vm "-vga none"
 guest_base "gnome-shell gdm gnome-console colord gst-plugin-pipewire gst-plugins-good gst-plugins-base python-gobject python-dbus pipewire wireplumber xorg-xwayland"
 vm 'grep -v vkms /usr/lib/udev/rules.d/61-mutter.rules > /etc/udev/rules.d/61-mutter.rules

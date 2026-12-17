@@ -1,4 +1,8 @@
 # Sourced by every cmd/<de>/*.sh. Throwaway credentials only: logs and this branch are public.
+RDPW=E2e-Privacy-7731
+BASE=6879717d2f2ff9b38f0f36fdc1e3f08725786554
+NIGHTLY_RUN=49938990504
+BUILD_DEPS="base-devel git rust clang cmake nasm gtk3 xdotool libxcb libxfixes libxtst alsa-lib libpulse gstreamer gst-plugins-base libva libvdpau pam libvpx libyuv opus aom libdrm openssl-3 libappindicator-gtk3 python-pillow"
 W=$HOME/w
 F=$W/src/files
 OSPW=e2epass1
@@ -48,17 +52,17 @@ boot_vm() { # $1 = display device args
   cd $W
   qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 12288 $1 -display none \
     -drive file=vm.qcow2,if=virtio -drive file=seed.img,if=virtio,format=raw \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=n0 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:21118-:21118 -device virtio-net-pci,netdev=n0 \
     -monitor unix:$W/mon.sock,server,nowait -serial file:$W/out/serial.log -daemonize -pidfile $W/qemu.pid
   wait_ssh && vm 'cloud-init status --wait; uname -r; nproc; free -g | head -2'
 }
 
 # Common guest setup: vkms, probe, tools. $1 = extra packages.
 guest_base() {
-  vm "pacman -Syu --noconfirm --needed $1 sddm libinput python python-evdev imagemagick > /tmp/pacman.log 2>&1; echo pacman=\$?; tail -3 /tmp/pacman.log"
+  vm "pacman -Syu --noconfirm --needed $1 sddm libinput python python-evdev imagemagick $BUILD_DEPS > /tmp/pacman.log 2>&1; echo pacman=\$?; tail -3 /tmp/pacman.log"
   vm 'echo vkms > /etc/modules-load.d/vkms.conf; mkdir -p /etc/sddm.conf.d'
-  vmcp $F/privacy-probe $F/vkms-crc $F/uinput-type $F/mutter-cast.py $F/evwatch.py $F/portal-cast.py $F/kde-picker.py root@127.0.0.1:/usr/local/bin/
-  vm 'chmod 755 /usr/local/bin/privacy-probe /usr/local/bin/vkms-crc /usr/local/bin/uinput-type /usr/local/bin/*.py'
+  vmcp $F/vkms-crc $F/uinput-type $F/evwatch.py $F/kde-picker.py $F/lockwatch.py root@127.0.0.1:/usr/local/bin/
+  vm 'chmod 755 /usr/local/bin/vkms-crc /usr/local/bin/uinput-type /usr/local/bin/*.py'
 }
 
 autologin_reboot() { # $1 = session name, $2 = extra sddm lines
@@ -69,24 +73,43 @@ autologin_reboot() { # $1 = session name, $2 = extra sddm lines
   sess 'systemctl --user show-environment | grep -E "WAYLAND|DISPLAY|XDG_CURRENT|XAUTH"'
 }
 
-# Refresh the probe binary in the guest (after a rebuild).
-update_probe() { vmcp $F/privacy-probe root@127.0.0.1:/usr/local/bin/ && vm 'chmod 755 /usr/local/bin/privacy-probe; md5sum /usr/local/bin/privacy-probe'; }
 mean() { convert "$1" -colorspace gray -format '%[fx:mean]' info: 2>/dev/null; }
 fetch() { vmcp root@127.0.0.1:$1 $W/out/$2 >/dev/null 2>&1 && echo "$2 mean=$(mean $W/out/$2)"; }
 
-# Local input blocking: physical (QEMU PS/2) input must vanish, RustDesk's own uinput must pass.
-grab_test() {
-  vm 'systemctl stop evw grab 2>/dev/null; rm -f /tmp/ev.log /tmp/grab.log; systemd-run -q --unit=evw -p StandardOutput=append:/tmp/ev.log python3 -u /usr/local/bin/evwatch.py'
+
+# Runner side: the nightly Arch package, its run's bridge files and the controller's protobuf code.
+host_rd() {
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq python3-protobuf protobuf-compiler python3-av python3-pil > $W/apt-rd.log 2>&1; echo apt-rd=$?
+  mkdir -p $W/pb && protoc --python_out=$W/pb -I $F $F/message.proto && cp $F/rdctl.py $W/pb/
+  gh release download nightly -R rustdesk/rustdesk -p 'rustdesk-1.5.5-0-x86_64.pkg.tar.zst' -D $W/nightly --clobber
+  gh run download $NIGHTLY_RUN -R rustdesk/rustdesk -n bridge-artifact-flutter-3.44 -D $W/bridge
+  sha256sum $W/nightly/*; find $W/bridge -type f
+}
+
+# Guest: install the nightly, configure direct access, start building librustdesk.so with the PR patch.
+vm_rd() {
+  vmcp $W/nightly/rustdesk-1.5.5-0-x86_64.pkg.tar.zst root@127.0.0.1:/root/nightly.pkg.tar.zst
+  vm 'pacman -U --noconfirm /root/nightly.pkg.tar.zst > /tmp/pacman-rd.log 2>&1; echo pacman=$?; tail -2 /tmp/pacman-rd.log; sleep 5; systemctl is-active rustdesk'
+  vm 'mkdir -p /root/bridge'
+  vmcp $(find $W/bridge -name 'bridge_generated.rs' | head -1) $(find $W/bridge -name 'bridge_generated.io.rs' | head -1) root@127.0.0.1:/root/bridge/
+  vmcp $F/build.sh $F/lp.diff root@127.0.0.1:/root/
+  vm "chmod +x /root/build.sh; systemd-run --unit=rdbuild -p Nice=10 /root/build.sh $BASE; sleep 5; tail -3 /root/build.log"
+}
+
+wait_build() {
+  for i in $(seq 1 300); do vm 'grep -qE "BUILD-DONE|FAILED" /root/build.log' && break; sleep 10; done
+  vm 'grep -E "^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) |FAILED|BUILD-DONE|Finished|^error|^warning: unused|[0-9a-f]{64} " /root/build.log | tail -20'
+  vm 'grep -q BUILD-DONE /root/build.log'
+}
+
+# Swap in the PR library, set the options (after the service is up, see the DRM VM notes).
+vm_rd_pr() {
+  vm "systemctl stop rustdesk; sleep 2; cp /root/lib-pr.so /usr/share/rustdesk/lib/librustdesk.so && sha256sum /usr/share/rustdesk/lib/librustdesk.so; systemctl start rustdesk; sleep 8"
+  vm "rustdesk --option custom-rendezvous-server 127.0.0.1; rustdesk --option direct-server Y; ${1:+rustdesk --option allow-drm-capture $1;} rustdesk --password $RDPW"
   sleep 3
-  phys() { vm "grep '^EV' /tmp/ev.log | grep -vc \"'RustDesk UInput Keyboard'\\|'Some Other Keyboard'\""; }
-  named() { vm "grep -c \"^EV '$1'\" /tmp/ev.log"; }
-  mon sendkey a >/dev/null; mon mouse_move 15 15 >/dev/null; sleep 1; local p0=$(phys); echo "GRAB physical before grab: $p0 events (expect >0)"
-  mon "sendkey shift 4000" >/dev/null; sleep 1
-  vm 'systemd-run -q --unit=grab -p StandardOutput=append:/tmp/grab.log /usr/local/bin/privacy-probe grab --secs 25'; sleep 4
-  local p1=$(phys)
-  mon sendkey b >/dev/null; mon mouse_move 20 20 >/dev/null; sleep 1; local p2=$(phys); echo "GRAB physical while grabbed: $((p2-p1)) new (expect 0)"
-  vm 'uinput-type "RustDesk UInput Keyboard" "zz"'; sleep 1; echo "GRAB own uinput while grabbed: $(named 'RustDesk UInput Keyboard') (expect 4)"
-  vm 'uinput-type "Some Other Keyboard" "yy"'; sleep 1; echo "GRAB foreign uinput while grabbed: $(named 'Some Other Keyboard') (expect 0)"
-  sleep 18; local p5=$(phys); mon sendkey c >/dev/null; mon mouse_move 10 10 >/dev/null; sleep 1; local p6=$(phys); echo "GRAB physical after release: $((p6-p5)) new (expect >0)"
-  vm 'cat /tmp/grab.log; grep -E "^(ADD|DEL)" /tmp/ev.log; grep "^EV" /tmp/ev.log | cut -d" " -f2- | sort | uniq -c | sort -rn | head -20'
+  vm 'systemctl restart rustdesk; sleep 12; systemctl is-active rustdesk; pgrep -a -f "[r]ustdesk --"; ss -ltnp | grep -c 21118; ls /tmp/RustDesk-service/'
+}
+
+rdlogs() { # Privacy mode lines from the service and the user server
+  vm "grep -h -E \"${1:-Privacy mode|privacy|uinput control|Locking|lock}\" /root/.local/share/logs/RustDesk/service/*.log /home/alice/.local/share/logs/RustDesk/server/*.log /root/.local/share/logs/RustDesk/server/*.log 2>/dev/null | grep -v -i 'privacy_mode_impl\\|DEBUG' | tail -${2:-25}"
 }

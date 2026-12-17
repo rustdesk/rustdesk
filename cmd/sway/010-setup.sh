@@ -1,5 +1,6 @@
 source $HOME/w/src/lib/common.sh
 setup_host
+host_rd
 boot_vm "-vga none"
 guest_base "sway foot grim xdg-desktop-portal-wlr procps-ng"
 vm 'echo WLR_RENDERER=pixman >> /etc/environment; install -d -o alice -g alice /home/alice/.config /home/alice/.config/sway'

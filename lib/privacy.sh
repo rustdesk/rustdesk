@@ -1,0 +1,107 @@
+# Privacy mode scenarios on a real RustDesk session. Sourced after common.sh; $DE names the desktop.
+
+# The local output. VKMS: the CRC must stay put for 2 s while a clock terminal ticks; KDE (virtio):
+# QEMU's scanout must be black but for the cursor.
+screen() {
+  if [ "$DE" = kde ]; then
+    mon "screendump /tmp/qshot.ppm" >/dev/null; sleep 0.5
+    local m=$(convert /tmp/qshot.ppm -colorspace gray -format '%[fx:mean]' info:)
+    convert /tmp/qshot.ppm -resize 50% "$W/out/screen-$1.png"
+    awk -v m="$m" -v t="$1" 'BEGIN { printf "SCREEN %s %s mean=%s\n", t, (m < 0.003 ? "BLACK" : "SHOWN"), m }'
+  else
+    local r=$(vm 'vkms-crc 2')
+    local u=$(echo "$r" | sed -n 's/.*unique=\([0-9]*\).*/\1/p')
+    echo "SCREEN $1 $([ "$u" = 1 ] && echo BLACK || echo SHOWN) $r"
+  fi
+}
+
+# Controller session: rdctl reads commands from a FIFO; rc sends one and prints its output.
+rc_start() {
+  RCL=$W/out/rdctl-$1.log; RCN=0; RCP=0
+  rm -f $W/rc.fifo; mkfifo $W/rc.fifo
+  (cd $W/pb && RD_PW=$RDPW exec python3 -u rdctl.py 127.0.0.1 21118 $W/out/frames < $W/rc.fifo > $RCL 2>&1) &
+  exec 3>$W/rc.fifo
+}
+rc() {
+  RCN=$((RCN + 1)); echo "$*" >&3
+  local i; for i in $(seq 1 120); do grep -q "DONE $RCN " $RCL && break; sleep 0.5; done
+  tail -n +$((RCP + 1)) $RCL; RCP=$(wc -l < $RCL)
+}
+rc_end() { exec 3>&-; sleep 3; tail -n +$((RCP + 1)) $RCL; }
+
+# Local input: events an ordinary evdev reader gets from QEMU's PS/2 keyboard and mouse.
+ev_start() {
+  vm 'systemctl stop evw 2>/dev/null; systemctl reset-failed evw 2>/dev/null; rm -f /tmp/ev.log; systemd-run -q --unit=evw -p StandardOutput=append:/tmp/ev.log python3 -u /usr/local/bin/evwatch.py'
+  sleep 3
+}
+phys() { vm "grep '^EV' /tmp/ev.log | grep -vc \"'RustDesk UInput Keyboard'\\|'mouce-library-fake-mouse'\\|'Some Other Keyboard'\""; }
+foreign() { vm "grep -c \"^EV 'Some Other Keyboard'\" /tmp/ev.log"; }
+input() {
+  local a=$(phys)
+  mon "sendkey shift" >/dev/null; mon "mouse_move 12 12" >/dev/null; sleep 1.5
+  echo "INPUT $1: $(( $(phys) - a )) physical events reached a reader"
+}
+foreign_input() {
+  local a=$(foreign)
+  vm 'uinput-type "Some Other Keyboard" "yy"'; sleep 1
+  echo "INPUT $1: $(( $(foreign) - a )) events of a foreign uinput keyboard reached a reader"
+}
+
+# Hands the portal its answer after a login (KDE shows a screen picker); a no-op elsewhere.
+share_hook() { :; }
+
+session_id() { vm "loginctl list-sessions --no-legend | awk '\$3 == \"alice\" && \$0 ~ /seat0/ {print \$1; exit}'"; }
+
+# 1-3: on and off in one session; the remote keeps seeing the desktop, the local screen and input do not.
+basic() {
+  ev_start
+  echo "### base"; screen base; input base
+  rc_start basic
+  rc login; share_hook; rc shot base
+  echo "### on"; rc on; sleep 1
+  screen on; rc shot on; input on; foreign_input on
+  echo "### off"; rc off; sleep 1
+  screen off; rc shot off; input off
+  rc_end
+  rdlogs
+}
+
+# 4: --server killed while on: the service releases input, the restarted --server repairs the outputs.
+killed() {
+  ev_start
+  rc_start killed
+  rc login; share_hook; rc on; sleep 1; screen killed-on; input killed-on
+  vm 'pkill -9 -f "[r]ustdesk --server"; date +%T.%N'
+  rc pump 2
+  sleep 2; input killed-2s
+  for i in 1 2 3 4 5 6; do sleep 3; screen killed-$((i * 3 + 2))s | tee /tmp/s.txt; grep -q SHOWN /tmp/s.txt && break; done
+  rc_end
+  vm 'pgrep -a -f "[r]ustdesk --server"'
+  rdlogs "Privacy mode|stale|repair" 15
+}
+
+# 5: lock after session end: the session must report the lock before the desktop shows again.
+lock_first() {
+  local sid=$(session_id); echo "session $sid"
+  vm "loginctl unlock-session $sid"; sleep 2
+  rc_start lock
+  rc login lock; share_hook; rc on; sleep 2; screen lock-on
+  if [ "$DE" = kde ]; then
+    (for i in $(seq 1 40); do
+      mon "screendump /tmp/lq.ppm" >/dev/null
+      echo "$(date +%s.%N) $(convert /tmp/lq.ppm -colorspace gray -format '%[fx:mean]' info:) $(vm "loginctl show-session $sid -p LockedHint --value")"
+    done > $W/out/lock-kde.txt) &
+    local poll=$!
+    sleep 1; rc close; wait $poll
+    awk '{ shown = ($2 >= 0.003); printf "%s mean=%s locked=%s%s\n", $1, $2, $3, (shown && !seen++ ? "  <- first SHOWN" : "") }' $W/out/lock-kde.txt | head -40
+  else
+    vm "rm -f /tmp/lock.log; systemd-run -q --unit=lockw -p StandardOutput=append:/tmp/lock.log python3 -u /usr/local/bin/lockwatch.py $sid 12"
+    sleep 1; rc close; sleep 12
+    vm 'cat /tmp/lock.log'
+  fi
+  rc_end
+  screen lock-after
+  vm "loginctl show-session $sid -p LockedHint"
+  rdlogs "Privacy mode|lock" 10
+  vm "loginctl unlock-session $sid"
+}

@@ -1,23 +1,24 @@
-name: e2e-privacy-exp
+name: e2e-linux-privacy
 on:
   push:
-    branches: ['e2e/linux-privacy-exp']
-    paths: ['.github/workflows/e2e-privacy-exp.yml']
+    branches: ['e2e/linux-privacy']
+    paths: ['.github/workflows/e2e-linux-privacy.yml']
 permissions:
   contents: write
+  actions: read
 jobs:
   vm:
     strategy:
       fail-fast: false
       matrix:
-        de: [kde]
+        de: [x11, gnome, kde, sway, hyprland]
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     steps:
       - name: command loop
         env:
           GH_TOKEN: ${{ github.token }}
-          BR: e2e/linux-privacy-exp
+          BR: e2e/linux-privacy
           DE: ${{ matrix.de }}
         run: |
           set +e -u
