@@ -961,8 +961,10 @@ pub fn fix_key_down_timeout_at_exit() {
 }
 
 pub fn release_pressed_keys() {
-    // Not on the caller's async task: uinput's key_up blocks on its own runtime.
-    std::thread::spawn(|| fix_key_down_timeout(true));
+    #[cfg(target_os = "macos")]
+    QUEUE.exec_async(|| fix_key_down_timeout(true));
+    #[cfg(not(target_os = "macos"))]
+    fix_key_down_timeout(true);
 }
 
 #[inline]
