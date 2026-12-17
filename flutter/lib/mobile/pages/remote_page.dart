@@ -80,6 +80,10 @@ const _waylandShiftedKeysVersion = '1.2.4';
 const _waylandTextVersion = '1.4.6';
 const _waylandAsciiKeysVersion = '1.4.7';
 final _outsidePrintableAscii = RegExp(r'[^\x20-\x7e]');
+// Older Wayland receivers use US key positions. Their implicit Shift can
+// stay down, so send the base key with an explicit, scoped modifier.
+const _waylandShifted = r'ABCDEFGHIJKLMNOPQRSTUVWXYZ~!@#$%^&*()_+{}|:"<>?';
+const _waylandBase = r"abcdefghijklmnopqrstuvwxyz`1234567890-=[]\;',./";
 
 // Older Wayland uinput accepts key events but ignores text sequences.
 ValueChanged<String>? mobileTextValidator(PeerInfo peer) {
@@ -104,7 +108,7 @@ void _checkAsciiText(String text) {
 void _checkUnshiftedText(String text) {
   _checkAsciiText(text);
   // Before 1.2.4 uinput omitted the shifted keys on a US keyboard.
-  if (text.contains(RegExp(r'[A-Z~!@#$%^&*()_+{}|:"<>?]'))) {
+  if (text.contains(RegExp('[$_waylandShifted]'))) {
     throw StateError(
         'upgrade_remote_rustdesk_client_to_{$_waylandShiftedKeysVersion}_tip');
   }
@@ -113,7 +117,7 @@ void _checkUnshiftedText(String text) {
 Future<void> submitMobileText(
     MobileInputSession input, PeerInfo peer, String text,
     {required VoidCallback resetContext,
-    required Future<void> Function(String) sendKey}) {
+    required Future<void> Function(String, bool) sendKey}) {
   final validate = mobileTextValidator(peer);
   validate?.call(text);
   // Wayland uinput resumed mapping printable ASCII to keys in 1.4.7.
@@ -130,7 +134,11 @@ Future<void> submitMobileText(
     resetContext();
   }
   if (validate == null) return input.submit(text);
-  return input.submitAsciiKeys(text, (c) => sendKey(c == ' ' ? 'VK_SPACE' : c));
+  return input.submitAsciiKeys(text, (c) {
+    final index = _waylandShifted.indexOf(c);
+    if (index >= 0) return sendKey(_waylandBase[index], true);
+    return sendKey(c == ' ' ? 'VK_SPACE' : c, false);
+  });
 }
 
 bool _isAndroidKeypadCommand(KeyEvent event) {
@@ -504,7 +512,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
     if (text == ' ') return _mobileKey('VK_SPACE');
     return submitMobileText(_mobileInput, gFFI.ffiModel.pi, text,
-        resetContext: _textController.resetContext, sendKey: (key) {
+        resetContext: _textController.resetContext, sendKey: (key, shift) {
       // This edit already owns the queue. Awaiting _mobileKey would deadlock.
       _checkMobileTextAllowed();
       return bind.sessionInputKey(
@@ -514,7 +522,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           press: true,
           alt: false,
           ctrl: false,
-          shift: false,
+          shift: shift,
           command: false);
     });
   }

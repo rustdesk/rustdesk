@@ -27,7 +27,8 @@ void main() {
       peer.platformAdditions[kPlatformAdditionsIsWayland] =
           platform == kPeerPlatformLinux;
       final sent = <String>[];
-      Future<void> send(String value) async => sent.add(value);
+      Future<void> send(String value, [bool shift = false]) async =>
+          sent.add(shift ? 'Shift+$value' : value);
       final session = MobileInputSession(canSend: () => true, sendText: send);
       final ime = MobileImeInput(forwardComposing: true);
       final edit = ime.update([
@@ -35,7 +36,7 @@ void main() {
       ]);
       await submitMobileText(session, peer, edit.text,
           resetContext: ime.reset, sendKey: send);
-      expect(sent.join(), text);
+      expect(sent.join(), text.replaceAll('@', 'Shift+2'));
 
       final old = ime.value.text;
       ime.update([
@@ -59,7 +60,7 @@ void main() {
         canSend: () => true, sendText: (text) async => sent.add('seq:$text'));
     Future<void> submit(String text) => submitMobileText(input, peer, text,
         resetContext: () => sent.add('reset'),
-        sendKey: (key) async => sent.add(key));
+        sendKey: (key, shift) async => sent.add(shift ? 'Shift+$key' : key));
     await submit('x');
     peer.platformAdditions[kPlatformAdditionsIsWayland] = true;
     await submit('a');
@@ -68,9 +69,12 @@ void main() {
     await expectLater(() => submit('hello!'), throwsStateError);
     peer.version = '1.2.4';
     await submit('H!');
+    expect(sent, ['seq:x', 'a', 'o', 'w', 'VK_SPACE', 'Shift+h', 'Shift+1']);
+    sent.clear();
     peer.version = '1.4.5';
+    await submit('abcA');
     await expectLater(() => submit('é'), throwsStateError);
-    expect(sent, ['seq:x', 'a', 'o', 'w', 'VK_SPACE', 'H', '!']);
+    expect(sent, ['a', 'b', 'c', 'Shift+a']);
 
     sent.clear();
     peer.version = '1.4.6';
