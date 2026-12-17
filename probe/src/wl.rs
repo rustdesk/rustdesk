@@ -1,9 +1,17 @@
 use crate::{log, Backend, Res};
-use dbus::blocking::Connection as DBus;
+use dbus::{
+    blocking::Connection as DBus,
+    channel::{MatchingReceiver, Sender},
+    message::MatchRule,
+};
 use std::{
     fs::File,
     os::fd::{AsFd, FromRawFd},
-    time::Duration,
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 use wayland_client::{
     delegate_noop,
@@ -111,7 +119,7 @@ pub struct Wl {
     _conn: Connection,
     queue: EventQueue<State>,
     state: State,
-    script: bool,
+    script: Option<(DBus, Arc<AtomicU32>)>,
 }
 
 impl Wl {
@@ -150,11 +158,11 @@ impl Wl {
             _conn: conn,
             queue,
             state,
-            script,
+            script: None,
         };
         if script {
             kwin_info();
-            load_script(std::process::id())?;
+            wl.script = Some(load_script(std::process::id())?);
         }
         for g in globals.contents().clone_list() {
             if g.interface == "wl_output" {
@@ -177,6 +185,14 @@ impl Backend for Wl {
                 for o in &self.state.outputs {
                     log(&format!("output {} ({}) covered", o.name, o.global));
                 }
+                if let Some((c, acks)) = &self.script {
+                    let want = self.state.outputs.len() as u32;
+                    let t = Instant::now();
+                    while acks.load(Ordering::SeqCst) < want && t.elapsed() < Duration::from_secs(3) {
+                        c.process(Duration::from_millis(50))?;
+                    }
+                    log(&format!("KWIN_ACK {}/{} in {:?}", acks.load(Ordering::SeqCst), want, t.elapsed()));
+                }
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -185,6 +201,9 @@ impl Backend for Wl {
     }
 
     fn tick(&mut self) -> Res<()> {
+        if let Some((c, _)) = &self.script {
+            c.process(Duration::ZERO)?;
+        }
         self.queue.roundtrip(&mut self.state)?;
         if !self.state.errors.is_empty() {
             let e = self.state.errors.join("; ");
@@ -206,7 +225,7 @@ impl Backend for Wl {
             }
         }
         self.queue.roundtrip(&mut self.state)?;
-        if self.script {
+        if self.script.take().is_some() {
             unload_script()?;
         }
         Ok(())
@@ -231,28 +250,54 @@ fn kwin_info() {
     }
 }
 
-fn load_script(pid: u32) -> Res<()> {
+fn load_script(pid: u32) -> Res<(DBus, Arc<AtomicU32>)> {
+    let c = DBus::new_session()?;
+    let me = c.unique_name().to_string();
+    let acks = Arc::new(AtomicU32::new(0));
+    let a = acks.clone();
+    c.start_receive(
+        MatchRule::new_method_call().with_path("/org/rustdesk/privacy"),
+        Box::new(move |msg, conn| {
+            if msg.member().as_deref() == Some("Marked") {
+                a.fetch_add(1, Ordering::SeqCst);
+            }
+            let _ = conn.send(msg.method_return());
+            true
+        }),
+    );
     let js = format!(
         "const PID = {};\n\
-         function mark(w) {{ if (w.pid === PID) {{ w.excludeFromCapture = false; w.excludeFromCapture = true; print('rustdesk-privacy marked ' + w.resourceClass + ' layer=' + w.layer); }} }}\n\
+         function mark(w) {{ if (w.pid === PID) {{ w.excludeFromCapture = true; print('rustdesk-privacy marked ' + w.resourceClass + ' layer=' + w.layer); callDBus('{}', '/org/rustdesk/privacy', 'org.rustdesk.PrivacyMode', 'Marked', w.excludeFromCapture); }} }}\n\
          workspace.windowList().forEach(mark);\n\
          workspace.windowAdded.connect(mark);\n",
-        pid
+        pid, me
     );
     let path = std::env::temp_dir().join(format!("rustdesk-privacy-{}.js", pid));
     std::fs::write(&path, js)?;
-    let c = DBus::new_session()?;
     let p = c.with_proxy("org.kde.KWin", "/Scripting", Duration::from_secs(3));
-    let _: Result<(bool,), _> = p.method_call("org.kde.kwin.Scripting", "unloadScript", (SCRIPT_NAME,));
+    let loaded = |p: &dbus::blocking::Proxy<&DBus>| -> Res<bool> {
+        let (b,): (bool,) = p.method_call("org.kde.kwin.Scripting", "isScriptLoaded", (SCRIPT_NAME,))?;
+        Ok(b)
+    };
+    if loaded(&p)? {
+        let _: (bool,) = p.method_call("org.kde.kwin.Scripting", "unloadScript", (SCRIPT_NAME,))?;
+        let t = Instant::now();
+        while loaded(&p)? && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        log(&format!("stale kwin script unloaded in {:?}", t.elapsed()));
+    }
     let (id,): (i32,) = p.method_call(
         "org.kde.kwin.Scripting",
         "loadScript",
         (path.to_string_lossy().to_string(), SCRIPT_NAME),
     )?;
-    log(&format!("kwin script id {}", id));
-    c.with_proxy("org.kde.KWin", format!("/Scripting/Script{}", id), Duration::from_secs(3))
-        .method_call::<(), _, _, _>("org.kde.kwin.Script", "run", ())?;
-    Ok(())
+    log(&format!("kwin script id {} (ack to {})", id, me));
+    if id < 0 {
+        return Err("loadScript refused".into());
+    }
+    p.method_call::<(), _, _, _>("org.kde.kwin.Scripting", "start", ())?;
+    Ok((c, acks))
 }
 
 pub fn unload_script() -> Res<()> {

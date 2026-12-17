@@ -33,8 +33,17 @@ print('STREAMS', [(int(a), dict(b)) for a, b in streams], flush=True)
 if not streams:
     sys.exit(1)
 fd = sc.OpenPipeWireRemote(s, {}).take()
-p = Gst.parse_launch(f'pipewiresrc fd={fd} path={int(streams[0][0])} always-copy=true ! videoconvert ! pngenc snapshot=true ! filesink location={sys.argv[1]}')
-p.set_state(Gst.State.PLAYING)
-m = p.get_bus().timed_pop_filtered(20 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
-print('CAST', m.type if m else 'timeout', m.parse_error() if m and m.type == Gst.MessageType.ERROR else '', flush=True)
+secs = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+node = int(streams[0][0])
+if secs:
+    # one frame every 2 s for secs seconds: sys.argv[1] is a pattern like /tmp/pc-%03d.png
+    p = Gst.parse_launch(f'pipewiresrc fd={fd} path={node} always-copy=true ! videoconvert ! videorate ! video/x-raw,framerate=1/2 ! pngenc ! multifilesink location={sys.argv[1]}')
+    p.set_state(Gst.State.PLAYING)
+    m = p.get_bus().timed_pop_filtered(secs * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+    print('CAST', m.type if m else 'ran', m.parse_error() if m and m.type == Gst.MessageType.ERROR else '', flush=True)
+else:
+    p = Gst.parse_launch(f'pipewiresrc fd={fd} path={node} always-copy=true ! videoconvert ! pngenc snapshot=true ! filesink location={sys.argv[1]}')
+    p.set_state(Gst.State.PLAYING)
+    m = p.get_bus().timed_pop_filtered(20 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+    print('CAST', m.type if m else 'timeout', m.parse_error() if m and m.type == Gst.MessageType.ERROR else '', flush=True)
 p.set_state(Gst.State.NULL)
