@@ -259,7 +259,8 @@ fn load_script(pid: u32) -> Res<(DBus, Arc<AtomicU32>)> {
         MatchRule::new_method_call().with_path("/org/rustdesk/privacy"),
         Box::new(move |msg, conn| {
             if msg.member().as_deref() == Some("Marked") {
-                a.fetch_add(1, Ordering::SeqCst);
+                let n = a.fetch_add(1, Ordering::SeqCst) + 1;
+                log(&format!("KWIN_ACK_RECV #{}", n));
             }
             let _ = conn.send(msg.method_return());
             true
@@ -296,7 +297,15 @@ fn load_script(pid: u32) -> Res<(DBus, Arc<AtomicU32>)> {
     if id < 0 {
         return Err("loadScript refused".into());
     }
-    p.method_call::<(), _, _, _>("org.kde.kwin.Scripting", "start", ())?;
+    let t = Instant::now();
+    if std::env::var("KWIN_RUN_BY_ID").is_ok() {
+        c.with_proxy("org.kde.KWin", format!("/Scripting/Script{}", id), Duration::from_secs(3))
+            .method_call::<(), _, _, _>("org.kde.kwin.Script", "run", ())?;
+        log(&format!("Script{}.run returned in {:?}", id, t.elapsed()));
+    } else {
+        p.method_call::<(), _, _, _>("org.kde.kwin.Scripting", "start", ())?;
+        log(&format!("Scripting.start returned in {:?}", t.elapsed()));
+    }
     Ok((c, acks))
 }
 
