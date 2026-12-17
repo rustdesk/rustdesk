@@ -10,6 +10,8 @@ Cases:
   default  one controller, "show remote cursor" off
   cursor   one controller, "show remote cursor" on
   second   controller A plus an idle second controller B (keyboard on, cursor off)
+  other    controllers A and B (cursor off); B holds LCtrl while A's keyboard permission is
+           turned off (B keeps its permission)
 """
 import argparse
 import ctypes
@@ -273,7 +275,7 @@ def watcher(stop):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--case", choices=["default", "cursor", "second"], required=True)
+    ap.add_argument("--case", choices=["default", "cursor", "second", "other"], required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--watch-timeout", type=int, default=420,
                     help="seconds after the held LCtrl down to wait for a release while still held")
@@ -293,7 +295,8 @@ def main():
 
     ctls = []
     try:
-        if args.case == "second":
+        b = None
+        if args.case in ("second", "other"):
             b = Ctl("e2eB", show_cursor=False)
             ctls.append(b)
             b.log_in()
@@ -302,25 +305,27 @@ def main():
         ctls.append(a)
         a.log_in()
         cm_a = cm.by_peer("e2eA")
+        holder = b if args.case == "other" else a
+        log(f"holder: {holder.name}; keyboard permission toggled for e2eA")
         time.sleep(3)
         check("baseline")
 
         # Control: map-mode LCtrl reaches the host and its release works while permission is on.
-        a.lctrl(True)
+        holder.lctrl(True)
         time.sleep(1)
         check("control_down")
-        a.lctrl(False)
+        holder.lctrl(False)
         time.sleep(1)
         check("control_up")
 
-        a.lctrl(True)
+        holder.lctrl(True)
         t_held = time.time()
         time.sleep(1)
         check("held")
         cm_a.send({"t": "SwitchPermission", "c": {"name": "keyboard", "enabled": False}})
         time.sleep(2)
         check("after_revoke")
-        a.lctrl(False)
+        holder.lctrl(False)
         time.sleep(1)
         check("after_up_while_revoked")
         cm_a.send({"t": "SwitchPermission", "c": {"name": "keyboard", "enabled": True}})
