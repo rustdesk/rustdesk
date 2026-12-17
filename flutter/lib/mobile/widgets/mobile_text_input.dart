@@ -295,6 +295,10 @@ class _MobileTextInputState extends State<MobileTextInput>
         return result;
       }
     }
+    // Releasing a modifier must not turn a held shortcut into IME input.
+    if (event is KeyRepeatEvent && _commandKeys.contains(event.physicalKey)) {
+      return KeyEventResult.handled;
+    }
     final android = defaultTargetPlatform == TargetPlatform.android;
     if (android && event.logicalKey == LogicalKeyboardKey.backspace) {
       if (event is! KeyUpEvent) _edit([_ime.backspace()]);
