@@ -194,11 +194,10 @@ class MobileImeInput {
     if (canSplit &&
         (!deletedBoundary || target.isEmpty) &&
         (sameSuffix ? prefix.startsWith(next) : _sent.startsWith(target))) {
-      final indent = MobileImeEdit.deletedIndent(before, start, end);
+      final deletion = MobileImeEdit.deletion(before, start, end);
       return MobileImeEdit(
           moveBefore: end - _sentCursor,
-          backspaces: end - start - indent + (deletedBoundary ? 1 : 0),
-          forwardDeletes: indent,
+          backspaces: deletion.backspaces + (deletedBoundary ? 1 : 0),
           moveAfter: sameSuffix ? 0 : cursor - after.length,
           syncPlatform: sync,
           resetContext: !composing);
@@ -238,26 +237,17 @@ class MobileImeInput {
       base = base.replaceFirst(RegExp(mark, unicode: true), '');
     }
     if (text.startsWith(base)) text = text.substring(base.length);
-    final indent =
-        MobileImeEdit.deletedIndent(before, oldEnd - backspaces, oldEnd);
+    final deletion =
+        MobileImeEdit.deletion(before, oldEnd - backspaces, oldEnd);
     return MobileImeEdit(
       moveBefore: oldEnd - _sentCursor,
-      backspaces: backspaces - indent + (deletedBoundary ? 1 : 0),
-      forwardDeletes: indent,
+      backspaces: deletion.backspaces + (deletedBoundary ? 1 : 0),
       text: text,
       moveAfter: cursor - newEnd,
       syncPlatform: sync,
-      resetContext: text.isEmpty && _mayUnindent(before, oldEnd, backspaces),
+      resetContext: !composing && deletion.mayUnindent,
     );
   }
-
-  // A single Backspace may have erased the entire indent on the peer.
-  // A later swipe must not delete those spaces again.
-  bool _mayUnindent(List<String> before, int end, int backspaces) =>
-      !composing &&
-      backspaces == 1 &&
-      end > 1 &&
-      before.take(end).every((c) => c == ' ');
 
   TextEditingValue _withBoundary(TextEditingValue next) {
     final selection = next.selection;
