@@ -2276,6 +2276,14 @@ class InputModel {
     } else {
       evt['x'] = '${pos.x.toInt()}';
       evt['y'] = '${pos.y.toInt()}';
+      // A drag can cross windows without hovering the destination display.
+      if (buttons != 0 && (isDesktop || isWebDesktop)) {
+        final peer = parent.target!.ffiModel;
+        if (peer.isPeerLinux && peer.pi.currentDisplay == kAllDisplayValue) {
+          localCursorDisplayScale.value = peer.pi
+              .displayScaleAt(Offset(pos.x.toDouble(), pos.y.toDouble()));
+        }
+      }
     }
 
     if (buttons is int) {
@@ -2324,7 +2332,6 @@ class InputModel {
     bool moveCanvas = true,
     bool edgeScroll = false,
   }) {
-    final isMoveEvent = isMove;
     final ffiModel = parent.target!.ffiModel;
     CanvasCoords canvas =
         CanvasCoords.fromCanvasModel(parent.target!.canvasModel);
@@ -2364,7 +2371,7 @@ class InputModel {
       canvasModel.updateLocalCursor(x, y);
     }
 
-    final point = _handlePointerDevicePos(
+    return _handlePointerDevicePos(
       kind,
       x,
       y,
@@ -2375,17 +2382,6 @@ class InputModel {
       onExit: onExit,
       buttons: buttons,
     );
-    // A drag can reach a different window without hovering its display widget.
-    if (point != null &&
-        isMoveEvent &&
-        buttons != 0 &&
-        (isDesktop || isWebDesktop) &&
-        ffiModel.isPeerLinux &&
-        ffiModel.pi.currentDisplay == kAllDisplayValue) {
-      localCursorDisplayScale.value = ffiModel.pi
-          .displayScaleAt(Offset(point.x.toDouble(), point.y.toDouble()));
-    }
-    return point;
   }
 
   bool _isInCurrentWindow(double x, double y) {
