@@ -54,6 +54,22 @@ void main() {
     expect(input.errors, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  testWidgets('replacing a tab-indented word twice keeps a single copy',
+      (tester) async {
+    final input = InputFixture();
+    final editor = RemoteEditor()
+      ..text = 'test\n.\nnext'
+      ..cursor = 'test\n'.length;
+    await mount(tester, input, editor);
+    await input.type(tester, '\t\tpass');
+    await input.type(tester, 'x');
+    expect(editor.text, 'test\nx.\nnext');
+    await input.type(tester, 'x');
+    expect(editor.text, 'test\nx.\nnext');
+    expect(editor.cursor, 'test\nx'.length);
+    expect(input.errors, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   testWidgets('swiping a word after unindenting preserves the next line',
       (tester) async {
     final input = InputFixture();
