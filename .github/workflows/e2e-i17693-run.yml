@@ -10,6 +10,9 @@ permissions:
   contents: read
   actions: read
 
+env:
+  SCENARIOS: d
+
 jobs:
   windows:
     runs-on: windows-2022
@@ -41,7 +44,7 @@ jobs:
         run: |
           $o = Get-CimInstance Win32_OperatingSystem
           Write-Host "image $env:ImageOS $env:ImageVersion, $($o.Caption) $($o.Version)"
-          & .\e2e\i17693\windows.ps1 -Variant '${{ matrix.variant }}' -Dir "builds\${{ matrix.variant }}" -Out "$env:RUNNER_TEMP\out" -Cert "$PWD\e2e\i17693\cert.pem"
+          & .\e2e\i17693\windows.ps1 -Variant '${{ matrix.variant }}' -Dir "builds\${{ matrix.variant }}" -Out "$env:RUNNER_TEMP\out" -Cert "$PWD\e2e\i17693\cert.pem" -Scenarios '${{ env.SCENARIOS }}'
 
       - name: Results
         if: always() && steps.run.outputs.id != ''

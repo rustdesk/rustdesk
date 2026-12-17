@@ -1,5 +1,5 @@
 # #17693 e2e driver: dead keys typed into another app while RustDesk camera / remote windows exist.
-param([string]$Variant, [string]$Dir, [string]$Out, [string]$Cert)
+param([string]$Variant, [string]$Dir, [string]$Out, [string]$Cert, [string]$Scenarios = 'abcd')
 $ErrorActionPreference = 'Stop'
 $exe = (Get-ChildItem -LiteralPath $Dir -Recurse -Filter rustdesk.exe | Select-Object -First 1).FullName
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -22,6 +22,11 @@ public static class W {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint f, UIntPtr e);
+    public static void Tap(byte vk, byte scan) {
+        keybd_event(vk, scan, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(80);
+        keybd_event(vk, scan, 2, UIntPtr.Zero); System.Threading.Thread.Sleep(150);
+    }
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
     public static List<string> List(HashSet<uint> pids) {
         var res = new List<string>();
@@ -55,6 +60,10 @@ public static class W {
 $probeExe = Join-Path $env:RUNNER_TEMP 'deadkeyprobe.exe'
 if (-not (Test-Path $probeExe)) {
     Add-Type -TypeDefinition (Get-Content -Raw "$PSScriptRoot\probe.cs") -ReferencedAssemblies System.Windows.Forms, System.Drawing -OutputAssembly $probeExe -OutputType WindowsApplication
+}
+$monExe = Join-Path $env:RUNNER_TEMP 'keymon.exe'
+if (-not (Test-Path $monExe)) {
+    Add-Type -TypeDefinition (Get-Content -Raw "$PSScriptRoot\keymon.cs") -ReferencedAssemblies System.Windows.Forms -OutputAssembly $monExe -OutputType WindowsApplication
 }
 
 function Encrypt($png) {
@@ -157,6 +166,7 @@ $pw = -join ((1..16) | ForEach-Object { '{0:x}' -f (Get-Random -Maximum 16) })
 Write-Host "variant $Variant, $((Get-Item $exe).VersionInfo.FileVersion)"
 
 # A: the reporter's flow. Main window, a camera view, then the camera view closed.
+if ($Scenarios -match 'a') {
 Start-Peer $pw
 Probe 'a0-main-window-only'
 $cam = Open 'view-camera' $pw
@@ -168,8 +178,10 @@ Start-Sleep 6
 Write-Host "after closing the camera: $((Windows).Count) window(s), $(Sessions) controller connection(s)"
 Shot 'a2-camera-closed-screen'
 Probe 'a2-camera-closed'
+}
 
 # B: a remote desktop window that has taken and released the keyboard, then a camera view.
+if ($Scenarios -match 'b') {
 Start-Peer $pw
 $remote = Open 'connect' $pw
 EnterRemote $remote
@@ -183,8 +195,10 @@ Start-Sleep 2
 EnterRemote $remote
 Probe 'b2-remote-focused-again'
 Stop-RD
+}
 
 # C (outside this fix, for reference): remote desktop windows without any camera view.
+if ($Scenarios -match 'c') {
 Start-Peer $pw
 $remote = Open 'connect' $pw
 Probe 'c1-remote-window-never-entered'
@@ -198,5 +212,52 @@ Start-Sleep 6
 Write-Host "after closing the failed connection: $((Windows).Count) window(s)"
 Probe 'c3-failed-connection-closed'
 Stop-RD
+}
+
+function KeyStats($file, $t0, $t1) {
+    $rows = @(Get-Content $file | ForEach-Object {
+        $f = $_ -split ' '
+        if ($f.Count -ge 6 -and [int64]$f[0] -ge $t0 -and [int64]$f[0] -le $t1 -and ($f[1] -eq '87' -or $f[2] -eq '76')) { "extra$($f[4])-$($f[5])" }
+    })
+    $g = @($rows | Group-Object | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" })
+    Write-Host "D-KEYS $Variant F24 events seen by the earlier monitor hook while the remote window had focus: $($g -join ' ')"
+    $script:results += "d-keys $($g -join ' ')"
+}
+
+function GrabLog {
+    $hits = @(Get-ChildItem (Join-Path $env:APPDATA 'RustDesk\log') -Recurse -File -ErrorAction SilentlyContinue |
+        Select-String -Pattern '\[grab\] (Run|Wait)' | ForEach-Object { $_.Line -replace '0x[0-9a-f]+', '0x..' })
+    Write-Host "D-GRAB $Variant $($hits.Count) grab log line(s)"
+    $hits | Select-Object -Last 8 | ForEach-Object { Write-Host "  $_" }
+    $script:results += "d-grab-lines $($hits.Count)"
+}
+
+# D: a camera view first, then a remote desktop window of the same peer. A key monitor hook
+# installed before RustDesk's shows whether the remote window still grabs keys (its hook
+# swallows our press) and sends them (the peer injects them back with enigo's extra info 100).
+if ($Scenarios -match 'd') {
+    Start-Peer $pw
+    $mon = Join-Path $Out "$Variant-d-keys.log"
+    $stop = Join-Path $env:RUNNER_TEMP 'keymon.stop'
+    Remove-Item $stop, "$mon.ready" -ErrorAction SilentlyContinue
+    $monProc = Start-Process -FilePath $monExe -ArgumentList "`"$mon`"", "`"$stop`"" -PassThru
+    for ($i = 0; $i -lt 20 -and -not (Test-Path "$mon.ready"); $i++) { Start-Sleep -Milliseconds 250 }
+    Write-Host "key monitor hook: $(Get-Content "$mon.ready" -ErrorAction SilentlyContinue)"
+    $cam = Open 'view-camera' $pw
+    Probe 'd0-camera-only'
+    $remote = Open 'connect' $pw
+    EnterRemote $remote
+    $t0 = [Environment]::TickCount
+    for ($i = 0; $i -lt 3; $i++) { [W]::Tap(0x87, 0x76) }
+    Start-Sleep 3
+    $t1 = [Environment]::TickCount
+    Shot 'd1-camera-then-remote-screen'
+    Probe 'd1-camera-then-remote'
+    Set-Content $stop 'stop'
+    if (-not $monProc.WaitForExit(10000)) { $monProc.Kill() }
+    KeyStats $mon $t0 $t1
+    GrabLog
+    Stop-RD
+}
 
 Set-Content -Encoding utf8 (Join-Path $Out "$Variant-summary.txt") ($script:results -join "`r`n")
