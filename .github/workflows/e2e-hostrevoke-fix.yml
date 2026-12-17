@@ -19,7 +19,7 @@ env:
   # so its bridge files fit both builds.
   BRIDGE_RUN: "49969209636"
   BASE_SHA: b8a26b91551edc2e9a00ebc71a1b239dca9a36e7
-  PR_SHA: 088f226bd0ed81486208ab69fd6f77de08326d2c
+  PR_SHA: d23c3de22a71c9f57d31c922626ad6ae9bb81047
 
 jobs:
   build:
