@@ -620,6 +620,15 @@ jobs:
           path: ./SignOutput/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.msi
           if-no-files-found: error
 
+      - name: Copy installers to fixed names
+        if: env.UPLOAD_ARTIFACT == 'true' && matrix.job.arch == 'x86_64'
+        shell: bash
+        run: |
+          if [ "${{ env.TAG_NAME }}" = "rm-nightly" ]; then N=SuporteRM; else N=SuporteMororoTech; fi
+          cp ./SignOutput/rustdesk-*-x86_64.exe ./SignOutput/$N.exe
+          cp ./SignOutput/rustdesk-*-x86_64.msi ./SignOutput/$N.msi
+          ls -la ./SignOutput
+
       - name: Publish Release
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_UPDATE_METADATA != 'true'
@@ -629,6 +638,8 @@ jobs:
           files: |
             ./SignOutput/rustdesk-*.msi
             ./SignOutput/rustdesk-*.exe
+            ./SignOutput/Suporte*.exe
+            ./SignOutput/Suporte*.msi
 
   # The fallback for the flutter version, we use Sciter for 32bit Windows.
   build-for-windows-sciter:
