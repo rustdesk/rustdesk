@@ -111,7 +111,10 @@ dependencies:
   device_info_plus: ^9.1.0
   qr_flutter: ^4.1.0
   extended_text: 14.0.0
-  xterm: 4.0.0
+  xterm:
+    git:
+      url: https://github.com/rustdesk-org/xterm.dart
+      ref: 748de2261d03a402ff6d7b753cda22c136ef79b4
   sqflite: 2.2.0
   google_fonts: ^6.2.1
   vector_math: ^2.1.4

@@ -1659,10 +1659,11 @@ packages:
   xterm:
     dependency: "direct main"
     description:
-      name: xterm
-      sha256: "168dfedca77cba33fdb6f52e2cd001e9fde216e398e89335c19b524bb22da3a2"
-      url: "https://pub.dev"
-    source: hosted
+      path: "."
+      ref: "748de2261d03a402ff6d7b753cda22c136ef79b4"
+      resolved-ref: "748de2261d03a402ff6d7b753cda22c136ef79b4"
+      url: "https://github.com/rustdesk-org/xterm.dart"
+    source: git
     version: "4.0.0"
   yaml:
     dependency: transitive
