@@ -1,10 +1,12 @@
 """Host turns keyboard permission off while a controller holds Left Ctrl (map mode).
 
 One process plays three parts:
-- a fake connection manager listening on the _cm pipe, so the server connects to it instead of
-  starting `rustdesk --cm`; it sends SwitchPermission exactly as the CM's keyboard toggle does;
+- a fake connection manager listening on the _cm pipe (Windows) or socket (Linux, macOS), so the
+  server connects to it instead of starting `rustdesk --cm`; it sends SwitchPermission exactly as
+  the CM's keyboard toggle does;
 - one or two direct-IP controllers (127.0.0.1:21118, permanent password from RD_PW);
-- a watcher of Left Ctrl's async key state on this desktop, where the host injects input.
+- a watcher of Left Ctrl's key state on this desktop, where the host injects input
+  (GetAsyncKeyState on Windows, XQueryKeymap on X11, CGEventSourceKeyState on macOS).
 
 Cases:
   default  one controller, "show remote cursor" off
@@ -15,40 +17,62 @@ Cases:
 """
 import argparse
 import ctypes
-import ctypes.wintypes as wt
 import hashlib
 import json
 import os
 import queue
 import secrets
 import socket
+import sys
 import threading
 import time
 
 import message_pb2 as pb
 
-PIPE = r"\\.\pipe\RustDesk\query_cm"
-VK_LCONTROL = 0xA2
-SC_LCTRL = 0x1D
-INVALID_HANDLE = ctypes.c_void_p(-1).value
-ERROR_PIPE_CONNECTED = 535
+WINDOWS = os.name == "nt"
+MACOS = sys.platform == "darwin"
+# Map mode carries the host's own code: Windows scan code, X11 keycode, macOS virtual key code.
+SC_LCTRL = 0x1D if WINDOWS else (0x3B if MACOS else 37)
 
-k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-u32 = ctypes.WinDLL("user32", use_last_error=True)
-k32.CreateNamedPipeW.restype = wt.HANDLE
-k32.CreateNamedPipeW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD,
-                                 ctypes.c_void_p]
-k32.ConnectNamedPipe.restype = wt.BOOL
-k32.ConnectNamedPipe.argtypes = [wt.HANDLE, ctypes.c_void_p]
-k32.PeekNamedPipe.restype = wt.BOOL
-k32.PeekNamedPipe.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD),
-                              ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD)]
-k32.ReadFile.restype = wt.BOOL
-k32.ReadFile.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
-k32.WriteFile.restype = wt.BOOL
-k32.WriteFile.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
-u32.GetAsyncKeyState.restype = ctypes.c_short
-u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+if MACOS:
+    cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cg.CGEventSourceKeyState.restype = ctypes.c_bool
+    cg.CGEventSourceKeyState.argtypes = [ctypes.c_int32, ctypes.c_uint16]
+    cg.CGEventSourceFlagsState.restype = ctypes.c_uint64
+    cg.CGEventSourceFlagsState.argtypes = [ctypes.c_int32]
+elif not WINDOWS:
+    x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    X_DPY = x11.XOpenDisplay(None)
+    if not X_DPY:
+        raise RuntimeError("cannot open the X display")
+    X_LOCK = threading.Lock()
+
+if not WINDOWS:
+    PIPE = f"/tmp/RustDesk-{os.geteuid()}/ipc_cm"
+else:
+    import ctypes.wintypes as wt
+    PIPE = r"\\.\pipe\RustDesk\query_cm"
+    VK_LCONTROL = 0xA2
+    INVALID_HANDLE = ctypes.c_void_p(-1).value
+    ERROR_PIPE_CONNECTED = 535
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    k32.CreateNamedPipeW.restype = wt.HANDLE
+    k32.CreateNamedPipeW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD,
+                                     ctypes.c_void_p]
+    k32.ConnectNamedPipe.restype = wt.BOOL
+    k32.ConnectNamedPipe.argtypes = [wt.HANDLE, ctypes.c_void_p]
+    k32.PeekNamedPipe.restype = wt.BOOL
+    k32.PeekNamedPipe.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD),
+                                  ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD)]
+    k32.ReadFile.restype = wt.BOOL
+    k32.ReadFile.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
+    k32.WriteFile.restype = wt.BOOL
+    k32.WriteFile.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
+    u32.GetAsyncKeyState.restype = ctypes.c_short
+    u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 
 T0 = time.time()
 EVENTS = []
@@ -94,7 +118,73 @@ class Deframer:
 
 
 def lctrl_down():
-    return bool(u32.GetAsyncKeyState(VK_LCONTROL) & 0x8000)
+    if WINDOWS:
+        return bool(u32.GetAsyncKeyState(VK_LCONTROL) & 0x8000)
+    if MACOS:
+        # 1 = kCGEventSourceStateHIDSystemState, 0 = kCGEventSourceStateCombinedSessionState
+        return bool(cg.CGEventSourceKeyState(1, SC_LCTRL) or cg.CGEventSourceKeyState(0, SC_LCTRL))
+    keys = (ctypes.c_ubyte * 32)()
+    with X_LOCK:
+        x11.XQueryKeymap(ctypes.c_void_p(X_DPY), keys)
+    return bool(keys[SC_LCTRL // 8] & (1 << (SC_LCTRL % 8)))
+
+
+def key_detail():
+    if MACOS:
+        return {"hid": bool(cg.CGEventSourceKeyState(1, SC_LCTRL)),
+                "combined": bool(cg.CGEventSourceKeyState(0, SC_LCTRL)),
+                "hid_flags": hex(cg.CGEventSourceFlagsState(1)),
+                "combined_flags": hex(cg.CGEventSourceFlagsState(0))}
+    return None
+
+
+def on_cm_frame(client, f):
+    try:
+        data = json.loads(f)
+    except ValueError:
+        log(f"cm[{client.idx}] <- {len(f)} bytes, not JSON")
+        return
+    kind = data.get("t") if isinstance(data, dict) else None
+    if kind == "Login":
+        c = data["c"]
+        client.peer_id = c.get("peer_id")
+        log(f"cm[{client.idx}] <- Login peer_id={client.peer_id} keyboard={c.get('keyboard')} "
+            f"authorized={c.get('authorized')}")
+    else:
+        log(f"cm[{client.idx}] <- {kind}")
+
+
+class UnixCmClient:
+    """One server connection to the fake CM socket (Linux, macOS)."""
+
+    def __init__(self, sock, idx):
+        self.sock = sock
+        self.idx = idx
+        self.peer_id = None
+        self.alive = True
+        self.lock = threading.Lock()
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def send(self, data):
+        text = json.dumps(data, separators=(",", ":"))
+        log(f"cm[{self.idx}] -> {text}")
+        with self.lock:
+            self.sock.sendall(frame(text.encode()))
+
+    def loop(self):
+        deframer = Deframer()
+        while True:
+            try:
+                chunk = self.sock.recv(65536)
+            except OSError as e:
+                log(f"cm[{self.idx}] recv ended ({e.__class__.__name__})")
+                chunk = b""
+            if not chunk:
+                log(f"cm[{self.idx}] socket closed")
+                self.alive = False
+                return
+            for f in deframer.feed(chunk):
+                on_cm_frame(self, f)
 
 
 class CmClient:
@@ -157,6 +247,20 @@ class FakeCm:
         threading.Thread(target=self.accept, daemon=True).start()
 
     def accept(self):
+        if not WINDOWS:
+            # Start only after the server listens: its own IPC setup clears unknown entries here.
+            os.makedirs(os.path.dirname(PIPE), mode=0o700, exist_ok=True)
+            if os.path.exists(PIPE):
+                os.unlink(PIPE)
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(PIPE)
+            srv.listen(16)
+            self.ready.set()
+            while True:
+                conn, _ = srv.accept()
+                client = UnixCmClient(conn, len(self.clients))
+                self.clients.append(client)
+                log(f"cm[{client.idx}] server connected to the fake CM")
         while True:
             h = k32.CreateNamedPipeW(PIPE, 3, 0, 255, 65536, 65536, 0, None)
             if h in (None, INVALID_HANDLE):
@@ -284,6 +388,8 @@ def main():
 
     def check(name):
         checks[name] = {"t": now(), "lctrl_down": lctrl_down()}
+        if key_detail():
+            checks[name]["detail"] = key_detail()
         log(f"check {name}: LCtrl {'DOWN' if checks[name]['lctrl_down'] else 'up'}")
 
     stop = threading.Event()

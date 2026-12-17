@@ -5,6 +5,7 @@ name: e2e host keyboard revoke fix
 on:
   push:
     branches: [e2e/hostrevoke-fix]
+    paths: [e2e/hostrevoke/WIN]
 
 permissions:
   contents: read

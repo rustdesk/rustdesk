@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Fake loginctl for a runner with no graphical login: one active X11 session on seat0 for the
+job's user (@USER@, uid @UID@) on Xvfb :99. show-session prints only the properties asked for,
+because RustDesk strips "Type=" from the whole output."""
+import sys
+
+SID, UID, USER = "2", "@UID@", "@USER@"
+PROPS = {
+    "Id": SID, "Name": USER, "User": UID, "Seat": "seat0", "TTY": "tty7", "Display": ":99",
+    "Remote": "no", "Service": "lightdm", "Type": "x11", "Class": "user", "Active": "yes",
+    "State": "active", "IdleHint": "no", "LockedHint": "no", "VTNr": "7",
+}
+
+args = sys.argv[1:]
+with open("/tmp/fake-loginctl.log", "a") as f:
+    f.write(" ".join(args) + "\n")
+cmd = next((a for a in args if not a.startswith("-")), "list-sessions")
+if cmd == "list-sessions":
+    print("SESSION  UID USER   SEAT  TTY")
+    print(f"      {SID} {UID} {USER} seat0 tty7")
+    print()
+    print("1 sessions listed.")
+elif cmd == "show-session":
+    want = []
+    it = iter(args)
+    for a in it:
+        if a in ("-p", "--property"):
+            want.append(next(it, ""))
+        elif a.startswith("--property="):
+            want.append(a.split("=", 1)[1])
+        elif a.startswith("-p") and len(a) > 2:
+            want.append(a[2:])
+    for k in want or PROPS:
+        if k in PROPS:
+            print(f"{k}={PROPS[k]}")
