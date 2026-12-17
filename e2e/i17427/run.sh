@@ -64,6 +64,11 @@ WAYLAND_DISPLAY=$(cd "$XDG_RUNTIME_DIR" && ls wayland-* | grep -v lock | head -1
 SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -1)
 export WAYLAND_DISPLAY SWAYSOCK
 swaymsg -t get_outputs | jq -r '.[] | "\(.name) \(.current_mode.width)x\(.current_mode.height)"'
+# A keyboard that stays in the seat, as a real one does: without it the seat
+# gains a keyboard only while each wtype runs, so windows get keyboard focus
+# (and request their inhibitor) only after the first key is already handled.
+wtype -k Shift_L -s 86400000 &
+sleep 1
 
 tree() { swaymsg -t get_tree; }
 newest_con_of_pid() { tree | jq -r --argjson p "$1" '[.. | objects | select(.pid? == $p) | .id] | max // empty'; }
@@ -89,7 +94,7 @@ echo "control window before the cases: Super+W fired $c0/3" | tee "$OUT/control-
 {
   echo "### variant \`$V\`"
   echo
-  echo "| window | title (from trace) | inhibit_shortcuts requests | inhibitor active | Super+W reached sway (of 3) | control window after (of 1) | Dart exceptions in log |"
+  echo "| window | title (from trace) | inhibit_shortcuts requests | inhibitor active | Super+W reached sway (of 3) | control window after (of 1) | MissingPluginException / shortcuts_inhibit errors in log |"
   echo "|---|---|---|---|---|---|---|"
 } > "$OUT/results.md"
 
@@ -122,8 +127,8 @@ for c in remote:--connect file-transfer:--file-transfer port-forward:--port-forw
   if [ -n "$cid" ]; then
     ttl=$(grep -o "title='[^']*'" "$OUT/analysis-$name.txt" | grep -v "^title=''$" | sed "s/^title='//; s/'$//" | paste -sd ';' - || true)
     inh=$(grep -c 'inhibit_shortcuts(' "$T" || true)
-    act=$(grep -c 'zwp_keyboard_shortcuts_inhibitor_v1#[0-9]*\.active()' "$T" || true)
-    exc=$(grep -c 'Unhandled Exception\|MissingPluginException' "$T" || true)
+    act=$(grep -c 'zwp_keyboard_shortcuts_inhibitor_v1[#@][0-9]*\.active()' "$T" || true)
+    exc=$(grep -c 'MissingPluginException\|shortcuts_inhibit' "$T" || true)
     echo "| $name | $ttl | $inh | $act | $n | $post | $exc |" >> "$OUT/results.md"
   fi
   sleep 2
