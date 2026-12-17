@@ -654,6 +654,17 @@ pub(crate) fn authorize_user_server_process(
     paths_refer_to_same_file(&peer_exe, &expected_path)
 }
 
+/// A user's `--server` keeps its `_service` connection after a fast user switch, so the check made
+/// when it connected no longer says who has the console. Check again for every sync.
+#[cfg(target_os = "macos")]
+pub(super) fn is_active_sync_peer(stream: &Connection) -> bool {
+    let (authorized, peer_uid, active_uid) = stream.service_authorization_status();
+    if !authorized {
+        log_rejected_service_connection(crate::POSTFIX_SERVICE, peer_uid, active_uid);
+    }
+    authorized
+}
+
 #[cfg(windows)]
 pub(crate) fn authorize_windows_main_ipc_connection(stream: &Connection, postfix: &str) -> bool {
     let (
