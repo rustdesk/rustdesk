@@ -48,7 +48,9 @@ def get_deb_extra_depends() -> str:
         return ", libatomic1"
     if custom_arch == "riscv64": # libvpx/libaom are static; these come from the distribution
         # Cross-built on Ubuntu 24.04 (glibc 2.39, g++ 13): keep apt from installing it on older releases.
-        return ", libc6 (>= 2.39), libstdc++6 (>= 13), libopus0, libyuv0, libsodium23"
+        # Flutter >= 3.44 renders through its own EGL OpenGL ES contexts, and libepoxy aborts when
+        # libGLESv2.so.2 cannot be loaded, so the GUI does not start without libegl1 and libgles2.
+        return ", libc6 (>= 2.39), libstdc++6 (>= 13), libopus0, libyuv0, libsodium23, libegl1, libgles2"
     return ""
 
 def system2(cmd):
