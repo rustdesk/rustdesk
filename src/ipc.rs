@@ -323,6 +323,7 @@ pub enum DataControl {
         miny: i32,
         maxy: i32,
     },
+    BlockLocalInput,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
