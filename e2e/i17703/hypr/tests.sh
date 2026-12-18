@@ -32,6 +32,10 @@ main_test() {
       echo "after double-click: $(hwin $P)"
       shot $S-$V-main-d1 $x $y $w $h
     fi
+    read x y w h < <(hgeo $P)
+    mark "$S $V main close$run at $((x + w - 14)),$((y + 14))"
+    click $((x + w - 14)) $((y + 14)); sleep 0.3; park; sleep 3
+    vm "grep -h 'frame' /home/alice/.config/rustdesk/RustDesk_local.toml"
     mark "$S $V main kill$run"
     vm "kill -TERM -- -$P; sleep 3; kill -KILL -- -$P 2>/dev/null; true"
     sleep 2
@@ -69,6 +73,10 @@ sub_test() {
         shot $S-$V-$n-c$i $x $y $w $h
       done
     fi
+    read x y w h < <(hgeo $P "$T")
+    mark "$S $V $n close$run at $((x + w - 14)),$((y + 14))"
+    click $((x + w - 14)) $((y + 14)); sleep 0.3; park; sleep 3
+    vm "grep -h 'frame' /home/alice/.config/rustdesk/RustDesk_local.toml"
     mark "$S $V $n kill$run"
     vm "kill -TERM -- -$P; sleep 3; kill -KILL -- -$P 2>/dev/null; true"
     sleep 2
@@ -78,4 +86,37 @@ sub_test() {
   python3 -I $E/analyze.py $OUTD/$(basename $TRACE) > $OUTD/analysis-$S-$V-$n.txt
   gzip -f $OUTD/$(basename $TRACE)
   cat $OUTD/analysis-$S-$V-$n.txt
+}
+
+# x11_test <variant>: the main window on Xvfb :5 under openbox (both started by
+# cmd/090), fresh config, three button clicks and a second launch. State from
+# _NET_WM_STATE, pointer from xdotool.
+X5='sudo -u alice env DISPLAY=:5 XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus'
+x11_test() {
+  local V=$1 RD=/opt/rd-$1/usr/share/rustdesk/rustdesk P WID X Y WIDTH HEIGHT i run
+  local L=/tmp/e2e/x11-$V.log
+  vm "rm -rf /home/alice/.config/rustdesk; rm -f $L /tmp/e2e/rd.pid"
+  for run in 1 2; do
+    vm "$X5 setsid -f bash -c 'echo \$\$ > /tmp/e2e/rd.pid; exec env GDK_BACKEND=x11 $RD' >> $L 2>&1 < /dev/null"
+    sleep 15
+    P=$(vm cat /tmp/e2e/rd.pid)
+    WID=$(vm "$X5 xdotool search --onlyvisible --pid $P" | tail -1)
+    for i in 0 1 2 3; do
+      if [ $i -gt 0 ]; then
+        [ $run = 2 ] && break
+        eval "$(vm "$X5 xdotool getwindowgeometry --shell $WID" | grep -E '^(X|Y|WIDTH|HEIGHT)=')"
+        vm "$X5 xdotool mousemove $((X + WIDTH - 41)) $((Y + 14)) click 1 sleep 0.3 mousemove 5 995"
+        sleep 2
+      fi
+      eval "$(vm "$X5 xdotool getwindowgeometry --shell $WID" | grep -E '^(X|Y|WIDTH|HEIGHT)=')"
+      echo "x11 $V run$run step$i: geometry ${X},${Y} ${WIDTH}x${HEIGHT}; $(vm "$X5 xprop -id $WID _NET_WM_STATE")"
+      vm "$X5 import -window root /tmp/e2e/x11.png" && vmcp root@127.0.0.1:/tmp/e2e/x11.png $OUTD/shots/x11-$V-r$run-s$i.png >/dev/null
+      convert $OUTD/shots/x11-$V-r$run-s$i.png -crop 186x44+$((X + WIDTH - 180))+$(( Y > 6 ? Y - 6 : 0 )) +repage -scale 300% $OUTD/shots/x11-$V-r$run-s$i-corner.png
+    done
+    eval "$(vm "$X5 xdotool getwindowgeometry --shell $WID" | grep -E '^(X|Y|WIDTH|HEIGHT)=')"
+    vm "$X5 xdotool mousemove $((X + WIDTH - 14)) $((Y + 14)) click 1 sleep 0.3 mousemove 5 995"; sleep 3
+    vm "grep -h 'frame' /home/alice/.config/rustdesk/RustDesk_local.toml"
+    vm "kill -TERM -- -$P; sleep 3; kill -KILL -- -$P 2>/dev/null; true"
+    sleep 2
+  done
 }
