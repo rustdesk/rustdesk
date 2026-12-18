@@ -229,3 +229,28 @@ stop_timing() {
   vm 'journalctl -b -1 -o short-precise --no-pager | grep -E "Stopping (rustdesk|RustDesk)|Stopped (rustdesk|RustDesk)|rustdesk.service: (Deactivated|Consumed|Control process)|systemd-shutdown|Reached target.*(Shutdown|Power-Off|Reboot)" | tail -8'
   vm 'journalctl -b -1 -o short-precise --no-pager | grep -E "rustdesk|RustDesk" | tail -6'
 }
+
+# 9b: stop cost of the unit without privacy mode (no marker), then with a stale marker (the
+# session lookup it saves), then a reboot timed from the previous boot's journal.
+stop_timing2() {
+  vm 'for i in 1 2 3; do echo "restart, no marker: $( { time systemctl restart rustdesk; } 2>&1 | grep real)"; sleep 12; done'
+  vm 'systemctl show rustdesk -p ExecStopPost --value | grep -o "start_time=[^;]*; stop_time=[^;]*;.*"'
+  vm 'touch /tmp/RustDesk-service/ipc_uinput_privacy; echo "restart, stale marker: $( { time systemctl restart rustdesk; } 2>&1 | grep real)"; ls /tmp/RustDesk-service/ipc_uinput_privacy 2>&1; sleep 12'
+  vm 'systemctl reboot' || true
+  sleep 20; wait_ssh; sleep 45
+  vm 'journalctl -b -1 -o short-precise --no-pager | grep -E "Stopping RustDesk|Stopped RustDesk|repair-privacy-mode" | tail -4'
+}
+
+# 10: the marker cannot be created (a directory in its place): turning on must fail and leave the
+# screen and input alone.
+marker_fail() {
+  vm 'rm -f /tmp/RustDesk-service/ipc_uinput_privacy; mkdir /tmp/RustDesk-service/ipc_uinput_privacy'
+  ev_start
+  rc_start markerfail
+  rc login
+  grep -q "LOGIN ok" $RCL || { sleep 5; rc login; }
+  rc on; sleep 1; screen markerfail-on; input markerfail-on
+  rc_end
+  vm 'rmdir /tmp/RustDesk-service/ipc_uinput_privacy'
+  rdlogs "Privacy mode|marker" 8
+}
