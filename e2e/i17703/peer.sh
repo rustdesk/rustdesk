@@ -18,7 +18,7 @@ custom-rendezvous-server = '127.0.0.1:1'
 enable-lan-discovery = 'N'
 EOF
 chown -R ubuntu:ubuntu $H/.config
-Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
+Xvfb :99 -screen 0 ${PEER_RES:-1280x800}x24 >/tmp/xvfb.log 2>&1 &
 sleep 2
 su ubuntu -c 'cd ~ && DISPLAY=:99 XDG_SESSION_TYPE=x11 dbus-launch --exit-with-session /opt/rd/usr/share/rustdesk/rustdesk --server' >/tmp/peer-server.log 2>&1 &
 echo "peer started"

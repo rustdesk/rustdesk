@@ -61,9 +61,9 @@ wtest() {
 
 # Toolbar offsets "dx dy" from the remote window's top centre (from cmd/050 calibration).
 # TB_HANDLE is clicked first when set (expands a collapsed toolbar).
-TB_HANDLE=${TB_HANDLE:-}
-TB_DISPLAY=${TB_DISPLAY:-0 45}
-TB_ADJUST=${TB_ADJUST:-0 90}
+TB_HANDLE=${TB_HANDLE-20 42}
+TB_DISPLAY=${TB_DISPLAY:--37 54}
+TB_ADJUST=${TB_ADJUST:-10 85}
 
 # adj_test <desk> <variant> [maximize-first 1|0]: a remote session, optionally maximized with the
 # title-bar button, then Display menu > Adjust Window.
