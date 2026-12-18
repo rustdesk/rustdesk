@@ -178,3 +178,39 @@ kde_test() {
   gzip -f $OUTD/$(basename $TRACE)
   grep -v configure $OUTD/analysis-kde-$V-$n.txt
 }
+
+# kde_rule_test <variant>: a KWin rule maximizes RustDesk's main window initially.
+# Run 1 has no saved frame; if the window opened maximized the button restores it,
+# and the close button saves the frame. Run 2 starts from that restored frame.
+kde_rule_test() {
+  local V=$1 RD=/opt/rd-$1/usr/share/rustdesk/rustdesk P x y w h mh mv run
+  TRACE=/tmp/e2e/trace-kderule-$V-main.log
+  vm "rm -rf /home/alice/.config/rustdesk; rm -f $TRACE /tmp/e2e/rd.pid; install -o alice -g alice -m 644 /dev/null $TRACE"
+  for run in 1 2; do
+    mark "kderule $V main launch$run"
+    kd e2e-launch $RD $TRACE
+    sleep 20
+    P=$(vm cat /tmp/e2e/rd.pid)
+    park; sleep 1
+    read x y w h mh mv < <(kgeo '^RustDesk$')
+    echo "kderule $V launch$run: $x,$y ${w}x$h maximized=$mh/$mv"
+    kshot kderule-$V-l$run $x $y $w $h
+    if [ $run = 1 ] && { [ "$mh" = true ] || [ "$mh" = 1 ]; }; then
+      mark "kderule $V main restore click at $((x + w - 41)),$((y + 14))"
+      click $((x + w - 41)) $((y + 14)); sleep 0.3; park; sleep 2
+      read x y w h mh mv < <(kgeo '^RustDesk$')
+      echo "kderule $V after restore click: $x,$y ${w}x$h maximized=$mh/$mv"
+      kshot kderule-$V-c1 $x $y $w $h
+    fi
+    mark "kderule $V main close$run"
+    click $((x + w - 14)) $((y + 14)); sleep 0.3; park; sleep 3
+    vm "grep -h 'wm_Main' /home/alice/.config/rustdesk/RustDesk_local.toml"
+    vm "kill -TERM -- -$P 2>/dev/null; sleep 3; kill -KILL -- -$P 2>/dev/null; true"
+    sleep 2
+  done
+  vmcp root@127.0.0.1:$TRACE $OUTD/ >/dev/null
+  redact $OUTD/$(basename $TRACE)
+  python3 -I $E/analyze.py $OUTD/$(basename $TRACE) > $OUTD/analysis-kderule-$V-main.txt
+  gzip -f $OUTD/$(basename $TRACE)
+  grep -v configure $OUTD/analysis-kderule-$V-main.txt
+}
