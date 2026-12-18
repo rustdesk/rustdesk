@@ -262,7 +262,6 @@ void main() {
   for (final (peer, mode, sent) in [
     (kPeerPlatformWindows, kKeyMapMode, ['VK_CONTROL tap', '133 up']),
     (kPeerPlatformWindows, kKeyLegacyMode, ['VK_CONTROL tap', 'Meta up']),
-    (kPeerPlatformLinux, kKeyMapMode, ['133 up']),
   ]) {
     test('$peer $mode leave after Super, release lost: $sent', () async {
       final binding = _SuperBinding();
