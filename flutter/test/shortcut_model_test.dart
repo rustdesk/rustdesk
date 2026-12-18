@@ -259,13 +259,29 @@ void main() {
 
   // Super's release is lost when a compositor shortcut such as Super+1 moves
   // focus; the release replayed on leave must not be a lone Win tap.
-  for (final (peer, mode, lost, sent) in [
-    (kPeerPlatformWindows, kKeyMapMode, true, ['VK_CONTROL tap', '133 up']),
-    (kPeerPlatformWindows, kKeyLegacyMode, true, ['VK_CONTROL tap', 'Meta up']),
-    (kPeerPlatformWindows, kKeyMapMode, false, ['133 up']),
-    (kPeerPlatformLinux, kKeyMapMode, true, ['133 up']),
+  for (final (peer, mode, scan, lost, sent) in [
+    (
+      kPeerPlatformWindows,
+      kKeyMapMode,
+      133,
+      true,
+      ['VK_CONTROL tap', '133 up']
+    ),
+    (
+      kPeerPlatformWindows,
+      kKeyLegacyMode,
+      133,
+      true,
+      ['VK_CONTROL tap', 'Meta up']
+    ),
+    (kPeerPlatformWindows, kKeyMapMode, 133, false, <String>[]),
+    (kPeerPlatformLinux, kKeyMapMode, 133, true, ['133 up']),
+    // Left Alt remapped to Super reaches the peer as Alt.
+    (kPeerPlatformWindows, kKeyMapMode, 64, true, ['64 up']),
+    (kPeerPlatformWindows, kKeyLegacyMode, 64, true, ['VK_MENU up']),
   ]) {
-    test('$peer $mode leave after Super, release lost $lost: $sent', () async {
+    test('$peer $mode leave after Super on $scan, release lost $lost: $sent',
+        () async {
       final binding = _SuperBinding();
       platformFFI.setBindingForTesting(binding);
       session.ffiModel.pi.platform = peer;
@@ -277,8 +293,10 @@ void main() {
         RawKeyboard.instance.clearKeysPressed();
         session.ffiModel.dispose();
       });
-      await _rawKey(input, scan: 133, key: 0xffeb, alt: false);
-      if (!lost) await _rawKey(input, scan: 133, key: 0xffeb, down: false);
+      await _rawKey(input, scan: scan, key: 0xffeb, alt: false);
+      if (!lost) {
+        await _rawKey(input, scan: scan, key: 0xffeb, down: false, alt: false);
+      }
       binding.keyLog.clear();
       input.enterOrLeave(false);
       expect(binding.keyLog, sent);

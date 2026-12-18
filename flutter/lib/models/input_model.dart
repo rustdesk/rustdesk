@@ -1159,15 +1159,18 @@ class InputModel {
   // released. The release replayed then is a lone Win tap that opens Start on
   // Windows, so tap Ctrl on the peer while Win is still down.
   void _maskLostRawWinRelease() {
+    // The peer gets the physical key: a key remapped to Super is not Win there.
     if (peerPlatform != kPeerPlatformWindows ||
-        (toReleaseRawKeys.lastLCommandKeyEvent ??
-                toReleaseRawKeys.lastRCommandKeyEvent ??
-                toReleaseRawKeys.lastSuperKeyEvent) ==
-            null) {
+        ![
+          toReleaseRawKeys.lastLCommandKeyEvent,
+          toReleaseRawKeys.lastRCommandKeyEvent,
+          toReleaseRawKeys.lastSuperKeyEvent,
+        ].any((e) =>
+            e?.physicalKey == PhysicalKeyboardKey.metaLeft ||
+            e?.physicalKey == PhysicalKeyboardKey.metaRight)) {
       return;
     }
-    // GTK keeps these records after a release seen here; Meta stays in
-    // keysPressed only while that release has not arrived.
+    // Meta stays in keysPressed only while its release has not arrived.
     final pressed = RawKeyboard.instance.keysPressed;
     if (!pressed.any(
             {LogicalKeyboardKey.metaLeft, LogicalKeyboardKey.metaRight}
