@@ -1,9 +1,12 @@
 set -x
 source $HOME/w/src/e2e/i17703/hypr/lib.sh
 cd $W
-# Debs: master's Full Flutter CI (15624fb6f) for the peer; base (15624fb6f) and pr (56d441942) from build run 50288077742.
+# Debs: master's Full Flutter CI (15624fb6f) for the peer; base (15624fb6f) and pr (96b0d9a63, Hyprland-only) from build run 50319135315.
+R=50319135315
+for i in $(seq 1 60); do [ "$(gh run view $R -R rustdesk/rustdesk --json status --jq .status)" = completed ] && break; sleep 30; done
+gh run view $R -R rustdesk/rustdesk --json conclusion,headSha
 gh run download 50218663096 -R rustdesk/rustdesk -n rustdesk-1.5.5-x86_64.deb -D $W/deb-master-ci
-for v in base pr; do gh run download 50288077742 -R rustdesk/rustdesk -n deb-$v -D $W/deb-$v; cat $W/deb-$v/head.txt $W/deb-$v/blobs.txt; done
+for v in base pr; do gh run download $R -R rustdesk/rustdesk -n deb-$v -D $W/deb-$v; cat $W/deb-$v/head.txt $W/deb-$v/blobs.txt; done
 for v in master-ci base pr; do
   d=$(ls $W/deb-$v/*.deb); mkdir -p $W/rd-$v && dpkg-deb -x $d $W/rd-$v
   sha256sum $W/rd-$v/usr/share/rustdesk/rustdesk $W/rd-$v/usr/share/rustdesk/lib/libapp.so
@@ -23,7 +26,7 @@ mkdir -p $W/peer-out $W/peer-secret
 dpkg-deb -f $(ls $W/deb-master-ci/*.deb) Depends > $W/peer-out/depends.txt
 cp $W/rdpw $W/peer-secret/pw
 sudo rm -rf /opt/rd && sudo cp -a $W/rd-master-ci /opt/rd
-docker run -d --name peer --network host -v /opt/rd:/opt/rd:ro -v $E:/e2e:ro \
+docker run -d --name peer --network host -e PEER_RES=1024x640 -v /opt/rd:/opt/rd:ro -v $E:/e2e:ro \
   -v $W/peer-out:/e2e-out:ro -v $W/peer-secret:/e2e-secret:ro ubuntu:24.04 bash /e2e/peer.sh
 for i in $(seq 1 240); do ss -ltn | grep -q ':21118 ' && break; sleep 1; done
 ss -ltn | grep ':21118 ' || docker logs peer | tail -20

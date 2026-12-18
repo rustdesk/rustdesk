@@ -165,3 +165,15 @@ gauto_test() {
   done
   analyze gauto-$V-main
 }
+
+# envcheck <launch prefix function>: start the pr build once and print whether its
+# environment has HYPRLAND_INSTANCE_SIGNATURE (1) or not (0).
+envcheck() {
+  tmp_e2e
+  vm "rm -f /tmp/e2e/rd.pid; install -o alice -g alice -m 644 /dev/null /tmp/e2e/envcheck.log"
+  $1 e2e-launch /opt/rd-pr/usr/share/rustdesk/rustdesk /tmp/e2e/envcheck.log; sleep 10
+  local P=$(vm cat /tmp/e2e/rd.pid)
+  echo "envcheck $1: HYPRLAND_INSTANCE_SIGNATURE set=$(vm "tr '\0' '\n' < /proc/$P/environ | grep -c '^HYPRLAND_INSTANCE_SIGNATURE='")"
+  vm "kill -TERM -- -$P; sleep 3; kill -KILL -- -$P 2>/dev/null; true"; sleep 2
+}
+kd() { vm "$KD $*"; }
