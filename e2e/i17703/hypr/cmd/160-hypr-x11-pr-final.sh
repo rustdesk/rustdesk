@@ -15,7 +15,7 @@ for c in hyprland hyprland-suppress hyprland-float; do
   vm "install -o alice -g alice -m 644 /tmp/$c.lua /home/alice/.config/hypr/hyprland.lua"
   hy hyprctl reload; sleep 2
   case $c in
-    hyprland) main_test pr tiled3; sub_test pr tiled3 --file-transfer '10\.0\.2\.2';;
+    hyprland) main_test pr tiled3; sub_test pr tiled3 --file-transfer '10\.0\.2\.2'; for V in base pr; do sub_test $V tiled3 --connect '10\.0\.2\.2'; done;;
     hyprland-suppress) main_test pr suppress3;;
     hyprland-float) main_test pr float3;;
   esac
