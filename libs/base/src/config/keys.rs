@@ -14,6 +14,7 @@ pub const OPTION_SHOW_QUALITY_MONITOR: &str = "show_quality_monitor";
 pub const OPTION_DISABLE_AUDIO: &str = "disable_audio";
 pub const OPTION_ENABLE_REMOTE_PRINTER: &str = "enable-remote-printer";
 pub const OPTION_DISABLE_CLIPBOARD: &str = "disable_clipboard";
+pub const OPTION_CLEAR_CLIPBOARD_ON_DISCONNECT: &str = "clear-clipboard-on-disconnect";
 pub const OPTION_LOCK_AFTER_SESSION_END: &str = "lock_after_session_end";
 pub const OPTION_PRIVACY_MODE: &str = "privacy_mode";
 pub const OPTION_REG_RECOVERY: &str = "reg_recovery";
@@ -222,6 +223,7 @@ pub const KEYS_DISPLAY_SETTINGS: &[&str] = &[
     OPTION_DISABLE_AUDIO,
     OPTION_ENABLE_FILE_COPY_PASTE,
     OPTION_DISABLE_CLIPBOARD,
+    OPTION_CLEAR_CLIPBOARD_ON_DISCONNECT,
     OPTION_LOCK_AFTER_SESSION_END,
     OPTION_PRIVACY_MODE,
     OPTION_TOUCH_MODE,

@@ -523,6 +523,27 @@ static BOOL try_open_clipboard(HWND hwnd)
 	return FALSE;
 }
 
+/* Called with the clipboard open. Mark RustDesk's file cleanup before notifying text listeners. */
+static BOOL clear_remote_file_clipboard(void)
+{
+	const BYTE rustdesk_file_owner = 0x03; /* Both ClipboardSide owner bits. */
+	UINT format = RegisterClipboardFormatW(L"dyn.com.rustdesk.owner");
+	HGLOBAL marker = format ? GlobalAlloc(GHND, sizeof(rustdesk_file_owner)) : NULL;
+	if (!marker)
+		return FALSE;
+
+	BYTE *owner = (BYTE *)GlobalLock(marker);
+	if (owner)
+	{
+		*owner = rustdesk_file_owner;
+		GlobalUnlock(marker);
+		if (EmptyClipboard() && SetClipboardData(format, marker))
+			return TRUE; /* The system now owns the marker. */
+	}
+	GlobalFree(marker);
+	return FALSE;
+}
+
 /**
  * IStream
  */
@@ -1057,7 +1078,8 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 	// If `Ctrl+C` is not pressed yet, do not handle the file paste, and empty the clipboard.
 	if (!clipboard->copied) {
 		if (try_open_clipboard(clipboard->hwnd)) {
-			EmptyClipboard();
+			if (!clear_remote_file_clipboard())
+				DEBUG_CLIPRDR("Failed to clear remote file clipboard");
 			CloseClipboard();
 		}
 		return E_UNEXPECTED;
@@ -2215,7 +2237,8 @@ static LRESULT CALLBACK cliprdr_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 			break;
 		}
 
-		EmptyClipboard();
+		if (!clear_remote_file_clipboard())
+			DEBUG_CLIPRDR("Failed to clear remote file clipboard");
 		CloseClipboard();
 		break;
 
@@ -4227,9 +4250,9 @@ BOOL wf_cliprdr_uninit(wfClipboard *clipboard, CliprdrClientContext *cliprdr)
 	{
 		if (is_set_by_instance(clipboard) || is_file_descriptor_from_remote())
 		{
-			if (!EmptyClipboard())
+			if (!clear_remote_file_clipboard())
 			{
-				DEBUG_CLIPRDR("EmptyClipboard failed with 0x%x", GetLastError());
+				DEBUG_CLIPRDR("Failed to clear remote file clipboard");
 			}
 		}
 		if (!CloseClipboard())
@@ -4369,9 +4392,9 @@ static BOOL wf_empty_clipboard_on_sta(wfClipboard *clipboard_ctx, IDataObject *i
 
 	/* OpenClipboard stabilizes the contents; do not clear if they changed while opening. */
 	if (clipboard_sequence == GetClipboardSequenceNumber() &&
-		(instance || is_file_descriptor_from_remote()) && !EmptyClipboard())
+		(instance || is_file_descriptor_from_remote()) && !clear_remote_file_clipboard())
 	{
-		DEBUG_CLIPRDR("EmptyClipboard failed with 0x%x", GetLastError());
+		DEBUG_CLIPRDR("Failed to clear remote file clipboard");
 		result = FALSE;
 	}
 

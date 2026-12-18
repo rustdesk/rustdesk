@@ -1,6 +1,9 @@
 use super::*;
 #[cfg(not(target_os = "android"))]
-use crate::clipboard::clipboard_listener::{self, ClipboardEvent};
+use crate::clipboard::{
+    clipboard_listener::{self, ClipboardEvent},
+    ClipboardRead,
+};
 #[cfg(not(target_os = "android"))]
 pub use crate::clipboard::{ClipboardContext, ClipboardSide};
 pub use crate::clipboard::{CLIPBOARD_INTERVAL as INTERVAL, CLIPBOARD_NAME as NAME};
@@ -79,13 +82,15 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
 
     while sp.ok() {
         match rx_cb_result.recv_timeout(Duration::from_millis(INTERVAL)) {
-            Ok(ClipboardEvent::Changed) => {
+            Ok(ClipboardEvent::Changed(read)) => {
                 #[cfg(feature = "unix-file-copy-paste")]
                 if sp.name() == FILE_NAME {
-                    handler.check_clipboard_file();
+                    if !matches!(read, ClipboardRead::Cleared(..)) {
+                        handler.check_clipboard_file();
+                    }
                     continue;
                 }
-                if let Some(msg) = handler.get_clipboard_msg() {
+                if let Some(msg) = handler.get_clipboard_msg(read) {
                     sp.send(msg);
                 }
             }
@@ -194,7 +199,7 @@ impl Handler {
         }
     }
 
-    fn get_clipboard_msg(&mut self) -> Option<Message> {
+    fn get_clipboard_msg(&mut self, read: ClipboardRead) -> Option<Message> {
         #[cfg(target_os = "windows")]
         if crate::common::is_server() && crate::platform::is_root() {
             match self.read_clipboard_from_cm_ipc() {
@@ -233,7 +238,7 @@ impl Handler {
 
         #[cfg(target_os = "linux")]
         {
-            let msg = crate::clipboard::peek_clipboard(&mut self.ctx, ClipboardSide::Host, false)?;
+            let msg = crate::clipboard::peek_clipboard(&mut self.ctx, ClipboardSide::Host, read)?;
             if should_skip_wayland_clipboard_sync(&msg) {
                 log::debug!("Skip clipboard sync for recent Wayland keyboard injection");
                 return None;
@@ -242,7 +247,7 @@ impl Handler {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            crate::clipboard::check_clipboard(&mut self.ctx, ClipboardSide::Host, false)
+            crate::clipboard::check_clipboard(&mut self.ctx, ClipboardSide::Host, read)
         }
     }
 

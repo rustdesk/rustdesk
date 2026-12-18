@@ -7,6 +7,7 @@ import java.util.TimerTask
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.os.Build
 import android.os.Parcel
 import android.util.Log
 import androidx.annotation.Keep
@@ -47,8 +48,13 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
         get() = _isCaptureStarted
 
     fun checkPrimaryClip(isClient: Boolean) {
-        val clipData = clipboardManager.primaryClip
-        if (clipData != null && clipData.itemCount > 0) {
+        val primaryClip = clipboardManager.primaryClip
+        val clipData = primaryClip ?: if (isClient && lastUpdatedClipData != null) {
+            ClipData.newPlainText("", "")
+        } else {
+            return
+        }
+        if (clipData.itemCount > 0) {
             // Only handle the first item in the clipboard for now.
             val clip = clipData.getItemAt(0)
             // Ignore the `isClipboardDataEqual()` check if it's a host operation.
@@ -93,7 +99,7 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
                     put(clipsBytes)
                 }
                 clipsBuf.flip()
-                lastUpdatedClipData = clipData
+                lastUpdatedClipData = primaryClip
                 Log.d(logTag, "${if (isClient) "client" else "host"}, send clipboard data to the remote")
                 FFI.onClipboardUpdate(clipsBuf)
             }
@@ -179,6 +185,9 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
             }
         }
 
+        if (clips.clipboardsCount > 1 && text?.isEmpty() == true && html.isNullOrEmpty()) {
+            return
+        }
         val clipDescription = ClipDescription("clipboard", mimeTypes.toTypedArray())
         var item: ClipData.Item? = null
         if (text == null) {
@@ -209,10 +218,15 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
         }
 
         try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && clips.clipboardsCount == 1 && text.isEmpty()) {
+                clipboardManager.clearPrimaryClip()
+                lastUpdatedClipData = null
+                return
+            }
             clipboardManager.setPrimaryClip(clipData)
             lastUpdatedClipData = clipData
         } catch (e: Exception) {
-            Log.e(logTag, "Failed to set primary clip", e)
+            Log.e(logTag, "Failed to update primary clip", e)
         }
     }
 }

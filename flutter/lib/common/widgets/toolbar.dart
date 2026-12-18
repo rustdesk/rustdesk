@@ -1147,6 +1147,25 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
               }
             : null,
         child: Text(translate('Disable clipboard'))));
+    if (isDesktop || isAndroid || isWeb) {
+      const clearOption = kOptionClearClipboardOnDisconnect;
+      final supported = pi.platformAdditions[clearOption] == true;
+      final clearEnabled = enabled && supported;
+      final label = translate('Clear remote clipboard on disconnect');
+      v.add(TToggleMenu(
+          value: clearEnabled &&
+              bind.sessionGetToggleOptionSync(
+                  sessionId: sessionId, arg: clearOption),
+          onChanged: clearEnabled
+              ? (value) {
+                  if (value == null) return;
+                  bind.sessionToggleOption(
+                      sessionId: sessionId, value: clearOption);
+                }
+              : null,
+          child: Text(
+              supported ? label : '$label (${translate('Unsupported')})')));
+    }
   }
   // lock after session end
   if (isDefaultConn && ffiModel.keyboard && !ffiModel.isPeerAndroid) {

@@ -86,7 +86,7 @@ use scrap::{
 #[cfg(not(target_os = "ios"))]
 use crate::clipboard::CLIPBOARD_INTERVAL;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use crate::clipboard::{check_clipboard, ClipboardSide};
+use crate::clipboard::{check_clipboard, ClipboardRead, ClipboardSide};
 #[cfg(not(feature = "flutter"))]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::ui_session_interface::SessionPermissionConfig;
@@ -1956,13 +1956,13 @@ impl Client {
                     break;
                 }
                 match rx_cb_result.recv_timeout(Duration::from_millis(CLIPBOARD_INTERVAL)) {
-                    Ok(ClipboardEvent::Changed) => {
-                        handler.check_clipboard(true);
+                    Ok(ClipboardEvent::Changed(read)) => {
+                        handler.check_clipboard(Some(read));
                     }
                     #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
                     Ok(ClipboardEvent::InitialSelection) => {
                         // Preserve file startup sync without bypassing text initial-sync settings.
-                        handler.check_clipboard(false);
+                        handler.check_clipboard(None);
                     }
                     Ok(ClipboardEvent::Stop) => {
                         log::debug!("Clipboard listener stopped");
@@ -2070,10 +2070,10 @@ impl ClientClipboardHandler {
         }
     }
 
-    fn check_clipboard(&mut self, check_text: bool) {
+    fn check_clipboard(&mut self, text_read: Option<ClipboardRead>) {
         if CLIPBOARD_STATE.lock().unwrap().running {
             #[cfg(feature = "unix-file-copy-paste")]
-            if self.is_file_required() {
+            if !matches!(text_read, Some(ClipboardRead::Cleared(..))) && self.is_file_required() {
                 if let Some(urls) = check_clipboard_files(&mut self.ctx, ClipboardSide::Client, false) {
                     if !urls.is_empty() {
                         #[cfg(target_os = "macos")]
@@ -2096,8 +2096,8 @@ impl ClientClipboardHandler {
                 }
             }
 
-            if check_text && self.is_text_required() {
-                if let Some(msg) = check_clipboard(&mut self.ctx, ClipboardSide::Client, false) {
+            if let Some(read) = text_read.filter(|_| self.is_text_required()) {
+                if let Some(msg) = check_clipboard(&mut self.ctx, ClipboardSide::Client, read) {
                     self.send_msg(msg, false);
                 }
             }
@@ -2124,12 +2124,12 @@ impl ClientClipboardHandler {
             let pi = ctx.cfg.lc.read().unwrap().peer_info.clone();
             if let Some(pi) = pi.as_ref() {
                 if let Some(message::Union::MultiClipboards(multi_clipboards)) = &msg.union {
-                    if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(
-                        &pi.version,
-                        &pi.platform,
-                        multi_clipboards,
-                    ) {
-                        let _ = ctx.tx.send(Data::Message(msg_out));
+                    if !crate::clipboard::is_support_multi_clipboard(&pi.version, &pi.platform) {
+                        if let Some(text) =
+                            crate::clipboard::plain_text_clipboard_message(multi_clipboards)
+                        {
+                            let _ = ctx.tx.send(Data::Message(text));
+                        }
                         return;
                     }
                 }
@@ -2828,6 +2828,41 @@ struct ConnToken {
     session_id: u64,
 }
 
+#[cfg(test)]
+mod clipboard_option_tests {
+    use super::{keys, BoolOption, LoginConfigHandler};
+
+    #[test]
+    fn disconnect_clipboard_uses_each_peers_display_option() {
+        let key = keys::OPTION_CLEAR_CLIPBOARD_ON_DISCONNECT;
+        let mut first = LoginConfigHandler {
+            id: "clipboardtest01".into(),
+            ..Default::default()
+        };
+        let mut second = LoginConfigHandler {
+            id: "clipboardtest02".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            first.get_toggle_option(key),
+            hbb_common::config::UserDefaultConfig::load().get(key) == "Y"
+        );
+        first.config.options.insert(key.into(), "Y".into());
+        second.config.options.insert(key.into(), "N".into());
+        let login_option = |login: &LoginConfigHandler| {
+            login.get_option_message(false)
+                .unwrap()
+                .clear_clipboard_on_disconnect
+                .enum_value()
+        };
+        first.config.disable_clipboard.v = true;
+        assert_eq!(login_option(&first), Ok(BoolOption::Yes));
+        assert_eq!(login_option(&second), Ok(BoolOption::NotSet));
+        first.config.view_only.v = true;
+        assert_eq!(login_option(&first), Ok(BoolOption::NotSet));
+    }
+}
+
 /// Login config handler for [`Client`].
 #[derive(Default)]
 pub struct LoginConfigHandler {
@@ -2839,6 +2874,7 @@ pub struct LoginConfigHandler {
     pub remember: bool,
     login_method: login_method::LoginMethod,
     config: PeerConfig,
+    default_clear_clipboard_on_disconnect: Option<bool>,
     pub port_forward: (String, i32),
     /// This login's `multiplex`, filled with `port_forward` under the turn
     /// lock. `port_forward_mux` says whether a mapping probes for the tunnel;
@@ -2956,6 +2992,8 @@ impl LoginConfigHandler {
 
         self.id = id;
         self.conn_type = conn_type;
+        self.default_clear_clipboard_on_disconnect = (conn_type == ConnType::DEFAULT_CONN)
+            .then(Self::read_default_clear_clipboard_on_disconnect);
         self.login_method = Default::default();
         if !login_method.is_empty() && !self.set_login_method(login_method) {
             log::warn!("Failed to initialize login method: {}", login_method);
@@ -3257,6 +3295,16 @@ impl LoginConfigHandler {
                 BoolOption::No
             })
             .into();
+        } else if name == keys::OPTION_CLEAR_CLIPBOARD_ON_DISCONNECT {
+            if self.conn_type != ConnType::DEFAULT_CONN || config.view_only.v {
+                return None;
+            }
+            let enabled = !self.get_toggle_option(&name);
+            config
+                .options
+                .insert(name.clone(), (if enabled { "Y" } else { "N" }).into());
+            option.clear_clipboard_on_disconnect =
+                (if enabled { BoolOption::Yes } else { BoolOption::No }).into();
         } else if name == keys::OPTION_TERMINAL_PERSISTENT {
             config.terminal_persistent.v = !config.terminal_persistent.v;
             option.terminal_persistent = (if config.terminal_persistent.v {
@@ -3298,6 +3346,10 @@ impl LoginConfigHandler {
                     BoolOption::No.into()
                 }
             };
+            if self.conn_type == ConnType::DEFAULT_CONN {
+                option.clear_clipboard_on_disconnect = f(!config.view_only.v
+                    && self.get_toggle_option(keys::OPTION_CLEAR_CLIPBOARD_ON_DISCONNECT));
+            }
             if config.view_only.v {
                 option.disable_keyboard = f(true);
                 option.disable_clipboard = f(true);
@@ -3427,6 +3479,12 @@ impl LoginConfigHandler {
         if !view_only && self.get_toggle_option("lock-after-session-end") {
             msg.lock_after_session_end = BoolOption::Yes.into();
         }
+        if !view_only
+            && self.conn_type == ConnType::DEFAULT_CONN
+            && self.get_toggle_option(keys::OPTION_CLEAR_CLIPBOARD_ON_DISCONNECT)
+        {
+            msg.clear_clipboard_on_disconnect = BoolOption::Yes.into();
+        }
         if self.get_toggle_option("disable-audio") {
             msg.disable_audio = BoolOption::Yes.into();
         }
@@ -3472,6 +3530,10 @@ impl LoginConfigHandler {
         }
     }
 
+    fn read_default_clear_clipboard_on_disconnect() -> bool {
+        config::UserDefaultConfig::load().get(keys::OPTION_CLEAR_CLIPBOARD_ON_DISCONNECT) == "Y"
+    }
+
     /// Get the status of a toggle option.
     ///
     /// # Arguments
@@ -3496,6 +3558,14 @@ impl LoginConfigHandler {
             self.config.disable_audio.v
         } else if name == "disable-clipboard" {
             self.config.disable_clipboard.v
+        } else if name == keys::OPTION_CLEAR_CLIPBOARD_ON_DISCONNECT {
+            match self.config.options.get(name).map(String::as_str) {
+                Some("Y") => true,
+                Some("N") => false,
+                _ => self
+                    .default_clear_clipboard_on_disconnect
+                    .unwrap_or_else(Self::read_default_clear_clipboard_on_disconnect),
+            }
         } else if name == "show-quality-monitor" {
             self.config.show_quality_monitor.v
         } else if name == "allow_swap_key" {
