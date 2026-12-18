@@ -12,6 +12,10 @@ function Locked { if (Get-Process LogonUI -ErrorAction SilentlyContinue | Where-
 function Stamp { (Get-Date).ToUniversalTime().ToString('HH:mm:ss') }
 "[$(Stamp)] session $sid, locked before start: $(Locked)"
 (Get-FileHash "$Rel\rustdesk.exe").Hash
+# Busy screen: a maximized console printing random text, so video keeps flowing.
+$busy = 'mode con: cols=200 lines=60; $r = [Security.Cryptography.RandomNumberGenerator]::Create(); $b = New-Object byte[] 3000; while ($true) { $r.GetBytes($b); [Convert]::ToBase64String($b) }'
+Start-Process powershell -WindowStyle Maximized -ArgumentList '-NoProfile', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($busy))
+Start-Sleep 5
 Start-Process -FilePath "$Rel\rustdesk.exe" -ArgumentList '--server'
 for ($i = 0; $i -lt 60; $i++) {
   try { $c = New-Object Net.Sockets.TcpClient('127.0.0.1', 21118); $c.Close(); break } catch { Start-Sleep 1 }

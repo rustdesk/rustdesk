@@ -4,6 +4,7 @@
 //   mh fus           fast user switching to the login window (SACSwitchToLoginWindow)
 //   mh type          type the line read from stdin (a-z, 0-9) on the US layout
 //   mh key <code>    press one virtual key, e.g. 36 Return, 51 Delete
+//   mh keylog <secs> print every key event in the session (listen-only tap) for <secs> seconds
 import CoreGraphics
 import Foundation
 
@@ -47,6 +48,27 @@ case "type":
     }
 case "key":
     press(CGKeyCode(Int(args[2]) ?? 0))
+case "keylog":
+    let secs = Double(args.count > 2 ? args[2] : "60") ?? 60
+    let types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged]
+    let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+    guard let tap = CGEvent.tapCreate(
+        tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: mask,
+        callback: { _, type, event, _ in
+            let f = event.flags
+            print(String(format: "%.3f", Date().timeIntervalSince1970),
+                  type == .keyDown ? "down" : type == .keyUp ? "up" : "flags",
+                  event.getIntegerValueField(.keyboardEventKeycode),
+                  f.contains(.maskCommand) ? "cmd" : "-", f.contains(.maskControl) ? "ctrl" : "-")
+            fflush(stdout)
+            return Unmanaged.passUnretained(event)
+        }, userInfo: nil)
+    else { print("TAP-FAILED"); exit(6) }
+    CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
+    CGEvent.tapEnable(tap: tap, enable: true)
+    print("TAP-OK")
+    fflush(stdout)
+    CFRunLoopRunInMode(.defaultMode, secs, false)
 default:
     exit(2)
 }
