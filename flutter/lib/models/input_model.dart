@@ -1159,7 +1159,8 @@ class InputModel {
   // released. The release replayed then is a lone Win tap that opens Start on
   // Windows, so tap Ctrl on the peer while Win is still down.
   void _maskLostRawWinRelease() {
-    // The peer gets the physical key: a key remapped to Super is not Win there.
+    // Only the replayed release of a physical Win key can open Start; a key
+    // remapped to Super reaches the peer as itself.
     if (peerPlatform != kPeerPlatformWindows ||
         ![
           toReleaseRawKeys.lastLCommandKeyEvent,
@@ -1170,12 +1171,8 @@ class InputModel {
             e?.physicalKey == PhysicalKeyboardKey.metaRight)) {
       return;
     }
-    // Meta stays in keysPressed only while its release has not arrived.
     final pressed = RawKeyboard.instance.keysPressed;
-    if (!pressed.any(
-            {LogicalKeyboardKey.metaLeft, LogicalKeyboardKey.metaRight}
-                .contains) ||
-        pressed.any({
+    if (pressed.any({
           LogicalKeyboardKey.controlLeft,
           LogicalKeyboardKey.controlRight,
           LogicalKeyboardKey.altLeft,
