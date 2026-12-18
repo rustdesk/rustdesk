@@ -81,7 +81,7 @@ const _waylandTextVersion = '1.4.6';
 const _waylandAsciiKeysVersion = '1.4.7';
 final _outsidePrintableAscii = RegExp(r'[^\x20-\x7e]');
 final _outsideX11KeyText =
-    RegExp(r'[^\x20-\x7e\p{L}\p{N}\p{P}\p{S}]', unicode: true);
+    RegExp(r'[^\x20-\x7e\p{L}\p{N}\p{P}\p{S}\p{Zs}]', unicode: true);
 // Older Wayland receivers use US key positions. Their implicit Shift can
 // stay down, so send the base key with an explicit, scoped modifier.
 const _waylandShifted = r'ABCDEFGHIJKLMNOPQRSTUVWXYZ~!@#$%^&*()_+{}|:"<>?';

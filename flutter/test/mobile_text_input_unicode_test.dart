@@ -107,10 +107,10 @@ void main() {
     expect(sent, ["seq:it's", 'seq:é', 'seq:é^', 'seq:abc123']);
   });
 
-  testWidgets('X11 replacement after an emoji preserves text without libxdo',
+  testWidgets('X11 replacement preserves existing text without libxdo',
       (tester) async {
     final peer = mobileLinuxPeer('1.5.4');
-    final input = InputFixture()..remoteText = 'test';
+    final input = InputFixture();
     // An X11 receiver without libxdo drops text sequences.
     final session =
         MobileInputSession(canSend: () => true, sendText: (_) async {});
@@ -118,10 +118,14 @@ void main() {
         submit: (text, _) => submitMobileText(session, peer, text,
             resetContext: input.controller.resetContext,
             sendKey: (key, shift) async => input.remoteText += key));
-    await input.type(tester, 'ok😀');
-    final pasted = input.remoteText;
-    await input.type(tester, 'x');
-    expect((pasted, input.remoteText), ('testok😀', 'testx'));
+    for (final sample in ['ok😀', '1\u202f000', 'a\u00a0b', '中\u3000文']) {
+      input.controller.resetContext();
+      input.remoteText = 'test';
+      await input.type(tester, sample);
+      final pasted = input.remoteText;
+      await input.type(tester, 'x');
+      expect((pasted, input.remoteText), ('test$sample', 'testx'));
+    }
     expect(input.errors, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
