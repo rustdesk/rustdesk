@@ -1195,7 +1195,7 @@ class _ImagePaintState extends State<ImagePaint> {
               : _buildScrollbarNonTextureRender(m, paintSize, s);
       return NotificationListener<ScrollNotification>(
           onNotification: (notification) {
-            c.updateScrollPercent();
+            c.updateScrollAfterLayout((c.scrollX, c.scrollY));
             return false;
           },
           child: mouseRegion(
