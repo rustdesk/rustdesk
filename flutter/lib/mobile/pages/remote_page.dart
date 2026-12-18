@@ -739,20 +739,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       inputModel: inputModel,
       // Disable RawKeyFocusScope before the connecting is established.
       // The "Delete" key on the soft keyboard may be grabbed when inputting the password dialog.
-      child: Listener(
-          onPointerDown: (event) {
-            if (gFFI.cursorModel.keyHelpToolsRectToAdjustCanvas
-                    ?.contains(event.position) !=
-                true) {
-              _textController.resetContext();
-            }
-          },
-          child: gFFI.ffiModel.pi.isSet.isTrue
-              ? RawKeyFocusScope(
-                  focusNode: _physicalFocusNode,
-                  inputModel: inputModel,
-                  child: child)
-              : child),
+      child: gFFI.ffiModel.pi.isSet.isTrue
+          ? RawKeyFocusScope(
+              focusNode: _physicalFocusNode,
+              inputModel: inputModel,
+              child: child)
+          : child,
     );
     return Stack(children: [
       canvas,
@@ -873,12 +865,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !gFFI.canvasModel.cursorEmbedded &&
       !gFFI.inputModel.relativeMouseMode.value;
 
+  // The cached key bar bounds can lag behind a tap that collapses the bar.
+  Widget _resetImeOnPointerDown(Widget child) => Listener(
+        onPointerDown: (_) => _textController.resetContext(),
+        child: child,
+      );
+
   // The key bar sits above the canvas, outside its gesture region: a touch on the bar must not
   // also reach the canvas recognizers, which would send it to the remote as a mouse event.
   // The cursor and the touch-mode virtual mouse stay above the bar, as they were inside the canvas
   // stack. The mouse-mode virtual mouse stays inside the region: see getBodyForMobile.
   Widget withKeyHelpTools(Widget body) => Stack(children: [
-        Positioned.fill(child: body),
+        Positioned.fill(child: _resetImeOnPointerDown(body)),
         Obx(() {
           final chatKeyboardRequested =
               gFFI.chatModel.softKeyboardRequested.value;
@@ -890,9 +888,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         }),
         if (showCursorPaint) CursorPaint(widget.id),
         if (gFFI.ffiModel.touchMode)
-          FloatingMouse(
-            ffi: gFFI,
-          ),
+          _resetImeOnPointerDown(FloatingMouse(ffi: gFFI)),
       ]);
 
   Widget getBodyForMobile() {
