@@ -939,6 +939,7 @@ class InputModel {
             up: e is KeyUpEvent,
             mapMode: true);
       }
+      if (isIOS && _handleIosWaylandKeypad(e)) return KeyEventResult.handled;
       // FIXME: e.character is wrong for dead keys, eg: ^ in de
       newKeyboardMode(
           e.character ?? '',
@@ -955,6 +956,22 @@ class InputModel {
     }
 
     return KeyEventResult.handled;
+  }
+
+  bool _handleIosWaylandKeypad(KeyEvent e) {
+    if (parent.target?.ffiModel.pi.isWayland != true) return false;
+    final digit = iosWaylandKeypadDigit(e.physicalKey,
+        modified: ctrl || alt || shift || command);
+    // Older uinput hosts can ignore text or assume a US keyboard layout.
+    const minLayoutVersion = '1.5.1';
+    if (digit == null || versionCmp(peerVersion, minLayoutVersion) < 0) {
+      return false;
+    }
+    // A text event includes the release and avoids toggling remote NumLock.
+    if (e is KeyDownEvent || e is KeyRepeatEvent) {
+      bind.sessionInputString(sessionId: sessionId, value: digit);
+    }
+    return true;
   }
 
   void _trackFlutterShortcutKey(

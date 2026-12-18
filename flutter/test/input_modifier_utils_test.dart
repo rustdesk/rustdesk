@@ -31,6 +31,18 @@ void main() {
     });
   });
 
+  test('iOS sends plain keypad digits as text on Wayland', () {
+    String? digit(PhysicalKeyboardKey key, {bool modified = false}) =>
+        iosWaylandKeypadDigit(key, modified: modified);
+
+    expect(digit(PhysicalKeyboardKey.numpad4), '4');
+    expect(digit(PhysicalKeyboardKey.numpad6), '6');
+    expect(digit(PhysicalKeyboardKey.numpad0), '0');
+    expect(digit(PhysicalKeyboardKey.numpad4, modified: true), isNull);
+    expect(digit(PhysicalKeyboardKey.digit4), isNull);
+    expect(digit(PhysicalKeyboardKey.numpadDecimal), isNull);
+  });
+
   group('shouldApplyTerminalInputModifiers', () {
     test('rejects terminal control bytes and multi-character sequences', () {
       for (final input in ['\x00', '\x03', '\t', '\n', '\r', '\x1B', '\x7F']) {

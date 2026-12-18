@@ -45,6 +45,15 @@ bool shouldReleaseStaleMobileShift({
   return true;
 }
 
+String? iosWaylandKeypadDigit(PhysicalKeyboardKey key,
+    {required bool modified}) {
+  if (modified) return null;
+  // USB HID places keypad 0 immediately after 9.
+  const digits = '1234567890';
+  final index = key.usbHidUsage - PhysicalKeyboardKey.numpad1.usbHidUsage;
+  return index >= 0 && index < digits.length ? digits[index] : null;
+}
+
 /// Applies the terminal Ctrl/Alt one-shot modifiers to a single input payload.
 ///
 String applyTerminalInputModifiers(
