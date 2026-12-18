@@ -175,3 +175,44 @@ echo "new listener pid=$p (old $old) after ${i}s"; sleep 3; pgrep -a -f "[r]ustd
   [ "$DE" = x11 ] && sess "xrandr --output $XOUT --gamma 1:1:1"
   vm 'rm -f /run/e2e-repair-hold'
 }
+
+# 8: the service stops while privacy mode is on: `systemctl stop`, the Arch package's removal, or the
+# deb prerm (which deletes /usr/bin/rustdesk before it stops the service). The stop kills --server
+# before it can restore; the PR's unit runs the stale-state check from ExecStopPost.
+stopped() { # $1 = tag, $2 = stop|pacman|deb
+  ev_start
+  rc_start stop-$1-$2
+  rc login
+  grep -q "LOGIN ok" $RCL || { sleep 5; rc login; }
+  rc on; sleep 1; screen $1-$2-on; input $1-$2-on
+  echo "ExecStopPost: $(vm 'systemctl show rustdesk -p ExecStopPost --value' | grep -o 'argv\[\]=[^;]*' || echo none)"
+  case $2 in
+    stop) vm 'echo "stop $(date +%T.%N)"; time systemctl stop rustdesk; echo "stopped $(date +%T.%N)"' ;;
+    pacman) vm 'echo "remove $(date +%T.%N)"; time pacman -R --noconfirm rustdesk > /tmp/pacman-rm.log 2>&1; echo "pacman=$? $(date +%T.%N)"; tail -3 /tmp/pacman-rm.log' ;;
+    deb) vmcp $F/prerm root@127.0.0.1:/root/prerm
+      vm 'echo "prerm $(date +%T.%N)"; time bash /root/prerm remove; echo "prerm=$? $(date +%T.%N)"; ls -l /usr/bin/rustdesk 2>&1 | tail -1' ;;
+  esac
+  vm 'pgrep -a -f "[r]ustdesk --" || echo "no rustdesk process left"'
+  sleep 1; input $1-$2-stopped
+  local i; for i in 1 2 3 4; do screen $1-$2-stopped-$i; sleep 1; done
+  [ "$DE" = x11 ] && echo "gamma: $(sess 'xrandr --verbose | grep -m1 Gamma')"
+  rc_end
+  vm 'systemctl show rustdesk -p ExecStopPost --value 2>/dev/null | grep -o "start_time=[^;]*; stop_time=[^;]*;.*" | tail -1'
+  vm 'for f in /root/.local/share/logs/RustDesk/repair-privacy-mode/*.log /home/alice/.local/share/logs/RustDesk/repair-privacy-mode/*.log; do [ -f "$f" ] && { echo "== $f"; grep -v -i "password\|DEBUG" "$f" | tail -6; }; done; true'
+}
+
+# The PR's unit (ExecStopPost); the nightly package installs the one from before it.
+pr_unit() {
+  vmcp $F/rustdesk.service root@127.0.0.1:/etc/systemd/system/rustdesk.service
+  vm 'systemctl daemon-reload; systemctl show rustdesk -p ExecStopPost --value | grep -o "argv\[\]=[^;]*"'
+}
+
+# After `stopped`: the package back if it was removed, library /root/$2, the PR's unit if PR_UNIT is
+# set, the service started again (its new --server repairs what the old unit left black).
+restore_rd() { # $1 = stop|pacman|deb, $2 = library
+  [ "$1" = stop ] || vm 'pacman -U --noconfirm /root/nightly.pkg.tar.zst > /tmp/pacman-re.log 2>&1; echo pacman=$?; ls -l /usr/bin/rustdesk'
+  [ -n "${PR_UNIT:-}" ] && pr_unit
+  vm "systemctl stop rustdesk; sleep 2; cp /root/$2 /usr/share/rustdesk/lib/librustdesk.so && sha256sum /usr/share/rustdesk/lib/librustdesk.so; systemctl enable -q rustdesk; systemctl start rustdesk"
+  vm 'for i in $(seq 1 40); do sleep 1; ss -ltnH "sport = :21118" | grep -q . && break; done; echo "listening after ${i}s"; sleep 4; pgrep -a -f "[r]ustdesk --server"'
+  screen restored-$1
+}

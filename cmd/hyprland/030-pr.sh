@@ -1,2 +1,3 @@
 source $HOME/w/src/lib/common.sh
-wait_build && vm_rd_pr Y
+source $HOME/w/src/lib/privacy.sh
+wait_build && pr_unit && vm_rd_pr Y
