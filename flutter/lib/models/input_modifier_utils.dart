@@ -1,14 +1,13 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
-const capsLockMask = 1 << 1;
-const numLockMask = 1 << 2;
-
-// iOS has no NumLock state. Request digits for keypad keys as on macOS.
-// Wayland peers don't identify the input backend. The portal always reports
-// NumLock off, so requesting it can turn an already enabled NumLock off.
-int iosLockModes({required bool capsLock, required bool isWayland}) =>
-    (isWayland ? 0 : numLockMask) | (capsLock ? capsLockMask : 0);
+// iOS lacks a reliable NumLock state. Wayland peers don't identify the
+// backend, and requesting NumLock can turn it off on the portal.
+int iosLockModes({required bool capsLock, required bool isWayland}) {
+  const capsLockMask = 1 << 1;
+  const numLockMask = 1 << 2;
+  return (isWayland ? 0 : numLockMask) | (capsLock ? capsLockMask : 0);
+}
 
 /// Identifies where terminal input originated so paste data can bypass all
 /// keyboard-only transformations.
