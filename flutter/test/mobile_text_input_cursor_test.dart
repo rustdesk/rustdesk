@@ -87,21 +87,27 @@ void main() {
     expect(input.errors, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
-  testWidgets('replacing a word after accent removal preserves earlier text',
-      (tester) async {
-    final input = InputFixture();
-    final editor = RemoteEditor()
-      ..text = 'test'
-      ..cursor = 'test'.length;
-    await mount(tester, input, editor);
-    await input.type(tester, 'Noe\u0308l');
-    await input.type(tester, 'Noel');
-    await input.type(tester, 'x');
-    expect(editor.text, startsWith('test'));
-    expect(editor.text, endsWith('x'));
-    expect(input.errors, isEmpty);
-    await tester.pumpWidget(const SizedBox.shrink());
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  final preservesPrefix = allOf(startsWith('test'), endsWith('x'));
+  for (final (change, word, correction, expected) in [
+    ('accent removal', 'Noe\u0308l', 'Noel', preservesPrefix),
+    ('decomposed accent change', 'avo\u0301', 'avo\u0302', preservesPrefix),
+    ('precomposed accent change', 'avó', 'avô', equals('testx')),
+  ]) {
+    testWidgets('replacing a word after $change preserves earlier text',
+        (tester) async {
+      final input = InputFixture();
+      final editor = RemoteEditor()
+        ..text = 'test'
+        ..cursor = 'test'.length;
+      await mount(tester, input, editor);
+      await input.type(tester, word);
+      await input.type(tester, correction);
+      await input.type(tester, 'x');
+      expect(editor.text, expected);
+      expect(input.errors, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
   for (final (word, candidate) in [
     ('กิง', 'กิ่ง'),
     ('กิง', 'กิ่งไม้'),
