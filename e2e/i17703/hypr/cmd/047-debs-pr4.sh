@@ -12,4 +12,4 @@ sha256sum $W/rd4-pr/usr/share/rustdesk/rustdesk $W/rd4-pr/usr/share/rustdesk/lib
 tar -C $W/rd4-pr -czf $W/rd-pr.tgz usr
 vmcp $W/rd-pr.tgz root@127.0.0.1:/root/
 vm "rm -rf /opt/rd-pr && mkdir -p /opt/rd-pr && tar -C /opt/rd-pr -xzf /root/rd-pr.tgz && sha256sum /opt/rd-pr/usr/share/rustdesk/lib/libapp.so"
-for f in $W/deb4-pr/dart-test-*.txt; do cp $f $OUTD/pr4-$(basename $f); done
+cp $W/deb4-pr/dart-test-*.txt $OUTD/ || true

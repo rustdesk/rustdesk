@@ -39,8 +39,8 @@ jobs:
               grep -qx "$n" done.txt && continue
               echo "$n" >> done.txt
               echo "== $n start $(date -u +%T)" >> out/loop.log
-              timeout 3000 bash "$f" > "out/$n.log" 2>&1
-              echo "exit=$? $(date -u +%T)" >> "out/$n.log"
+              rc=0; timeout 3000 bash "$f" > "out/$n.log" 2>&1 || rc=$?
+              echo "exit=$rc $(date -u +%T)" >> "out/$n.log"
               echo "== $n end $(date -u +%T)" >> out/loop.log
               push_out
             done
