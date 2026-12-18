@@ -1,2 +1,2 @@
 source $HOME/w/src/lib/common.sh
-vm_rd
+LP=lp-headgate.diff vm_rd

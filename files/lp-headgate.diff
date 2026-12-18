@@ -1,0 +1,2075 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 39e52d4a4..709bdcc19 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -7089,6 +7089,7 @@ dependencies = [
+  "default-net",
+  "dispatch",
+  "docopt",
++ "drm",
+  "enigo",
+  "errno",
+  "evdev",
+@@ -7161,6 +7162,8 @@ dependencies = [
+  "virtual_display",
+  "wallpaper",
+  "wayland-client",
++ "wayland-protocols",
++ "wayland-protocols-wlr",
+  "winapi 0.3.9",
+  "windows 0.61.1",
+  "windows-service",
+@@ -7170,6 +7173,7 @@ dependencies = [
+  "wol-rs",
+  "x11-clipboard 0.8.1",
+  "x11rb 0.12.0",
++ "x11rb 0.13.1",
+  "xkbcommon-dl",
+  "xxhash-rust",
+  "zstd",
+diff --git a/Cargo.toml b/Cargo.toml
+index 6dd89e91c..741d4ac63 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -206,6 +206,12 @@ terminfo = "0.8"
+ winit = "0.30"
+ wayland-client = "0.31"
+ xkbcommon-dl = { version = "0.4", features = ["x11"] }
++# Privacy mode. Already built for winit and softbuffer; the optional x11rb 0.12 above serves
++# file copy-paste only.
++drm = "0.12"
++wayland-protocols = { version = "0.32", features = ["client"] }
++wayland-protocols-wlr = { version = "0.3", features = ["client"] }
++x11rb-randr = { package = "x11rb", version = "0.13", features = ["randr"] }
+ 
+ [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+ # Cargo.lock holds openssl at 0.10.78 / openssl-sys 0.9.114, the last releases that build on
+diff --git a/src/core_main.rs b/src/core_main.rs
+index b919b52a4..48fb24fc8 100644
+--- a/src/core_main.rs
++++ b/src/core_main.rs
+@@ -407,6 +407,8 @@ pub fn core_main() -> Option<CoreMainAction> {
+             }
+             #[cfg(windows)]
+             crate::privacy_mode::restore_reg_connectivity(true, false);
++            #[cfg(target_os = "linux")]
++            crate::privacy_mode::linux::repair_stale();
+             #[cfg(any(target_os = "linux", target_os = "windows"))]
+             {
+                 crate::start_server(true, false);
+diff --git a/src/ipc.rs b/src/ipc.rs
+index 9ec65d99f..3e31a867a 100644
+--- a/src/ipc.rs
++++ b/src/ipc.rs
+@@ -323,6 +323,7 @@ pub enum DataControl {
+         miny: i32,
+         maxy: i32,
+     },
++    BlockLocalInput,
+ }
+ 
+ #[derive(Debug, Serialize, Deserialize, Clone)]
+diff --git a/src/privacy_mode.rs b/src/privacy_mode.rs
+index e73cb2ec6..c44a04aeb 100644
+--- a/src/privacy_mode.rs
++++ b/src/privacy_mode.rs
+@@ -26,6 +26,9 @@ pub mod win_topmost_window;
+ #[cfg(target_os = "macos")]
+ pub mod macos;
+ 
++#[cfg(target_os = "linux")]
++pub mod linux;
++
+ #[cfg(windows)]
+ mod win_virtual_display;
+ #[cfg(windows)]
+@@ -125,7 +128,15 @@ lazy_static::lazy_static! {
+             {
+                 macos::PRIVACY_MODE_IMPL.to_owned()
+             }
+-            #[cfg(not(target_os = "macos"))]
++            #[cfg(target_os = "linux")]
++            {
++                if linux::is_supported() {
++                    linux::PRIVACY_MODE_IMPL.to_owned()
++                } else {
++                    "".to_owned()
++                }
++            }
++            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+             {
+                 "".to_owned()
+             }
+@@ -157,6 +168,12 @@ lazy_static::lazy_static! {
+                 Box::new(macos::PrivacyModeImpl::new(impl_key))
+             });
+         }
++        #[cfg(target_os = "linux")]
++        {
++            map.insert(linux::PRIVACY_MODE_IMPL, |impl_key: &str| {
++                Box::new(linux::PrivacyModeImpl::new(impl_key))
++            });
++        }
+         #[cfg(windows)]
+         let mut map: HashMap<&'static str, PrivacyModeCreator> = HashMap::new();
+         #[cfg(windows)]
+@@ -469,7 +486,16 @@ pub fn get_supported_privacy_mode_impl() -> Vec<(&'static str, &'static str)> {
+         // doesn't provide multiple modes like Windows does.
+         vec![(macos::PRIVACY_MODE_IMPL, "privacy_mode_impl_macos_tip")]
+     }
+-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
++    #[cfg(target_os = "linux")]
++    {
++        // The "Mode 1" key lets the controller's privacy mode shortcut find it.
++        if DEFAULT_PRIVACY_MODE_IMPL.is_empty() {
++            Vec::new()
++        } else {
++            vec![(linux::PRIVACY_MODE_IMPL, "privacy_mode_impl_mag_tip")]
++        }
++    }
++    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+     {
+         Vec::new()
+     }
+diff --git a/src/privacy_mode/linux.rs b/src/privacy_mode/linux.rs
+new file mode 100644
+index 000000000..d5e01ab87
+--- /dev/null
++++ b/src/privacy_mode/linux.rs
+@@ -0,0 +1,360 @@
++//! Linux privacy mode. `--server` blacks out every local output through the session's display
++//! server, and the root service holds the local keyboards and pointers
++//! (`server::uinput::privacy`) for as long as the worker keeps its connection open.
++
++use super::{PrivacyMode, PrivacyModeState, INVALID_PRIVACY_MODE_CONN_ID};
++use hbb_common::{
++    anyhow::anyhow,
++    config::Config,
++    log,
++    tokio::{self, sync::oneshot},
++    ResultType,
++};
++use std::{
++    sync::mpsc,
++    thread::{self, JoinHandle},
++    time::Duration,
++};
++
++mod kwin;
++mod mutter;
++mod wayland;
++mod x11;
++
++pub const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_linux";
++
++/// How often the blackout is re-applied and checked: other writers, new outputs and lost
++/// compositor objects are covered within one tick.
++const TICK: Duration = Duration::from_millis(500);
++/// Below the 7.5 s that `turn_on_privacy_async` waits.
++const TURN_ON_TIMEOUT: Duration = Duration::from_secs(6);
++const LOCK_WAIT: Duration = Duration::from_secs(2);
++/// For logs a peer can repeat by turning privacy mode on and off.
++const LOG_INTERVAL: Duration = Duration::from_secs(60);
++
++/// Blacks out the local outputs while it lives; dropping it restores them.
++trait Blackout {
++    fn tick(&mut self) -> ResultType<()>;
++}
++
++enum Backend {
++    X11,
++    Mutter,
++    KWin,
++    Wlroots,
++}
++
++impl Backend {
++    fn detect() -> ResultType<Self> {
++        if crate::platform::linux::is_x11() {
++            return Ok(Self::X11);
++        }
++        let bus = dbus::blocking::Connection::new_session()?;
++        let has_owner = |name: &str| -> ResultType<bool> {
++            let (owned,): (bool,) = bus
++                .with_proxy(
++                    "org.freedesktop.DBus",
++                    "/org/freedesktop/DBus",
++                    Duration::from_secs(2),
++                )
++                .method_call("org.freedesktop.DBus", "NameHasOwner", (name,))?;
++            Ok(owned)
++        };
++        if has_owner(mutter::BUS_NAME)? {
++            Ok(Self::Mutter)
++        } else if has_owner(kwin::BUS_NAME)? {
++            Ok(Self::KWin)
++        } else {
++            Ok(Self::Wlroots)
++        }
++    }
++
++    fn is_supported(&self) -> bool {
++        match self {
++            Self::X11 => x11::is_supported(),
++            Self::Mutter => true,
++            Self::KWin => kwin::is_supported(),
++            Self::Wlroots => wayland::is_gamma_supported(),
++        }
++    }
++
++    fn start(&self) -> ResultType<Box<dyn Blackout>> {
++        Ok(match self {
++            Self::X11 => Box::new(x11::X11::start()?),
++            Self::Mutter => mutter::start()?,
++            Self::KWin => Box::new(kwin::KWin::start()?),
++            Self::Wlroots => Box::new(wayland::Gamma::start()?),
++        })
++    }
++}
++
++/// Needs the root service, which blocks local input, and a desktop session (not a greeter).
++pub fn is_supported() -> bool {
++    if !std::path::Path::new(&Config::ipc_path("_uinput_control")).exists()
++        || crate::platform::linux::is_prelogin()
++    {
++        return false;
++    }
++    match Backend::detect() {
++        Ok(backend) => backend.is_supported(),
++        Err(err) => {
++            log::warn!("Privacy mode: cannot detect the display server: {}", err);
++            false
++        }
++    }
++}
++
++/// Undoes a blackout left behind by a `--server` that was killed while privacy mode was on.
++pub fn repair_stale() {
++    let spawned = thread::Builder::new()
++        .name("privacy-repair".to_owned())
++        .spawn(|| {
++            while std::path::Path::new("/run/e2e-repair-hold").exists() { std::thread::sleep(Duration::from_millis(100)); }
++            log::info!("E2E: stale state check released");
++            let result = match Backend::detect() {
++                Ok(Backend::X11) => x11::repair(),
++                Ok(Backend::Mutter) => mutter::repair(),
++                Ok(Backend::KWin) => kwin::repair(),
++                Ok(Backend::Wlroots) => Ok(()),
++                Err(err) => Err(err),
++            };
++            if let Err(err) = result {
++                log::warn!("Privacy mode: stale state check failed: {}", err);
++            }
++        });
++    if let Err(err) = spawned {
++        log::error!(
++            "Privacy mode: failed to start the stale state check: {}",
++            err
++        );
++    }
++}
++
++/// Lets a lock requested at session end take effect before the outputs are shown again.
++pub async fn wait_locked(conn_id: i32) {
++    if super::get_privacy_mode_conn_id() != Some(conn_id) {
++        return;
++    }
++    let deadline = tokio::time::Instant::now() + LOCK_WAIT;
++    while tokio::time::Instant::now() < deadline {
++        let locked = tokio::time::timeout_at(
++            deadline,
++            tokio::task::spawn_blocking(crate::platform::linux::is_locked),
++        )
++        .await;
++        if matches!(locked, Ok(Ok(true))) {
++            return;
++        }
++        tokio::time::sleep(Duration::from_millis(100)).await;
++    }
++    hbb_common::throttled_log!(
++        LOG_INTERVAL,
++        warn,
++        "Privacy mode: the session did not report a lock in time"
++    );
++}
++
++pub struct PrivacyModeImpl {
++    impl_key: String,
++    conn_id: i32,
++    worker: Option<Worker>,
++}
++
++struct Worker {
++    stop: oneshot::Sender<()>,
++    thread: JoinHandle<()>,
++}
++
++impl PrivacyModeImpl {
++    pub fn new(impl_key: &str) -> Self {
++        Self {
++            impl_key: impl_key.to_owned(),
++            conn_id: INVALID_PRIVACY_MODE_CONN_ID,
++            worker: None,
++        }
++    }
++
++    /// Also collects a worker that ended on its own after losing protection.
++    fn stop_worker(&mut self) {
++        if let Some(worker) = self.worker.take() {
++            worker.stop.send(()).ok();
++            if worker.thread.join().is_err() {
++                hbb_common::throttled_log!(
++                    LOG_INTERVAL,
++                    error,
++                    "Privacy mode: the worker panicked"
++                );
++            }
++        }
++        self.conn_id = INVALID_PRIVACY_MODE_CONN_ID;
++    }
++}
++
++impl PrivacyMode for PrivacyModeImpl {
++    fn is_async_privacy_mode(&self) -> bool {
++        true
++    }
++
++    fn init(&self) -> ResultType<()> {
++        Ok(())
++    }
++
++    fn clear(&mut self) {
++        self.stop_worker();
++    }
++
++    fn turn_on_privacy(&mut self, conn_id: i32) -> ResultType<bool> {
++        if self.check_on_conn_id(conn_id)? {
++            return Ok(true);
++        }
++        self.stop_worker();
++        let (started_tx, started_rx) = mpsc::channel();
++        let (stop, stop_rx) = oneshot::channel();
++        let thread = thread::Builder::new()
++            .name("privacy-mode".to_owned())
++            .spawn(move || run(conn_id, started_tx, stop_rx))?;
++        self.worker = Some(Worker { stop, thread });
++        match started_rx.recv_timeout(TURN_ON_TIMEOUT) {
++            Ok(Ok(())) => {
++                self.conn_id = conn_id;
++                Ok(true)
++            }
++            Ok(Err(err)) => Err(err),
++            // The worker undoes whatever it did once it sees the stop, or that nobody waits.
++            Err(_) => {
++                if let Some(worker) = self.worker.as_mut() {
++                    let (stop, _) = oneshot::channel();
++                    std::mem::replace(&mut worker.stop, stop).send(()).ok();
++                }
++                Err(anyhow!("Timed out turning on privacy mode"))
++            }
++        }
++    }
++
++    fn turn_off_privacy(
++        &mut self,
++        conn_id: i32,
++        _state: Option<PrivacyModeState>,
++    ) -> ResultType<()> {
++        self.check_off_conn_id(conn_id)?;
++        self.stop_worker();
++        Ok(())
++    }
++
++    /// A worker that lost protection has already restored everything and told its owner.
++    fn pre_conn_id(&self) -> i32 {
++        match &self.worker {
++            Some(worker) if !worker.thread.is_finished() => self.conn_id,
++            _ => INVALID_PRIVACY_MODE_CONN_ID,
++        }
++    }
++
++    fn get_impl_key(&self) -> &str {
++        &self.impl_key
++    }
++}
++
++impl Drop for PrivacyModeImpl {
++    fn drop(&mut self) {
++        self.stop_worker();
++    }
++}
++
++#[tokio::main(flavor = "current_thread")]
++async fn run(owner: i32, started: mpsc::Sender<ResultType<()>>, mut stop: oneshot::Receiver<()>) {
++    let (mut input, mut blackout) = match start().await {
++        Ok(on) => on,
++        Err(err) => {
++            started.send(Err(err)).ok();
++            return;
++        }
++    };
++    if started.send(Ok(())).is_err() {
++        return;
++    }
++    let mut tick = tokio::time::interval(TICK);
++    let lost = loop {
++        tokio::select! {
++            _ = &mut stop => break None,
++            res = input.next() => break Some(format!("the service stopped blocking local input ({:?})", res)),
++            _ = tick.tick() => {
++                if let Err(err) = blackout.tick() {
++                    break Some(err.to_string());
++                }
++            }
++        }
++    };
++    drop(blackout);
++    drop(input);
++    if let Some(reason) = lost {
++        hbb_common::throttled_log!(LOG_INTERVAL, error, "Privacy mode turned off: {}", reason);
++        notify_lost(owner);
++    }
++}
++
++async fn start() -> ResultType<(
++    crate::ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>,
++    Box<dyn Blackout>,
++)> {
++    let backend = Backend::detect()?;
++    let input = crate::server::uinput::privacy::block_local_input().await?;
++    let blackout = backend.start()?;
++    Ok((input, blackout))
++}
++
++fn notify_lost(owner: i32) {
++    let connections = crate::server::AUTHED_CONNS.lock().unwrap();
++    let Some(connection) = connections.iter().find(|c| c.conn_id == owner) else {
++        return;
++    };
++    let state = (
++        owner,
++        PrivacyModeState::OffUnknown,
++        PRIVACY_MODE_IMPL.to_owned(),
++    );
++    if let Err(err) = connection
++        .sender
++        .send(crate::ipc::Data::PrivacyModeState(state))
++    {
++        hbb_common::throttled_log!(
++            LOG_INTERVAL,
++            error,
++            "Privacy mode: failed to notify connection {}: {}",
++            owner,
++            err
++        );
++    }
++}
++
++fn zeros(size: usize) -> Vec<u16> {
++    vec![0; size]
++}
++
++fn identity(size: usize) -> Vec<u16> {
++    if size < 2 {
++        return vec![u16::MAX; size];
++    }
++    (0..size)
++        .map(|i| (i as u64 * u16::MAX as u64 / (size as u64 - 1)) as u16)
++        .collect()
++}
++
++/// What this privacy mode writes; a working ramp never maps every level to black.
++fn is_black(ramp: &[u16]) -> bool {
++    !ramp.is_empty() && ramp.iter().all(|level| *level == 0)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn identity_ramp_spans_full_range() {
++        let ramp = identity(256);
++        assert_eq!((ramp[0], ramp[255]), (0, u16::MAX));
++        assert!(ramp.windows(2).all(|pair| pair[0] < pair[1]));
++        assert!(!is_black(&ramp));
++        assert!(is_black(&zeros(256)));
++        assert!(!is_black(&[]));
++    }
++}
+diff --git a/src/privacy_mode/linux/kwin.rs b/src/privacy_mode/linux/kwin.rs
+new file mode 100644
+index 000000000..3b34b0208
+--- /dev/null
++++ b/src/privacy_mode/linux/kwin.rs
+@@ -0,0 +1,303 @@
++//! KDE Plasma (KWin 6.6 and later): KWin offers clients no gamma, so every output gets a black
++//! overlay surface (`wayland.rs`). A KWin script hides those surfaces from screen casts
++//! (`excludeFromCapture`) and keeps every other window under them. The effects that draw their
++//! own scene over all windows are unloaded meanwhile.
++
++use super::{wayland, Blackout};
++use dbus::{
++    blocking::Connection,
++    channel::{MatchingReceiver, Sender},
++    message::MatchRule,
++};
++use hbb_common::{bail, log, ResultType};
++use std::{
++    path::PathBuf,
++    sync::{
++        atomic::{AtomicUsize, Ordering},
++        Arc,
++    },
++    time::{Duration, Instant},
++};
++
++pub(super) const BUS_NAME: &str = "org.kde.KWin";
++const SCRIPT_NAME: &str = "rustdesk-privacy";
++const SCRIPTING: &str = "org.kde.kwin.Scripting";
++const EFFECTS: &str = "org.kde.kwin.Effects";
++const ACK_PATH: &str = "/org/rustdesk/privacy";
++const TIMEOUT: Duration = Duration::from_secs(2);
++const ACK_TIMEOUT: Duration = Duration::from_secs(3);
++/// `Window::excludeFromCapture`.
++const MIN_VERSION: (u32, u32) = (6, 6);
++/// Overview, Present Windows and the tiles editor draw their own scene over every window, and
++/// the task switcher's window highlight fades the other windows out.
++const SCENE_EFFECTS: &[&str] = &["overview", "windowview", "tileseditor", "highlightwindow"];
++
++/// DRM capture reads the composed frame, which has the overlay in it.
++pub(super) fn is_supported() -> bool {
++    if crate::platform::linux::drm_capture_enabled() {
++        log::info!("Privacy mode: unavailable on KWin with DRM screen capture");
++        return false;
++    }
++    match version() {
++        Ok(version) if version >= MIN_VERSION => true,
++        Ok(version) => {
++            log::info!(
++                "Privacy mode: needs KWin {:?}, found {:?}",
++                MIN_VERSION,
++                version
++            );
++            false
++        }
++        Err(err) => {
++            log::warn!("Privacy mode: cannot read the KWin version: {}", err);
++            false
++        }
++    }
++}
++
++fn version() -> ResultType<(u32, u32)> {
++    let bus = Connection::new_session()?;
++    let (info,): (String,) = bus.with_proxy(BUS_NAME, "/KWin", TIMEOUT).method_call(
++        BUS_NAME,
++        "supportInformation",
++        (),
++    )?;
++    let Some(line) = info
++        .lines()
++        .find_map(|line| line.trim().strip_prefix("KWin version:"))
++    else {
++        bail!("no version in the KWin support information");
++    };
++    let mut parts = line.trim().split('.').map(|part| part.parse::<u32>());
++    match (parts.next(), parts.next()) {
++        (Some(Ok(major)), Some(Ok(minor))) => Ok((major, minor)),
++        _ => bail!("unexpected KWin version {:?}", line),
++    }
++}
++
++/// After a crash the script has already loaded the effects again (its windows went away); it
++/// only needs unloading.
++pub(super) fn repair() -> ResultType<()> {
++    let bus = Connection::new_session()?;
++    if is_script_loaded(&bus)? {
++        unload_script(&bus)?;
++        log::info!("Privacy mode: unloaded a stale KWin script");
++    }
++    Ok(())
++}
++
++fn is_script_loaded(bus: &Connection) -> ResultType<bool> {
++    let (loaded,): (bool,) = bus
++        .with_proxy(BUS_NAME, "/Scripting", TIMEOUT)
++        .method_call(SCRIPTING, "isScriptLoaded", (SCRIPT_NAME,))?;
++    Ok(loaded)
++}
++
++/// Unloading is deferred inside KWin, and a script loaded meanwhile under the same name would
++/// not run: wait until it is gone.
++fn unload_script(bus: &Connection) -> ResultType<()> {
++    bus.with_proxy(BUS_NAME, "/Scripting", TIMEOUT)
++        .method_call::<(bool,), _, _, _>(SCRIPTING, "unloadScript", (SCRIPT_NAME,))?;
++    let deadline = Instant::now() + TIMEOUT;
++    while is_script_loaded(bus)? {
++        if Instant::now() >= deadline {
++            bail!("KWin did not unload the previous privacy script");
++        }
++        std::thread::sleep(Duration::from_millis(20));
++    }
++    Ok(())
++}
++
++fn effect_call(bus: &Connection, method: &str, effect: &str) -> ResultType<bool> {
++    let (result,): (bool,) =
++        bus.with_proxy(BUS_NAME, "/Effects", TIMEOUT)
++            .method_call(EFFECTS, method, (effect,))?;
++    Ok(result)
++}
++
++/// `unloadEffect` returns nothing.
++fn unload_effect(bus: &Connection, effect: &str) -> ResultType<()> {
++    bus.with_proxy(BUS_NAME, "/Effects", TIMEOUT)
++        .method_call::<(), _, _, _>(EFFECTS, "unloadEffect", (effect,))?;
++    Ok(())
++}
++
++pub(super) struct KWin {
++    bus: Connection,
++    outputs: Option<wayland::Outputs>,
++    script: PathBuf,
++    unloaded: Vec<&'static str>,
++}
++
++impl KWin {
++    pub(super) fn start() -> ResultType<Self> {
++        if crate::platform::linux::drm_capture_enabled() {
++            bail!("Privacy mode does not work with DRM screen capture on KDE Plasma");
++        }
++        // KWin runs the script as the user: keep it out of shared directories.
++        let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
++            bail!("XDG_RUNTIME_DIR is not set");
++        };
++        let bus = Connection::new_session()?;
++        let script =
++            PathBuf::from(runtime_dir).join(format!("{}-{}.js", SCRIPT_NAME, std::process::id()));
++        let mut kwin = Self {
++            bus,
++            outputs: None,
++            script,
++            unloaded: Vec::new(),
++        };
++        // The script reloads these when its last overlay goes away, so they are unloaded only
++        // once the overlays exist: a crash at any point leaves them loaded again.
++        for effect in SCENE_EFFECTS {
++            if effect_call(&kwin.bus, "isEffectLoaded", effect)? {
++                kwin.unloaded.push(effect);
++            }
++        }
++        let acks = kwin.load_script()?;
++        let outputs = wayland::start_overlay()?;
++        let expected = outputs.count();
++        kwin.outputs = Some(outputs);
++        let deadline = Instant::now() + ACK_TIMEOUT;
++        while acks.load(Ordering::SeqCst) < expected {
++            if Instant::now() >= deadline {
++                bail!("KWin did not hide the privacy overlay from screen capture");
++            }
++            kwin.bus.process(Duration::from_millis(50))?;
++        }
++        // KWin has read it: the script runs.
++        std::fs::remove_file(&kwin.script).ok();
++        kwin.unload_effects()?;
++        Ok(kwin)
++    }
++
++    fn unload_effects(&mut self) -> ResultType<()> {
++        for effect in SCENE_EFFECTS {
++            if effect_call(&self.bus, "isEffectLoaded", effect)? {
++                unload_effect(&self.bus, effect)?;
++                if !self.unloaded.contains(effect) {
++                    self.unloaded.push(effect);
++                }
++            }
++        }
++        Ok(())
++    }
++
++    /// Returns the number of overlay windows the script has excluded from capture so far.
++    fn load_script(&mut self) -> ResultType<Arc<AtomicUsize>> {
++        if is_script_loaded(&self.bus)? {
++            unload_script(&self.bus)?;
++        }
++        let acks = Arc::new(AtomicUsize::new(0));
++        let counter = acks.clone();
++        self.bus.start_receive(
++            MatchRule::new_method_call().with_path(ACK_PATH),
++            Box::new(move |msg, bus| {
++                if msg.member().as_deref() == Some("Marked")
++                    && matches!(msg.read1::<bool>(), Ok(true))
++                {
++                    counter.fetch_add(1, Ordering::SeqCst);
++                }
++                bus.send(msg.method_return()).ok();
++                true
++            }),
++        );
++        let restore = self
++            .unloaded
++            .iter()
++            .map(|effect| format!("'{}'", effect))
++            .collect::<Vec<_>>()
++            .join(", ");
++        let bus_name = self.bus.unique_name().to_string();
++        std::fs::write(
++            &self.script,
++            script_source(std::process::id(), &bus_name, &restore),
++        )?;
++        let scripting = self.bus.with_proxy(BUS_NAME, "/Scripting", TIMEOUT);
++        let (id,): (i32,) = scripting.method_call(
++            SCRIPTING,
++            "loadScript",
++            (self.script.to_string_lossy().as_ref(), SCRIPT_NAME),
++        )?;
++        if id < 0 {
++            bail!("KWin refused the privacy script");
++        }
++        // `Script<id>.run` can reach another script: ids are reused, so start them all.
++        scripting.method_call::<(), _, _, _>(SCRIPTING, "start", ())?;
++        Ok(acks)
++    }
++}
++
++/// Marks this process's windows (the overlays) and keeps every other window under them, so that
++/// task switchers, X11 popups and the like cannot draw over them. When the last overlay is
++/// gone, also after a crash, it loads the effects unloaded for privacy mode again.
++fn script_source(pid: u32, bus_name: &str, restore: &str) -> String {
++    format!(
++        r#"const PID = {pid};
++const RESTORE = [{restore}];
++const ours = [];
++function add(window) {{
++    if (window.pid === PID) {{
++        window.excludeFromCapture = true;
++        ours.push(window);
++        workspace.windowList().forEach(function (other) {{
++            if (other.pid !== PID) workspace.constrain(other, window);
++        }});
++        callDBus("{bus_name}", "{ACK_PATH}", "org.rustdesk.PrivacyMode", "Marked", window.excludeFromCapture === true);
++    }} else {{
++        ours.forEach(function (overlay) {{ workspace.constrain(window, overlay); }});
++    }}
++}}
++workspace.windowList().forEach(add);
++workspace.windowAdded.connect(add);
++workspace.windowRemoved.connect(function (window) {{
++    const index = ours.indexOf(window);
++    if (index < 0) return;
++    ours.splice(index, 1);
++    if (ours.length === 0) {{
++        RESTORE.forEach(function (effect) {{
++            callDBus("{BUS_NAME}", "/Effects", "{EFFECTS}", "loadEffect", effect);
++        }});
++    }}
++}});
++"#
++    )
++}
++
++impl Blackout for KWin {
++    fn tick(&mut self) -> ResultType<()> {
++        self.bus.process(Duration::ZERO)?;
++        if let Some(outputs) = self.outputs.as_mut() {
++            outputs.tick()?;
++        }
++        // System Settings or the script (no overlay left after an output change) may load
++        // them again.
++        self.unload_effects()
++    }
++}
++
++impl Drop for KWin {
++    fn drop(&mut self) {
++        drop(self.outputs.take());
++        for effect in &self.unloaded {
++            if let Err(err) = effect_call(&self.bus, "loadEffect", effect) {
++                hbb_common::throttled_log!(
++                    super::LOG_INTERVAL,
++                    warn,
++                    "Privacy mode: failed to load the {} effect again: {}",
++                    effect,
++                    err
++                );
++            }
++        }
++        if let Err(err) = unload_script(&self.bus) {
++            hbb_common::throttled_log!(
++                super::LOG_INTERVAL,
++                warn,
++                "Privacy mode: failed to unload the KWin script: {}",
++                err
++            );
++        }
++        std::fs::remove_file(&self.script).ok();
++    }
++}
+diff --git a/src/privacy_mode/linux/mutter.rs b/src/privacy_mode/linux/mutter.rs
+new file mode 100644
+index 000000000..dbd123577
+--- /dev/null
++++ b/src/privacy_mode/linux/mutter.rs
+@@ -0,0 +1,256 @@
++//! GNOME Wayland: a black LUT on every monitor through Mutter. GNOME 49 and later have colour
++//! calibration sessions, which Mutter keeps applied and ends when this process goes away. Older
++//! versions only have `SetCrtcGamma`, which Night Light and profile changes overwrite, so each
++//! tick puts it back. Screen casts are taken before the LUT.
++
++use super::{identity, is_black, zeros, Blackout};
++use dbus::{
++    arg::PropMap,
++    blocking::{stdintf::org_freedesktop_dbus::Properties, Connection},
++    Path,
++};
++use hbb_common::{bail, log, ResultType};
++use std::{collections::HashMap, time::Duration};
++
++pub(super) const BUS_NAME: &str = "org.gnome.Mutter.DisplayConfig";
++const DISPLAY_CONFIG_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
++const COLOR_MANAGER: &str = "org.gnome.Mutter.ColorManager";
++const COLOR_MANAGER_PATH: &str = "/org/gnome/Mutter/ColorManager";
++const CALIBRATION: &str = "org.gnome.Mutter.ColorManager.Calibration";
++const TIMEOUT: Duration = Duration::from_secs(2);
++
++type Crtc = (u32, i64, i32, i32, i32, i32, i32, u32, Vec<u32>, PropMap);
++type Output = (u32, i64, i32, Vec<u32>, String, Vec<u32>, Vec<u32>, PropMap);
++type Mode = (u32, i64, u32, u32, f64, u32);
++type Resources = (u32, Vec<Crtc>, Vec<Output>, Vec<Mode>, i32, i32);
++type Ramp = (Vec<u16>, Vec<u16>, Vec<u16>);
++
++pub(super) fn start() -> ResultType<Box<dyn Blackout>> {
++    let bus = Connection::new_session()?;
++    let (xml,): (String,) = bus
++        .with_proxy(COLOR_MANAGER, COLOR_MANAGER_PATH, TIMEOUT)
++        .method_call("org.freedesktop.DBus.Introspectable", "Introspect", ())
++        .unwrap_or_else(|err| {
++            hbb_common::throttled_log!(
++                super::LOG_INTERVAL,
++                info,
++                "Privacy mode: no Mutter color manager ({}), using SetCrtcGamma",
++                err
++            );
++            Default::default()
++        });
++    Ok(if xml.contains("CalibrateMonitor") {
++        let mut calibration = Calibration {
++            bus,
++            sessions: HashMap::new(),
++        };
++        calibration.tick()?;
++        Box::new(calibration)
++    } else {
++        let mut legacy = Legacy {
++            bus,
++            saved: HashMap::new(),
++        };
++        legacy.tick()?;
++        Box::new(legacy)
++    })
++}
++
++/// Resets LUTs this privacy mode left black: the older API is never undone by Mutter, and
++/// GNOME 50 does not undo a calibration session on a monitor without a colour profile.
++pub(super) fn repair() -> ResultType<()> {
++    let bus = Connection::new_session()?;
++    let (serial, crtcs, ..) = resources(&bus)?;
++    for crtc in crtcs.iter().filter(|crtc| crtc.6 != -1) {
++        let repaired = || -> ResultType<bool> {
++            let (red, green, blue) = get_gamma(&bus, serial, crtc.0)?;
++            if !(is_black(&red) && is_black(&green) && is_black(&blue)) {
++                return Ok(false);
++            }
++            let id = identity(red.len());
++            set_gamma(&bus, serial, crtc.0, (&id, &id, &id))?;
++            Ok(true)
++        };
++        match repaired() {
++            Ok(true) => log::info!("Privacy mode: restored the gamma of CRTC {}", crtc.1),
++            Ok(false) => {}
++            Err(err) => log::warn!("Privacy mode: failed to repair CRTC {}: {}", crtc.1, err),
++        }
++    }
++    Ok(())
++}
++
++fn resources(bus: &Connection) -> ResultType<Resources> {
++    Ok(bus
++        .with_proxy(BUS_NAME, DISPLAY_CONFIG_PATH, TIMEOUT)
++        .method_call(BUS_NAME, "GetResources", ())?)
++}
++
++fn get_gamma(bus: &Connection, serial: u32, crtc: u32) -> ResultType<Ramp> {
++    Ok(bus
++        .with_proxy(BUS_NAME, DISPLAY_CONFIG_PATH, TIMEOUT)
++        .method_call(BUS_NAME, "GetCrtcGamma", (serial, crtc))?)
++}
++
++fn set_gamma(
++    bus: &Connection,
++    serial: u32,
++    crtc: u32,
++    (red, green, blue): (&[u16], &[u16], &[u16]),
++) -> ResultType<()> {
++    bus.with_proxy(BUS_NAME, DISPLAY_CONFIG_PATH, TIMEOUT)
++        .method_call::<(), _, _, _>(BUS_NAME, "SetCrtcGamma", (serial, crtc, red, green, blue))?;
++    Ok(())
++}
++
++struct Calibration {
++    bus: Connection,
++    /// Connector name to session object and LUT size.
++    sessions: HashMap<String, (Path<'static>, u32)>,
++}
++
++impl Calibration {
++    fn set_lut(&self, path: &Path<'static>, lut: &[u16]) -> ResultType<()> {
++        self.bus
++            .with_proxy(COLOR_MANAGER, path, TIMEOUT)
++            .method_call::<(), _, _, _>(CALIBRATION, "SetCrtcGammaLut", (lut, lut, lut))?;
++        Ok(())
++    }
++}
++
++impl Blackout for Calibration {
++    /// Mutter ends a session silently when it disposes the monitor (hotplug, mode change), so
++    /// every tick checks each session and starts one for any monitor without.
++    fn tick(&mut self) -> ResultType<()> {
++        let (_, _, outputs, ..) = resources(&self.bus)?;
++        for output in outputs.iter().filter(|output| output.2 != -1) {
++            let connector = &output.4;
++            if let Some((path, _)) = self.sessions.get(connector) {
++                let alive: Result<u32, dbus::Error> = self
++                    .bus
++                    .with_proxy(COLOR_MANAGER, path, TIMEOUT)
++                    .get(CALIBRATION, "GammaLutSize");
++                match alive {
++                    Ok(_) => continue,
++                    // Gone with its monitor. Any other error keeps the session, so that the
++                    // restore still resets and stops it.
++                    Err(err)
++                        if matches!(
++                            err.name(),
++                            Some(
++                                "org.freedesktop.DBus.Error.UnknownObject"
++                                    | "org.freedesktop.DBus.Error.UnknownMethod"
++                                    | "org.freedesktop.DBus.Error.UnknownInterface"
++                            )
++                        ) => {}
++                    Err(err) => return Err(err.into()),
++                }
++                self.sessions.remove(connector);
++            }
++            let (path,): (Path<'static>,) = self
++                .bus
++                .with_proxy(COLOR_MANAGER, COLOR_MANAGER_PATH, TIMEOUT)
++                .method_call(COLOR_MANAGER, "CalibrateMonitor", (connector.as_str(),))?;
++            let size: u32 = self
++                .bus
++                .with_proxy(COLOR_MANAGER, &path, TIMEOUT)
++                .get(CALIBRATION, "GammaLutSize")?;
++            // Inserted first so that the session is stopped even if the LUT write fails.
++            self.sessions
++                .insert(connector.clone(), (path.clone(), size));
++            if size == 0 {
++                bail!("{} has no gamma", connector);
++            }
++            self.set_lut(&path, &zeros(size as usize))?;
++        }
++        Ok(())
++    }
++}
++
++impl Drop for Calibration {
++    /// `Stop` alone leaves the black LUT on a monitor without a colour profile (GNOME 50), and
++    /// writing identity first is harmless where Mutter does restore the profile.
++    fn drop(&mut self) {
++        for (connector, (path, size)) in &self.sessions {
++            if *size > 0 {
++                if let Err(err) = self.set_lut(path, &identity(*size as usize)) {
++                    hbb_common::throttled_log!(
++                        super::LOG_INTERVAL,
++                        warn,
++                        "Privacy mode: failed to reset {}: {}",
++                        connector,
++                        err
++                    );
++                }
++            }
++            let stopped = self
++                .bus
++                .with_proxy(COLOR_MANAGER, path, TIMEOUT)
++                .method_call::<(), _, _, _>(CALIBRATION, "Stop", ());
++            if let Err(err) = stopped {
++                hbb_common::throttled_log!(
++                    super::LOG_INTERVAL,
++                    warn,
++                    "Privacy mode: failed to end calibration of {}: {}",
++                    connector,
++                    err
++                );
++            }
++        }
++    }
++}
++
++struct Legacy {
++    bus: Connection,
++    /// The last ramp seen before blacking, by CRTC winsys id.
++    saved: HashMap<i64, Ramp>,
++}
++
++impl Blackout for Legacy {
++    fn tick(&mut self) -> ResultType<()> {
++        let (serial, crtcs, ..) = resources(&self.bus)?;
++        for crtc in crtcs.iter().filter(|crtc| crtc.6 != -1) {
++            let (red, green, blue) = get_gamma(&self.bus, serial, crtc.0)?;
++            if red.is_empty() {
++                bail!("CRTC {} has no gamma", crtc.1);
++            }
++            if is_black(&red) && is_black(&green) && is_black(&blue) {
++                continue;
++            }
++            let black = zeros(red.len());
++            self.saved.insert(crtc.1, (red, green, blue));
++            set_gamma(&self.bus, serial, crtc.0, (&black, &black, &black))?;
++        }
++        Ok(())
++    }
++}
++
++impl Drop for Legacy {
++    fn drop(&mut self) {
++        let (serial, crtcs, ..) = match resources(&self.bus) {
++            Ok(resources) => resources,
++            Err(err) => {
++                hbb_common::throttled_log!(
++                    super::LOG_INTERVAL,
++                    error,
++                    "Privacy mode: failed to restore the gamma: {}",
++                    err
++                );
++                return;
++            }
++        };
++        for crtc in crtcs.iter().filter(|crtc| crtc.6 != -1) {
++            if let Some((red, green, blue)) = self.saved.get(&crtc.1) {
++                if let Err(err) = set_gamma(&self.bus, serial, crtc.0, (red, green, blue)) {
++                    hbb_common::throttled_log!(
++                        super::LOG_INTERVAL,
++                        error,
++                        "Privacy mode: failed to restore CRTC {}: {}",
++                        crtc.1,
++                        err
++                    );
++                }
++            }
++        }
++    }
++}
+diff --git a/src/privacy_mode/linux/wayland.rs b/src/privacy_mode/linux/wayland.rs
+new file mode 100644
+index 000000000..11c81e8da
+--- /dev/null
++++ b/src/privacy_mode/linux/wayland.rs
+@@ -0,0 +1,495 @@
++//! Wayland outputs. wlroots compositors (sway, Hyprland, niri) take a black gamma ramp per
++//! output, which they undo when this process goes away. KWin has no client gamma, so it gets a
++//! black layer-shell surface per output instead, hidden from screen casts by `kwin.rs`.
++
++use super::Blackout;
++use hbb_common::{anyhow::anyhow, bail, libc, log, ResultType};
++use std::{
++    fs::File,
++    os::{
++        fd::{AsFd, AsRawFd, FromRawFd},
++        unix::fs::MetadataExt,
++    },
++    time::{Duration, Instant},
++};
++use wayland_client::{
++    backend::WaylandError,
++    delegate_noop,
++    globals::{registry_queue_init, GlobalListContents},
++    protocol::{
++        wl_buffer, wl_callback, wl_compositor, wl_output, wl_region, wl_registry, wl_shm,
++        wl_shm_pool, wl_surface,
++    },
++    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
++};
++use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
++use wayland_protocols_wlr::{
++    gamma_control::v1::client::{
++        zwlr_gamma_control_manager_v1 as gamma_manager, zwlr_gamma_control_v1 as gamma_control,
++    },
++    layer_shell::v1::client::{
++        zwlr_layer_shell_v1 as layer_shell, zwlr_layer_surface_v1 as layer_surface,
++    },
++};
++
++const START_TIMEOUT: Duration = Duration::from_secs(3);
++/// An output whose cover failed and that is still announced after this long cannot be covered.
++/// Removing an output also fails its cover, just before the global goes away.
++const LOST_GRACE: Duration = Duration::from_secs(1);
++/// Night-light tools that hold `zwlr_gamma_control_v1` (process names, which the kernel cuts
++/// to 15 bytes). Hyprland 0.57 keeps a refused gamma request registered, and the output's gamma
++/// then stays unavailable to every client until Hyprland restarts, so never ask while one runs.
++const GAMMA_TOOLS: &[&str] = &[
++    "gammastep",
++    "wlsunset",
++    "wl-gammarelay",
++    "wl-gammactl",
++    "redshift",
++    "sunsetr",
++];
++
++#[derive(Clone, Copy, PartialEq)]
++enum Cover {
++    Gamma,
++    Overlay,
++}
++
++struct Output {
++    name: u32,
++    output: wl_output::WlOutput,
++    gamma: Option<gamma_control::ZwlrGammaControlV1>,
++    overlay: Option<(
++        wl_surface::WlSurface,
++        layer_surface::ZwlrLayerSurfaceV1,
++        wp_viewport::WpViewport,
++    )>,
++    covered: bool,
++    failed: Option<Instant>,
++}
++
++impl Output {
++    fn destroy(&mut self) {
++        if let Some(gamma) = self.gamma.take() {
++            gamma.destroy();
++        }
++        if let Some((surface, layer, viewport)) = self.overlay.take() {
++            layer.destroy();
++            viewport.destroy();
++            surface.destroy();
++        }
++        if self.output.version() >= 3 {
++            self.output.release();
++        }
++    }
++}
++
++struct State {
++    cover: Cover,
++    outputs: Vec<Output>,
++    error: Option<String>,
++    synced: bool,
++    compositor: Option<wl_compositor::WlCompositor>,
++    buffer: Option<wl_buffer::WlBuffer>,
++    gamma_manager: Option<gamma_manager::ZwlrGammaControlManagerV1>,
++    layer_shell: Option<layer_shell::ZwlrLayerShellV1>,
++    viewporter: Option<wp_viewporter::WpViewporter>,
++}
++
++impl State {
++    fn add_output(
++        &mut self,
++        registry: &wl_registry::WlRegistry,
++        qh: &QueueHandle<Self>,
++        name: u32,
++        version: u32,
++    ) {
++        let output = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, ());
++        let mut entry = Output {
++            name,
++            output,
++            gamma: None,
++            overlay: None,
++            covered: false,
++            failed: None,
++        };
++        match self.cover {
++            Cover::Gamma => {
++                if let Some(manager) = &self.gamma_manager {
++                    entry.gamma = Some(manager.get_gamma_control(&entry.output, qh, name));
++                }
++            }
++            Cover::Overlay => {
++                if let (Some(compositor), Some(shell), Some(viewporter)) =
++                    (&self.compositor, &self.layer_shell, &self.viewporter)
++                {
++                    let surface = compositor.create_surface(qh, ());
++                    let region = compositor.create_region(qh, ());
++                    surface.set_input_region(Some(&region));
++                    region.destroy();
++                    let viewport = viewporter.get_viewport(&surface, qh, ());
++                    let layer = shell.get_layer_surface(
++                        &surface,
++                        Some(&entry.output),
++                        layer_shell::Layer::Overlay,
++                        "rustdesk-privacy".to_owned(),
++                        qh,
++                        name,
++                    );
++                    layer.set_anchor(
++                        layer_surface::Anchor::Top
++                            | layer_surface::Anchor::Bottom
++                            | layer_surface::Anchor::Left
++                            | layer_surface::Anchor::Right,
++                    );
++                    layer.set_exclusive_zone(-1);
++                    layer.set_keyboard_interactivity(layer_surface::KeyboardInteractivity::None);
++                    surface.commit();
++                    entry.overlay = Some((surface, layer, viewport));
++                }
++            }
++        }
++        self.outputs.push(entry);
++    }
++
++    fn output(&mut self, name: u32) -> Option<&mut Output> {
++        self.outputs.iter_mut().find(|output| output.name == name)
++    }
++}
++
++/// The objects that keep every output black; dropping it lets the compositor show them again.
++pub(super) struct Outputs {
++    conn: Connection,
++    queue: EventQueue<State>,
++    state: State,
++}
++
++impl Outputs {
++    fn new(cover: Cover) -> ResultType<Self> {
++        let conn = Connection::connect_to_env()?;
++        let (globals, queue) = registry_queue_init::<State>(&conn)?;
++        let qh = queue.handle();
++        let mut state = State {
++            cover,
++            outputs: Vec::new(),
++            error: None,
++            synced: false,
++            compositor: None,
++            buffer: None,
++            gamma_manager: None,
++            layer_shell: None,
++            viewporter: None,
++        };
++        match cover {
++            Cover::Gamma => {
++                let hyprland = globals.contents().with_list(|list| {
++                    list.iter()
++                        .any(|global| global.interface.starts_with("hyprland_"))
++                });
++                if hyprland {
++                    check_gamma_tools()?;
++                }
++                state.gamma_manager = Some(
++                    globals
++                        .bind(&qh, 1..=1, ())
++                        .map_err(|_| anyhow!("the compositor has no gamma control"))?,
++                );
++            }
++            Cover::Overlay => {
++                state.compositor = Some(globals.bind(&qh, 4..=6, ())?);
++                state.layer_shell = Some(globals.bind(&qh, 1..=4, ())?);
++                state.viewporter = Some(globals.bind(&qh, 1..=1, ())?);
++                let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ())?;
++                // One pixel, zero-filled: black. The viewport stretches it over the output.
++                let pixel = memfd(4)?;
++                let pool = shm.create_pool(pixel.as_fd(), 4, &qh, ());
++                state.buffer =
++                    Some(pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Xrgb8888, &qh, ()));
++                pool.destroy();
++            }
++        }
++        for global in globals.contents().clone_list() {
++            if global.interface == wl_output::WlOutput::interface().name {
++                state.add_output(globals.registry(), &qh, global.name, global.version);
++            }
++        }
++        let mut outputs = Self { conn, queue, state };
++        outputs.wait_until(|state| {
++            state
++                .outputs
++                .iter()
++                .all(|output| output.covered || output.failed.is_some())
++        })?;
++        // Answered in order: any failure of the requests above has arrived once this is done.
++        outputs.conn.display().sync(&qh, ());
++        outputs.wait_until(|state| state.synced)?;
++        if let Some(output) = outputs.state.outputs.iter().find(|output| !output.covered) {
++            bail!(
++                "output {} cannot be blacked out; another program may control it",
++                output.name
++            );
++        }
++        Ok(outputs)
++    }
++
++    pub(super) fn count(&self) -> usize {
++        self.state.outputs.len()
++    }
++
++    fn wait_until(&mut self, done: impl Fn(&State) -> bool) -> ResultType<()> {
++        let deadline = Instant::now() + START_TIMEOUT;
++        loop {
++            self.exchange(deadline.saturating_duration_since(Instant::now()))?;
++            if done(&self.state) {
++                return Ok(());
++            }
++            if Instant::now() >= deadline {
++                bail!("the compositor did not answer in time");
++            }
++        }
++    }
++
++    /// Sends what is queued, then handles the events that arrive within `wait`.
++    fn exchange(&mut self, wait: Duration) -> ResultType<()> {
++        self.queue.dispatch_pending(&mut self.state)?;
++        self.conn.flush()?;
++        if let Some(guard) = self.queue.prepare_read() {
++            let mut fd = libc::pollfd {
++                fd: guard.connection_fd().as_raw_fd(),
++                events: libc::POLLIN,
++                revents: 0,
++            };
++            let timeout = wait.as_millis().min(i32::MAX as u128) as i32;
++            if unsafe { libc::poll(&mut fd, 1, timeout) } > 0 {
++                match guard.read() {
++                    Ok(_) => {}
++                    Err(WaylandError::Io(err)) if err.kind() == std::io::ErrorKind::WouldBlock => {}
++                    Err(err) => return Err(err.into()),
++                }
++            }
++        }
++        self.queue.dispatch_pending(&mut self.state)?;
++        self.conn.flush()?;
++        if let Some(err) = self.state.error.take() {
++            bail!(err);
++        }
++        Ok(())
++    }
++
++    pub(super) fn tick(&mut self) -> ResultType<()> {
++        self.exchange(Duration::ZERO)?;
++        if let Some(output) = self
++            .state
++            .outputs
++            .iter()
++            .find(|output| output.failed.map_or(false, |at| at.elapsed() > LOST_GRACE))
++        {
++            bail!("output {} can no longer be blacked out", output.name);
++        }
++        Ok(())
++    }
++}
++
++impl Drop for Outputs {
++    fn drop(&mut self) {
++        for output in &mut self.state.outputs {
++            output.destroy();
++        }
++        if let Err(err) = self.conn.flush() {
++            hbb_common::throttled_log!(
++                super::LOG_INTERVAL,
++                warn,
++                "Privacy mode: failed to release the outputs: {}",
++                err
++            );
++        }
++    }
++}
++
++pub(super) fn is_gamma_supported() -> bool {
++    let supported = || -> ResultType<bool> {
++        let conn = Connection::connect_to_env()?;
++        let (globals, _) = registry_queue_init::<State>(&conn)?;
++        Ok(globals.contents().with_list(|list| {
++            list.iter().any(|global| {
++                global.interface == gamma_manager::ZwlrGammaControlManagerV1::interface().name
++            })
++        }))
++    };
++    supported().unwrap_or_else(|err| {
++        log::info!("Privacy mode: Wayland gamma unavailable: {}", err);
++        false
++    })
++}
++
++/// wlroots compositors: zero gamma on every output.
++pub(super) struct Gamma(Outputs);
++
++impl Gamma {
++    pub(super) fn start() -> ResultType<Self> {
++        Ok(Self(Outputs::new(Cover::Gamma)?))
++    }
++}
++
++impl Blackout for Gamma {
++    fn tick(&mut self) -> ResultType<()> {
++        self.0.tick()
++    }
++}
++
++pub(super) fn start_overlay() -> ResultType<Outputs> {
++    Outputs::new(Cover::Overlay)
++}
++
++fn check_gamma_tools() -> ResultType<()> {
++    let uid = unsafe { libc::getuid() };
++    for entry in std::fs::read_dir("/proc")?.flatten() {
++        if entry.metadata().map_or(true, |meta| meta.uid() != uid) {
++            continue;
++        }
++        let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) else {
++            continue;
++        };
++        let comm = comm.trim();
++        if let Some(tool) = GAMMA_TOOLS.iter().find(|tool| comm.starts_with(**tool)) {
++            bail!(
++                "{} controls the screen colours; close it to use privacy mode",
++                tool
++            );
++        }
++    }
++    Ok(())
++}
++
++fn memfd(len: u64) -> ResultType<File> {
++    let name = b"rustdesk-privacy\0".as_ptr() as *const libc::c_char;
++    let fd = unsafe { libc::memfd_create(name, libc::MFD_CLOEXEC) };
++    if fd < 0 {
++        bail!("memfd_create: {}", std::io::Error::last_os_error());
++    }
++    let file = unsafe { File::from_raw_fd(fd) };
++    file.set_len(len)?;
++    Ok(file)
++}
++
++impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
++    fn event(
++        state: &mut Self,
++        registry: &wl_registry::WlRegistry,
++        event: wl_registry::Event,
++        _: &GlobalListContents,
++        _: &Connection,
++        qh: &QueueHandle<Self>,
++    ) {
++        match event {
++            wl_registry::Event::Global {
++                name,
++                interface,
++                version,
++            } if interface == wl_output::WlOutput::interface().name => {
++                state.add_output(registry, qh, name, version);
++            }
++            wl_registry::Event::GlobalRemove { name } => {
++                if let Some(index) = state.outputs.iter().position(|output| output.name == name) {
++                    state.outputs.remove(index).destroy();
++                }
++            }
++            _ => {}
++        }
++    }
++}
++
++impl Dispatch<gamma_control::ZwlrGammaControlV1, u32> for State {
++    fn event(
++        state: &mut Self,
++        gamma: &gamma_control::ZwlrGammaControlV1,
++        event: gamma_control::Event,
++        name: &u32,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        match event {
++            gamma_control::Event::GammaSize { size } => {
++                // Three channels of `size` u16, zero-filled: black.
++                match memfd(size as u64 * 6) {
++                    Ok(ramp) => {
++                        gamma.set_gamma(ramp.as_fd());
++                        if let Some(output) = state.output(*name) {
++                            output.covered = true;
++                        }
++                    }
++                    Err(err) => state.error = Some(err.to_string()),
++                }
++            }
++            gamma_control::Event::Failed => {
++                let Some(output) = state.output(*name) else {
++                    return;
++                };
++                output.covered = false;
++                output.failed.get_or_insert_with(Instant::now);
++            }
++            _ => {}
++        }
++    }
++}
++
++impl Dispatch<layer_surface::ZwlrLayerSurfaceV1, u32> for State {
++    fn event(
++        state: &mut Self,
++        layer: &layer_surface::ZwlrLayerSurfaceV1,
++        event: layer_surface::Event,
++        name: &u32,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let buffer = state.buffer.clone();
++        let Some(output) = state.output(*name) else {
++            return;
++        };
++        match event {
++            layer_surface::Event::Configure {
++                serial,
++                width,
++                height,
++            } => {
++                layer.ack_configure(serial);
++                if let Some((surface, _, viewport)) = &output.overlay {
++                    viewport.set_destination(width as i32, height as i32);
++                    surface.attach(buffer.as_ref(), 0, 0);
++                    surface.damage_buffer(0, 0, 1, 1);
++                    surface.commit();
++                    output.covered = true;
++                }
++            }
++            layer_surface::Event::Closed => {
++                output.covered = false;
++                output.failed.get_or_insert_with(Instant::now);
++            }
++            _ => {}
++        }
++    }
++}
++
++impl Dispatch<wl_callback::WlCallback, ()> for State {
++    fn event(
++        state: &mut Self,
++        _: &wl_callback::WlCallback,
++        _: wl_callback::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        state.synced = true;
++    }
++}
++
++delegate_noop!(State: ignore wl_output::WlOutput);
++delegate_noop!(State: ignore wl_compositor::WlCompositor);
++delegate_noop!(State: ignore wl_shm::WlShm);
++delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
++delegate_noop!(State: ignore wl_buffer::WlBuffer);
++delegate_noop!(State: ignore wl_surface::WlSurface);
++delegate_noop!(State: ignore wl_region::WlRegion);
++delegate_noop!(State: ignore gamma_manager::ZwlrGammaControlManagerV1);
++delegate_noop!(State: ignore layer_shell::ZwlrLayerShellV1);
++delegate_noop!(State: ignore wp_viewporter::WpViewporter);
++delegate_noop!(State: ignore wp_viewport::WpViewport);
+diff --git a/src/privacy_mode/linux/x11.rs b/src/privacy_mode/linux/x11.rs
+new file mode 100644
+index 000000000..253e7d39c
+--- /dev/null
++++ b/src/privacy_mode/linux/x11.rs
+@@ -0,0 +1,194 @@
++//! Xorg: a black gamma ramp on every active CRTC of every screen. Capture reads the framebuffer,
++//! before the ramp.
++
++use super::{identity, is_black, zeros, Blackout};
++use hbb_common::{bail, log, ResultType};
++use std::{collections::HashMap, os::fd::AsFd};
++use x11rb_randr::{
++    connection::{Connection, RequestConnection},
++    protocol::randr::{self, ConnectionExt as _},
++    rust_connection::RustConnection,
++};
++
++type Ramp = (Vec<u16>, Vec<u16>, Vec<u16>);
++
++pub(super) struct X11 {
++    conn: RustConnection,
++    roots: Vec<u32>,
++    saved: HashMap<randr::Crtc, Ramp>,
++}
++
++/// XWayland only pretends to support gamma, so it is never driven.
++pub(super) fn is_supported() -> bool {
++    match connect() {
++        Ok(_) => true,
++        Err(err) => {
++            log::info!("Privacy mode: X11 gamma unavailable: {}", err);
++            false
++        }
++    }
++}
++
++/// Resets ramps this privacy mode left black when `--server` died with it on.
++pub(super) fn repair() -> ResultType<()> {
++    let (conn, roots) = connect()?;
++    for crtc in active_crtcs(&conn, &roots)? {
++        let repaired = || -> ResultType<bool> {
++            let ramp = conn.randr_get_crtc_gamma(crtc)?.reply()?;
++            if !(is_black(&ramp.red) && is_black(&ramp.green) && is_black(&ramp.blue)) {
++                return Ok(false);
++            }
++            let id = identity(ramp.red.len());
++            conn.randr_set_crtc_gamma(crtc, &id, &id, &id)?.check()?;
++            Ok(true)
++        };
++        match repaired() {
++            Ok(true) => log::info!("Privacy mode: restored the gamma ramp of CRTC {}", crtc),
++            Ok(false) => {}
++            Err(err) => log::warn!("Privacy mode: failed to repair CRTC {}: {}", crtc, err),
++        }
++    }
++    Ok(())
++}
++
++/// Every screen of the display: capture can show any of them.
++fn connect() -> ResultType<(RustConnection, Vec<u32>)> {
++    let (conn, _) = x11rb_randr::connect(None)?;
++    if conn.extension_information("XWAYLAND")?.is_some() {
++        bail!("XWayland has no gamma");
++    }
++    // 1.3 for GetScreenResourcesCurrent.
++    let version = conn.randr_query_version(1, 3)?.reply()?;
++    if (version.major_version, version.minor_version) < (1, 3) {
++        bail!(
++            "RandR {}.{} is older than 1.3",
++            version.major_version,
++            version.minor_version
++        );
++    }
++    let roots = conn
++        .setup()
++        .roots
++        .iter()
++        .map(|screen| screen.root)
++        .collect();
++    Ok((conn, roots))
++}
++
++fn active_crtcs(conn: &RustConnection, roots: &[u32]) -> ResultType<Vec<randr::Crtc>> {
++    let mut active = Vec::new();
++    for root in roots {
++        let resources = conn.randr_get_screen_resources_current(*root)?.reply()?;
++        for crtc in resources.crtcs {
++            let info = conn
++                .randr_get_crtc_info(crtc, resources.config_timestamp)?
++                .reply()?;
++            if info.mode != 0 {
++                active.push(crtc);
++            }
++        }
++    }
++    Ok(active)
++}
++
++impl X11 {
++    pub(super) fn start() -> ResultType<Self> {
++        let (conn, roots) = connect()?;
++        let mut x11 = Self {
++            conn,
++            roots,
++            saved: HashMap::new(),
++        };
++        x11.tick()?;
++        Ok(x11)
++    }
++}
++
++impl Blackout for X11 {
++    /// Also blacks out CRTCs turned on since the last tick and ramps other programs rewrote.
++    fn tick(&mut self) -> ResultType<()> {
++        let mut kms_checked = false;
++        for crtc in active_crtcs(&self.conn, &self.roots)? {
++            let size = self.conn.randr_get_crtc_gamma_size(crtc)?.reply()?.size as usize;
++            if size == 0 {
++                bail!("CRTC {} has no gamma", crtc);
++            }
++            let ramp = self.conn.randr_get_crtc_gamma(crtc)?.reply()?;
++            if is_black(&ramp.red) && is_black(&ramp.green) && is_black(&ramp.blue) {
++                continue;
++            }
++            // Only when a ramp has to be written: opening a card that has no DRM master (during
++            // a VT switch) would make this process its master for a moment.
++            if !kms_checked {
++                if let Some(card) = kms_crtc_without_gamma() {
++                    bail!("an output on {} has no gamma", card);
++                }
++                kms_checked = true;
++            }
++            self.saved.insert(crtc, (ramp.red, ramp.green, ramp.blue));
++            let black = zeros(size);
++            self.conn
++                .randr_set_crtc_gamma(crtc, &black, &black, &black)?
++                .check()?;
++        }
++        Ok(())
++    }
++}
++
++impl Drop for X11 {
++    fn drop(&mut self) {
++        for (crtc, (red, green, blue)) in &self.saved {
++            let restored = self
++                .conn
++                .randr_set_crtc_gamma(*crtc, red, green, blue)
++                .map_err(|err| err.to_string())
++                .and_then(|cookie| cookie.check().map_err(|err| err.to_string()));
++            if let Err(err) = restored {
++                hbb_common::throttled_log!(
++                    super::LOG_INTERVAL,
++                    error,
++                    "Privacy mode: failed to restore CRTC {}: {}",
++                    crtc,
++                    err
++                );
++            }
++        }
++    }
++}
++
++/// The modesetting driver accepts a RandR ramp even when the kernel driver has no gamma
++/// (virtual GPUs, DisplayLink), so ask the kernel. A card this user cannot open is skipped.
++fn kms_crtc_without_gamma() -> Option<String> {
++    use drm::control::Device as _;
++    struct Card(std::fs::File);
++    impl AsFd for Card {
++        fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
++            self.0.as_fd()
++        }
++    }
++    impl drm::Device for Card {}
++    impl drm::control::Device for Card {}
++
++    let entries = std::fs::read_dir("/sys/class/drm").ok()?;
++    for entry in entries.flatten() {
++        let name = entry.file_name().to_string_lossy().into_owned();
++        if !name.starts_with("card") || name.contains('-') {
++            continue;
++        }
++        let Ok(file) = std::fs::File::open(format!("/dev/dri/{}", name)) else {
++            continue;
++        };
++        let card = Card(file);
++        let Ok(resources) = card.resource_handles() else {
++            continue;
++        };
++        for crtc in resources.crtcs() {
++            if let Ok(info) = card.get_crtc(*crtc) {
++                if info.mode().is_some() && info.gamma_length() == 0 {
++                    return Some(name);
++                }
++            }
++        }
++    }
++    None
++}
+diff --git a/src/server/connection.rs b/src/server/connection.rs
+index bc8d33b9a..76ecf437e 100644
+--- a/src/server/connection.rs
++++ b/src/server/connection.rs
+@@ -1251,6 +1251,15 @@ impl Connection<'_> {
+                                 )).await;
+                             }
+                         }
++                        #[cfg(target_os = "linux")]
++                        ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
++                            if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
++                                conn.send(crate::common::make_privacy_mode_msg(
++                                    back_notification::PrivacyModeState::PrvOffUnknown,
++                                    impl_key,
++                                )).await;
++                            }
++                        }
+                         #[cfg(all(target_os = "windows", feature = "flutter"))]
+                         ipc::Data::PrinterData(data) => {
+                             if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {
+@@ -1326,6 +1335,9 @@ impl Connection<'_> {
+ 
+         if let Some(video_privacy_conn_id) = privacy_mode::get_privacy_mode_conn_id() {
+             if video_privacy_conn_id == id {
++                // A close without `on_close` would lock only after the outputs are shown again.
++                #[cfg(target_os = "linux")]
++                conn.on_close("End", true).await;
+                 let _ = Self::turn_off_privacy_to_msg(id, String::new());
+             }
+         }
+@@ -2101,7 +2113,7 @@ impl Connection<'_> {
+                 json!(privacy_mode::get_supported_privacy_mode_impl()),
+             );
+         }
+-        #[cfg(target_os = "macos")]
++        #[cfg(any(target_os = "macos", target_os = "linux"))]
+         {
+             platform_additions.insert(
+                 "supported_privacy_mode_impl".into(),
+@@ -5582,6 +5594,8 @@ impl Connection<'_> {
+             privacy_mode::macos::turn_off_before_lock(self.inner.id());
+             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+             lock_screen().await;
++            #[cfg(target_os = "linux")]
++            privacy_mode::linux::wait_locked(self.inner.id()).await;
+         }
+         #[cfg(not(any(target_os = "android", target_os = "ios")))]
+         let data = if self.chat_unanswered || self.file_transferred && cfg!(feature = "flutter") {
+diff --git a/src/server/uinput.rs b/src/server/uinput.rs
+index 41999716c..a9bc9c8ff 100644
+--- a/src/server/uinput.rs
++++ b/src/server/uinput.rs
+@@ -11,6 +11,7 @@ use hbb_common::{
+ };
+ 
+ mod layout;
++pub(crate) mod privacy;
+ pub(crate) mod session;
+ 
+ pub(super) fn prepare_layout(event: &base::message_proto::KeyEvent) {
+@@ -1143,6 +1144,10 @@ pub mod service {
+                                             *RESOLUTION.lock().unwrap() = ((minx, maxx), (miny, maxy));
+                                             allow_err!(stream.send(&Data::Empty).await);
+                                         }
++                                        ipc::DataControl::BlockLocalInput => {
++                                            super::privacy::hold(&mut stream).await;
++                                            break;
++                                        }
+                                     }
+                                     _ => {
+                                     }
+diff --git a/src/server/uinput/privacy.rs b/src/server/uinput/privacy.rs
+new file mode 100644
+index 000000000..5ed295e11
+--- /dev/null
++++ b/src/server/uinput/privacy.rs
+@@ -0,0 +1,211 @@
++//! Local input blocking for Linux privacy mode. `--server` asks the root service on the control
++//! channel; the service grabs every local keyboard and pointer until that connection closes.
++
++use super::{session::Connection, IPC_CONN_TIMEOUT, IPC_POSTFIX_CONTROL};
++use crate::ipc::{self, Data};
++use evdev::{Device, EventType, InputEvent, Key};
++use hbb_common::{bail, log, throttled_log, tokio, ResultType};
++use std::{
++    collections::HashMap,
++    path::{Path, PathBuf},
++    time::Duration,
++};
++
++const GRAB_TIMEOUT_MS: u64 = 3_000;
++const RESCAN_INTERVAL: Duration = Duration::from_secs(1);
++/// A toggle at a time: the peer sets the pace.
++const LOG_INTERVAL: Duration = Duration::from_secs(60);
++/// Handled by logind.
++const SYSTEM_KEYS: &[Key] = &[
++    Key::KEY_POWER,
++    Key::KEY_SLEEP,
++    Key::KEY_WAKEUP,
++    Key::KEY_SUSPEND,
++];
++/// The devices RustDesk creates to inject remote input.
++const OWN_DEVICES: &[&str] = &[
++    "RustDesk UInput Keyboard",
++    "mouce-library-fake-mouse",
++    "RustDesk DRM display wake",
++];
++
++/// Returns the connection that keeps local input blocked; dropping it releases the devices.
++pub(crate) async fn block_local_input(
++) -> ResultType<ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>> {
++    let mut conn = ipc::connect(IPC_CONN_TIMEOUT, IPC_POSTFIX_CONTROL).await?;
++    conn.send(&Data::Control(ipc::DataControl::BlockLocalInput))
++        .await?;
++    match conn.next_timeout(GRAB_TIMEOUT_MS).await? {
++        Some(Data::Empty) => Ok(conn),
++        _ => bail!("The RustDesk service could not block local input"),
++    }
++}
++
++/// Serves one `BlockLocalInput` request: blocks until the peer closes the connection or sends
++/// anything else, or the desktop session changes (the caller's future is then dropped).
++pub(super) async fn hold(stream: &mut Connection) {
++    let mut grab = Grab::default();
++    if let Err(err) = grab.scan() {
++        throttled_log!(
++            LOG_INTERVAL,
++            error,
++            "Privacy mode: failed to block local input: {}",
++            err
++        );
++        return;
++    }
++    if let Err(err) = stream.send(&Data::Empty).await {
++        throttled_log!(
++            LOG_INTERVAL,
++            error,
++            "Privacy mode: failed to confirm blocked input: {}",
++            err
++        );
++        return;
++    }
++    throttled_log!(
++        LOG_INTERVAL,
++        info,
++        "Privacy mode: blocked {} local input devices",
++        grab.devices.len()
++    );
++    let mut rescan = tokio::time::interval(RESCAN_INTERVAL);
++    loop {
++        tokio::select! {
++            _ = stream.next() => break,
++            _ = rescan.tick() => {
++                if let Err(err) = grab.scan() {
++                    throttled_log!(LOG_INTERVAL, error, "Privacy mode: stopped blocking local input: {}", err);
++                    break;
++                }
++            }
++        }
++    }
++    throttled_log!(LOG_INTERVAL, info, "Privacy mode: released local input");
++}
++
++#[derive(Default)]
++struct Grab {
++    devices: HashMap<PathBuf, Device>,
++}
++
++impl Grab {
++    /// Grabs every local keyboard and pointer not yet held. A device another program holds
++    /// (`EBUSY`, e.g. a key remapper) is accepted only next to a grabbed foreign virtual device,
++    /// which is where such a program sends its events.
++    fn scan(&mut self) -> ResultType<()> {
++        // A grabbed device that was unplugged fails here; its node name may come back as another.
++        self.devices
++            .retain(|_, device| device.get_key_state().is_ok());
++        let mut busy = None;
++        let mut foreign_virtual = false;
++        // Not `evdev::enumerate`, which skips a device it fails to open.
++        for entry in std::fs::read_dir("/dev/input")? {
++            let path = entry?.path();
++            if !path
++                .file_name()
++                .map_or(false, |name| name.to_string_lossy().starts_with("event"))
++            {
++                continue;
++            }
++            let mut device = match Device::open(&path) {
++                Ok(device) => device,
++                Err(err)
++                    if matches!(
++                        err.raw_os_error(),
++                        Some(hbb_common::libc::ENOENT | hbb_common::libc::ENODEV)
++                    ) =>
++                {
++                    continue
++                }
++                Err(err) => bail!("{:?}: {}", path, err),
++            };
++            if self.devices.contains_key(&path) {
++                foreign_virtual |= is_virtual(&path);
++                continue;
++            }
++            if !is_local_input(&device) || is_own(&path, &device) {
++                continue;
++            }
++            release_pressed(&mut device);
++            match device.grab() {
++                Ok(()) => {
++                    log::trace!("Privacy mode: grabbed {:?} {:?}", path, device.name());
++                    foreign_virtual |= is_virtual(&path);
++                    self.devices.insert(path, device);
++                }
++                Err(err) if err.raw_os_error() == Some(hbb_common::libc::EBUSY) => {
++                    busy = Some(path);
++                }
++                Err(err) if err.raw_os_error() == Some(hbb_common::libc::ENODEV) => {}
++                Err(err) => bail!("{:?}: {}", path, err),
++            }
++        }
++        if let Some(path) = busy {
++            if !foreign_virtual {
++                bail!("{:?} is held by another program", path);
++            }
++        }
++        Ok(())
++    }
++}
++
++impl Drop for Grab {
++    fn drop(&mut self) {
++        for device in self.devices.values_mut() {
++            device.ungrab().ok();
++        }
++    }
++}
++
++/// Anything with a key, button or axis: keyboards and pointers, but also keypads, media keys and
++/// laptop hotkeys, which can type or change the display. A device with only power, sleep or wake
++/// keys stays with logind; a power key on a device with other keys is grabbed with it.
++fn is_local_input(device: &Device) -> bool {
++    device.supported_keys().map_or(false, |keys| {
++        keys.iter().any(|key| !SYSTEM_KEYS.contains(&key))
++    }) || device
++        .supported_relative_axes()
++        .map_or(false, |axes| axes.iter().next().is_some())
++        || device
++            .supported_absolute_axes()
++            .map_or(false, |axes| axes.iter().next().is_some())
++}
++
++fn is_own(path: &Path, device: &Device) -> bool {
++    is_virtual(path)
++        && device
++            .name()
++            .map_or(false, |name| OWN_DEVICES.contains(&name))
++}
++
++fn is_virtual(path: &Path) -> bool {
++    let Some(node) = path.file_name() else {
++        return false;
++    };
++    std::fs::canonicalize(Path::new("/sys/class/input").join(node).join("device"))
++        .map_or(false, |sys| sys.starts_with("/sys/devices/virtual"))
++}
++
++/// A key or button held at grab time would stay pressed for the desktop: release it first.
++fn release_pressed(device: &mut Device) {
++    let Ok(pressed) = device.get_key_state() else {
++        return;
++    };
++    let mut events: Vec<InputEvent> = pressed
++        .iter()
++        .map(|key| InputEvent::new(EventType::KEY, key.code(), 0))
++        .collect();
++    if events.is_empty() {
++        return;
++    }
++    events.push(InputEvent::new(EventType::SYNCHRONIZATION, 0, 0));
++    if let Err(err) = device.send_events(&events) {
++        hbb_common::throttled_log!(
++            LOG_INTERVAL,
++            warn,
++            "Privacy mode: failed to release pressed keys: {}",
++            err
++        );
++    }
++}
+diff --git a/src/server/video_service.rs b/src/server/video_service.rs
+index 21300f27f..c5eaf277a 100644
+--- a/src/server/video_service.rs
++++ b/src/server/video_service.rs
+@@ -1255,6 +1255,11 @@ fn check_privacy_mode_changed(
+     display_idx: usize,
+     ci: &CapturerInfo,
+ ) -> ResultType<()> {
++    // Linux privacy mode leaves capture as it is, and the Wayland and DRM capturers do not
++    // record the owner, so a check would restart them on every tick.
++    if cfg!(target_os = "linux") {
++        return Ok(());
++    }
+     let privacy_mode_id_2 = get_privacy_mode_conn_id().unwrap_or(INVALID_PRIVACY_MODE_CONN_ID);
+     if ci.privacy_mode_id != privacy_mode_id_2 {
+         if privacy_mode_id_2 != INVALID_PRIVACY_MODE_CONN_ID {

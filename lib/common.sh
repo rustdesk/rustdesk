@@ -61,7 +61,7 @@ boot_vm() { # $1 = display device args
 guest_base() {
   vm "pacman -Syu --noconfirm --needed $1 sddm libinput python python-evdev imagemagick $BUILD_DEPS > /tmp/pacman.log 2>&1; echo pacman=\$?; tail -3 /tmp/pacman.log"
   vm 'echo vkms > /etc/modules-load.d/vkms.conf; mkdir -p /etc/sddm.conf.d'
-  vmcp $F/vkms-crc $F/uinput-type $F/evwatch.py $F/kde-picker.py $F/lockwatch.py root@127.0.0.1:/usr/local/bin/
+  vmcp $F/vkms-crc $F/vkms-crcrun $F/uinput-type $F/evwatch.py $F/kde-picker.py $F/lockwatch.py root@127.0.0.1:/usr/local/bin/
   vm 'chmod 755 /usr/local/bin/vkms-crc /usr/local/bin/uinput-type /usr/local/bin/*.py'
 }
 
@@ -92,7 +92,7 @@ vm_rd() {
   vm 'pacman -U --noconfirm /root/nightly.pkg.tar.zst > /tmp/pacman-rd.log 2>&1; echo pacman=$?; tail -2 /tmp/pacman-rd.log; sleep 5; systemctl is-active rustdesk'
   vm 'mkdir -p /root/bridge'
   vmcp $(find $W/bridge -name 'bridge_generated.rs' | head -1) $(find $W/bridge -name 'bridge_generated.io.rs' | head -1) root@127.0.0.1:/root/bridge/
-  vmcp $F/build.sh $F/lp.diff root@127.0.0.1:/root/
+  vmcp $F/build.sh root@127.0.0.1:/root/; vmcp $F/${LP:-lp.diff} root@127.0.0.1:/root/lp.diff
   vm "chmod +x /root/build.sh; systemd-run --unit=rdbuild -p Nice=10 /root/build.sh $BASE; sleep 5; tail -3 /root/build.log"
 }
 
@@ -110,9 +110,9 @@ vm_rd_pr() {
   vm 'systemctl restart rustdesk; sleep 12; systemctl is-active rustdesk; pgrep -a -f "[r]ustdesk --"; ss -ltnp | grep -c 21118; ls /tmp/RustDesk-service/'
 }
 
-# Second round: the updated patch, built incrementally in the first round's tree.
+# Later rounds: patch $1 (files/, default lp.diff), built incrementally in the first round's tree.
 rebuild_pr() {
-  vmcp $F/rebuild.sh $F/lp.diff root@127.0.0.1:/root/
+  vmcp $F/rebuild.sh root@127.0.0.1:/root/; vmcp $F/${1:-lp.diff} root@127.0.0.1:/root/lp.diff
   vm "chmod +x /root/rebuild.sh; rm -f /root/rebuild.log; systemd-run --unit=rdrebuild -p Nice=10 /root/rebuild.sh"
   for i in $(seq 1 300); do vm 'grep -qE "BUILD-DONE|FAILED" /root/rebuild.log' && break; sleep 10; done
   vm 'grep -E "^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) |FAILED|BUILD-DONE|Finished|^error|[0-9a-f]{64} " /root/rebuild.log | tail -20'
@@ -129,4 +129,15 @@ unplug_headless() {
 
 rdlogs() { # Privacy mode lines from the service and the user server
   vm "grep -h -E \"${1:-Privacy mode|privacy|uinput control|Locking|lock}\" /root/.local/share/logs/RustDesk/service/*.log /home/alice/.local/share/logs/RustDesk/server/*.log /root/.local/share/logs/RustDesk/server/*.log 2>/dev/null | grep -v -i 'privacy_mode_impl\\|DEBUG' | tail -${2:-25}"
+}
+
+# GNOME: the SetCrtcGamma backend (Mutter 42-48), forced on this Mutter by building patch $1 without
+# the calibration literal; installed as the running library.
+legacy_lib() {
+  vmcp $F/rebuild-legacy.sh root@127.0.0.1:/root/; vmcp $F/$1 root@127.0.0.1:/root/lp.diff
+  vm "chmod +x /root/rebuild-legacy.sh; rm -f /root/rebuild-legacy.log; systemd-run --unit=rdrebuildlegacy-$RANDOM -p Nice=10 /root/rebuild-legacy.sh"
+  for i in $(seq 1 300); do vm 'grep -qE "LEGACY-BUILD-DONE|FAILED" /root/rebuild-legacy.log' && break; sleep 10; done
+  vm 'grep -E "E2eNoCalibrateMonitor|FAILED|LEGACY-BUILD-DONE|Finished|^error|[0-9a-f]{64} " /root/rebuild-legacy.log | tail -8'
+  vm 'grep -q LEGACY-BUILD-DONE /root/rebuild-legacy.log' || return 1
+  vm "systemctl stop rustdesk; sleep 2; cp /root/lib-legacy.so /usr/share/rustdesk/lib/librustdesk.so && sha256sum /usr/share/rustdesk/lib/librustdesk.so; systemctl start rustdesk; sleep 12; pgrep -a -f '[r]ustdesk --server'"
 }

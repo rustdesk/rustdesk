@@ -126,3 +126,46 @@ filter() {
   rc_end
   vm 'systemctl stop ukeys'
 }
+
+# 7: the stale-state check of a fresh --server is still running when a peer turns privacy mode on.
+# An e2e-only gate (/run/e2e-repair-hold) holds the check until 3 s after the request. It must not
+# undo the new blackout: no frame shows the desktop (VKMS CRC), X11 restores the user's own gamma
+# afterwards, KDE keeps its script (an X11 popup stays under the overlay).
+XOUT='$(xrandr | awk "/ connected/{print \$1; exit}")'
+race() {
+  local t=$1 rel
+  if [ "$DE" = x11 ]; then
+    sess "xrandr --output $XOUT --gamma 0.6:0.6:0.6"; echo "gamma before: $(sess 'xrandr --verbose | grep -m1 Gamma')"
+  fi
+  [ "$DE" = kde ] && vm 'cat > /tmp/ovr.py <<"PY"
+import time, Xlib.display, Xlib.X
+d = Xlib.display.Display(); s = d.screen()
+w = s.root.create_window(100, 100, 1500, 900, 0, s.root_depth, background_pixel=s.white_pixel, override_redirect=True)
+w.map(); d.flush(); time.sleep(8)
+PY'
+  vm 'touch /run/e2e-repair-hold; systemctl restart rustdesk; for i in $(seq 1 30); do sleep 1; ss -ltn | grep -q ":21118 " && break; done; sleep 3; pgrep -a -f "[r]ustdesk --server"'
+  rc_start race-$t
+  rc login
+  (sleep 3; vm 'rm -f /run/e2e-repair-hold; echo "hold released $(date +%T.%N)"') > $W/release.log 2>&1 &
+  rel=$!
+  echo "on requested $(vm 'date +%T.%N')"
+  rc on
+  echo "on replied $(vm 'date +%T.%N')"
+  if [ "$DE" = kde ]; then
+    wait $rel; cat $W/release.log; sleep 3
+    echo "script loaded: $(sess 'qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.isScriptLoaded rustdesk-privacy')"
+    screen race-$t-on
+    sess_bg ovr 'DISPLAY=:1 python3 /tmp/ovr.py'; sleep 3; screen race-$t-x11popup
+  else
+    vm 'vkms-crcrun 6'
+    wait $rel; cat $W/release.log
+    screen race-$t-on
+  fi
+  rc shot race-$t-remote
+  rc off; sleep 2; screen race-$t-off
+  [ "$DE" = x11 ] && echo "gamma after off: $(sess 'xrandr --verbose | grep -m1 Gamma')"
+  rc_end
+  rdlogs "Privacy mode|E2E" 12
+  [ "$DE" = x11 ] && sess "xrandr --output $XOUT --gamma 1:1:1"
+  vm 'rm -f /run/e2e-repair-hold'
+}

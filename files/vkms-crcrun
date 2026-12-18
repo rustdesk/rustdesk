@@ -1,0 +1,10 @@
+#!/bin/bash
+# vkms-crcrun <seconds>: frames of the vkms CRTC (post-gamma output) whose CRC differs from the most
+# frequent one, and the longest run of them. Over a blackout that holds, other=0.
+for d in /sys/kernel/debug/dri/*; do grep -qs vkms $d/name && D=$d; done
+[ -z "$D" ] && { echo "CRCRUN no-vkms-debugfs"; exit 1; }
+C=$(ls -d $D/crtc-*/crc | head -1)
+echo auto > $C/control
+timeout ${1:-3} cat $C/data > /tmp/crcrun.txt
+top=$(awk '{print $2}' /tmp/crcrun.txt | sort | uniq -c | sort -rn | head -1 | awk '{print $2}')
+awk -v top="$top" '{ if ($2 != top) { other++; run++; if (run > max) max = run } else run = 0 } END { printf "CRCRUN samples=%d top=%s other=%d longest=%d\n", NR, top, other, max }' /tmp/crcrun.txt
