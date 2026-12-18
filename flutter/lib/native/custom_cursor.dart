@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter_custom_cursor/cursor_manager.dart'
     as custom_cursor_manager;
@@ -35,22 +33,16 @@ MouseCursor buildCursorOfCache(
       }
       debugPrint(
           "Register custom cursor with key $key (${cache.hotx},${cache.hoty})");
-      final padded = isLinux && cache.width > cache.height
-          ? _padWideCursor(cache, dpr.ceil())
-          : null;
       unawaited(custom_cursor_manager.CursorManager.instance
           .registerCursorImage(
-            name: key,
-            image: padded?.image ?? cache.nativeImage,
-            hotSpot:
-                padded?.hotSpot ?? Offset(cache.hotxOrigin, cache.hotyOrigin),
-            // Windows callers already express scale in physical pixels.
-            // The plugin takes logical scale and applies DPR during rasterization.
-            scale:
-                padded?.scale ?? (isWindows ? cache.scale / dpr : cache.scale),
-            devicePixelRatio: dpr,
-          )
-          .whenComplete(() => padded?.image.dispose())
+        name: key,
+        image: cache.nativeImage,
+        hotSpot: Offset(cache.hotxOrigin, cache.hotyOrigin),
+        // Windows callers already express scale in physical pixels.
+        // The plugin takes logical scale and applies DPR during rasterization.
+        scale: isWindows ? cache.scale / dpr : cache.scale,
+        devicePixelRatio: dpr,
+      )
           .then<void>((_) => cursor.registered(cache, key),
               onError: (Object error, StackTrace stack) {
         cursor.cachedKeys.remove(key);
@@ -65,34 +57,6 @@ MouseCursor buildCursorOfCache(
     }
     cursor.shown(cache, key);
     return _registeredCursor(key);
-  }
-}
-
-// Pad at the final GTK buffer size so transparent rows cannot dilute thin artwork.
-({ui.Image image, Offset hotSpot, double scale}) _padWideCursor(
-    CursorData cache, int pixelRatio) {
-  final image = cache.nativeImage;
-  final width = (cache.width * cache.scale).round();
-  final height = math.max(1, (cache.height * cache.scale).round());
-  final side = width * pixelRatio;
-  final recorder = ui.PictureRecorder();
-  ui.Canvas(recorder).drawImageRect(
-      image,
-      Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-      Rect.fromLTWH(0, 0, side.toDouble(), (height * pixelRatio).toDouble()),
-      ui.Paint()..filterQuality = ui.FilterQuality.medium);
-  final picture = recorder.endRecording();
-  try {
-    return (
-      image: picture.toImageSync(side, side),
-      hotSpot: Offset(
-          cache.hotxOrigin * side / cache.width,
-          math.min(cache.hotyOrigin * height / cache.height, height - 1.0) *
-              pixelRatio),
-      scale: 1 / pixelRatio,
-    );
-  } finally {
-    picture.dispose();
   }
 }
 
