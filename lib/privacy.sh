@@ -145,7 +145,8 @@ w = s.root.create_window(100, 100, 1500, 900, 0, s.root_depth, background_pixel=
 w.map(); d.flush(); time.sleep(8)
 PY'
   # The old --server can still listen for a moment after the restart: wait for a new listener.
-  vm 'old=$(pgrep -f "^/usr/share/rustdesk/rustdesk --server" | head -1); touch /run/e2e-repair-hold; systemctl restart rustdesk
+  # [r]: the service kills every process whose command line matches "rustdesk +--server".
+  vm 'old=$(pgrep -f "^/usr/share/rustdesk/[r]ustdesk --server" | head -1); touch /run/e2e-repair-hold; systemctl restart rustdesk
 for i in $(seq 1 40); do sleep 1; p=$(ss -ltnpH "sport = :21118" | grep -o "pid=[0-9]*" | head -1 | cut -d= -f2); [ -n "$p" ] && [ "$p" != "$old" ] && break; done
 echo "new listener pid=$p (old $old) after ${i}s"; sleep 3; pgrep -a -f "[r]ustdesk --server"'
   rc_start race-$t
