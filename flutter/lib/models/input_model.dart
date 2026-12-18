@@ -561,23 +561,18 @@ class InputModel {
   }
 
   int _buildLockModes(bool iosCapsLock) {
-    const capslock = 1;
-    const numlock = 2;
     const scrolllock = 3;
     int lockModes = 0;
     if (isIOS) {
-      if (iosCapsLock) {
-        lockModes |= (1 << capslock);
-      }
-      // Ignore "NumLock/ScrollLock" on iOS for now.
+      lockModes = iosLockModes(capsLock: iosCapsLock);
     } else {
       if (HardwareKeyboard.instance.lockModesEnabled
           .contains(KeyboardLockMode.capsLock)) {
-        lockModes |= (1 << capslock);
+        lockModes |= capsLockMask;
       }
       if (HardwareKeyboard.instance.lockModesEnabled
           .contains(KeyboardLockMode.numLock)) {
-        lockModes |= (1 << numlock);
+        lockModes |= numLockMask;
       }
       if (HardwareKeyboard.instance.lockModesEnabled
           .contains(KeyboardLockMode.scrollLock)) {

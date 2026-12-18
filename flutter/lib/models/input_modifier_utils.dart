@@ -1,6 +1,14 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+const capsLockMask = 1 << 1;
+const numLockMask = 1 << 2;
+
+// iOS does not report NumLock. As on macOS, keep the keypad numeric.
+// Rust forwards the NumLock bit only for keypad events.
+int iosLockModes({required bool capsLock}) =>
+    numLockMask | (capsLock ? capsLockMask : 0);
+
 /// Identifies where terminal input originated so paste data can bypass all
 /// keyboard-only transformations.
 enum TerminalInputSource {

@@ -3,6 +3,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/models/input_modifier_utils.dart';
 
 void main() {
+  test('iOS keeps the keypad numeric regardless of inferred CapsLock', () {
+    const numLock = 1 << 2;
+    const capsLock = 1 << 1;
+    expect(iosLockModes(capsLock: false), numLock);
+    expect(iosLockModes(capsLock: true), numLock | capsLock);
+  });
+
   group('shouldReleaseStaleMobileShift', () {
     test('releases one-shot mobile shift after a text key', () {
       expect(
