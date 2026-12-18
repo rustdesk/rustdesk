@@ -227,6 +227,7 @@ class MobileImeInput {
     var text = after.sublist(common, newEnd).join();
     var backspaces = oldEnd - common;
     var base = deletedBoundary || backspaces == 0 ? '' : before[common];
+    var removedAccent = false;
     if (base.isNotEmpty && text.startsWith(base)) {
       backspaces--;
     } else if (base.runes.length > 1) {
@@ -235,20 +236,24 @@ class MobileImeInput {
           ? r'(?!\p{Variation_Selector})\p{M}$'
           : r'(?=\p{Script=Thai})\p{M}$';
       base = base.replaceFirst(RegExp(mark, unicode: true), '');
+      // Some editors erase the Latin letter with its accent. A later
+      // replacement must not count that letter and erase preceding text.
+      removedAccent = text == base &&
+          RegExp(r'^\p{Script=Latin}', unicode: true).hasMatch(base);
     }
     if (text.startsWith(base)) text = text.substring(base.length);
     final deletion =
         MobileImeEdit.deletion(before, oldEnd - backspaces, oldEnd);
-    final resetContext = !composing && deletion.mayUnindent;
+    final mayUnindent = !composing && deletion.mayUnindent;
     // After unindenting, another Left can enter the previous line.
-    final skipLeft = resetContext && text.isEmpty && cursor < newEnd;
+    final skipLeft = mayUnindent && text.isEmpty && cursor < newEnd;
     return MobileImeEdit(
       moveBefore: oldEnd - _sentCursor,
       backspaces: deletion.backspaces + (deletedBoundary ? 1 : 0),
       text: text,
       moveAfter: skipLeft ? 0 : cursor - newEnd,
       syncPlatform: sync,
-      resetContext: resetContext,
+      resetContext: mayUnindent || (!composing && removedAccent),
     );
   }
 
