@@ -122,7 +122,8 @@ x11_test() {
 }
 
 # --- KDE Plasma (KWin) session, after cmd/100 ---
-KD='sudo -u alice env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus'
+# KWin picks the first free socket name (wayland-1 here); expanded in the VM.
+KD='sudo -u alice env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=$(cd /run/user/1000 && ls -d wayland-[0-9] | head -1) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus'
 kd() { vm "$KD $*"; }
 # "x y w h maxH maxV" of the first window whose caption matches $1 (KWin window runner + getWindowInfo).
 kgeo() {
