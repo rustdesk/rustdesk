@@ -1,0 +1,40 @@
+#!/bin/sh
+# Peer container stand-in for loginctl: one active x11 session on seat0 for
+# uid 1000, so `rustdesk --server` captures the Xvfb display.
+props="Id=2
+Name=ubuntu
+User=1000
+Seat=seat0
+TTY=tty2
+Display=:99
+Remote=no
+Type=x11
+Class=user
+Active=yes
+State=active
+LockedHint=no"
+case "$1" in
+  ""|list-sessions)
+    echo "SESSION  UID USER   SEAT  TTY"
+    echo "      2 1000 ubuntu seat0 tty2"
+    echo
+    echo "1 sessions listed."
+    ;;
+  show-session)
+    shift
+    want=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -p) want="$want $2"; shift ;;
+        --property=*) want="$want ${1#--property=}" ;;
+      esac
+      shift
+    done
+    if [ -z "$want" ]; then
+      echo "$props"
+    else
+      for k in $want; do echo "$props" | grep "^$k="; done
+    fi
+    ;;
+  *) exit 0 ;;
+esac
