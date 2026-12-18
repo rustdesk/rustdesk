@@ -4,10 +4,11 @@ import 'package:flutter/widgets.dart';
 const capsLockMask = 1 << 1;
 const numLockMask = 1 << 2;
 
-// iOS does not report NumLock. As on macOS, keep the keypad numeric.
-// Rust forwards the NumLock bit only for keypad events.
-int iosLockModes({required bool capsLock}) =>
-    numLockMask | (capsLock ? capsLockMask : 0);
+// iOS has no NumLock state. Request digits for keypad keys as on macOS.
+// Wayland peers don't identify the input backend. The portal always reports
+// NumLock off, so requesting it can turn an already enabled NumLock off.
+int iosLockModes({required bool capsLock, required bool isWayland}) =>
+    (isWayland ? 0 : numLockMask) | (capsLock ? capsLockMask : 0);
 
 /// Identifies where terminal input originated so paste data can bypass all
 /// keyboard-only transformations.

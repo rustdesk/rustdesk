@@ -564,7 +564,10 @@ class InputModel {
     const scrolllock = 3;
     int lockModes = 0;
     if (isIOS) {
-      lockModes = iosLockModes(capsLock: iosCapsLock);
+      lockModes = iosLockModes(
+        capsLock: iosCapsLock,
+        isWayland: parent.target?.ffiModel.pi.isWayland == true,
+      );
     } else {
       if (HardwareKeyboard.instance.lockModesEnabled
           .contains(KeyboardLockMode.capsLock)) {
