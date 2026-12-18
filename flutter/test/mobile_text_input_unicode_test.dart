@@ -67,9 +67,18 @@ void main() {
     await submit('he');
     await submit(' A!');
     await submit('\n');
-    await submit('你好');
-    expect(
-        sent, ['a', 'é', 'h', 'e', 'VK_SPACE', 'A', '!', 'seq:\n', 'seq:你好']);
+    expect(sent, ['a', 'é', 'h', 'e', 'VK_SPACE', 'A', '!', 'seq:\n']);
+
+    // Without libxdo, replacing a dropped paste would erase earlier text.
+    for (final word in ['你好', 'café', '안녕하세요']) {
+      sent.clear();
+      await submit(word);
+      expect(sent, word.split(''));
+    }
+    sent.clear();
+    await submit('e\u0301');
+    await submit('a😀');
+    expect(sent, ['seq:e\u0301', 'seq:a😀']);
 
     sent.clear();
     peer.platformAdditions[kPlatformAdditionsIsWayland] = true;

@@ -10,7 +10,7 @@ void main() {
       var allowed = true;
       final input =
           MobileInputSession(canSend: () => allowed, sendText: (_) async {});
-      final edit = input.submitAsciiKeys('hello', (key) async {
+      final edit = input.submitBmpKeys('hello', (key) async {
         sent.add(key);
         if (event == 'reconnect') {
           input.invalidate();
