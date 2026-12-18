@@ -1,0 +1,9 @@
+#!/bin/bash
+# vkms-crc <seconds>: unique CRCs of the vkms CRTC (post-gamma output) over that time.
+for d in /sys/kernel/debug/dri/*; do grep -qs vkms $d/name && D=$d; done
+[ -z "$D" ] && { echo "CRC no-vkms-debugfs"; exit 1; }
+C=$(ls -d $D/crtc-*/crc | head -1)
+echo auto > $C/control
+timeout ${1:-3} cat $C/data > /tmp/crc.txt
+n=$(wc -l < /tmp/crc.txt); u=$(awk '{print $2}' /tmp/crc.txt | sort -u | wc -l)
+echo "CRC samples=$n unique=$u top=$(awk '{print $2}' /tmp/crc.txt | sort | uniq -c | sort -rn | head -3 | tr '\n' ' ')"
