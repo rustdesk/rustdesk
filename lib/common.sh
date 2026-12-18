@@ -1,7 +1,7 @@
 # Sourced by every cmd/<de>/*.sh. Throwaway credentials only: logs and this branch are public.
 RDPW=E2e-Privacy-7731
-BASE=6879717d2f2ff9b38f0f36fdc1e3f08725786554
-NIGHTLY_RUN=49938990504
+BASE=dff642df15a7cbb21da025bd2c08879df464c8a9
+NIGHTLY_RUN=50190213492
 BUILD_DEPS="base-devel git rust clang cmake nasm gtk3 xdotool libxcb libxfixes libxtst alsa-lib libpulse gstreamer gst-plugins-base libva libvdpau pam libvpx libyuv opus aom libdrm openssl-3 libappindicator-gtk3 python-pillow"
 W=$HOME/w
 F=$W/src/files

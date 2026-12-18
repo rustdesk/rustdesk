@@ -1,5 +1,5 @@
 name: e2e-linux-privacy
-# round 5: startup stale-state check vs a fresh turn-on (fix d64a4d615)
+# round 5b: startup stale-state check vs a fresh turn-on (fix d64a4d615), built on dff642df1
 on:
   push:
     branches: ['e2e/linux-privacy']
