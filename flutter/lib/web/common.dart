@@ -19,3 +19,4 @@ final isWebOnMacOS_ = _localOs == kPeerPlatformMacOS;
 
 // No use, for compilation only.
 bool isGdkX11Display_() => false;
+final isHyprland_ = false;

@@ -61,6 +61,7 @@ final isWebDesktop = isWebDesktop_;
 final isWebOnWindows = isWebOnWindows_;
 final isWebOnLinux = isWebOnLinux_;
 final isWebOnMacOs = isWebOnMacOS_;
+final isHyprland = isHyprland_;
 var isMobile = isAndroid || isIOS;
 var version = '';
 int androidVersion = 0;
@@ -2062,13 +2063,6 @@ Future<bool> restoreWindowPosition(WindowType type,
     debugPrint("No window position saved, trying to center the window.");
     switch (type) {
       case WindowType.Main:
-        // An incoming-only window has no maximize button; see the restored
-        // frame below.
-        if (isLinux &&
-            bind.isIncomingOnly() &&
-            await windowManager.isMaximized()) {
-          await windowManager.unmaximize();
-        }
         // Center the main window only if no position is saved (on first run).
         if (isWindows || isLinux) {
           await windowManager.center();
@@ -2132,16 +2126,11 @@ Future<bool> restoreWindowPosition(WindowType type,
         if (!(bind.isIncomingOnly() || bind.isOutgoingOnly())) {
           // Hyprland maps every tiled window maximized, and takes any maximize
           // request as a toggle of its own maximize mode.
-          if (!isLinux || !await windowManager.isMaximized()) {
+          if (!isHyprland || !await windowManager.isMaximized()) {
             await windowManager.maximize();
           }
         }
       } else {
-        // On Linux waitUntilReadyToShow leaves a new window as the compositor
-        // mapped it, e.g. maximized by a window rule.
-        if (isLinux && await windowManager.isMaximized()) {
-          await windowManager.unmaximize();
-        }
         final storeSize = !bind.isIncomingOnly() || bind.isOutgoingOnly();
         if (isWindows) {
           if (storeSize) {
@@ -2197,7 +2186,7 @@ Future<bool> restoreWindowPosition(WindowType type,
         // An duration is needed to avoid the window being restored after maximized.
         Future.delayed(Duration(milliseconds: 300), () async {
           // See the main window above.
-          if (isLinux && await wc.isMaximized()) return;
+          if (isHyprland && await wc.isMaximized()) return;
           await wc.maximize();
         });
       } else {
