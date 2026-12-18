@@ -387,6 +387,39 @@ class MainService : Service() {
         captureRestartInVoiceCall = false
     }
 
+    // On some Android 13 kiosks the virtual display is on but mirroring never starts.
+    // Request one display state transition without replacing the authorized projection.
+    @Synchronized
+    private fun retryKioskSurface(reader: ImageReader) {
+        if (!isStart || imageReader !== reader) return
+        val display = virtualDisplay ?: return
+        val target = surface ?: return
+        if (!target.isValid || display.surface !== target) return
+        val handler = serviceHandler ?: return
+
+        // Queue the restore before detaching, in case the looper is shutting down.
+        val queued = handler.postDelayed({
+            synchronized(this) {
+                if (isStart && imageReader === reader && virtualDisplay === display &&
+                    surface === target && target.isValid && display.surface == null
+                ) {
+                    try {
+                        display.surface = target
+                    } catch (e: RuntimeException) {
+                        Log.w(logTag, "Failed to restore kiosk capture surface", e)
+                    }
+                }
+            }
+        }, 220L)
+        if (queued) {
+            try {
+                display.surface = null
+            } catch (e: RuntimeException) {
+                Log.w(logTag, "Failed to pause kiosk capture surface", e)
+            }
+        }
+    }
+
     @SuppressLint("WrongConstant")
     private fun createSurface(): Surface? {
         return if (useVP9) {
@@ -401,11 +434,23 @@ class MainService : Service() {
                     PixelFormat.RGBA_8888,
                     4
                 ).apply {
+                    // Both callbacks run on the same handler. A replaced reader cannot
+                    // trigger a retry for the new capture after rotation or reconnect.
+                    var receivedImage = false
+                    if (Build.VERSION.SDK_INT == Build.VERSION_CODES.TIRAMISU &&
+                        getSystemService(ActivityManager::class.java)?.lockTaskModeState ==
+                            ActivityManager.LOCK_TASK_MODE_LOCKED
+                    ) {
+                        serviceHandler?.postDelayed({
+                            if (!receivedImage) retryKioskSurface(this)
+                        }, 1500L)
+                    }
                     setOnImageAvailableListener({ imageReader: ImageReader ->
                         try {
                             // If not call acquireLatestImage, listener will not be called again
                             imageReader.acquireLatestImage().use { image ->
                                 if (image == null || !isStart) return@setOnImageAvailableListener
+                                receivedImage = true
                                 val planes = image.planes
                                 val buffer = planes[0].buffer
                                 buffer.rewind()
