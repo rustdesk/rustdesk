@@ -78,7 +78,9 @@ void main() {
     sent.clear();
     await submit('e\u0301');
     await submit('a😀');
-    expect(sent, ['seq:e\u0301', 'seq:a😀']);
+    await submit('👍🏽');
+    await submit('🇨🇦');
+    expect(sent, ['seq:e\u0301', 'a', '😀', 'seq:👍🏽', 'seq:🇨🇦']);
 
     sent.clear();
     peer.platformAdditions[kPlatformAdditionsIsWayland] = true;
@@ -104,6 +106,25 @@ void main() {
     await submit('abc123');
     expect(sent, ["seq:it's", 'seq:é', 'seq:é^', 'seq:abc123']);
   });
+
+  testWidgets('X11 replacement after an emoji preserves text without libxdo',
+      (tester) async {
+    final peer = mobileLinuxPeer('1.5.4');
+    final input = InputFixture()..remoteText = 'test';
+    // An X11 receiver without libxdo drops text sequences.
+    final session =
+        MobileInputSession(canSend: () => true, sendText: (_) async {});
+    await input.mount(tester,
+        submit: (text, _) => submitMobileText(session, peer, text,
+            resetContext: input.controller.resetContext,
+            sendKey: (key, shift) async => input.remoteText += key));
+    await input.type(tester, 'ok😀');
+    final pasted = input.remoteText;
+    await input.type(tester, 'x');
+    expect((pasted, input.remoteText), ('testok😀', 'testx'));
+    expect(input.errors, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('Wayland 1.2.3 word deletion preserves the preceding text',
       (tester) async {
