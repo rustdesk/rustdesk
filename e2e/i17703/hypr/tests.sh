@@ -180,13 +180,16 @@ kde_test() {
 }
 
 # kde_rule_test <variant>: a KWin rule maximizes RustDesk's main window initially.
-# Run 1 has no saved frame; if the window opened maximized the button restores it,
-# and the close button saves the frame. Run 2 starts from that restored frame.
+# Run 1 has no saved frame. Run 2 starts from a seeded restored frame of 900x650,
+# a size RustDesk would not pick on its own.
 kde_rule_test() {
   local V=$1 RD=/opt/rd-$1/usr/share/rustdesk/rustdesk P x y w h mh mv run
   TRACE=/tmp/e2e/trace-kderule-$V-main.log
   vm "rm -rf /home/alice/.config/rustdesk; rm -f $TRACE /tmp/e2e/rd.pid; install -o alice -g alice -m 644 /dev/null $TRACE"
   for run in 1 2; do
+    if [ $run = 2 ]; then
+      vm "install -d -o alice -g alice /home/alice/.config/rustdesk; printf '%s\n' '[ui_flutter]' 'wm_Main = '\''{\"width\":900.0,\"height\":650.0,\"offsetWidth\":120.0,\"offsetHeight\":90.0,\"isMaximized\":false,\"isFullscreen\":false}'\''' > /home/alice/.config/rustdesk/RustDesk_local.toml; chown alice:alice /home/alice/.config/rustdesk/RustDesk_local.toml; cat /home/alice/.config/rustdesk/RustDesk_local.toml"
+    fi
     mark "kderule $V main launch$run"
     kd e2e-launch $RD $TRACE
     sleep 20
@@ -195,18 +198,10 @@ kde_rule_test() {
     read x y w h mh mv < <(kgeo '^RustDesk$')
     echo "kderule $V launch$run: $x,$y ${w}x$h maximized=$mh/$mv"
     kshot kderule-$V-l$run $x $y $w $h
-    if [ $run = 1 ] && { [ "$mh" = true ] || [ "$mh" = 1 ]; }; then
-      mark "kderule $V main restore click at $((x + w - 41)),$((y + 14))"
-      click $((x + w - 41)) $((y + 14)); sleep 0.3; park; sleep 2
-      read x y w h mh mv < <(kgeo '^RustDesk$')
-      echo "kderule $V after restore click: $x,$y ${w}x$h maximized=$mh/$mv"
-      kshot kderule-$V-c1 $x $y $w $h
-    fi
-    mark "kderule $V main close$run"
-    click $((x + w - 14)) $((y + 14)); sleep 0.3; park; sleep 3
-    vm "grep -h 'wm_Main' /home/alice/.config/rustdesk/RustDesk_local.toml"
+    mark "kderule $V main kill$run"
     vm "kill -TERM -- -$P 2>/dev/null; sleep 3; kill -KILL -- -$P 2>/dev/null; true"
     sleep 2
+    vm "rm -rf /home/alice/.config/rustdesk"
   done
   vmcp root@127.0.0.1:$TRACE $OUTD/ >/dev/null
   redact $OUTD/$(basename $TRACE)
