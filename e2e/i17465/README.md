@@ -1,0 +1,11 @@
+# #17465 e2e harness: Linux controller (X11 openbox / headless sway) -> Windows peer
+
+- `.github/workflows/e2e-17465-peer.yml`: windows-2022 matrix (nightly, official 1.2.3 pinned by SHA-256).
+  Runner key pair -> `pub-<peer>` artifact; `handoff.sh <run> <peer>` pushes `secret-<run>-<peer>.b64`
+  (server IP + hbbs key, RSA-OAEP-SHA256) and fetches `cred-<peer>` (peer id + password).
+  WH_KEYBOARD_LL key + foreground log; push `stop-<peer>` to end; logs leave AES-encrypted (`out.enc` + RSA `out.key`).
+  The workflow embeds the controller's public key: replace it per session.
+- Controller: Ubuntu 24.04 rootless podman container, `ctl.sh` (X11, Xvfb :99 + openbox `rc.xml`, "Input source 2"),
+  `wl.sh` (sway `sway.conf` + `vk/vkbd` virtual keyboard/pointer), `kc.py` raw XTest keycodes (remap cases),
+  `plan.sh <peer> <section>` scenario blocks, `/work/build` selects master (/usr) or PR (/opt/pr) build.
+- `seg.py steps.log mon.log` splits the peer key log by `== scenario` lines.
