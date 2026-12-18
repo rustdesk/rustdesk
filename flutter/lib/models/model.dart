@@ -1397,6 +1397,17 @@ class FfiModel with ChangeNotifier {
     }
 
     final connType = parent.target?.connType;
+    // Cursor events can arrive while the touch-mode lookup is pending.
+    if (connType == ConnType.defaultConn || connType == ConnType.viewCamera) {
+      final platformAdditions = evt['platform_additions'];
+      if (platformAdditions != null && platformAdditions != '') {
+        try {
+          _pi.platformAdditions = json.decode(platformAdditions);
+        } catch (e) {
+          debugPrint('Failed to decode platformAdditions $e');
+        }
+      }
+    }
     if (isPeerAndroid) {
       _touchMode = true;
     } else {
@@ -1479,16 +1490,6 @@ class FfiModel with ChangeNotifier {
               sessionId: sessionId, arg: kOptionToggleViewOnly));
       setShowMyCursor(bind.sessionGetToggleOptionSync(
           sessionId: sessionId, arg: kOptionToggleShowMyCursor));
-    }
-    if (connType == ConnType.defaultConn || connType == ConnType.viewCamera) {
-      final platformAdditions = evt['platform_additions'];
-      if (platformAdditions != null && platformAdditions != '') {
-        try {
-          _pi.platformAdditions = json.decode(platformAdditions);
-        } catch (e) {
-          debugPrint('Failed to decode platformAdditions $e');
-        }
-      }
     }
 
     _pi.isSet.value = true;
