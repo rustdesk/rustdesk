@@ -47,3 +47,15 @@ shot() { # name x y w h
   convert $OUTD/shots/$n.png -crop 186x44+${cx}+${cy} +repage -scale 300% $OUTD/shots/$n-corner.png
 }
 mark() { vm "echo 'E2E-MARK $*' >> $TRACE"; echo "== $*"; }
+
+# --- Run 3 (GNOME, sway, Adjust Window) ---
+# Any Wayland session but Hyprland: alice's env with the first Wayland socket and sway's IPC socket if any.
+DS='sudo -u alice env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=$(cd /run/user/1000 && ls -d wayland-[0-9] | head -1) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus SWAYSOCK=$(ls /run/user/1000/sway-ipc.*.sock 2>/dev/null | head -1)'
+ds() { vm "$DS $*"; }
+# QEMU screendump of the whole output (works for every compositor), plus a title-bar corner crop.
+qshot() { # name [x y w h]
+  local n=$1
+  mon "screendump $W/q.ppm"; sleep 1; convert $W/q.ppm $OUTD/shots/$n.png
+  [ $# -ge 5 ] && convert $OUTD/shots/$n.png -crop 186x44+$(( $2 + $4 - 180 ))+$(( $3 > 6 ? $3 - 6 : 0 )) +repage -scale 300% $OUTD/shots/$n-corner.png
+  true
+}

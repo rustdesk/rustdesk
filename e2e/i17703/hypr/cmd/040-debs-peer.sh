@@ -1,17 +1,17 @@
 set -x
 source $HOME/w/src/e2e/i17703/hypr/lib.sh
 cd $W
-# Debs: master's Full Flutter CI (15624fb6f) for the peer, and the e2e build run's variants.
+# Debs: master's Full Flutter CI (15624fb6f) for the peer; base (15624fb6f) and pr (56d441942) from build run 50288077742.
 gh run download 50218663096 -R rustdesk/rustdesk -n rustdesk-1.5.5-x86_64.deb -D $W/deb-master-ci
-for v in base pr-dart pr-full; do gh run download 50277120953 -R rustdesk/rustdesk -n deb-$v -D $W/deb-$v; cat $W/deb-$v/head.txt $W/deb-$v/blobs.txt $W/deb-$v/checks.txt; done
-for v in master-ci base pr-dart pr-full; do
+for v in base pr; do gh run download 50288077742 -R rustdesk/rustdesk -n deb-$v -D $W/deb-$v; cat $W/deb-$v/head.txt $W/deb-$v/blobs.txt; done
+for v in master-ci base pr; do
   d=$(ls $W/deb-$v/*.deb); mkdir -p $W/rd-$v && dpkg-deb -x $d $W/rd-$v
   sha256sum $W/rd-$v/usr/share/rustdesk/rustdesk $W/rd-$v/usr/share/rustdesk/lib/libapp.so
   tar -C $W/rd-$v -czf $W/rd-$v.tgz usr
   vmcp $W/rd-$v.tgz root@127.0.0.1:/root/
   vm "mkdir -p /opt/rd-$v && tar -C /opt/rd-$v -xzf /root/rd-$v.tgz"
 done
-vm 'ldd /opt/rd-pr-full/usr/share/rustdesk/lib/librustdesk.so /opt/rd-pr-full/usr/share/rustdesk/rustdesk | grep "not found" || echo "all libs found"'
+vm 'ldd /opt/rd-pr/usr/share/rustdesk/lib/librustdesk.so /opt/rd-pr/usr/share/rustdesk/rustdesk | grep "not found" || echo "all libs found"'
 # Throwaway password, never printed: kept out of $W/out.
 head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16 > $W/rdpw
 vm 'install -d -o alice -g alice -m 700 /tmp/e2e'
