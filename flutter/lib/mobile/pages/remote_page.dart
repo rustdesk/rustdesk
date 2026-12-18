@@ -80,6 +80,8 @@ const _waylandShiftedKeysVersion = '1.2.4';
 const _waylandTextVersion = '1.4.6';
 const _waylandAsciiKeysVersion = '1.4.7';
 final _outsidePrintableAscii = RegExp(r'[^\x20-\x7e]');
+final _outsideX11KeyText =
+    RegExp(r'[^\x20-\x7e\p{L}\p{N}\p{P}\p{S}]', unicode: true);
 // Older Wayland receivers use US key positions. Their implicit Shift can
 // stay down, so send the base key with an explicit, scoped modifier.
 const _waylandShifted = r'ABCDEFGHIJKLMNOPQRSTUVWXYZ~!@#$%^&*()_+{}|:"<>?';
@@ -118,11 +120,12 @@ Future<void> submitMobileText(
     MobileInputSession input, PeerInfo peer, String text,
     {required VoidCallback resetContext,
     required Future<void> Function(String, bool) sendKey}) {
-  // X11 can inject keys through TFC without libxdo. An IME correction can
-  // replace several letters at once, after the Backspaces have already run.
+  // An X11 receiver without libxdo drops text sequences but accepts TFC keys.
+  // Splitting surrogate pairs or combining sequences would corrupt the text.
   if (peer.platform == kPeerPlatformLinux && !peer.isWayland) {
-    if (!text.contains(_outsidePrintableAscii)) {
-      return input.submitAsciiKeys(
+    if (text.length == text.runes.length &&
+        !text.contains(_outsideX11KeyText)) {
+      return input.submitBmpKeys(
           text, (c) => sendKey(c == ' ' ? 'VK_SPACE' : c, false));
     }
     if (text.length == 1 && text.trim().isNotEmpty) {
@@ -145,7 +148,7 @@ Future<void> submitMobileText(
     resetContext();
   }
   if (validate == null) return input.submit(text);
-  return input.submitAsciiKeys(text, (c) {
+  return input.submitBmpKeys(text, (c) {
     final index = _waylandShifted.indexOf(c);
     if (index >= 0) return sendKey(_waylandBase[index], true);
     return sendKey(c == ' ' ? 'VK_SPACE' : c, false);

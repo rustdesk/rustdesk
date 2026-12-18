@@ -20,7 +20,7 @@ class MobileInputSession {
         }
       });
 
-  Future<void> submitAsciiKeys(
+  Future<void> submitBmpKeys(
           String text, Future<void> Function(String) sendKey) =>
       dispatch(() async {
         final generation = _generation;
