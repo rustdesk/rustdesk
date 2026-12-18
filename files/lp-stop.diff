@@ -247,10 +247,10 @@ index e73cb2ec6..c44a04aeb 100644
      }
 diff --git a/src/privacy_mode/linux.rs b/src/privacy_mode/linux.rs
 new file mode 100644
-index 000000000..6764d5f91
+index 000000000..ab4f55a3c
 --- /dev/null
 +++ b/src/privacy_mode/linux.rs
-@@ -0,0 +1,378 @@
+@@ -0,0 +1,383 @@
 +//! Linux privacy mode. `--server` blacks out every local output through the session's display
 +//! server, and the root service holds the local keyboards and pointers
 +//! (`server::uinput::privacy`) for as long as the worker keeps its connection open.
@@ -380,10 +380,15 @@ index 000000000..6764d5f91
 +    if arg == Some(IN_SESSION) {
 +        repair();
 +    } else if crate::platform::is_root() {
++        let marker = crate::server::uinput::privacy::marker_path();
++        if !std::path::Path::new(&marker).exists() {
++            return;
++        }
 +        let args = vec!["--repair-privacy-mode", IN_SESSION];
 +        if let Err(err) = crate::platform::linux::run_in_seat0_session(args) {
 +            log::warn!("Privacy mode: stale state check after stop failed: {}", err);
 +        }
++        std::fs::remove_file(marker).ok();
 +    }
 +}
 +
@@ -1974,10 +1979,10 @@ index 41999716c..a9bc9c8ff 100644
                                      }
 diff --git a/src/server/uinput/privacy.rs b/src/server/uinput/privacy.rs
 new file mode 100644
-index 000000000..5ed295e11
+index 000000000..960835766
 --- /dev/null
 +++ b/src/server/uinput/privacy.rs
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,226 @@
 +//! Local input blocking for Linux privacy mode. `--server` asks the root service on the control
 +//! channel; the service grabs every local keyboard and pointer until that connection closes.
 +
@@ -2021,6 +2026,12 @@ index 000000000..5ed295e11
 +    }
 +}
 +
++/// Exists while local input is blocked. A stopped service ends without removing it, which tells
++/// the unit's `ExecStopPost` that a blackout may be left.
++pub(crate) fn marker_path() -> String {
++    hbb_common::config::Config::ipc_path("_uinput_privacy")
++}
++
 +/// Serves one `BlockLocalInput` request: blocks until the peer closes the connection or sends
 +/// anything else, or the desktop session changes (the caller's future is then dropped).
 +pub(super) async fn hold(stream: &mut Connection) {
@@ -2033,6 +2044,14 @@ index 000000000..5ed295e11
 +            err
 +        );
 +        return;
++    }
++    if let Err(err) = std::fs::File::create(marker_path()) {
++        throttled_log!(
++            LOG_INTERVAL,
++            warn,
++            "Privacy mode: failed to create the stop marker: {}",
++            err
++        );
 +    }
 +    if let Err(err) = stream.send(&Data::Empty).await {
 +        throttled_log!(
@@ -2135,6 +2154,7 @@ index 000000000..5ed295e11
 +        for device in self.devices.values_mut() {
 +            device.ungrab().ok();
 +        }
++        std::fs::remove_file(marker_path()).ok();
 +    }
 +}
 +

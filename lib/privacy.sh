@@ -185,6 +185,7 @@ stopped() { # $1 = tag, $2 = stop|pacman|deb
   rc login
   grep -q "LOGIN ok" $RCL || { sleep 5; rc login; }
   rc on; sleep 1; screen $1-$2-on; input $1-$2-on
+  echo "marker while on: $(vm 'ls /tmp/RustDesk-service/ipc_uinput_privacy 2>&1')"
   echo "ExecStopPost: $(vm 'systemctl show rustdesk -p ExecStopPost --value' | grep -o 'argv\[\]=[^;]*' || echo none)"
   case $2 in
     stop) vm 'echo "stop $(date +%T.%N)"; time systemctl stop rustdesk; echo "stopped $(date +%T.%N)"' ;;
@@ -193,6 +194,7 @@ stopped() { # $1 = tag, $2 = stop|pacman|deb
       vm 'echo "prerm $(date +%T.%N)"; time bash /root/prerm remove; echo "prerm=$? $(date +%T.%N)"; ls -l /usr/bin/rustdesk 2>&1 | tail -1' ;;
   esac
   vm 'pgrep -a -f "[r]ustdesk --" || echo "no rustdesk process left"'
+  echo "marker after stop: $(vm 'ls /tmp/RustDesk-service/ipc_uinput_privacy 2>&1')"
   sleep 1; input $1-$2-stopped
   local i; for i in 1 2 3 4; do screen $1-$2-stopped-$i; sleep 1; done
   [ "$DE" = x11 ] && echo "gamma: $(sess 'xrandr --verbose | grep -m1 Gamma')"
