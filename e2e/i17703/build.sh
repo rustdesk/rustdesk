@@ -15,14 +15,16 @@ FLUTTER_VERSION=3.24.5
 FLUTTER_SHA256=a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae
 mkdir -p "$OUT"
 
-changed() { git diff --name-only "$BASE" -- . ':!e2e' ':!.github/workflows/e2e-i17703-*' | sort | tr '\n' ' '; }
+# Tests stay in every variant: base runs them against master's code.
+changed() { git diff --name-only "$BASE" -- . ':!e2e' ':!.github/workflows/e2e-i17703-*' ':!flutter/test' | sort | tr '\n' ' '; }
+TESTS=$(git diff --name-only "$BASE" -- flutter/test | tr '\n' ' ')
 FILES=$(changed)
 echo "fix files vs master: [$FILES]"
 if [ "$VARIANT" = base ]; then
   git checkout "$BASE" -- $FILES
   [ -z "$(changed)" ] || { echo "::error::base still differs from master"; exit 1; }
 fi
-for f in $FILES; do echo "$(git hash-object $f) $f"; done | tee "$OUT/blobs.txt"
+for f in $FILES $TESTS; do echo "$(git hash-object $f) $f"; done | tee "$OUT/blobs.txt"
 git rev-parse HEAD > "$OUT/head.txt"
 
 sudo apt-get update -q
@@ -63,6 +65,14 @@ open(p, "w").write(s.replace(old, new))
 PY
 fi
 grep -n "await unmaximize();" "$WM/lib/src/window_manager.dart" | tee -a "$OUT/checks.txt"
+for t in $TESTS; do
+  rc=0; flutter test --no-pub --timeout 60s "${t#flutter/}" > "$OUT/dart-test-$(basename "$t" .dart).txt" 2>&1 || rc=$?
+  echo "flutter test ${t#flutter/}: exit $rc" | tee -a "$OUT/checks.txt"
+done
+if [ "$VARIANT" = pr ]; then
+  rc=0; flutter test --no-pub --timeout 60s > "$OUT/dart-test-all.txt" 2>&1 || rc=$?
+  echo "flutter test (all): exit $rc" | tee -a "$OUT/checks.txt"
+fi
 flutter build linux --release
 popd >/dev/null
 BUNDLE=flutter/build/linux/x64/release/bundle
