@@ -118,6 +118,17 @@ Future<void> submitMobileText(
     MobileInputSession input, PeerInfo peer, String text,
     {required VoidCallback resetContext,
     required Future<void> Function(String, bool) sendKey}) {
+  // X11 can inject keys through TFC without libxdo. An IME correction can
+  // replace several letters at once, after the Backspaces have already run.
+  if (peer.platform == kPeerPlatformLinux && !peer.isWayland) {
+    if (!text.contains(_outsidePrintableAscii)) {
+      return input.submitAsciiKeys(
+          text, (c) => sendKey(c == ' ' ? 'VK_SPACE' : c, false));
+    }
+    if (text.length == 1 && text.trim().isNotEmpty) {
+      return input.dispatch(() => sendKey(text, false));
+    }
+  }
   final validate = mobileTextValidator(peer);
   validate?.call(text);
   // Wayland uinput resumed mapping printable ASCII to keys in 1.4.7.
