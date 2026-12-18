@@ -177,3 +177,21 @@ envcheck() {
   vm "kill -TERM -- -$P; sleep 3; kill -KILL -- -$P 2>/dev/null; true"; sleep 2
 }
 kd() { vm "$KD $*"; }
+
+# gauto_env <label> <VAR=value>: first run of the pr build on the 800x600 GNOME
+# screen with one extra environment variable.
+gauto_env() {
+  local L=$1 RD=/opt/rd-pr/usr/share/rustdesk/rustdesk P x y w h st
+  TRACE=/tmp/e2e/trace-gauto-$L-main.log; fresh
+  mark "gauto $L main launch1"
+  ds "$2" e2e-launch $RD $TRACE
+  sleep 20
+  P=$(vm cat /tmp/e2e/rd.pid)
+  park; sleep 1
+  read x y w h st < <(dgeo gnome $P '^RustDesk$')
+  echo "gauto $L launch1: $x,$y ${w}x$h $st"
+  qshot gauto-$L-l1 $x $y $w $h
+  stop_rd $P
+  vm "rm -rf /home/alice/.config/rustdesk"
+  analyze gauto-$L-main
+}

@@ -1,8 +1,8 @@
 set -x
 source $HOME/w/src/e2e/i17703/hypr/lib.sh
 cd $W
-# Debs: master's Full Flutter CI (15624fb6f) for the peer; base (15624fb6f) and pr (96b0d9a63, Hyprland-only) from build run 50319135315.
-R=50319135315
+# Debs: master's Full Flutter CI (15624fb6f) for the peer; base (15624fb6f) and pr (c70b2f364, Hyprland-only) from build run 50320824524.
+R=50320824524
 for i in $(seq 1 60); do [ "$(gh run view $R -R rustdesk/rustdesk --json status --jq .status)" = completed ] && break; sleep 30; done
 gh run view $R -R rustdesk/rustdesk --json conclusion,headSha
 gh run download 50218663096 -R rustdesk/rustdesk -n rustdesk-1.5.5-x86_64.deb -D $W/deb-master-ci
