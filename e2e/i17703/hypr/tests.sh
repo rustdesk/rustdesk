@@ -151,20 +151,20 @@ kde_test() {
     park; sleep 1
     read x y w h mh mv < <(kgeo "$T")
     echo "kde $V $n launch$run: $x,$y ${w}x$h maximized=$mh/$mv"
-    kshot kde-$V-$n-l$run $x $y $w $h
+    kshot kde2-$V-$n-l$run $x $y $w $h
     if [ $run = 1 ]; then
       for i in 1 2 3; do
         mark "kde $V $n click$i at $((x + w - 41)),$((y + 14))"
         click $((x + w - 41)) $((y + 14)); sleep 0.3; park; sleep 2
         read x y w h mh mv < <(kgeo "$T")
         echo "kde $V $n after click$i: $x,$y ${w}x$h maximized=$mh/$mv"
-        kshot kde-$V-$n-c$i $x $y $w $h
+        kshot kde2-$V-$n-c$i $x $y $w $h
       done
       mark "kde $V $n double-click at $((x + w / 2)),$((y + 14))"
       dclick $((x + w / 2)) $((y + 14)); sleep 0.3; park; sleep 2
       read x y w h mh mv < <(kgeo "$T")
       echo "kde $V $n after double-click: $x,$y ${w}x$h maximized=$mh/$mv"
-      kshot kde-$V-$n-d1 $x $y $w $h
+      kshot kde2-$V-$n-d1 $x $y $w $h
     fi
     mark "kde $V $n close$run"
     click $((x + w - 14)) $((y + 14)); sleep 0.3; park; sleep 3
