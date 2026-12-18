@@ -1357,6 +1357,7 @@ impl Connection<'_> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender) {
         let mut block_input_mode = false;
+        let mut sent_keys = false;
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             rdev::set_mouse_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
@@ -1378,6 +1379,7 @@ impl Connection<'_> {
                         );
                     }
                     MessageInput::Key((mut msg, press)) => {
+                        sent_keys = true;
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
                         if press {
@@ -1428,6 +1430,11 @@ impl Connection<'_> {
                     }
                 }
             }
+        }
+        // The session is gone, so a key it holds gets no key-up. Only a session that typed:
+        // this thread starts before login, and the release also lifts keys other sessions hold.
+        if sent_keys {
+            release_pressed_keys();
         }
         #[cfg(target_os = "linux")]
         clear_remapped_keycode();
