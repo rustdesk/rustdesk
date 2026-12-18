@@ -3,16 +3,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/models/input_modifier_utils.dart';
 
 void main() {
+  const caps = 1;
+  const keypad = 2;
+
   test('iOS keeps the keypad numeric on X11 and Windows', () {
-    const numLock = 1 << 2;
-    const capsLock = 1 << 1;
-    expect(iosLockModes(capsLock: false, isWayland: false), numLock);
-    expect(iosLockModes(capsLock: true, isWayland: false), numLock | capsLock);
+    expect(iosLockModes(caps, keypad, capsLock: false, isWayland: false),
+        1 << keypad);
+    expect(iosLockModes(caps, keypad, capsLock: true, isWayland: false),
+        (1 << keypad) | (1 << caps));
   });
 
   test('iOS preserves the existing lock mask for Wayland peers', () {
-    expect(iosLockModes(capsLock: false, isWayland: true), 0);
-    expect(iosLockModes(capsLock: true, isWayland: true), 1 << 1);
+    expect(iosLockModes(caps, keypad, capsLock: false, isWayland: true), 0);
+    expect(
+        iosLockModes(caps, keypad, capsLock: true, isWayland: true), 1 << caps);
   });
 
   group('shouldReleaseStaleMobileShift', () {

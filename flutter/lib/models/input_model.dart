@@ -567,6 +567,8 @@ class InputModel {
     int lockModes = 0;
     if (isIOS) {
       lockModes = iosLockModes(
+        capslock,
+        numlock,
         capsLock: iosCapsLock,
         isWayland: parent.target?.ffiModel.pi.isWayland == true,
       );

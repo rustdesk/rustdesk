@@ -3,10 +3,9 @@ import 'package:flutter/widgets.dart';
 
 // iOS lacks a reliable NumLock state. Wayland peers don't identify the
 // backend, and requesting NumLock can turn it off on the portal.
-int iosLockModes({required bool capsLock, required bool isWayland}) {
-  const capsLockMask = 1 << 1;
-  const numLockMask = 1 << 2;
-  return (isWayland ? 0 : numLockMask) | (capsLock ? capsLockMask : 0);
+int iosLockModes(int capsLockBit, int numLockBit,
+    {required bool capsLock, required bool isWayland}) {
+  return (capsLock ? 1 << capsLockBit : 0) | (isWayland ? 0 : 1 << numLockBit);
 }
 
 /// Identifies where terminal input originated so paste data can bypass all
