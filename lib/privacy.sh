@@ -134,6 +134,7 @@ filter() {
 XOUT='$(xrandr | awk "/ connected/{print \$1; exit}")'
 race() {
   local t=$1 rel
+  mon "sendkey shift" >/dev/null; mon "mouse_move 5 5" >/dev/null; sleep 1
   if [ "$DE" = x11 ]; then
     sess "xrandr --output $XOUT --gamma 0.6:0.6:0.6"; echo "gamma before: $(sess 'xrandr --verbose | grep -m1 Gamma')"
   fi
@@ -143,9 +144,13 @@ d = Xlib.display.Display(); s = d.screen()
 w = s.root.create_window(100, 100, 1500, 900, 0, s.root_depth, background_pixel=s.white_pixel, override_redirect=True)
 w.map(); d.flush(); time.sleep(8)
 PY'
-  vm 'touch /run/e2e-repair-hold; systemctl restart rustdesk; for i in $(seq 1 30); do sleep 1; ss -ltn | grep -q ":21118 " && break; done; sleep 3; pgrep -a -f "[r]ustdesk --server"'
+  # The old --server can still listen for a moment after the restart: wait for a new listener.
+  vm 'old=$(pgrep -f "^/usr/share/rustdesk/rustdesk --server" | head -1); touch /run/e2e-repair-hold; systemctl restart rustdesk
+for i in $(seq 1 40); do sleep 1; p=$(ss -ltnpH "sport = :21118" | grep -o "pid=[0-9]*" | head -1 | cut -d= -f2); [ -n "$p" ] && [ "$p" != "$old" ] && break; done
+echo "new listener pid=$p (old $old) after ${i}s"; sleep 3; pgrep -a -f "[r]ustdesk --server"'
   rc_start race-$t
   rc login
+  grep -q "LOGIN ok" $RCL || { sleep 5; rc login; }
   (sleep 3; vm 'rm -f /run/e2e-repair-hold; echo "hold released $(date +%T.%N)"') > $W/release.log 2>&1 &
   rel=$!
   echo "on requested $(vm 'date +%T.%N')"

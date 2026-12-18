@@ -62,7 +62,7 @@ guest_base() {
   vm "pacman -Syu --noconfirm --needed $1 sddm libinput python python-evdev imagemagick $BUILD_DEPS > /tmp/pacman.log 2>&1; echo pacman=\$?; tail -3 /tmp/pacman.log"
   vm 'echo vkms > /etc/modules-load.d/vkms.conf; mkdir -p /etc/sddm.conf.d'
   vmcp $F/vkms-crc $F/vkms-crcrun $F/uinput-type $F/evwatch.py $F/kde-picker.py $F/lockwatch.py root@127.0.0.1:/usr/local/bin/
-  vm 'chmod 755 /usr/local/bin/vkms-crc /usr/local/bin/uinput-type /usr/local/bin/*.py'
+  vm 'chmod 755 /usr/local/bin/vkms-crc /usr/local/bin/vkms-crcrun /usr/local/bin/uinput-type /usr/local/bin/*.py'
 }
 
 autologin_reboot() { # $1 = session name, $2 = extra sddm lines
