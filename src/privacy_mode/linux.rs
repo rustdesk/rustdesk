@@ -11,7 +11,7 @@ use hbb_common::{
     ResultType,
 };
 use std::{
-    sync::mpsc,
+    sync::{mpsc, Once},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -31,6 +31,9 @@ const TURN_ON_TIMEOUT: Duration = Duration::from_secs(6);
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// For logs a peer can repeat by turning privacy mode on and off.
 const LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// A check still running when a blackout starts would take the new blackout for a stale one.
+static REPAIRED: Once = Once::new();
 
 /// Blacks out the local outputs while it lives; dropping it restores them.
 trait Blackout {
@@ -108,23 +111,25 @@ pub fn is_supported() -> bool {
 pub fn repair_stale() {
     let spawned = thread::Builder::new()
         .name("privacy-repair".to_owned())
-        .spawn(|| {
-            let result = match Backend::detect() {
-                Ok(Backend::X11) => x11::repair(),
-                Ok(Backend::Mutter) => mutter::repair(),
-                Ok(Backend::KWin) => kwin::repair(),
-                Ok(Backend::Wlroots) => Ok(()),
-                Err(err) => Err(err),
-            };
-            if let Err(err) = result {
-                log::warn!("Privacy mode: stale state check failed: {}", err);
-            }
-        });
+        .spawn(|| REPAIRED.call_once_force(|_| repair()));
     if let Err(err) = spawned {
         log::error!(
             "Privacy mode: failed to start the stale state check: {}",
             err
         );
+    }
+}
+
+fn repair() {
+    let result = match Backend::detect() {
+        Ok(Backend::X11) => x11::repair(),
+        Ok(Backend::Mutter) => mutter::repair(),
+        Ok(Backend::KWin) => kwin::repair(),
+        Ok(Backend::Wlroots) => Ok(()),
+        Err(err) => Err(err),
+    };
+    if let Err(err) = result {
+        log::warn!("Privacy mode: stale state check failed: {}", err);
     }
 }
 
@@ -294,6 +299,7 @@ async fn start() -> ResultType<(
     crate::ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>,
     Box<dyn Blackout>,
 )> {
+    REPAIRED.call_once_force(|_| repair());
     let backend = Backend::detect()?;
     let input = crate::server::uinput::privacy::block_local_input().await?;
     let blackout = backend.start()?;
