@@ -53,7 +53,7 @@ void main() {
     });
   }
 
-  test('Wayland key fallback follows the receiver character map', () async {
+  test('Linux text dispatch follows the receiver keyboard backend', () async {
     final sent = <String>[];
     final peer = mobileLinuxPeer('1.2.3');
     final input = MobileInputSession(
@@ -61,7 +61,17 @@ void main() {
     Future<void> submit(String text) => submitMobileText(input, peer, text,
         resetContext: () => sent.add('reset'),
         sendKey: (key, shift) async => sent.add(shift ? 'Shift+$key' : key));
-    await submit('x');
+    // Correcting "teh" to "the" sends "he" after two Backspaces.
+    await submit('a');
+    await submit('é');
+    await submit('he');
+    await submit(' A!');
+    await submit('\n');
+    await submit('你好');
+    expect(
+        sent, ['a', 'é', 'h', 'e', 'VK_SPACE', 'A', '!', 'seq:\n', 'seq:你好']);
+
+    sent.clear();
     peer.platformAdditions[kPlatformAdditionsIsWayland] = true;
     await submit('a');
     await submit('ow ');
@@ -69,7 +79,7 @@ void main() {
     await expectLater(() => submit('hello!'), throwsStateError);
     peer.version = '1.2.4';
     await submit('H!');
-    expect(sent, ['seq:x', 'a', 'o', 'w', 'VK_SPACE', 'Shift+h', 'Shift+1']);
+    expect(sent, ['a', 'o', 'w', 'VK_SPACE', 'Shift+h', 'Shift+1']);
     sent.clear();
     peer.version = '1.4.5';
     await submit('abcA');
