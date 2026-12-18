@@ -120,3 +120,60 @@ x11_test() {
     sleep 2
   done
 }
+
+# --- KDE Plasma (KWin) session, after cmd/100 ---
+KD='sudo -u alice env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus'
+kd() { vm "$KD $*"; }
+# "x y w h maxH maxV" of the first window whose caption matches $1 (KWin window runner + getWindowInfo).
+kgeo() {
+  local id
+  for id in $(kd busctl --user --json=short call org.kde.KWin /WindowsRunner org.kde.krunner1 Match s RustDesk | jq -r '.data[0][][0]' | sed 's/^[0-9]*_//' | sort -u); do
+    kd busctl --user --json=short call org.kde.KWin /KWin org.kde.KWin getWindowInfo s "'$id'" | jq -r --arg t "$1" '.data[0] | select(.caption.data | test($t)) | "\(.x.data|floor) \(.y.data|floor) \(.width.data|floor) \(.height.data|floor) \(.maximizeHorizontal.data) \(.maximizeVertical.data)"'
+  done | head -1
+}
+kshot() { # name x y w h
+  local n=$1 x=$2 y=$3 w=$4 h=$5
+  mon "screendump $W/k.ppm"; sleep 1; convert $W/k.ppm $OUTD/shots/$n.png
+  convert $OUTD/shots/$n.png -crop 186x44+$(( x + w - 180 ))+$(( y > 6 ? y - 6 : 0 )) +repage -scale 300% $OUTD/shots/$n-corner.png
+}
+# kde_test <variant> <name> <title regex> [args...]: like main_test/sub_test on KWin.
+kde_test() {
+  local V=$1 n=$2 T=$3 RD=/opt/rd-$1/usr/share/rustdesk/rustdesk P x y w h mh mv i run
+  shift 3
+  TRACE=/tmp/e2e/trace-kde-$V-$n.log
+  vm "rm -rf /home/alice/.config/rustdesk; rm -f $TRACE /tmp/e2e/rd.pid; install -o alice -g alice -m 644 /dev/null $TRACE"
+  for run in 1 2; do
+    mark "kde $V $n launch$run"
+    kd e2e-launch $RD $TRACE "$@"
+    sleep 20
+    P=$(vm cat /tmp/e2e/rd.pid)
+    park; sleep 1
+    read x y w h mh mv < <(kgeo "$T")
+    echo "kde $V $n launch$run: $x,$y ${w}x$h maximized=$mh/$mv"
+    kshot kde-$V-$n-l$run $x $y $w $h
+    if [ $run = 1 ]; then
+      for i in 1 2 3; do
+        mark "kde $V $n click$i at $((x + w - 41)),$((y + 14))"
+        click $((x + w - 41)) $((y + 14)); sleep 0.3; park; sleep 2
+        read x y w h mh mv < <(kgeo "$T")
+        echo "kde $V $n after click$i: $x,$y ${w}x$h maximized=$mh/$mv"
+        kshot kde-$V-$n-c$i $x $y $w $h
+      done
+      mark "kde $V $n double-click at $((x + w / 2)),$((y + 14))"
+      dclick $((x + w / 2)) $((y + 14)); sleep 0.3; park; sleep 2
+      read x y w h mh mv < <(kgeo "$T")
+      echo "kde $V $n after double-click: $x,$y ${w}x$h maximized=$mh/$mv"
+      kshot kde-$V-$n-d1 $x $y $w $h
+    fi
+    mark "kde $V $n close$run"
+    click $((x + w - 14)) $((y + 14)); sleep 0.3; park; sleep 3
+    vm "grep -h 'frame' /home/alice/.config/rustdesk/RustDesk_local.toml"
+    vm "kill -TERM -- -$P 2>/dev/null; sleep 3; kill -KILL -- -$P 2>/dev/null; true"
+    sleep 2
+  done
+  vmcp root@127.0.0.1:$TRACE $OUTD/ >/dev/null
+  redact $OUTD/$(basename $TRACE)
+  python3 -I $E/analyze.py $OUTD/$(basename $TRACE) > $OUTD/analysis-kde-$V-$n.txt
+  gzip -f $OUTD/$(basename $TRACE)
+  grep -v configure $OUTD/analysis-kde-$V-$n.txt
+}
