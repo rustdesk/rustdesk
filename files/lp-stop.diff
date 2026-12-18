@@ -102,7 +102,7 @@ index 1b3feb194..1c40a6f4c 100644
  KillMode=mixed
  TimeoutStopSec=30
 diff --git a/src/core_main.rs b/src/core_main.rs
-index b919b52a4..b0a5a8541 100644
+index b919b52a4..39a2f8672 100644
 --- a/src/core_main.rs
 +++ b/src/core_main.rs
 @@ -407,6 +407,8 @@ pub fn core_main() -> Option<CoreMainAction> {
@@ -120,7 +120,7 @@ index b919b52a4..b0a5a8541 100644
              return None;
 +        } else if args[0] == "--repair-privacy-mode" {
 +            #[cfg(target_os = "linux")]
-+            crate::privacy_mode::linux::repair_after_stop();
++            crate::privacy_mode::linux::repair_after_stop(args.get(1).map(String::as_str));
 +            return None;
          } else if args[0] == "--import-config" {
              if args.len() == 2 {
@@ -138,19 +138,19 @@ index 9ec65d99f..3e31a867a 100644
  
  #[derive(Debug, Serialize, Deserialize, Clone)]
 diff --git a/src/platform/linux.rs b/src/platform/linux.rs
-index 6ec9bff58..8e87f5c58 100644
+index 6ec9bff58..fd44b2079 100644
 --- a/src/platform/linux.rs
 +++ b/src/platform/linux.rs
-@@ -1246,6 +1246,38 @@ fn spawn_server(desktop: Option<&Desktop>, server: &mut Option<Child>) {
+@@ -1246,6 +1246,41 @@ fn spawn_server(desktop: Option<&Desktop>, server: &mut Option<Child>) {
      }
  }
  
 +/// Runs `args` as the user of the active seat0 session, with the display variables a `--server`
-+/// gets there, and waits for it. A session that `--server` runs as root in gets nothing.
++/// gets there, and waits for it. A login screen on Wayland gets nothing.
 +pub fn run_in_seat0_session(args: Vec<&str>) -> ResultType<()> {
 +    let mut desktop = Desktop::default();
 +    desktop.refresh(&Default::default());
-+    if desktop.sid.is_empty() || desktop.uses_service_environment() {
++    if desktop.sid.is_empty() || desktop.is_login_wayland() {
 +        return Ok(());
 +    }
 +    let mut envs = vec![];
@@ -172,7 +172,10 @@ index 6ec9bff58..8e87f5c58 100644
 +    }
 +    let user = Some((desktop.uid.clone(), desktop.username.clone()));
 +    if let Some(mut child) = run_as_user(args, user, envs)? {
-+        child.wait()?;
++        let status = child.wait()?;
++        if !status.success() {
++            bail!("exited with {}", status);
++        }
 +    }
 +    Ok(())
 +}
@@ -244,10 +247,10 @@ index e73cb2ec6..c44a04aeb 100644
      }
 diff --git a/src/privacy_mode/linux.rs b/src/privacy_mode/linux.rs
 new file mode 100644
-index 000000000..3f008d9e4
+index 000000000..6764d5f91
 --- /dev/null
 +++ b/src/privacy_mode/linux.rs
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,378 @@
 +//! Linux privacy mode. `--server` blacks out every local output through the session's display
 +//! server, and the root service holds the local keyboards and pointers
 +//! (`server::uinput::privacy`) for as long as the worker keeps its connection open.
@@ -371,14 +374,16 @@ index 000000000..3f008d9e4
 +}
 +
 +/// The service's `ExecStopPost`: stopping the service kills `--server` before it can undo a
-+/// blackout, so the check a new `--server` would run is run as the session user instead.
-+pub fn repair_after_stop() {
-+    if !crate::platform::is_root() {
++/// blackout, so the check a new `--server` would run is run in the session instead.
++pub fn repair_after_stop(arg: Option<&str>) {
++    const IN_SESSION: &str = "--in-session";
++    if arg == Some(IN_SESSION) {
 +        repair();
-+    } else if let Err(err) =
-+        crate::platform::linux::run_in_seat0_session(vec!["--repair-privacy-mode"])
-+    {
-+        log::warn!("Privacy mode: stale state check after stop failed: {}", err);
++    } else if crate::platform::is_root() {
++        let args = vec!["--repair-privacy-mode", IN_SESSION];
++        if let Err(err) = crate::platform::linux::run_in_seat0_session(args) {
++            log::warn!("Privacy mode: stale state check after stop failed: {}", err);
++        }
 +    }
 +}
 +

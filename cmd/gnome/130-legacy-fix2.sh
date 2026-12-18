@@ -1,0 +1,7 @@
+source $HOME/w/src/lib/common.sh
+source $HOME/w/src/lib/privacy.sh
+DE=gnome
+PR_UNIT=1
+legacy_lib lp-stop.diff || exit 1
+for how in stop pacman deb; do echo "### fix (f9f488f94), SetCrtcGamma backend, the PR unit: $how"; stopped legacy-fix2 $how; restore_rd $how lib-legacy.so; done
+vm_rd_pr Y

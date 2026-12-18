@@ -1,5 +1,5 @@
 name: e2e-linux-privacy
-# round 6: privacy mode on while the service stops or the package is removed (fix 7653e1f4f), built on dff642df1
+# round 6: privacy mode on while the service stops or the package is removed (fix f9f488f94), built on dff642df1
 on:
   push:
     branches: ['e2e/linux-privacy']

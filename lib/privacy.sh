@@ -216,3 +216,14 @@ restore_rd() { # $1 = stop|pacman|deb, $2 = library
   vm 'for i in $(seq 1 40); do sleep 1; ss -ltnH "sport = :21118" | grep -q . && break; done; echo "listening after ${i}s"; sleep 4; pgrep -a -f "[r]ustdesk --server"'
   screen restored-$1
 }
+
+# 9: what the unit costs when privacy mode was never on: two restarts, then a reboot whose stop
+# the previous boot's journal times.
+stop_timing() {
+  vm 'for i in 1 2; do /usr/bin/time -f "restart %e s" systemctl restart rustdesk; sleep 12; done 2>&1'
+  vm 'systemctl show rustdesk -p ExecStopPost --value | grep -o "start_time=[^;]*; stop_time=[^;]*;.*"'
+  vm 'systemctl reboot' || true
+  sleep 20; wait_ssh; sleep 45
+  vm 'journalctl -b -1 -o short-precise --no-pager | grep -E "Stopping (rustdesk|RustDesk)|Stopped (rustdesk|RustDesk)|rustdesk.service: (Deactivated|Consumed|Control process)|systemd-shutdown|Reached target.*(Shutdown|Power-Off|Reboot)" | tail -8'
+  vm 'journalctl -b -1 -o short-precise --no-pager | grep -E "rustdesk|RustDesk" | tail -6'
+}
