@@ -1,0 +1,58 @@
+# Throwaway command loop: an Ubuntu 26.04 GNOME (Wayland) VM on the runner, RustDesk installed as a
+# service. Runs every new e2e/stuckkeys/wl/cmd/*.sh on the branch and pushes $W/out to
+# e2e/stuckkeys3-out after each one. Each check of each case is printed to this log (RESULT lines) and
+# the table of all cases goes to the job summary.
+name: e2e stuck keys, Wayland VM
+
+on:
+  push:
+    branches: [e2e/stuckkeys3]
+    paths: [.github/workflows/e2e-stuckkeys-wayland.yml]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - name: command loop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BR: e2e/stuckkeys3
+        run: |
+          set -u
+          export W=$HOME/w; mkdir -p $W/out; cd $W
+          REPO="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git config --global user.name e2e; git config --global user.email e2e@localhost
+          git init -q src && git -C src remote add origin "$REPO"
+          git init -q outrepo && git -C outrepo remote add origin "$REPO"
+          touch done.txt
+          push_out() {
+            rsync -a --delete --exclude .git $W/out/ $W/outrepo/
+            git -C $W/outrepo add -A
+            git -C $W/outrepo commit -qm "out $(date -u +%T)" --allow-empty
+            git -C $W/outrepo push -qf origin HEAD:refs/heads/${BR}-out || true
+          }
+          end=$((SECONDS + 330*60))
+          while [ $SECONDS -lt $end ]; do
+            git -C src fetch -q origin "$BR" && git -C src checkout -q -f FETCH_HEAD
+            for f in $(ls src/e2e/stuckkeys/wl/cmd/*.sh 2>/dev/null | sort); do
+              n=$(basename "$f" .sh)
+              grep -qx "$n" done.txt && continue
+              echo "$n" >> done.txt
+              echo "== $n start $(date -u +%T)" >> out/loop.log
+              timeout 3000 bash "$f" > "out/$n.log" 2>&1
+              echo "exit=$? $(date -u +%T)" >> "out/$n.log"
+              echo "== $n end $(date -u +%T)" >> out/loop.log
+              echo "== $n"; grep -hE '^(RESULT|case exit|exit=)' "out/$n.log" || true
+              push_out
+            done
+            [ -f src/e2e/stuckkeys/wl/cmd/STOP ] && break
+            sleep 10
+          done
+          push_out
+          cat $W/out/results.md 2>/dev/null || true
+          cat $W/out/results.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true

@@ -1,0 +1,63 @@
+# Throwaway: debug librustdesk.so with the deb's DRM capture features, for the Wayland VM host.
+# pr = fix/wayland-release-raw-keys head 39b228adb, base = its master parent 15624fb6f (#17702 merged).
+name: e2e stuck keys, Linux libs with drm
+
+on:
+  push:
+    branches: [e2e/stuckkeys3]
+    paths: [e2e/stuckkeys/BUILD-LINUX]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BRIDGE_RUN: "50092214504"
+  PR_SHA: 39b228adb5119272575a90ca29466373651d617a
+  BASE_SHA: 15624fb6f84f6edd4fc4b2e45f3ef13e168c4383
+
+jobs:
+  build-linux:
+    name: linux lib ${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [pr, base]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ matrix.variant == 'pr' && env.PR_SHA || env.BASE_SHA }}
+          persist-credentials: false
+          submodules: recursive
+      - name: Restore bridge files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$BRIDGE_RUN" -R "$GITHUB_REPOSITORY" -n bridge-artifact -D .
+      - name: Build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential clang libclang-dev cmake nasm pkg-config \
+            libgtk-3-dev libxdo-dev libpulse-dev libasound2-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev libva-dev libvdpau-dev libxcb-randr0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxfixes-dev libvpx-dev libyuv-dev libopus-dev \
+            libaom-dev libpam0g-dev libdbus-1-dev libssl-dev libunwind-dev libdrm-dev
+          # Ubuntu's libyuv-dev ships no .pc file.
+          mkdir -p "$HOME/pc"
+          printf 'prefix=/usr\nlibdir=/usr/lib/x86_64-linux-gnu\nincludedir=/usr/include\nName: libyuv\nDescription: libyuv\nVersion: 0\nLibs: -L${libdir} -lyuv\nCflags: -I${includedir}\n' > "$HOME/pc/libyuv.pc"
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: "1.75"
+      - name: Build the library
+        run: |
+          git log -1 --format='%H %s'
+          export PKG_CONFIG_PATH="$HOME/pc"
+          cargo build --locked --lib --features flutter,linux-pkg-config,drm,drm-wake
+          ls -l target/debug/liblibrustdesk.so
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-drm-lib-${{ matrix.variant }}
+          path: target/debug/liblibrustdesk.so
+          retention-days: 3
+
