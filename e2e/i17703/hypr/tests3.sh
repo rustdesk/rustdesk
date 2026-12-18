@@ -19,7 +19,12 @@ analyze() { # <name>: copy $TRACE out, redact, summarize the xdg_toplevel reques
   gzip -f $OUTD/$(basename $TRACE)
   grep -v configure $OUTD/analysis-$1.txt
 }
-fresh() { vm "rm -rf /home/alice/.config/rustdesk; rm -f $TRACE /tmp/e2e/rd.pid; install -o alice -g alice -m 644 /dev/null $TRACE"; }
+# /tmp is a tmpfs: every session switch (reboot) loses /tmp/e2e and the peer password file.
+tmp_e2e() {
+  vm "install -d -o alice -g alice -m 700 /tmp/e2e; test -s /tmp/e2e/pw" && return 0
+  vmcp $W/rdpw root@127.0.0.1:/tmp/e2e/pw >/dev/null; vm 'chown alice:alice /tmp/e2e/pw; chmod 600 /tmp/e2e/pw'
+}
+fresh() { tmp_e2e; vm "rm -rf /home/alice/.config/rustdesk; rm -f $TRACE /tmp/e2e/rd.pid; install -o alice -g alice -m 644 /dev/null $TRACE"; }
 stop_rd() { vm "kill -TERM -- -$1 2>/dev/null; sleep 3; kill -KILL -- -$1 2>/dev/null; true"; sleep 2; }
 
 # wtest <desk> <variant> <name> <title regex> [args...]: fresh config, launch, three clicks on the
@@ -103,6 +108,7 @@ adj_test() {
 xclick() { vm "$X5 xdotool mousemove $1 $2 click 1 sleep 0.3 mousemove 5 995"; }
 x11_adj_test() {
   local V=$1 RD=/opt/rd-$1/usr/share/rustdesk/rustdesk P WID X Y WIDTH HEIGHT cx L=/tmp/e2e/x11adj-$1.log s
+  tmp_e2e
   vm "rm -rf /home/alice/.config/rustdesk; rm -f $L /tmp/e2e/rd.pid"
   vm "$X5 setsid -f bash -c 'echo \$\$ > /tmp/e2e/rd.pid; exec env GDK_BACKEND=x11 $RD --connect 10.0.2.2:21118 --password \$(cat /tmp/e2e/pw)' >> $L 2>&1 < /dev/null"
   sleep 25
