@@ -27,6 +27,17 @@ tmp_e2e() {
 fresh() { tmp_e2e; vm "rm -rf /home/alice/.config/rustdesk; rm -f $TRACE /tmp/e2e/rd.pid; install -o alice -g alice -m 644 /dev/null $TRACE"; }
 stop_rd() { vm "kill -TERM -- -$1 2>/dev/null; sleep 3; kill -KILL -- -$1 2>/dev/null; true"; sleep 2; }
 
+# GNOME asks "Allow inhibiting shortcuts" when a remote-session window first takes focus, and the
+# modal dialog eats every click. Answer it with Return (its default button, Allow), as a user would.
+gnome_allow() {
+  local i
+  for i in 1 2 3; do
+    [ "$(vm "$DS e2e-gwin -e 'Main.modalCount'")" = 0 ] && return 0
+    echo "gnome: modal dialog open, pressing Return"
+    mon "sendkey ret"; sleep 1.5
+  done
+}
+
 # wtest <desk> <variant> <name> <title regex> [args...]: fresh config, launch, three clicks on the
 # maximize/restore button, one title-bar double-click, close, then a second launch.
 wtest() {
@@ -39,6 +50,7 @@ wtest() {
     sleep 20
     P=$(vm cat /tmp/e2e/rd.pid)
     park; sleep 1
+    [ $D = gnome ] && gnome_allow
     read x y w h st < <(dgeo $D $P "$T")
     echo "$D $V $n launch$run: $x,$y ${w}x$h $st"
     qshot $D-$V-$n-l$run $x $y $w $h
@@ -80,6 +92,7 @@ adj_test() {
   sleep 25
   P=$(vm cat /tmp/e2e/rd.pid)
   park; sleep 1
+  [ $D = gnome ] && gnome_allow
   read x y w h st < <(dgeo $D $P "$T")
   echo "$D $V adj launch: $x,$y ${w}x$h $st"
   qshot $D-$V-adj-l1 $x $y $w $h
