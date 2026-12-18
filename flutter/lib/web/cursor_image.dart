@@ -3,14 +3,20 @@ import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
 
+// Chromium and Firefox ignore CSS cursor images larger than 128 x 128.
+const _maxCssCursorSize = 128;
+
+img.Image cursorImageFromRgba(Uint8List rgba, int width, int height) =>
+    img.Image.fromBytes(
+        width: width,
+        height: height,
+        bytes: rgba.buffer,
+        bytesOffset: rgba.offsetInBytes,
+        order: img.ChannelOrder.rgba);
+
 img.Image decodeWebCursor(Uint8List rgba, int width, int height,
     {required bool premultiplied}) {
-  final image = img.Image.fromBytes(
-      width: width,
-      height: height,
-      bytes: rgba.buffer,
-      bytesOffset: rgba.offsetInBytes,
-      order: img.ChannelOrder.rgba);
+  final image = cursorImageFromRgba(rgba, width, height);
   if (premultiplied) {
     // XFixes and DRM supply premultiplied channels. PNG uses straight alpha.
     for (final pixel in image) {
@@ -57,9 +63,8 @@ img.Image resizeWebCursor(img.Image image, int width, int height) {
   return resized;
 }
 
-({Uint8List png, int width, int height}) encodeWebCursor(img.Image image,
+img.Image trimCursorPadding(img.Image image,
     {required int hotX, required int hotY}) {
-  // DRM buffers can exceed CSS cursor limits despite containing small artwork.
   // Keep the origin and hotspot; remove only transparent right/bottom padding.
   var width = hotX.clamp(0, image.width - 1) + 1;
   var height = hotY.clamp(0, image.height - 1) + 1;
@@ -68,8 +73,25 @@ img.Image resizeWebCursor(img.Image image, int width, int height) {
     width = max(width, pixel.x + 1);
     height = max(height, pixel.y + 1);
   }
-  final raster = width == image.width && height == image.height
+  return width == image.width && height == image.height
       ? image
       : img.copyCrop(image, x: 0, y: 0, width: width, height: height);
-  return (png: img.encodePng(raster), width: width, height: height);
+}
+
+({Uint8List png, int width, int height, double hotX, double hotY})
+    encodeWebCursor(img.Image image, {required num hotX, required num hotY}) {
+  final cropped =
+      trimCursorPadding(image, hotX: hotX.round(), hotY: hotY.round());
+  final longEdge = max(cropped.width, cropped.height);
+  int fit(int side) => max(1, (side * _maxCssCursorSize / longEdge).round());
+  final raster = longEdge > _maxCssCursorSize
+      ? resizeWebCursor(cropped, fit(cropped.width), fit(cropped.height))
+      : cropped;
+  return (
+    png: img.encodePng(raster),
+    width: raster.width,
+    height: raster.height,
+    hotX: hotX * (raster.width / cropped.width),
+    hotY: hotY * (raster.height / cropped.height),
+  );
 }

@@ -1169,36 +1169,6 @@ pub struct DrmCursorData {
     pub colors: Vec<u8>,
 }
 
-impl DrmCursorData {
-    // Cursor size limits use the bitmap's long edge. Keep the origin and hotspot,
-    // and keep square planes square because older viewers enlarge thin cursors.
-    fn trim_padding(self) -> Self {
-        if self.width <= 0 || self.height <= 0 {
-            return self;
-        }
-        const PIXEL_BYTES: usize = 4;
-        let stride = self.width as usize * PIXEL_BYTES;
-        let mut side = self.hotx.max(self.hoty).max(0) as usize + 1;
-        for (y, row) in self.colors.chunks_exact(stride).enumerate() {
-            if let Some(x) = row.chunks_exact(PIXEL_BYTES).rposition(|p| p[3] != 0) {
-                side = side.max(x.max(y) + 1);
-            }
-        }
-        if side >= self.width.max(self.height) as usize {
-            return self;
-        }
-        let mut cursor = self;
-        cursor.width = cursor.width.min(side as i32);
-        cursor.height = cursor.height.min(side as i32);
-        let row = cursor.width as usize * PIXEL_BYTES;
-        for y in 1..cursor.height as usize {
-            let start = y * stride;
-            cursor.colors.copy_within(start..start + row, y * row);
-        }
-        cursor.colors.truncate(row * cursor.height as usize);
-        cursor
-    }
-}
 
 // The kernel only exposes a cursor hotspot on DRIVER_CURSOR_HOTSPOT drivers (VMs); on bare metal
 // the wire carries `infer_hotspot`'s guess, which the bitmap alone cannot get right for a shape
@@ -1597,7 +1567,6 @@ fn next_cursor_epoch() -> u64 {
 // replacement stream (newer epoch) already published. Only accept a write whose epoch is at least
 // the stored one.
 fn set_drm_cursor(display: i32, epoch: u64, c: DrmCursorData) {
-    let c = c.trim_padding();
     let mut map = DRM_CURSOR.lock().unwrap();
     match map.get(&display) {
         Some((stored, _)) if *stored > epoch => {}
@@ -2836,21 +2805,6 @@ mod drm_capturer_tests {
             "an explicit false must still re-infer, or the legacy default has eaten the new \
              producer's request"
         );
-    }
-
-    #[test]
-    fn drm_cursor_padding_keeps_the_origin_faint_pixels_and_hotspot() {
-        let display = 9_500;
-        for (hoty, side) in [(7, 32), (39, 40)] {
-            let mut pixels = vec![0; 256 * 256 * 4];
-            pixels[(256 + 31) * 4 + 3] = 1;
-            deliver_drm_cursor(display, 1, 7, 256, 256, 5, hoty, true, pixels, 0);
-            let (_, c) = DRM_CURSOR.lock().unwrap().remove(&display).unwrap();
-            assert_eq!((c.width, c.height), (side, side));
-            assert_eq!((c.hotx, c.hoty), (5, hoty));
-            assert_eq!(c.colors.len(), (side * side * 4) as usize);
-            assert_eq!(c.colors[(side as usize + 31) * 4 + 3], 1);
-        }
     }
 
     #[test]

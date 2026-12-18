@@ -40,7 +40,7 @@ import 'package:vector_math/vector_math.dart' show Vector2;
 
 import '../common.dart';
 import '../utils/image.dart' as img;
-import '../web/cursor_image.dart' show decodeWebCursor, resizeWebCursor;
+import '../web/cursor_image.dart';
 import '../common/widgets/dialog.dart';
 import 'input_model.dart';
 import 'platform_model.dart';
@@ -3513,21 +3513,21 @@ class CursorModel with ChangeNotifier {
       _markUnavailable(generation, id);
       return;
     }
-    final ui.Image? image;
-    final platform = parent.target?.ffiModel.pi.platform;
-    if (!isWeb &&
-        (platform == kPeerPlatformMacOS || platform == kPeerPlatformWindows)) {
-      image = await _decodeStraightAlphaCursor(rgba, width, height);
-    } else {
-      image = await img.decodeImageFromPixels(
-          rgba, width, height, ui.PixelFormat.rgba8888);
-    }
+    final peer = parent.target?.ffiModel.pi;
+    // Crop DRM here so older mobile viewers still receive the full plane.
+    final trimmed = pixelRatio > 0 && peer?.isWayland == true
+        ? trimCursorPadding(cursorImageFromRgba(rgba, width, height),
+            hotX: hotxInt, hotY: hotyInt)
+        : null;
+    final pixels = trimmed?.getBytes() ?? rgba;
+    final image = await _decodeCursor(
+        pixels, trimmed?.width ?? width, trimmed?.height ?? height);
     if (image == null) {
       // It did not decode; painting must not ask for it on every frame.
       _markUnavailable(generation, id);
       return;
     }
-    if (!_updateCache(generation, rgba, image, id, hotx, hoty, width, height,
+    if (!_updateCache(generation, pixels, image, id, hotx, hoty,
         pixelRatio: pixelRatio)) {
       image.dispose();
       _markUnavailable(generation, id);
@@ -3547,16 +3547,16 @@ class CursorModel with ChangeNotifier {
     if (id != _id && cache != null) _switchedAway(cache);
   }
 
-  Future<ui.Image?> _decodeStraightAlphaCursor(
-      Uint8List rgba, int width, int height) async {
+  Future<ui.Image?> _decodeCursor(Uint8List rgba, int width, int height) {
+    final platform = parent.target?.ffiModel.pi.platform;
+    if (isWeb ||
+        (platform != kPeerPlatformMacOS && platform != kPeerPlatformWindows)) {
+      return img.decodeImageFromPixels(
+          rgba, width, height, ui.PixelFormat.rgba8888);
+    }
     // macOS and Win32 capture send straight alpha; XFixes/DRM are premultiplied.
     // Convert a copy for native ui.Image, preserving the wire and PNG cache colors.
-    final source = img2.Image.fromBytes(
-        width: width,
-        height: height,
-        bytes: rgba.buffer,
-        bytesOffset: rgba.offsetInBytes,
-        order: img2.ChannelOrder.rgba);
+    final source = cursorImageFromRgba(rgba, width, height);
     for (final pixel in source) {
       final opacity = pixel.a / pixel.maxChannelValue;
       pixel.r = (pixel.r * opacity).round();
@@ -3573,9 +3573,7 @@ class CursorModel with ChangeNotifier {
     ui.Image image,
     String id,
     double hotx,
-    double hoty,
-    int w,
-    int h, {
+    double hoty, {
     required double pixelRatio,
   }) {
     if (generation != _generation) {
@@ -3585,7 +3583,7 @@ class CursorModel with ChangeNotifier {
       peerId: peerId,
       id: id,
       image: isWeb
-          ? decodeWebCursor(rgba, w, h,
+          ? decodeWebCursor(rgba, image.width, image.height,
               premultiplied: parent.target?.ffiModel.isPeerLinux == true)
           : null,
       nativeImage: isWeb ? null : image.clone(),
@@ -3593,8 +3591,8 @@ class CursorModel with ChangeNotifier {
       scale: 1.0,
       hotxOrigin: hotx,
       hotyOrigin: hoty,
-      width: w,
-      height: h,
+      width: image.width,
+      height: image.height,
     );
     _cacheMap[id]?.releasePixels();
     _cacheMap[id] = cache;

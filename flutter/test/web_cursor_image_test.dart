@@ -49,6 +49,16 @@ void main() {
     expect(img.decodePng(cursor.png)!.getPixel(31, 22).a, 0);
   });
 
+  test('a Retina hand at 250% fits the CSS limit after trimming', () {
+    final hand = img.Image(width: 64, height: 64, numChannels: 4)
+      ..setPixelRgba(49, 57, 255, 255, 255, 255);
+    final cursor =
+        encodeWebCursor(resizeWebCursor(hand, 160, 160), hotX: 65, hotY: 40);
+    final png = img.decodePng(cursor.png)!;
+    expect((png.width, png.height), (110, 128));
+    expect((cursor.hotX.round(), cursor.hotY.round()), (57, 35));
+  });
+
   test('CSS cursors retain the last visible pixel with or without padding', () {
     for (final (width, height, x, y) in [
       (32, 48, 31, 47),

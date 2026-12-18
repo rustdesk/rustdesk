@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_custom_cursor/cursor_manager.dart' show CursorManager;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
+import 'package:flutter_hbb/mobile/pages/remote_page.dart' as mobile;
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart' as floating;
 import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/input_model.dart';
@@ -44,6 +45,8 @@ class _Canvas extends ChangeNotifier implements CanvasModel {
   @override
   double get y => 0;
   @override
+  double getAdjustY() => 0;
+  @override
   double get scrollX => 0;
   @override
   double get scrollY => 0;
@@ -74,7 +77,9 @@ class _Display extends Display {
   double scale = 1.0;
 }
 
-class _Peer extends Fake implements FfiModel {
+class _Peer extends Fake with ChangeNotifier implements FfiModel {
+  @override
+  bool get viewOnly => true;
   @override
   final pi = PeerInfo();
   @override
@@ -245,6 +250,38 @@ void main() {
             _expectSize(registrations.last, (16, 16));
             await mouse.removePointer();
             await tester.pumpWidget(const SizedBox.shrink());
+          }));
+  testWidgets(
+      'mobile minimum size keeps the padded DRM cursor on target',
+      (tester) => tester.runAsync(() async {
+            final canvas = _Canvas(kRemoteViewStyleAdaptive)..scale = 0.125;
+            final ffi = _FFI(canvas);
+            ffi.ffiModel.pi
+              ..platform = kPeerPlatformLinux
+              ..platformAdditions[kPlatformAdditionsIsWayland] = true;
+            final cursor = ffi.cursorModel..id = 'drm';
+            addTearDown(canvas.dispose);
+            addTearDown(cursor.disposeImages);
+            await cursor.updateCursorPosition({'x': '961', 'y': '513'}, 'drm');
+            const side = 256;
+            final pixels = Uint8List(side * side * 4)
+              ..[(23 * side + 23) * 4 + 3] = 1;
+            await cursor.updateCursorData('drm', 12, 12, side, side, pixels,
+                pixelRatio: 1);
+            await tester.pumpWidget(MultiProvider(providers: [
+              ChangeNotifierProvider<FfiModel>.value(value: ffi.ffiModel),
+              ChangeNotifierProvider<CanvasModel>.value(value: canvas),
+              ChangeNotifierProvider<CursorModel>.value(value: cursor),
+            ], child: mobile.CursorPaint('drm')));
+            final overlay = find.byType(CustomPaint);
+            final paint =
+                tester.widget<CustomPaint>(overlay).painter as ImagePainter;
+            expect(24 * paint.scale, 12);
+            final hotspot = Offset(paint.x.truncateToDouble() + 12,
+                    paint.y.truncateToDouble() + 12) *
+                paint.scale;
+            expect(tester.getTopLeft(overlay) + hotspot,
+                const Offset(120.125, 64.125));
           }));
   testWidgets(
       'Retina overlay and floating mouse keep logical size and hotspot',

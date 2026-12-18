@@ -114,17 +114,17 @@ MouseCursor buildCursorOfCache(
         cursor.restorePixels(cache.id);
         return _shownCursor(cursor);
       }
-      final webCursor = encodeWebCursor(raster,
-          hotX: cache.hotx.round(), hotY: cache.hoty.round());
+      final webCursor =
+          encodeWebCursor(raster, hotX: cache.hotx, hotY: cache.hoty);
       debugPrint(
-          "Register custom cursor with key $key (${cache.hotx},${cache.hoty})");
+          "Register custom cursor with key $key (${webCursor.hotX},${webCursor.hotY})");
       CursorManager.instance.registerCursor(CursorData(
           key: key,
           url: 'data:image/rgba;base64,${base64Encode(webCursor.png)}',
           width: webCursor.width,
           height: webCursor.height,
-          hotX: cache.hotx,
-          hotY: cache.hoty));
+          hotX: webCursor.hotX,
+          hotY: webCursor.hotY));
       cursor.addKey(key);
       cursor.registered(cache, key);
     }

@@ -1279,21 +1279,16 @@ class CursorPaint extends StatelessWidget {
       return Offstage();
     }
 
-    final minSize = 12.0;
-    double mins =
-        minSize / (image.width > image.height ? image.width : image.height);
-    double factor = 1.0;
-    if (s < mins) {
-      factor = s / mins;
-    }
-    final s2 = s < mins ? mins : s;
-    final adjust = c.getAdjustY();
-    return CustomPaint(
-      painter: ImagePainter(
-          image: image,
-          x: (m.x - hotx) * factor + c.x / s2,
-          y: (m.y - hoty) * factor + (c.y + adjust) / s2,
-          scale: s2),
+    final longEdge = image.width > image.height ? image.width : image.height;
+    final minimum = kMinCursorSize / longEdge;
+    final scale = s < minimum ? minimum : s;
+    // The pointer follows the video even when the cursor is enlarged.
+    return Transform.translate(
+      offset: Offset(m.x * s + c.x - hotx * scale,
+          m.y * s + c.y + c.getAdjustY() - hoty * scale),
+      child: CustomPaint(
+        painter: ImagePainter(image: image, x: 0, y: 0, scale: scale),
+      ),
     );
   }
 }
