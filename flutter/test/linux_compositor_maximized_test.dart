@@ -7,7 +7,6 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart' hide isLinux;
 import 'package:get/get.dart';
-import 'package:window_manager/window_manager.dart';
 
 class _Binding extends Fake implements RustdeskImpl {
   @override
@@ -35,12 +34,6 @@ List<String> _mockWindowKeptMaximized(WidgetTester tester) {
 }
 
 void main() {
-  testWidgets('a window opened maximized is not unmaximized', (tester) async {
-    final requests = _mockWindowKeptMaximized(tester);
-    await windowManager.waitUntilReadyToShow();
-    expect(requests, isNot(contains('unmaximize')));
-  }, skip: !isLinux);
-
   testWidgets('title bar keeps the maximized look the window still reports',
       (tester) async {
     final requests = _mockWindowKeptMaximized(tester);

@@ -1626,8 +1626,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: 07f7ab196f09978cea610e6db66508051436fdf9
-      resolved-ref: 07f7ab196f09978cea610e6db66508051436fdf9
+      ref: 2f8c1d0548f2cc45c5e418ca0fc3d62d667cc212
+      resolved-ref: 2f8c1d0548f2cc45c5e418ca0fc3d62d667cc212
       url: "https://github.com/rustdesk-org/window_manager"
     source: git
     version: "0.3.6"
