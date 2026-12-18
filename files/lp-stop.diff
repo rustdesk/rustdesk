@@ -1979,10 +1979,10 @@ index 41999716c..a9bc9c8ff 100644
                                      }
 diff --git a/src/server/uinput/privacy.rs b/src/server/uinput/privacy.rs
 new file mode 100644
-index 000000000..960835766
+index 000000000..790e7b92b
 --- /dev/null
 +++ b/src/server/uinput/privacy.rs
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,227 @@
 +//! Local input blocking for Linux privacy mode. `--server` asks the root service on the control
 +//! channel; the service grabs every local keyboard and pointer until that connection closes.
 +
@@ -2048,10 +2048,11 @@ index 000000000..960835766
 +    if let Err(err) = std::fs::File::create(marker_path()) {
 +        throttled_log!(
 +            LOG_INTERVAL,
-+            warn,
++            error,
 +            "Privacy mode: failed to create the stop marker: {}",
 +            err
 +        );
++        return;
 +    }
 +    if let Err(err) = stream.send(&Data::Empty).await {
 +        throttled_log!(
