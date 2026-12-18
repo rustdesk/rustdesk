@@ -41,6 +41,12 @@ pub(crate) async fn block_local_input(
     }
 }
 
+/// Exists while local input is blocked. A stopped service ends without removing it, which tells
+/// the unit's `ExecStopPost` that a blackout may be left.
+pub(crate) fn marker_path() -> String {
+    hbb_common::config::Config::ipc_path("_uinput_privacy")
+}
+
 /// Serves one `BlockLocalInput` request: blocks until the peer closes the connection or sends
 /// anything else, or the desktop session changes (the caller's future is then dropped).
 pub(super) async fn hold(stream: &mut Connection) {
@@ -50,6 +56,15 @@ pub(super) async fn hold(stream: &mut Connection) {
             LOG_INTERVAL,
             error,
             "Privacy mode: failed to block local input: {}",
+            err
+        );
+        return;
+    }
+    if let Err(err) = std::fs::File::create(marker_path()) {
+        throttled_log!(
+            LOG_INTERVAL,
+            error,
+            "Privacy mode: failed to create the stop marker: {}",
             err
         );
         return;
@@ -155,6 +170,7 @@ impl Drop for Grab {
         for device in self.devices.values_mut() {
             device.ungrab().ok();
         }
+        std::fs::remove_file(marker_path()).ok();
     }
 }
 

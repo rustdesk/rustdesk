@@ -1246,6 +1246,41 @@ fn spawn_server(desktop: Option<&Desktop>, server: &mut Option<Child>) {
     }
 }
 
+/// Runs `args` as the user of the active seat0 session, with the display variables a `--server`
+/// gets there, and waits for it. A login screen on Wayland gets nothing.
+pub fn run_in_seat0_session(args: Vec<&str>) -> ResultType<()> {
+    let mut desktop = Desktop::default();
+    desktop.refresh(&Default::default());
+    if desktop.sid.is_empty() || desktop.is_login_wayland() {
+        return Ok(());
+    }
+    let mut envs = vec![];
+    for (key, value) in [
+        ("DISPLAY", &desktop.display),
+        ("XAUTHORITY", &desktop.xauth),
+        ("WAYLAND_DISPLAY", &desktop.wl_display),
+        ("HOME", &desktop.home),
+        ("DBUS_SESSION_BUS_ADDRESS", &desktop.dbus),
+    ] {
+        if !value.is_empty() {
+            envs.push((key, value.clone()));
+        }
+    }
+    if let Ok(forced_display_server) = std::env::var("RUSTDESK_FORCED_DISPLAY_SERVER") {
+        if !forced_display_server.is_empty() {
+            envs.push(("RUSTDESK_FORCED_DISPLAY_SERVER", forced_display_server));
+        }
+    }
+    let user = Some((desktop.uid.clone(), desktop.username.clone()));
+    if let Some(mut child) = run_as_user(args, user, envs)? {
+        let status = child.wait()?;
+        if !status.success() {
+            bail!("exited with {}", status);
+        }
+    }
+    Ok(())
+}
+
 /// Whether a just-spawned `--server` is still running after a short grace period, taking ownership of
 /// the corpse (clearing `server`) when it is not. `start_server` reports only whether the SPAWN
 /// succeeded, which is not the same question: a child that execs and exits immediately still leaves

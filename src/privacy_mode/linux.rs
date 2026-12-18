@@ -120,6 +120,25 @@ pub fn repair_stale() {
     }
 }
 
+/// The service's `ExecStopPost`: stopping the service kills `--server` before it can undo a
+/// blackout, so the check a new `--server` would run is run in the session instead.
+pub fn repair_after_stop(arg: Option<&str>) {
+    const IN_SESSION: &str = "--in-session";
+    if arg == Some(IN_SESSION) {
+        repair();
+    } else if crate::platform::is_root() {
+        let marker = crate::server::uinput::privacy::marker_path();
+        if !std::path::Path::new(&marker).exists() {
+            return;
+        }
+        let args = vec!["--repair-privacy-mode", IN_SESSION];
+        if let Err(err) = crate::platform::linux::run_in_seat0_session(args) {
+            log::warn!("Privacy mode: stale state check after stop failed: {}", err);
+        }
+        std::fs::remove_file(marker).ok();
+    }
+}
+
 fn repair() {
     let result = match Backend::detect() {
         Ok(Backend::X11) => x11::repair(),

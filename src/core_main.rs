@@ -421,6 +421,10 @@ pub fn core_main() -> Option<CoreMainAction> {
                 hbb_common::allow_err!(handler.join());
             }
             return None;
+        } else if args[0] == "--repair-privacy-mode" {
+            #[cfg(target_os = "linux")]
+            crate::privacy_mode::linux::repair_after_stop(args.get(1).map(String::as_str));
+            return None;
         } else if args[0] == "--import-config" {
             if args.len() == 2 {
                 let filepath;
