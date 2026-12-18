@@ -1,0 +1,6 @@
+#!/bin/bash
+# Run as alice in her Wayland session: start RustDesk with a Wayland protocol trace.
+#   e2e-launch <rustdesk binary> <trace file> [args...]
+# The trace is opened for append, so the harness can add E2E-MARK lines to it.
+rd=$1 trace=$2; shift 2
+setsid -f bash -c 'echo $$ > /tmp/e2e/rd.pid; exec env WAYLAND_DEBUG=1 GDK_BACKEND=wayland "$@"' bash "$rd" "$@" >> "$trace" 2>&1 < /dev/null

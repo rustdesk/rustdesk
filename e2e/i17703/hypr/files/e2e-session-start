@@ -1,0 +1,7 @@
+#!/bin/sh
+exec > /tmp/e2e-session.log 2>&1
+set -x
+env | grep -E "WAYLAND|DISPLAY|HYPR|XDG_|DBUS" | sort
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE DISPLAY
+mkdir -p /tmp/e2e
+hyprctl monitors
