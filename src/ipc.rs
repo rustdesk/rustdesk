@@ -906,8 +906,13 @@ async fn handle(data: Data, stream: &mut Connection) {
         Data::Close => {
             log::info!("Receive close message");
             if EXIT_RECV_CLOSE.load(Ordering::SeqCst) {
-                #[cfg(not(target_os = "android"))]
+                #[cfg(not(any(target_os = "android", target_os = "linux")))]
                 crate::server::input_service::fix_key_down_timeout_at_exit();
+                // Off this task: the uinput keyboard blocks on its own runtime to send the key-ups.
+                #[cfg(target_os = "linux")]
+                std::thread::spawn(crate::server::input_service::fix_key_down_timeout_at_exit)
+                    .join()
+                    .ok();
                 if is_server() {
                     let _ = privacy_mode::turn_off_privacy(0, Some(PrivacyModeState::OffByPeer));
                 }

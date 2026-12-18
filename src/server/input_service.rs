@@ -496,6 +496,8 @@ fn run_window_focus(sp: EmptyExtraFieldService, state: &mut StateWindowFocus) ->
 enum KeysDown {
     RdevKey(RawKey),
     EnigoKey(u64),
+    #[cfg(target_os = "linux")]
+    WaylandRawKey(u16),
 }
 
 lazy_static::lazy_static! {
@@ -1025,6 +1027,8 @@ fn release_record_key(record_key: KeysDown) {
                 log::debug!("Fixed {:?} timeout", key);
             }
         }
+        #[cfg(target_os = "linux")]
+        KeysDown::WaylandRawKey(code) => wayland_send_raw_key(code, false),
     };
 
     #[cfg(target_os = "macos")]
@@ -1752,6 +1756,7 @@ fn map_keyboard_mode(evt: &KeyEvent) {
 #[inline]
 fn wayland_send_raw_key(code: u16, down: bool) {
     let mut en = ENIGO.lock().unwrap();
+    record_pressed_key(KeysDown::WaylandRawKey(code), down);
     if down {
         en.key_down(enigo::Key::Raw(code)).ok();
     } else {
