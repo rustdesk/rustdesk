@@ -1159,6 +1159,9 @@ class InputModel {
   // released. The release replayed then is a lone Win tap that opens Start on
   // Windows, so tap Ctrl on the peer while Win is still down.
   void _maskLostRawWinRelease() {
+    // handleRawKeyEvent drops the replay here, so the record is never cleared
+    // and every later crossing would tap again.
+    if (isViewOnly || !isInputSourceFlutter) return;
     // Only the replayed release of a physical Win key can open Start; a key
     // remapped to Super reaches the peer as itself.
     if (peerPlatform != kPeerPlatformWindows ||
