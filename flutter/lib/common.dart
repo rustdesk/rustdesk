@@ -2130,6 +2130,11 @@ Future<bool> restoreWindowPosition(WindowType type,
           }
         }
       } else {
+        // On Linux waitUntilReadyToShow leaves a new window as the compositor
+        // mapped it, e.g. maximized by a window rule.
+        if (isLinux && await windowManager.isMaximized()) {
+          await windowManager.unmaximize();
+        }
         final storeSize = !bind.isIncomingOnly() || bind.isOutgoingOnly();
         if (isWindows) {
           if (storeSize) {
