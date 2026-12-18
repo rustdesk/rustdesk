@@ -6,6 +6,7 @@ const INTEGER: u8 = 0;
 const STRING: u8 = 1;
 const COLOR: u8 = 2;
 const WINDOW_SCALE: &[u8] = b"Gdk/WindowScalingFactor";
+const CURSOR_THEME_SIZE: &[u8] = b"Gtk/CursorThemeSize";
 
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -61,6 +62,7 @@ pub(super) fn scale(bytes: &[u8]) -> io::Result<Option<f64>> {
     reader.take(HEADER_SIZE - ALIGNMENT)?;
     let count = reader.number(ALIGNMENT)?;
     let mut scale = None;
+    let mut auto_cursor_size = false;
     for _ in 0..count {
         let kind = reader.number(1)? as u8;
         reader.take(1)?;
@@ -75,6 +77,8 @@ pub(super) fn scale(bytes: &[u8]) -> io::Result<Option<f64>> {
                         return Err(invalid());
                     }
                     scale = Some(f64::from(value));
+                } else if name == CURSOR_THEME_SIZE {
+                    auto_cursor_size = value == 0;
                 }
             }
             STRING => {
@@ -90,7 +94,8 @@ pub(super) fn scale(bytes: &[u8]) -> io::Result<Option<f64>> {
             _ => return Err(invalid()),
         }
     }
-    Ok(scale)
+    // Xfce can scale windows while leaving the default cursor size to Xcursor.
+    Ok(scale.filter(|&factor| !auto_cursor_size || factor == 1.0))
 }
 
 #[cfg(test)]
@@ -110,7 +115,7 @@ mod tests {
             };
             bytes.extend(number(1));
             bytes.extend(number(2));
-            for (name, value) in [(b"Xft/DPI".as_slice(), 196608), (WINDOW_SCALE, 2)] {
+            let integer = |bytes: &mut Vec<u8>, name: &[u8], value| {
                 bytes.extend([INTEGER, 0]);
                 let length = name.len() as u16;
                 bytes.extend(if little {
@@ -122,7 +127,9 @@ mod tests {
                 bytes.resize(bytes.len().div_ceil(ALIGNMENT) * ALIGNMENT, 0);
                 bytes.extend(number(1));
                 bytes.extend(number(value));
-            }
+            };
+            integer(&mut bytes, b"Xft/DPI", 196608);
+            integer(&mut bytes, WINDOW_SCALE, 2);
             assert_eq!(scale(&bytes).unwrap(), Some(2.0));
             for length in 0..bytes.len() {
                 assert!(scale(&bytes[..length]).is_err());
@@ -130,6 +137,11 @@ mod tests {
             let end = bytes.len();
             bytes[end - ALIGNMENT..].copy_from_slice(&number(0));
             assert!(scale(&bytes).is_err());
+
+            bytes.truncate(HEADER_SIZE);
+            integer(&mut bytes, b"Gtk/CursorThemeSize", 0);
+            integer(&mut bytes, WINDOW_SCALE, 2);
+            assert_eq!(scale(&bytes).unwrap(), None);
         }
     }
 }
