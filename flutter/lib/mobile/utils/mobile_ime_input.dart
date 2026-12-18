@@ -238,7 +238,7 @@ class MobileImeInput {
       base = base.replaceFirst(RegExp(mark, unicode: true), '');
       // Some editors erase the Latin letter with its accent. A later
       // replacement must not count that letter and erase preceding text.
-      removedAccent = text == base &&
+      removedAccent = text.startsWith(base) &&
           RegExp(r'^\p{Script=Latin}', unicode: true).hasMatch(base);
     }
     if (text.startsWith(base)) text = text.substring(base.length);
