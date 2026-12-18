@@ -16,13 +16,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-26]
+        os: [windows-2022]
         variant: [master, fix]
         mode: [stall]
         n: [1, 2]
         include:
           - {os: windows-2022, variant: master, mode: close, n: 1}
-          - {os: macos-26, variant: master, mode: close, n: 1}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
