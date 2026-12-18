@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+# e2e-gmode <width> <height>: switch GNOME's only monitor to that mode at scale 1 (temporary, not saved).
+import sys
+from gi.repository import Gio, GLib
+
+W, H = int(sys.argv[1]), int(sys.argv[2])
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+
+def call(method, args, rtype):
+    return bus.call_sync('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+                         'org.gnome.Mutter.DisplayConfig', method, args,
+                         GLib.VariantType(rtype) if rtype else None, Gio.DBusCallFlags.NONE, 10000, None)
+
+
+serial, monitors, logical, props = call(
+    'GetCurrentState', None,
+    '(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})').unpack()
+spec, modes, mprops = monitors[0]
+print('modes:', sorted({(m[1], m[2]) for m in modes}))
+match = [m for m in modes if m[1] == W and m[2] == H]
+if not match:
+    sys.exit('no %dx%d mode' % (W, H))
+cfg = [(0, 0, 1.0, 0, True, [(spec[0], match[0][0], {})])]
+call('ApplyMonitorsConfig', GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})', (serial, 1, cfg, {})), None)
+print('applied', spec[0], match[0][0])

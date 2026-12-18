@@ -32,7 +32,7 @@ btn() { # down|up
 }
 click() { ptr "$1" "$2"; sleep 0.4; btn down; sleep 0.08; btn up; }
 dclick() { ptr "$1" "$2"; sleep 0.4; btn down; sleep 0.06; btn up; sleep 0.12; btn down; sleep 0.06; btn up; }
-park() { ptr 5 995; }   # pointer off the title bar, so no hover highlight in the shots
+park() { ptr 5 $((SH - 5)); }   # pointer off the title bar, so no hover highlight in the shots
 
 # Hyprland view of the window(s) of a pid.
 hwin() { hy hyprctl clients -j | jq -c --argjson p "$1" '[.[] | select(.pid == $p) | {title, at, size, floating, fullscreen, fullscreenClient, workspace: .workspace.name}]'; }

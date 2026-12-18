@@ -1,0 +1,6 @@
+# e2e #17703: no bar, no borders, so a tiled window fills the 1600x1000 output.
+output * resolution 1600x1000 bg #2e3440 solid_color
+default_border none
+default_floating_border none
+xwayland disable
+exec dbus-update-activation-environment --systemd WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP=sway

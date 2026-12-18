@@ -1,0 +1,20 @@
+#!/usr/bin/python3
+# GNOME Shell window state for the e2e harness (needs unsafe mode, see gnome-setup.sh).
+#   e2e-gwin <pid>     JSON list of that pid's windows: title, frame rect, maximized
+#   e2e-gwin -e <js>   raw Eval result
+import sys
+from gi.repository import Gio, GLib
+
+if sys.argv[1] == '-e':
+    js = sys.argv[2]
+else:
+    js = ('global.get_window_actors().map(a => a.meta_window).filter(w => w.get_pid() == %d).map(w => {'
+          'const r = w.get_frame_rect(); return {t: w.get_title(), x: r.x, y: r.y, w: r.width, h: r.height, '
+          'm: (typeof w.is_maximized === "function" ? w.is_maximized() : w.get_maximized())}; })') % int(sys.argv[1])
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+ok, res = bus.call_sync('org.gnome.Shell', '/org/gnome/Shell', 'org.gnome.Shell', 'Eval',
+                        GLib.Variant('(s)', (js,)), GLib.VariantType('(bs)'),
+                        Gio.DBusCallFlags.NONE, 5000, None).unpack()
+if not ok:
+    sys.exit('Eval failed: ' + res)
+print(res)
