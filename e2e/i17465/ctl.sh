@@ -2,7 +2,7 @@
 # X11 controller driver for the #17465 e2e.
 export DISPLAY=:99 HOME=/home/ubuntu
 PEER=$(cat /work/peer); BUILD=$(cat /work/build 2>/dev/null)
-case "$BUILD" in pr) RD=/opt/pr/usr/share/rustdesk/rustdesk ;; *) RD=/usr/share/rustdesk/rustdesk ;; esac
+case "$BUILD" in pr) RD=/opt/pr/usr/share/rustdesk/rustdesk ;; pr2) RD=/opt/pr2/usr/share/rustdesk/rustdesk ;; *) RD=/usr/share/rustdesk/rustdesk ;; esac
 read -r ID PW < /work/cred-$PEER.txt
 F=~/.config/rustdesk/peers/$ID.toml
 log() { echo "$(date -u +%H:%M:%S.%3N) $*" | tee -a /work/steps.log; }
@@ -34,6 +34,19 @@ kill) pkill -9 -x rustdesk; sleep 2; log killed ;;
 focus) w=$(win); wmctrl -s 0; xdotool windowactivate --sync "$w"; xdotool mousemove --window "$w" 700 450; log focus ;;
 shot) w=$(win); xwd -id "$w" -out /work/s.xwd && convert xwd:/work/s.xwd "/work/shots/$2.png"; log "shot $2" ;;
 click) w=$(win); xdotool mousemove --window "$w" $2 $3; sleep 0.3; xdotool click 1; sleep 0.5; xdotool mousemove --window "$w" 700 450; log "click $2 $3" ;;
+wclick) w=$(win); W=$(xdotool getwindowgeometry "$w" | awk "/Geometry/{split(\$2,a,\"x\"); print a[1]}"); x=$(( W / 2 + $2 )); xdotool mousemove --window "$w" $x $3; sleep 0.4; xdotool click 1; log "click center$2 $3" ;;
+wmove) w=$(win); W=$(xdotool getwindowgeometry "$w" | awk "/Geometry/{split(\$2,a,\"x\"); print a[1]}"); xdotool mousemove --window "$w" $(( W / 2 + $2 )) $3 ;;
+src) grep -h input-source ~/.config/rustdesk/RustDesk_local.toml ;;
+tbopen) "$0" wclick 0 57; sleep 1 ;;
+is1) log "== IS1 Super held while switching to Input source 1 [$2]"; "$0" wclick 20 45; sleep 1; "$0" wmove 0 57; sleep 0.6
+  log "Super down (pointer on toolbar)"; xdotool keydown super; sleep 0.4; "$0" wclick 0 57; sleep 1; "$0" wclick 68 129; sleep 1.2
+  log "Super up"; xdotool keyup super; sleep 1.5; log "source now: $("$0" src)"; "$0" shot "$2-is1-up"
+  "$0" key Escape; sleep 1.5
+  for i in 1 2 3 4; do if [ $((i % 2)) = 1 ]; then log "crossing $i: in"; "$0" wmove 0 400; else log "crossing $i: out"; xdotool mousemove 5 5; fi; sleep 1.5; done
+  "$0" shot "$2-is1-x4"
+  log "== IS1 restore Input source 2 [$2]"; "$0" wclick 20 45; sleep 1; "$0" wclick 0 57; sleep 1; "$0" wclick 68 200; sleep 1.2; log "source now: $("$0" src)"
+  xdotool mousemove 5 5; sleep 1; log "restore crossing: in"; "$0" wmove 0 400; sleep 2.5; "$0" shot "$2-is1-r1"
+  log "restore crossing: out"; xdotool mousemove 5 5; sleep 1.2; log "restore crossing: in"; "$0" wmove 0 400; sleep 2; "$0" shot "$2-is1-r2"; log "== IS1 end [$2]" ;;
 mark) log "== mark $2" ;;
 superone) log "Super down"; xdotool keydown super; sleep 0.4; log "1 (W-1 -> desktop 2)"; xdotool key 1; sleep 0.6; log "Super up (to another window)"; xdotool keyup super; sleep 1 ;;
 back) log "back to desktop 1"; wmctrl -s 0; sleep 0.5; w=$(win); xdotool mousemove --window "$w" 650 420; sleep 0.2; xdotool mousemove --window "$w" 700 450; log "pointer over image" ;;

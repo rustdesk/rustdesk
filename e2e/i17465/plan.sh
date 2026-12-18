@@ -57,6 +57,8 @@ wl() { # build reps
   $E kill >/dev/null
 }
 case "$S" in
+smoke-*) b=${S#smoke-}; t=$P-$b; phase $b map false false "" "$t-smoke-map"; for i in 1 2 3; do $E s1 $t-sm-$i; done; $E s5 $t-sm; $E s7 $t-sm; $E s10 $t-sm; phase $b legacy false false "" "$t-smoke-legacy"; for i in 1 2; do $E s1 $t-sl-$i; done; phase $b map false true "" "$t-smoke-viewonly"; $E s1 $t-svo; $E kill >/dev/null; $E peercfg map false false >/dev/null ;;
+is1-*) b=${S#is1-}; for i in 1 2; do $E kill >/dev/null; echo $b > work/build; $E xkb "" >/dev/null; $E peercfg map false false >/dev/null; $E connect >/dev/null; sleep 22; $E focus >/dev/null; sleep 2; $E mark "is1 [$P $b map] rep $i" >/dev/null; $E is1 $P-$b-$i; done; $E kill >/dev/null ;;
 init) echo master > work/build; $E kill >/dev/null; $E connect; sleep 22; $E focus; sleep 2; $E shot $P-init; $E kill; ls work/shots | tail -2 ;;
 x11-master) x11 master 3 ;;
 x11-pr) x11 pr 10 ;;
