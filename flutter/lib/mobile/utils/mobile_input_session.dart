@@ -20,13 +20,13 @@ class MobileInputSession {
         }
       });
 
-  Future<void> submitBmpKeys(
+  Future<void> submitScalarKeys(
           String text, Future<void> Function(String) sendKey) =>
       dispatch(() async {
         final generation = _generation;
-        for (var i = 0; i < text.length; i++) {
+        for (final rune in text.runes) {
           _checkAllowed(generation);
-          await sendKey(text[i]);
+          await sendKey(String.fromCharCode(rune));
         }
       });
 

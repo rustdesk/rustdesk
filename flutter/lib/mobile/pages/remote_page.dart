@@ -121,11 +121,12 @@ Future<void> submitMobileText(
     {required VoidCallback resetContext,
     required Future<void> Function(String, bool) sendKey}) {
   // An X11 receiver without libxdo drops text sequences but accepts TFC keys.
-  // Splitting surrogate pairs or combining sequences would corrupt the text.
+  // A key carries one Unicode scalar. Keep compound emoji in one sequence.
   if (peer.platform == kPeerPlatformLinux && !peer.isWayland) {
-    if (text.length == text.runes.length &&
-        !text.contains(_outsideX11KeyText)) {
-      return input.submitBmpKeys(
+    final scalars = text.runes.length;
+    if (!text.contains(_outsideX11KeyText) &&
+        (text.length == scalars || text.characters.length == scalars)) {
+      return input.submitScalarKeys(
           text, (c) => sendKey(c == ' ' ? 'VK_SPACE' : c, false));
     }
     if (text.length == 1 && text.trim().isNotEmpty) {
@@ -148,7 +149,7 @@ Future<void> submitMobileText(
     resetContext();
   }
   if (validate == null) return input.submit(text);
-  return input.submitBmpKeys(text, (c) {
+  return input.submitScalarKeys(text, (c) {
     final index = _waylandShifted.indexOf(c);
     if (index >= 0) return sendKey(_waylandBase[index], true);
     return sendKey(c == ' ' ? 'VK_SPACE' : c, false);
