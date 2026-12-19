@@ -23,6 +23,8 @@ void main() {
     (kPeerPlatformLinux, '1.5.4', '25\r\n', 'trailing CRLF'),
     (kPeerPlatformLinux, '1.5.4', '25\t', 'a trailing Tab'),
     (kPeerPlatformWindows, '1.4.5', 'ab\ncd', 'a line break'),
+    (kPeerPlatformWindows, '1.5.4', '25\t', 'a trailing Tab'),
+    (kPeerPlatformWindows, '1.5.4', '25\r', 'a trailing carriage return'),
     (kPeerPlatformLinux, '1.4.5', "it's", 'an apostrophe'),
     (kPeerPlatformLinux, '1.4.5', 'a@example.com', 'an email address'),
     (kPeerPlatformLinux, '1.4.9', "it's", 'an apostrophe'),
