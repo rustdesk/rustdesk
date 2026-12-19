@@ -284,7 +284,12 @@ enum MessageInput {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Mouse(InputMouse),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    Key((KeyEvent, bool)),
+    Key {
+        msg: KeyEvent,
+        press: bool,
+        #[cfg(target_os = "linux")]
+        use_host_numlock: bool,
+    },
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Pointer((PointerDeviceEvent, i32)),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1390,18 +1395,31 @@ impl Connection<'_> {
                             mouse_input.show_cursor,
                         );
                     }
-                    MessageInput::Key((mut msg, press)) => {
+                    MessageInput::Key {
+                        mut msg,
+                        press,
+                        #[cfg(target_os = "linux")]
+                        use_host_numlock,
+                    } => {
+                        #[cfg(target_os = "linux")]
+                        let dispatch = if use_host_numlock {
+                            handle_wayland_keypad
+                        } else {
+                            handle_key
+                        };
+                        #[cfg(not(target_os = "linux"))]
+                        let dispatch = handle_key;
                         sent_keys = true;
-                        // Set the press state to false, use `down` only in `handle_key()`.
+                        // Expand a press into a down event and a matching release.
                         msg.press = false;
                         if press {
                             msg.down = true;
                         }
                         CLICK_TIME.store(get_time(), Ordering::SeqCst);
-                        handle_key(&msg);
+                        dispatch(&msg);
                         if press {
                             msg.down = false;
-                            handle_key(&msg);
+                            dispatch(&msg);
                         }
                     }
                     MessageInput::Pointer((msg, id)) => {
@@ -2656,7 +2674,18 @@ impl Connection<'_> {
     fn input_key(&self, msg: KeyEvent, press: bool) {
         // to-do: if is the legacy mode, and the key is function key "LockScreen".
         // Switch to the primary display.
-        self.tx_input.send(MessageInput::Key((msg, press))).ok();
+        self.tx_input
+            .send(MessageInput::Key {
+                #[cfg(target_os = "linux")]
+                use_host_numlock: use_host_numlock(
+                    &msg,
+                    &self.lr.my_platform,
+                    input_service::wayland_use_uinput(),
+                ),
+                msg,
+                press,
+            })
+            .ok();
     }
 
     // Auto Login: the password and Return the client would otherwise type itself, typed only if a

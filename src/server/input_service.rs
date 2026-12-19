@@ -1598,6 +1598,27 @@ pub fn handle_key(evt: &KeyEvent) {
     handle_key_(evt);
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn use_host_numlock(evt: &KeyEvent, platform: &str, uinput: bool) -> bool {
+    // whoami 1.6.0 reports iOS as Platform::Unknown("iOS").
+    uinput
+        && matches!(platform, "iOS" | "Unknown: iOS")
+        && evt.mode.enum_value() == Ok(KeyboardMode::Map)
+        && crate::keyboard::is_numpad_rdev_key(&crate::keyboard::keycode_to_rdev_key(evt.chr()))
+        // Older iOS clients can explicitly request NumLock.
+        && !LockModesHandler::is_modifier_enabled(evt, ControlKey::NumLock)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn handle_wayland_keypad(evt: &KeyEvent) {
+    if EXITING.load(Ordering::SeqCst) {
+        return;
+    }
+    // Keep CapsLock handling and let the host interpret the mapped keypad key.
+    let _lock = LockModesHandler::new_handler(evt, false);
+    map_keyboard_mode(evt);
+}
+
 #[inline]
 #[cfg(target_os = "windows")]
 pub fn handle_key(evt: &KeyEvent) {
@@ -2746,6 +2767,34 @@ lazy_static::lazy_static! {
         (ControlKey::Insert, true),
         (ControlKey::Delete, true),
     ].iter().map(|(a, b)| (a.value(), b.clone())).collect();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod keypad_tests {
+    use super::*;
+
+    #[test]
+    fn ios_wayland_keypad_keeps_host_numlock() {
+        const KP4: u32 = 83;
+        const KP_DECIMAL: u32 = 91;
+        const LEFT: u32 = 113;
+        let mut evt = KeyEvent::new();
+        evt.mode = KeyboardMode::Map.into();
+        for code in [KP4, KP_DECIMAL] {
+            evt.set_chr(code);
+            assert!(use_host_numlock(&evt, "iOS", true));
+            assert!(use_host_numlock(&evt, "Unknown: iOS", true));
+            assert!(!use_host_numlock(&evt, "iOS", false));
+            assert!(!use_host_numlock(&evt, "Linux", true));
+        }
+        evt.set_chr(LEFT);
+        assert!(!use_host_numlock(&evt, "iOS", true));
+
+        evt.set_chr(KP_DECIMAL);
+        evt.modifiers.push(ControlKey::NumLock.into());
+        assert!(!use_host_numlock(&evt, "Unknown: iOS", true));
+        assert!(!use_host_numlock(&evt, "Unknown: iOS", false));
+    }
 }
 
 #[cfg(test)]
