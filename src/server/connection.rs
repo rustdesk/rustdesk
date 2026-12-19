@@ -1390,22 +1390,24 @@ impl Connection<'_> {
                         use_host_numlock,
                     } => {
                         #[cfg(target_os = "linux")]
-                        let handle_key = if use_host_numlock {
+                        let dispatch = if use_host_numlock {
                             handle_wayland_keypad
                         } else {
                             handle_key
                         };
+                        #[cfg(not(target_os = "linux"))]
+                        let dispatch = handle_key;
                         sent_keys = true;
-                        // Set the press state to false, use `down` only in `handle_key()`.
+                        // Expand a press into a down event and a matching release.
                         msg.press = false;
                         if press {
                             msg.down = true;
                         }
                         CLICK_TIME.store(get_time(), Ordering::SeqCst);
-                        handle_key(&msg);
+                        dispatch(&msg);
                         if press {
                             msg.down = false;
-                            handle_key(&msg);
+                            dispatch(&msg);
                         }
                     }
                     MessageInput::Pointer((msg, id)) => {
