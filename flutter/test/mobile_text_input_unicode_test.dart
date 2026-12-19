@@ -14,6 +14,9 @@ import 'mobile_text_input_test.dart' show InputFixture;
 
 void main() {
   for (final (platform, version, text, sample) in [
+    ('X11', '1.5.4', '12\t34', 'a Tab'),
+    ('X11', '1.5.4', 'a\nb', 'a line feed'),
+    ('X11', '1.5.4', 'a\r\nb', 'CRLF'),
     (kPeerPlatformWindows, '1.4.5', 'ab\ncd', 'a line break'),
     (kPeerPlatformLinux, '1.4.5', "it's", 'an apostrophe'),
     (kPeerPlatformLinux, '1.4.5', 'a@example.com', 'an email address'),
@@ -23,7 +26,8 @@ void main() {
     test(
         'Gboard replacement after $sample preserves text on $platform $version',
         () async {
-      final peer = mobileLinuxPeer(version)..platform = platform;
+      final peer = mobileLinuxPeer(version);
+      if (platform == kPeerPlatformWindows) peer.platform = platform;
       peer.platformAdditions[kPlatformAdditionsIsWayland] =
           platform == kPeerPlatformLinux;
       final sent = <String>[];
@@ -36,7 +40,8 @@ void main() {
       ]);
       await submitMobileText(session, peer, edit.text,
           resetContext: ime.reset, sendKey: send);
-      expect(sent.join(), text.replaceAll('@', 'Shift+2'));
+      expect(sent.join(),
+          text.replaceAll('@', 'Shift+2').replaceAll('\r\n', '\n'));
 
       final old = ime.value.text;
       ime.update([
@@ -66,8 +71,11 @@ void main() {
     await submit('é');
     await submit('he');
     await submit(' A!');
+    await submit('\r');
+    expect(sent, ['a', 'é', 'h', 'e', 'VK_SPACE', 'A', '!', 'seq:\r']);
+    sent.clear();
     await submit('\n');
-    expect(sent, ['a', 'é', 'h', 'e', 'VK_SPACE', 'A', '!', 'seq:\n']);
+    expect(sent, ['reset', 'seq:\n']);
 
     // Without libxdo, replacing a dropped paste would erase earlier text.
     for (final word in ['你好', 'café', '안녕하세요']) {
