@@ -61,7 +61,10 @@ class IosWaylandKeypad {
 
     // Modifiers can change while the digit is held.
     if (event is KeyDownEvent) {
-      if (!useText()) return false;
+      if (!useText()) {
+        _textKeys.remove(key);
+        return false;
+      }
       _textKeys.add(key);
     } else if (!_textKeys.contains(key)) {
       return false;

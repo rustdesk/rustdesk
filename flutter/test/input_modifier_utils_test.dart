@@ -60,6 +60,11 @@ void main() {
     expect(handle(up, modified: true), isTrue);
     expect(text, ['4', '4']);
 
+    // View Mode consumed the previous key-up.
+    expect(handle(down, modified: false), isTrue);
+    expect(handle(down, modified: true), isFalse);
+    expect(handle(repeat, modified: false), isFalse);
+    expect(handle(up, modified: false), isFalse);
     expect(handle(down, modified: false), isTrue);
     keypad.clear();
     expect(handle(up, modified: false), isFalse);
