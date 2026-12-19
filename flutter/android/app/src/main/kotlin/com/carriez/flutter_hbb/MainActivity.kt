@@ -387,11 +387,7 @@ class MainActivity : FlutterActivity() {
                         result.success(insets?.isVisible(WindowInsetsCompat.Type.ime()))
                     } else {
                         val insets = window.decorView.rootWindowInsets
-                        if (insets == null) {
-                            result.success(null)
-                        } else {
-                            result.success(insets.isVisible(WindowInsets.Type.ime()))
-                        }
+                        result.success(insets?.isVisible(WindowInsets.Type.ime()))
                     }
                 }
                 "enable_soft_keyboard" -> {
