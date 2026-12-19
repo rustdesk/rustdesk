@@ -1951,12 +1951,22 @@ impl Client {
             };
 
             tx_started.send(()).ok();
+            #[cfg(target_os = "windows")]
+            let mut last_read = 0;
             loop {
                 if !CLIPBOARD_STATE.lock().unwrap().running {
                     break;
                 }
                 match rx_cb_result.recv_timeout(Duration::from_millis(CLIPBOARD_INTERVAL)) {
                     Ok(ClipboardEvent::Changed) => {
+                        #[cfg(target_os = "windows")]
+                        {
+                            let Some(seq) = crate::clipboard::settled_clipboard_seq(last_read)
+                            else {
+                                continue;
+                            };
+                            last_read = seq;
+                        }
                         handler.check_clipboard(true);
                     }
                     #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
