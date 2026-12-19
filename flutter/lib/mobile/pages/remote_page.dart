@@ -198,15 +198,8 @@ KeyEventResult handleMobileCommandKey(KeyEvent event,
         LogicalKeyboardKey.arrowRight,
         LogicalKeyboardKey.arrowUp,
         LogicalKeyboardKey.arrowDown,
-        LogicalKeyboardKey.controlLeft,
-        LogicalKeyboardKey.controlRight,
-        LogicalKeyboardKey.shiftLeft,
-        LogicalKeyboardKey.shiftRight,
-        LogicalKeyboardKey.altLeft,
-        LogicalKeyboardKey.altRight,
-        LogicalKeyboardKey.metaLeft,
-        LogicalKeyboardKey.metaRight,
       ].contains(key) ||
+      isMobileModifierKey(key) ||
       isMobileEditingCommand(key) ||
       _isAndroidKeypadCommand(event);
   // Shifted text belongs to the IME unless a local binding claims it.

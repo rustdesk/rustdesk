@@ -7,6 +7,10 @@ import 'package:flutter/widgets.dart';
 import '../utils/mobile_ime_input.dart';
 import '../utils/mobile_floating_cursor.dart';
 
+bool isMobileModifierKey(LogicalKeyboardKey key) =>
+    key.keyId >= LogicalKeyboardKey.controlLeft.keyId &&
+    key.keyId <= LogicalKeyboardKey.metaRight.keyId;
+
 bool isKeypadEditingKey(LogicalKeyboardKey key) => const [
       LogicalKeyboardKey.numpad7,
       LogicalKeyboardKey.numpad1,
@@ -274,9 +278,7 @@ class _MobileTextInputState extends State<MobileTextInput>
   KeyEventResult _keyEvent(FocusNode node, KeyEvent event) {
     if (!widget.enabled) return KeyEventResult.skipRemainingHandlers;
     final remote = widget.onRemoteKey;
-    final modifier =
-        event.logicalKey.keyId >= LogicalKeyboardKey.controlLeft.keyId &&
-            event.logicalKey.keyId <= LogicalKeyboardKey.metaRight.keyId;
+    final modifier = isMobileModifierKey(event.logicalKey);
     final owned = event is KeyUpEvent && _commandKeys.remove(event.physicalKey);
     if (event is KeyUpEvent && (owned || modifier)) {
       final result = remote?.call(event);
