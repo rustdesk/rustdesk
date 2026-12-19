@@ -1,0 +1,179 @@
+# Temporary e2e harness for the both-Win-keys fix: Windows peers for a Linux controller.
+name: e2e-super2-windows-peer
+on:
+  push:
+    branches: [e2e/super2-windows-peer]
+    paths: [RUN]
+permissions:
+  contents: read
+jobs:
+  peer:
+    runs-on: windows-2022
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        peer: [nightly]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PEER: ${{ matrix.peer }}
+      BR: e2e/super2-windows-peer
+    steps:
+      - name: Download the peer
+        shell: bash
+        run: |
+          mkdir -p /c/rd /c/out
+          if [ "$PEER" = v123 ]; then
+            gh release download 1.2.3 -R rustdesk/rustdesk -p 'rustdesk-1.2.3-x86_64.exe' -D /c/rd
+            echo "23b661d7bc171cd500d5096456905283ffe06479582b62d3bd5066633935d43e  /c/rd/rustdesk-1.2.3-x86_64.exe" | sha256sum -c
+          else
+            gh release download nightly -R rustdesk/rustdesk -p 'rustdesk-*-x86_64.exe' -D /c/rd
+            sha256sum /c/rd/rustdesk-*.exe
+          fi
+          openssl version
+      - name: Build key/foreground monitor
+        shell: pwsh
+        run: |
+          @'
+          using System;
+          using System.Diagnostics;
+          using System.IO;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          using System.Windows.Forms;
+          class Mon {
+            delegate IntPtr Proc(int code, IntPtr w, IntPtr l);
+            [StructLayout(LayoutKind.Sequential)] struct KB { public uint vk, sc, flags, time; public IntPtr extra; }
+            [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, Proc fn, IntPtr mod, uint tid);
+            [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+            [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string n);
+            [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] static extern short GetKeyState(int vk);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+            static StreamWriter log;
+            static Proc proc = Hook;
+            static string last = "";
+            static void W(string s) { log.WriteLine(DateTime.UtcNow.ToString("HH:mm:ss.fff") + " " + s); log.Flush(); }
+            static IntPtr Hook(int code, IntPtr w, IntPtr l) {
+              if (code >= 0) {
+                KB k = (KB)Marshal.PtrToStructure(l, typeof(KB));
+                int m = (int)w;
+                W(String.Format("key vk=0x{0:X2} sc=0x{1:X2} {2}{3}", k.vk, k.sc,
+                  (m == 0x100 || m == 0x104) ? "down" : "up", (k.flags & 0x10) != 0 ? " injected" : ""));
+              }
+              return CallNextHookEx(IntPtr.Zero, code, w, l);
+            }
+            static void Poll(object s, EventArgs e) {
+              IntPtr h = GetForegroundWindow();
+              uint pid; GetWindowThreadProcessId(h, out pid);
+              string n = "";
+              try { n = Process.GetProcessById((int)pid).ProcessName; } catch (Exception) { }
+              StringBuilder c = new StringBuilder(256), t = new StringBuilder(256);
+              GetClassName(h, c, 256); GetWindowText(h, t, 256);
+              string fg = String.Format("{0} [{1}] \"{2}\" caps={3}", n, c, t, GetKeyState(0x14) & 1);
+              if (fg != last) { last = fg; W("fg " + fg); }
+            }
+            [STAThread] static void Main(string[] a) {
+              log = new StreamWriter(a[0], true);
+              W("monitor start session=" + Process.GetCurrentProcess().SessionId);
+              SetWindowsHookEx(13, proc, GetModuleHandle(null), 0);
+              Timer t = new Timer(); t.Interval = 50; t.Tick += Poll; t.Start();
+              Application.Run();
+            }
+          }
+          '@ | Set-Content C:\rd\mon.cs
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:C:\rd\mon.exe /r:System.Windows.Forms.dll C:\rd\mon.cs
+      - name: Runner key pair
+        shell: bash
+        run: |
+          openssl genrsa -out /c/rd/runner.pem 2048 2>/dev/null
+          openssl rsa -in /c/rd/runner.pem -pubout -out /c/rd/runner-pub.pem 2>/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pub-${{ matrix.peer }}
+          path: C:\rd\runner-pub.pem
+          retention-days: 3
+      - name: Wait for the server secret
+        shell: bash
+        run: |
+          f="secret-${GITHUB_RUN_ID}-${PEER}.b64"
+          for i in $(seq 1 1080); do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/$f?ref=$BR" --jq .content 2>/dev/null | tr -d '\n' | base64 -d > /c/rd/s.b64 && test -s /c/rd/s.b64; then break; fi
+            sleep 10
+          done
+          test -s /c/rd/s.b64
+          base64 -d < /c/rd/s.b64 | openssl pkeyutl -decrypt -inkey /c/rd/runner.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 > /c/rd/s.txt
+          test "$(wc -l < /c/rd/s.txt)" = 2
+          echo "::add-mask::$(sed -n 1p /c/rd/s.txt)"
+          echo "::add-mask::$(sed -n 2p /c/rd/s.txt)"
+          echo secret ok
+      - name: Configure and start the peer
+        shell: pwsh
+        run: |
+          $s = Get-Content C:\rd\s.txt
+          $ip = $s[0]; $key = $s[1]
+          $id = Get-Random -Minimum 300000000 -Maximum 999999999
+          $pw = -join ((48..57) + (97..122) | Get-Random -Count 16 | ForEach-Object { [char]$_ })
+          $cfg = "$env:APPDATA\RustDesk\config"
+          New-Item -ItemType Directory -Force $cfg | Out-Null
+          Set-Content "$cfg\RustDesk.toml" "id = '$id'`npassword = '$pw'`n"
+          Set-Content "$cfg\RustDesk2.toml" "[options]`nverification-method = 'use-permanent-password'`napprove-mode = 'password'`ncustom-rendezvous-server = '${ip}:31116'`nrelay-server = '${ip}:31117'`nkey = '$key'`n"
+          Set-Content C:\rd\cred.txt "$id $pw" -NoNewline
+          "session=" + [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+          Start-Process C:\rd\mon.exe -ArgumentList C:\out\mon.log
+          Start-Process notepad.exe
+          Start-Process (Get-ChildItem C:\rd\rustdesk-*.exe).FullName
+          Start-Sleep 40
+          (Get-Process rustdesk -ErrorAction SilentlyContinue | Measure-Object).Count
+          Remove-Item C:\rd\s.txt
+      - name: Encrypt the credentials for the controller
+        shell: bash
+        run: |
+          cat > /c/rd/pub.pem <<'EOF'
+          -----BEGIN PUBLIC KEY-----
+          MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArMw6ODYRqC2ML/HmNSKu
+          QKfSNWf9xG3G0hOlKujdFvBjBLusV42SvPsbf2FP1QgNJ1rxOqU1JgV/UQeBqVHF
+          /AjkgqmLZweNROR11ot2vg/aMkB4qnbBa77gvcTGCcMfzkFX5ckpxyaLyB4fT327
+          gYq1rK7trwCL8TAXPczw5mrGBrZw7mcbVQXwsrCbaz2TW5LnZsMCArQIpCHyFjiM
+          BO1zNJR9WwuILYEEFMNLZDT+uwSCETtq7B2lbAKrJV8Em3eDUSiCYbOoZSw79g8H
+          VMpHGa12KFlwTb6y/kTU38OjNDVCGxL1hQMO6oipi+V1Uk5pRJLj5/cgC+hOuIty
+          7QIDAQAB
+          -----END PUBLIC KEY-----
+          EOF
+          openssl pkeyutl -encrypt -pubin -inkey /c/rd/pub.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 \
+            -in /c/rd/cred.txt | base64 -w0 > /c/rd/cred.b64
+          rm -f /c/rd/cred.txt
+          wc -c /c/rd/cred.b64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cred-${{ matrix.peer }}
+          path: C:\rd\cred.b64
+          retention-days: 3
+      - name: Hold the session (push stop-<peer> to finish)
+        shell: bash
+        run: |
+          for i in $(seq 1 1500); do
+            sleep 10
+            if gh api "repos/$GITHUB_REPOSITORY/contents/stop-$PEER?ref=$BR" --jq .sha >/dev/null 2>&1; then echo stop; break; fi
+          done
+      - name: Collect and encrypt logs
+        if: always()
+        shell: bash
+        run: |
+          cp -r "$(cygpath "$APPDATA")/RustDesk/log" /c/out/rdlog 2>/dev/null || true
+          cd /c && tar czf /c/rd/out.tgz out
+          openssl rand -hex 32 > /c/rd/k.txt
+          openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 10000 -salt -in /c/rd/out.tgz -out /c/rd/out.enc -pass file:C:/rd/k.txt
+          openssl pkeyutl -encrypt -pubin -inkey /c/rd/pub.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 -in /c/rd/k.txt | base64 -w0 > /c/rd/out.key
+          mkdir -p /c/up && mv /c/rd/out.enc /c/rd/out.key /c/up/
+          rm -f /c/rd/k.txt /c/rd/out.tgz
+          ls -la /c/up
+          openssl version
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: win-logs-${{ matrix.peer }}
+          path: C:\up\
+          retention-days: 3
