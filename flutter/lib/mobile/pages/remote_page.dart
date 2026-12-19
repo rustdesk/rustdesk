@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
@@ -23,10 +25,10 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
+import '../utils/mobile_input_session.dart';
+import '../widgets/mobile_text_input.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
-
-final initText = '1' * 1024;
 
 // Workaround for Android (default input method, Microsoft SwiftKey keyboard) when using physical keyboard.
 // When connecting a physical keyboard, `KeyEvent.physicalKey.usbHidUsage` are wrong is using Microsoft SwiftKey keyboard.
@@ -67,6 +69,149 @@ bool handleMobileLocalKeyEvent(KeyEvent event,
   return false;
 }
 
+bool hasMobileTouchCommandModifier(InputModel inputModel) {
+  final keyboard = HardwareKeyboard.instance;
+  return (inputModel.ctrl && !keyboard.isControlPressed) ||
+      (inputModel.alt && !keyboard.isAltPressed) ||
+      (inputModel.command && !keyboard.isMetaPressed);
+}
+
+const _x11OptionalXdoVersion = '1.4.6';
+const _waylandShiftedKeysVersion = '1.2.4';
+const _waylandTextVersion = '1.4.6';
+const _waylandAsciiKeysVersion = '1.4.7';
+final _outsidePrintableAscii = RegExp(r'[^\x20-\x7e]');
+// Localized numbers and dates can include ALM, LRM or RLM direction marks.
+final _outsideX11KeyText = RegExp(
+    r'[^\x20-\x7e\p{L}\p{N}\p{P}\p{S}\p{Zs}\u061c\u200e\u200f]',
+    unicode: true);
+// Older Wayland receivers use US key positions. Their implicit Shift can
+// stay down, so send the base key with an explicit, scoped modifier.
+const _waylandShifted = r'ABCDEFGHIJKLMNOPQRSTUVWXYZ~!@#$%^&*()_+{}|:"<>?';
+const _waylandBase = r"abcdefghijklmnopqrstuvwxyz`1234567890-=[]\;',./";
+
+// Older Wayland uinput accepts key events but ignores text sequences.
+ValueChanged<String>? mobileTextValidator(PeerInfo peer) {
+  if (peer.platform != kPeerPlatformLinux ||
+      !peer.isWayland ||
+      peer.version.isEmpty ||
+      versionCmp(peer.version, _waylandTextVersion) >= 0) {
+    return null;
+  }
+  return versionCmp(peer.version, _waylandShiftedKeysVersion) < 0
+      ? _checkUnshiftedText
+      : _checkAsciiText;
+}
+
+void _checkAsciiText(String text) {
+  if (text.contains(_outsidePrintableAscii)) {
+    throw StateError(
+        'upgrade_remote_rustdesk_client_to_{$_waylandTextVersion}_tip');
+  }
+}
+
+void _checkUnshiftedText(String text) {
+  _checkAsciiText(text);
+  // Before 1.2.4 uinput omitted the shifted keys on a US keyboard.
+  if (text.contains(RegExp('[$_waylandShifted]'))) {
+    throw StateError(
+        'upgrade_remote_rustdesk_client_to_{$_waylandShiftedKeysVersion}_tip');
+  }
+}
+
+Future<void> submitMobileText(
+    MobileInputSession input, PeerInfo peer, String text,
+    {required VoidCallback resetContext,
+    required Future<void> Function(String, bool) sendKey}) {
+  // An X11 receiver without libxdo drops text sequences but accepts TFC keys.
+  // A key carries one Unicode scalar. Keep compound emoji in one sequence.
+  if (peer.platform == kPeerPlatformLinux && !peer.isWayland) {
+    final scalars = text.runes.length;
+    if (!text.contains(_outsideX11KeyText) &&
+        (text.length == scalars || text.characters.length == scalars)) {
+      // Older releases linked libxdo directly. Individual keys can turn ₽ into 8.
+      if (scalars > 1 &&
+          peer.version.isNotEmpty &&
+          versionCmp(peer.version, _x11OptionalXdoVersion) < 0) {
+        return input.submit(text);
+      }
+      return input.submitScalarKeys(
+          text, (c) => sendKey(c == ' ' ? 'VK_SPACE' : c, false));
+    }
+    if (text.length == 1 && text.trim().isNotEmpty) {
+      return input.dispatch(() => sendKey(text, false));
+    }
+  }
+  final validate = mobileTextValidator(peer);
+  validate?.call(text);
+  // Wayland uinput resumed mapping printable ASCII to keys in 1.4.7.
+  // A dead or unmapped key can leave fewer characters than the IME counts.
+  final waylandKeys = validate != null ||
+      (peer.platform == kPeerPlatformLinux &&
+          peer.isWayland &&
+          peer.version.isNotEmpty &&
+          versionCmp(peer.version, _waylandAsciiKeysVersion) >= 0 &&
+          !text.contains(_outsidePrintableAscii));
+  // Tab can move focus, and numeric fields can trim tabs or line breaks.
+  // A later correction could then erase text that preceded the paste.
+  if (((peer.platform == kPeerPlatformLinux ||
+              peer.platform == kPeerPlatformWindows ||
+              peer.platform == kPeerPlatformAndroid) &&
+          text.contains(RegExp(r'[\t\r\n]'))) ||
+      (waylandKeys && text.contains(RegExp(r'''['"`~@^=+\[\]{}\\|]''')))) {
+    resetContext();
+  }
+  if (validate == null) return input.submit(text);
+  return input.submitScalarKeys(text, (c) {
+    final index = _waylandShifted.indexOf(c);
+    if (index >= 0) return sendKey(_waylandBase[index], true);
+    return sendKey(c == ' ' ? 'VK_SPACE' : c, false);
+  });
+}
+
+bool _isAndroidKeypadCommand(KeyEvent event) {
+  if (defaultTargetPlatform != TargetPlatform.android) return false;
+  final key = event.logicalKey;
+  final keypadArrow = const [
+    LogicalKeyboardKey.numpad2,
+    LogicalKeyboardKey.numpad4,
+    LogicalKeyboardKey.numpad6,
+    LogicalKeyboardKey.numpad8,
+  ].contains(key);
+  // Flutter can miss Num Lock if it was enabled before the app started.
+  return (keypadArrow || isKeypadEditingKey(key)) &&
+      (event.character?.isEmpty ?? true);
+}
+
+KeyEventResult handleMobileCommandKey(KeyEvent event,
+    {required InputModel inputModel}) {
+  if (event is KeyUpEvent) return inputModel.handleKeyEvent(event);
+  final keyboard = HardwareKeyboard.instance;
+  final key = event.logicalKey;
+  final shortcut = keyboard.isControlPressed ||
+      keyboard.isMetaPressed ||
+      keyboard.isAltPressed;
+  final command = const [
+        LogicalKeyboardKey.tab,
+        LogicalKeyboardKey.escape,
+        LogicalKeyboardKey.arrowLeft,
+        LogicalKeyboardKey.arrowRight,
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.arrowDown,
+      ].contains(key) ||
+      isMobileModifierKey(key) ||
+      isMobileEditingCommand(key) ||
+      _isAndroidKeypadCommand(event);
+  // Shifted text belongs to the IME unless a local binding claims it.
+  if (shortcut ||
+      command ||
+      (keyboard.isShiftPressed &&
+          inputModel.hasMobileShiftShortcut(event.physicalKey))) {
+    return inputModel.handleKeyEvent(event);
+  }
+  return KeyEventResult.ignored;
+}
+
 class RemotePage extends StatefulWidget {
   RemotePage(
       {Key? key,
@@ -91,7 +236,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
-  String _value = '';
   Orientation? _currentOrientation;
   final _uniqueKey = UniqueKey();
   Timer? _iosKeyboardWorkaroundTimer;
@@ -110,8 +254,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
 
-  final TextEditingController _textController =
-      TextEditingController(text: initText);
+  final _textController = MobileTextInputController();
+  late final MobileInputSession _mobileInput;
+  Worker? _mobileInputConnectionWorker;
 
   _RemotePageState(String id) {
     initSharedStates(id);
@@ -130,6 +275,27 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       isSharedPassword: widget.isSharedPassword,
       forceRelay: widget.forceRelay,
     );
+    _mobileInput = _createMobileInputSession();
+    if (!isWebDesktop) {
+      inputModel.mobileKeyboardDispatcher =
+          (send, {isKeyRelease = false, preserveContext = false}) {
+        if (!isKeyRelease &&
+            (!_mobileInputAllowed || gFFI.ffiModel.waitForFirstImage.value)) {
+          return Future<void>.value();
+        }
+        if (!isKeyRelease && !preserveContext) _textController.resetContext();
+        final pending = _mobileInput.dispatch(send, isKeyRelease: isKeyRelease);
+        unawaited(pending.catchError(_reportMobileInputError));
+        return pending;
+      };
+    }
+    _mobileInputConnectionWorker =
+        ever(gFFI.ffiModel.waitForFirstImage, (bool waiting) {
+      if (waiting) {
+        _mobileInput.invalidate();
+        _textController.resetContext();
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       gFFI.dialogManager
@@ -186,6 +352,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    inputModel.mobileKeyboardDispatcher = null;
+    _mobileInput.invalidate();
+    _mobileInputConnectionWorker?.dispose();
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
@@ -198,6 +367,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     unawaited(bind.sessionClose(sessionId: sessionId));
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
+    _textController.dispose();
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);
     gFFI.inputModel.listenToMouse(false);
     gFFI.imageModel.disposeImage();
@@ -286,8 +456,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void onSoftKeyboardChanged(bool visible) {
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+      if (isAndroid && _showEdit && _mobileFocusNode.hasFocus) {
+        unawaited(_closeDismissedMobileTextInput()
+            .catchError(_reportMobileInputError));
+      }
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
-      if (gFFI.chatModel.chatWindowOverlayEntry == null &&
+      if (!_showEdit &&
+          gFFI.chatModel.chatWindowOverlayEntry == null &&
           gFFI.ffiModel.pi.version.isNotEmpty) {
         gFFI.invokeMethod("enable_soft_keyboard", false);
       }
@@ -295,7 +470,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // Workaround for iOS: physical keyboard input fails after virtual keyboard is hidden
       // https://github.com/flutter/flutter/issues/39900
       // https://github.com/rustdesk/rustdesk/discussions/11843#discussioncomment-13499698 - Virtual keyboard issue
-      if (isIOS) {
+      if (isIOS && !_showEdit) {
         _iosKeyboardWorkaroundTimer?.cancel();
         _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 100), () {
           if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
@@ -313,130 +488,126 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
             overlays: SystemUiOverlay.values);
-        _mobileFocusNode.requestFocus();
+        if (_showEdit && !gFFI.chatModel.inputNode.hasFocus) {
+          _mobileFocusNode.requestFocus();
+        }
       });
     }
     // update for Scaffold
     setState(() {});
   }
 
-  void _handleIOSSoftKeyboardInput(String newValue) {
-    var oldValue = _value;
-    _value = newValue;
-    var i = newValue.length - 1;
-    for (; i >= 0 && newValue[i] != '1'; --i) {}
-    var j = oldValue.length - 1;
-    for (; j >= 0 && oldValue[j] != '1'; --j) {}
-    if (i < j) j = i;
-    var subNewValue = newValue.substring(j + 1);
-    var subOldValue = oldValue.substring(j + 1);
+  bool get _mobileInputAllowed =>
+      mounted &&
+      !gFFI.closed &&
+      inputModel.keyboardPerm &&
+      !inputModel.isViewOnly &&
+      !inputModel.isViewCamera;
 
-    // get common prefix of subNewValue and subOldValue
-    var common = 0;
-    for (;
-        common < subOldValue.length &&
-            common < subNewValue.length &&
-            subNewValue[common] == subOldValue[common];
-        ++common) {}
-
-    // get newStr from subNewValue
-    var newStr = "";
-    if (subNewValue.length > common) {
-      newStr = subNewValue.substring(common);
-    }
-
-    // Set the value to the old value and early return if is still composing. (1 && 2)
-    // 1. The composing range is valid
-    // 2. The new string is shorter than the composing range.
-    if (_textController.value.isComposingRangeValid) {
-      final composingLength = _textController.value.composing.end -
-          _textController.value.composing.start;
-      if (composingLength > newStr.length) {
-        _value = oldValue;
-        return;
-      }
-    }
-
-    // Delete the different part in the old value.
-    for (i = 0; i < subOldValue.length - common; ++i) {
-      inputModel.inputKey('VK_BACK');
-    }
-
-    // Input the new string.
-    if (newStr.length > 1) {
-      bind.sessionInputString(sessionId: sessionId, value: newStr);
-    } else {
-      inputChar(newStr);
-    }
-  }
-
-  void _handleNonIOSSoftKeyboardInput(String newValue) {
-    var oldValue = _value;
-    _value = newValue;
-    if (oldValue.isNotEmpty &&
-        newValue.isNotEmpty &&
-        oldValue[0] == '1' &&
-        newValue[0] != '1') {
-      // clipboard
-      oldValue = '';
-    }
-    // This length-only diff assumes the IME appends at the end. If an IME
-    // leaves the caret inside paired punctuation, later insertions can replay
-    // the closing symbol: "()" -> "(a)" sends ")" instead of "a". This is a
-    // client text-diff issue, independent of the host keyboard layout.
-    if (newValue.length == oldValue.length) {
-      // ?
-    } else if (newValue.length < oldValue.length) {
-      final char = 'VK_BACK';
-      inputModel.inputKey(char);
-    } else {
-      final content = newValue.substring(oldValue.length);
-      if (content.length > 1) {
-        if (oldValue != '' &&
-            content.length == 2 &&
-            (content == '""' ||
-                content == '()' ||
-                content == '[]' ||
-                content == '<>' ||
-                content == "{}" ||
-                content == '”“' ||
-                content == '《》' ||
-                content == '（）' ||
-                content == '【】')) {
-          // can not only input content[0], because when input ], [ are also auo insert, which cause ] never be input
-          bind.sessionInputString(sessionId: sessionId, value: content);
-          _openKeyboardUnlocked();
-          return;
-        }
-        bind.sessionInputString(sessionId: sessionId, value: content);
-      } else {
-        inputChar(content);
-      }
-    }
-  }
-
-  // handle mobile virtual keyboard
-  void handleSoftKeyboardInput(String newValue) {
+  void _checkMobileTextAllowed() {
     if (!inputModel.keyboardInputAllowed) {
-      return;
-    }
-    if (isIOS) {
-      _handleIOSSoftKeyboardInput(newValue);
-    } else {
-      _handleNonIOSSoftKeyboardInput(newValue);
+      throw StateError('Connection not allowed');
     }
   }
 
-  void inputChar(String char) {
-    if (!inputModel.keyboardInputAllowed) {
-      return;
+  MobileInputSession _createMobileInputSession() {
+    final id = sessionId;
+    return MobileInputSession(
+      canSend: () =>
+          _mobileInputAllowed &&
+          !gFFI.ffiModel.waitForFirstImage.value &&
+          sessionId == id,
+      sendText: (text) {
+        _checkMobileTextAllowed();
+        return bind.sessionSubmitText(sessionId: id, value: text);
+      },
+    );
+  }
+
+  Future<void> _submitMobileText(String text, bool sendReturn) {
+    if (sendReturn) return _mobileKey('VK_RETURN');
+    if (text.runes.length == 1 &&
+        hasMobileTouchCommandModifier(inputModel)) {
+      _textController.resetContext();
+      return _mobileKey(text == ' ' ? 'VK_SPACE' : text);
     }
-    if (char == '\n') {
-      char = 'VK_RETURN';
-    } else if (char == ' ') {
-      char = 'VK_SPACE';
+    if (text == ' ') return _mobileKey('VK_SPACE');
+    return submitMobileText(_mobileInput, gFFI.ffiModel.pi, text,
+        resetContext: _textController.resetContext, sendKey: (key, shift) {
+      // This edit already owns the queue. Awaiting _mobileKey would deadlock.
+      _checkMobileTextAllowed();
+      return bind.sessionInputKey(
+          sessionId: sessionId,
+          name: key,
+          down: false,
+          press: true,
+          alt: false,
+          ctrl: false,
+          shift: shift,
+          command: false);
+    });
+  }
+
+  Future<void> _mobileKey(String name, {bool withModifiers = true}) {
+    final id = sessionId;
+    final modifiers = (
+      alt: withModifiers && inputModel.alt,
+      ctrl: withModifiers && inputModel.ctrl,
+      shift: withModifiers && inputModel.shift,
+      command: withModifiers && inputModel.command
+    );
+    return _mobileInput.dispatch(() => bind.sessionInputKey(
+        sessionId: id,
+        name: name,
+        down: false,
+        press: true,
+        alt: modifiers.alt,
+        ctrl: modifiers.ctrl,
+        shift: modifiers.shift,
+        command: modifiers.command));
+  }
+
+  void _reportMobileInputError(Object error, StackTrace stack) {
+    debugPrint('Mobile input failed: $error\n$stack');
+    final message = error is StateError ? error.message : error.toString();
+    if (mounted) showToast('${translate('Error')}: ${translate(message)}');
+  }
+
+  Widget _buildMobileTextInput() => Consumer<FfiModel>(
+        builder: (_, model, __) => MobileTextInput(
+          controller: _textController,
+          focusNode: _mobileFocusNode,
+          enabled: _mobileInputAllowed && inputModel.keyboardInputAllowed,
+          commandMode: hasMobileTouchCommandModifier(inputModel),
+          validateText: mobileTextValidator(model.pi),
+          onSubmit: _submitMobileText,
+          onRemoteBackspace: () => _mobileKey('VK_BACK'),
+          onRemoteArrow: (key) => _mobileKey(key, withModifiers: false),
+          onClose: _closeMobileTextInput,
+          onError: _reportMobileInputError,
+          onRemoteKey: (event) =>
+              handleMobileCommandKey(event, inputModel: inputModel),
+        ),
+      );
+
+  Future<void> _closeDismissedMobileTextInput() async {
+    final visible =
+        await gFFI.invokeMethodWithResult<bool>("is_soft_keyboard_visible");
+    if (mounted &&
+        visible == false &&
+        !keyboardVisibilityController.isVisible &&
+        _showEdit &&
+        _mobileFocusNode.hasFocus) {
+      _closeMobileTextInput();
     }
-    inputModel.inputKey(char);
+  }
+
+  void _closeMobileTextInput() {
+    _timer?.cancel();
+    setState(() => _showEdit = false);
+    gFFI.invokeMethod("enable_soft_keyboard", false);
+    _mobileFocusNode.unfocus();
+    _physicalFocusNode.requestFocus();
   }
 
   void openKeyboard() {
@@ -464,21 +635,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void _openKeyboardUnlocked() {
     inputModel.keyboardInputAllowed = true;
     gFFI.invokeMethod("enable_soft_keyboard", true);
-    // destroy first, so that our _value trick can work
-    _value = initText;
-    _textController.text = _value;
-    setState(() => _showEdit = false);
+    _mobileFocusNode.unfocus();
+    setState(() => _showEdit = true);
     _timer?.cancel();
-    _timer = Timer(kMobileDelaySoftKeyboard, () {
-      // show now, and sleep a while to requestFocus to
-      // make sure edit ready, so that keyboard won't show/hide/show/hide happen
-      setState(() => _showEdit = true);
-      _timer?.cancel();
-      _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
-        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-            overlays: SystemUiOverlay.values);
-        _mobileFocusNode.requestFocus();
-      });
+    _timer = Timer(kMobileDelaySoftKeyboard, () async {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
+          overlays: SystemUiOverlay.values);
+      // ExcludeFocus must rebuild before the input can accept a focus request.
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted && _showEdit) _mobileFocusNode.requestFocus();
     });
   }
 
@@ -516,13 +681,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   ),
                   backgroundColor: MyTheme.accent,
                   onPressed: () {
+                    if (keyboardIsVisible) {
+                      _closeMobileTextInput();
+                      return;
+                    }
                     setState(() {
-                      if (keyboardIsVisible) {
-                        _showEdit = false;
-                        gFFI.invokeMethod("enable_soft_keyboard", false);
-                        _mobileFocusNode.unfocus();
-                        _physicalFocusNode.requestFocus();
-                      } else if (_showGestureHelp) {
+                      if (_showGestureHelp) {
                         _showGestureHelp = false;
                       } else {
                         _showBar = !_showBar;
@@ -572,6 +736,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                         : RawTouchGestureDetectorRegion(
                                             child: getBodyForMobile(),
                                             ffi: gFFI,
+                                            // Text sent before the tap is confirmed
+                                            // still belongs to the previous field.
+                                            onBeforeSingleTap: _textController
+                                                .resetSentContext,
                                           )),
                               );
                             }),
@@ -585,11 +753,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(event,
-      remoteFocused: _physicalFocusNode.hasPrimaryFocus, inputModel: inputModel);
+      remoteFocused: _physicalFocusNode.hasPrimaryFocus ||
+          _mobileFocusNode.hasPrimaryFocus,
+      inputModel: inputModel);
 
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);
-    return RawPointerMouseRegion(
+    final canvas = RawPointerMouseRegion(
       cursor: ffiModel.keyboard ? SystemMouseCursors.none : MouseCursor.defer,
       inputModel: inputModel,
       // Disable RawKeyFocusScope before the connecting is established.
@@ -601,6 +771,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               child: child)
           : child,
     );
+    return Stack(children: [
+      canvas,
+      ExcludeFocus(
+        excluding: !_showEdit,
+        child: Offstage(offstage: !_showEdit, child: _buildMobileTextInput()),
+      ),
+    ]);
   }
 
   Widget getBottomAppBar() {
@@ -713,25 +890,30 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !gFFI.canvasModel.cursorEmbedded &&
       !gFFI.inputModel.relativeMouseMode.value;
 
+  // The cached key bar bounds can lag behind a tap that collapses the bar.
+  Widget _resetImeOnPointerDown(Widget child) => Listener(
+        onPointerDown: (_) => _textController.resetContext(),
+        child: child,
+      );
+
   // The key bar sits above the canvas, outside its gesture region: a touch on the bar must not
   // also reach the canvas recognizers, which would send it to the remote as a mouse event.
   // The cursor and the touch-mode virtual mouse stay above the bar, as they were inside the canvas
   // stack. The mouse-mode virtual mouse stays inside the region: see getBodyForMobile.
   Widget withKeyHelpTools(Widget body) => Stack(children: [
-        Positioned.fill(child: body),
+        Positioned.fill(child: _resetImeOnPointerDown(body)),
         Obx(() {
           final chatKeyboardRequested =
               gFFI.chatModel.softKeyboardRequested.value;
           return KeyHelpTools(
               keyboardIsVisible: keyboardVisibilityController.isVisible &&
                   (_showEdit || chatKeyboardRequested),
+              onModifiersChanged: () => setState(() {}),
               showGestureHelp: _showGestureHelp);
         }),
         if (showCursorPaint) CursorPaint(widget.id),
         if (gFFI.ffiModel.touchMode)
-          FloatingMouse(
-            ffi: gFFI,
-          ),
+          _resetImeOnPointerDown(FloatingMouse(ffi: gFFI)),
       ]);
 
   Widget getBodyForMobile() {
@@ -744,36 +926,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               top: 10,
               right: 10,
               child: QualityMonitor(gFFI.qualityMonitorModel),
-            ),
-            SizedBox(
-              width: 0,
-              height: 0,
-              child: !_showEdit
-                  ? Container()
-                  : TextFormField(
-                      textInputAction: TextInputAction.newline,
-                      autocorrect: false,
-                      // Flutter 3.16.9 Android.
-                      // `enableSuggestions` causes secure keyboard to be shown.
-                      // https://github.com/flutter/flutter/issues/139143
-                      // https://github.com/flutter/flutter/issues/146540
-                      // enableSuggestions: false,
-                      autofocus: true,
-                      focusNode: _mobileFocusNode,
-                      maxLines: null,
-                      controller: _textController,
-                      // trick way to make backspace work always
-                      keyboardType: TextInputType.multiline,
-                      // `onChanged` may be called depending on the input method if this widget is wrapped in
-                      // `Focus(onKeyEvent: ..., child: ...)`
-                      // For `Backspace` button in the soft keyboard:
-                      // en/fr input method:
-                      //      1. The button will not trigger `onKeyEvent` if the text field is not empty.
-                      //      2. The button will trigger `onKeyEvent` if the text field is empty.
-                      // ko/zh/ja input method: the button will trigger `onKeyEvent`
-                      //                     and the event will not popup if `KeyEventResult.handled` is returned.
-                      onChanged: handleSoftKeyboardInput,
-                    ).workaroundFreezeLinuxMint(),
             ),
           ];
           // Holding a virtual button while another finger drags needs both pointers in the canvas
@@ -1003,12 +1155,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 class KeyHelpTools extends StatefulWidget {
   final bool keyboardIsVisible;
   final bool showGestureHelp;
+  final VoidCallback? onModifiersChanged;
 
   /// need to show by external request, etc [keyboardIsVisible] or [changeTouchMode]
   bool get requestShow => keyboardIsVisible || showGestureHelp;
 
   KeyHelpTools(
-      {required this.keyboardIsVisible, required this.showGestureHelp});
+      {required this.keyboardIsVisible,
+      required this.showGestureHelp,
+      this.onModifiersChanged});
 
   @override
   State<KeyHelpTools> createState() => _KeyHelpToolsState();
@@ -1024,7 +1179,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
   InputModel get inputModel => gFFI.inputModel;
 
   Widget wrap(String text, void Function() onPressed,
-      {bool? active, IconData? icon}) {
+      {bool? active, IconData? icon, bool modifier = false}) {
     return TextButton(
         style: TextButton.styleFrom(
           minimumSize: Size(0, 0),
@@ -1041,7 +1196,12 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
             ? Icon(icon, size: 14, color: Colors.white)
             : Text(translate(text),
                 style: TextStyle(color: Colors.white, fontSize: 11)),
-        onPressed: onPressed);
+        onPressed: modifier
+            ? () {
+                onPressed();
+                widget.onModifiersChanged?.call();
+              }
+            : onPressed);
   }
 
   _updateRect() {
@@ -1080,16 +1240,16 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
     final modifiers = <Widget>[
       wrap('Ctrl ', () {
         setState(() => inputModel.ctrl = !inputModel.ctrl);
-      }, active: inputModel.ctrl),
+      }, active: inputModel.ctrl, modifier: true),
       wrap(' Alt ', () {
         setState(() => inputModel.alt = !inputModel.alt);
-      }, active: inputModel.alt),
+      }, active: inputModel.alt, modifier: true),
       wrap('Shift', () {
         setState(() => inputModel.shift = !inputModel.shift);
       }, active: inputModel.shift),
       wrap(isMac ? ' Cmd ' : ' Win ', () {
         setState(() => inputModel.command = !inputModel.command);
-      }, active: inputModel.command),
+      }, active: inputModel.command, modifier: true),
     ];
     final keys = <Widget>[
       wrap(
