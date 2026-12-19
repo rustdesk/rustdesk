@@ -1,6 +1,17 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/mobile/utils/mobile_ime_edit.dart';
 import 'package:flutter_hbb/mobile/utils/mobile_ime_input.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+void expectEdit(MobileImeEdit edit,
+    {int moveBefore = 0,
+    int backspaces = 0,
+    String text = '',
+    int moveAfter = 0,
+    String? reason}) {
+  final actual = (edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter);
+  expect(actual, (moveBefore, backspaces, text, moveAfter), reason: reason);
+}
 
 void main() {
   MobileImeInput atCaret(String text, int from, [int? to]) {
@@ -21,8 +32,7 @@ void main() {
     final edit = input.update([
       replacement(oldText: ' กิง', start: 3, end: 3, text: '่'),
     ]);
-    expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
-        (0, 0, '่', 0));
+    expectEdit(edit, text: '่');
   });
 
   test('deleting a Thai tone before a suffix does not retype the base', () {
@@ -30,8 +40,7 @@ void main() {
     final edit = input.update([
       replacement(oldText: ' กิ่ง', start: 3, end: 4, text: ''),
     ]);
-    expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
-        (0, 1, '', 0));
+    expectEdit(edit, backspaces: 1);
   });
   for (final (name, text, start, end, expected) in [
     ('between two hearts', '❤️❤️', 3, 3, (0, 1, 0)),
@@ -94,17 +103,7 @@ void main() {
         replacement(
             oldText: ' ${text.substring(1)}', start: 0, end: 1, text: ''),
       ]);
-      expect((
-        edit.moveBefore,
-        edit.backspaces,
-        edit.text,
-        edit.moveAfter
-      ), (
-        0,
-        2,
-        '',
-        0
-      ), reason: text);
+      expectEdit(edit, backspaces: 2, reason: text);
     }
   });
 
@@ -120,20 +119,9 @@ void main() {
           text: 'x',
           composing: const TextRange(start: 3, end: 4)),
     ]);
-    expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
-        (0, 0, '', 0));
+    expectEdit(edit);
     final committed = input.update([input.commit()]);
-    expect((
-      committed.moveBefore,
-      committed.backspaces,
-      committed.text,
-      committed.moveAfter
-    ), (
-      -1,
-      2,
-      'Abx',
-      0
-    ));
+    expectEdit(committed, moveBefore: -1, backspaces: 2, text: 'Abx');
   });
 
   test('batched Backspace counts the boundary, but selection deletion does not',
@@ -170,18 +158,13 @@ void main() {
         composing: TextRange.empty,
       ),
     ]);
-    expect((move.moveBefore, move.backspaces, move.text, move.moveAfter),
-        (-3, 0, '', 0));
+    expectEdit(move, moveBefore: -3);
     final insert = input.update([
       replacement(oldText: ' hello', start: 3, end: 3, text: 'X'),
     ]);
-    expect(
-        (insert.moveBefore, insert.backspaces, insert.text, insert.moveAfter),
-        (0, 0, 'X', 0));
+    expectEdit(insert, text: 'X');
     final delete = input.update([input.backspace()]);
-    expect(
-        (delete.moveBefore, delete.backspaces, delete.text, delete.moveAfter),
-        (0, 1, '', 0));
+    expectEdit(delete, backspaces: 1);
     expect(input.value.text, ' hello');
   });
 
@@ -209,8 +192,10 @@ void main() {
             composing: TextRange.empty,
           ),
       ]);
-      expect((edit.moveBefore, edit.backspaces, edit.text, edit.moveAfter),
-          (batchCursor ? -2 : 0, 1, '', finalCursor));
+      expectEdit(edit,
+          moveBefore: batchCursor ? -2 : 0,
+          backspaces: 1,
+          moveAfter: finalCursor);
     }
   });
 

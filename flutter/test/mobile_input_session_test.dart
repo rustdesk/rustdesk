@@ -23,18 +23,7 @@ void main() {
     });
   }
 
-  test('CRLF text is submitted as one newline without an implicit Return',
-      () async {
-    final calls = <String>[];
-    final session = MobileInputSession(
-      canSend: () => true,
-      sendText: (text) async => calls.add(text),
-    );
-    await session.submit('mañana\r\n日本\r\n\n끝');
-    expect(calls, ['mañana\n日本\n\n끝']);
-  });
-
-  test('text, Return and subsequent remote keys preserve submission order',
+  test('CRLF text is normalized and sent before Return and Backspace',
       () async {
     final calls = <String>[];
     final textDone = Completer<void>();
@@ -45,14 +34,15 @@ void main() {
         await textDone.future;
       },
     );
-    final text = session.submit('你好😀');
+    const normalized = 'mañana\n你好😀\n\n끝';
+    final text = session.submit('mañana\r\n你好😀\r\n\n끝');
     final enter = session.dispatch(() async => calls.add('VK_RETURN'));
     final key = session.dispatch(() async => calls.add('VK_BACK'));
     await Future<void>.delayed(Duration.zero);
-    expect(calls, ['你好😀']);
+    expect(calls, [normalized]);
     textDone.complete();
     await Future.wait([text, enter, key]);
-    expect(calls, ['你好😀', 'VK_RETURN', 'VK_BACK']);
+    expect(calls, [normalized, 'VK_RETURN', 'VK_BACK']);
   });
 
   test('failure cancels queued commands without retrying submitted text',

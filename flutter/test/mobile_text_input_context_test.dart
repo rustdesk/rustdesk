@@ -98,14 +98,20 @@ void main() {
       (tester) async {
     final input = InputFixture();
     await input.mount(tester);
-    await input.type(tester, 'he',
-        composing: defaultTargetPlatform == TargetPlatform.android);
+    await input.type(tester, 'he', composing: true);
     final client = currentClient(tester);
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
     await lateEdit(tester, client, insertion: false);
+    final afterFirstReturn = [
+      ('he', false),
+      if (defaultTargetPlatform == TargetPlatform.android) ('', true),
+    ];
+    expect(input.sent, afterFirstReturn);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(input.sent, [...afterFirstReturn, ('', true)]);
     expect(input.errors, isEmpty);
-    expect(input.sent, [('he', false), ('', true)]);
     await input.type(tester, 'x');
     expect(input.sent.last, ('x', false));
     expect(tester.testTextInput.hasAnyClients, isTrue);
