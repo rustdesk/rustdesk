@@ -1,0 +1,6 @@
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+COPY chrome.deb /tmp/chrome.deb
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends xvfb openbox xterm xdotool x11-utils x11-xkb-utils xkb-data x11-xserver-utils \
+    dbus-x11 fonts-dejavu-core imagemagick python3 nodejs npm ca-certificates /tmp/chrome.deb >/dev/null && rm -rf /var/lib/apt/lists/* /tmp/chrome.deb
+RUN mkdir -p /drv && cd /drv && npm init -y >/dev/null && npm install --silent playwright-core@1.49.1 >/dev/null && node -e "require('playwright-core'); console.log('pw ok')"

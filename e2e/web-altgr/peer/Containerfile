@@ -1,0 +1,4 @@
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+COPY rustdesk.deb /tmp/rustdesk.deb
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends xvfb openbox xterm python3 xdotool x11-utils x11-xkb-utils xkb-data dbus-x11 fonts-dejavu-core imagemagick /tmp/rustdesk.deb >/dev/null && rm -rf /var/lib/apt/lists/* /tmp/rustdesk.deb
