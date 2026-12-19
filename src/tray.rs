@@ -141,18 +141,9 @@ fn make_tray() -> hbb_common::ResultType<()> {
         event_loop.set_activation_policy(tao::platform::macos::ActivationPolicy::Accessory);
     }
     event_loop.run(move |event, _, control_flow| {
-        // On macOS the `--server` tray is an NSApplication with the app's bundle id, so macOS can
-        // terminate it from outside, e.g. System Settings "Quit & Reopen" after a Screen Recording
-        // or Accessibility change. AppKit then exits with status 0, which launchd does not restart
-        // (`KeepAlive.SuccessfulExit = false`). Exit with -1 instead, like `Data::Close`, while the
-        // service is still installed. "Stop service" removes the agent plist before quitting, so
-        // an intentional stop still ends with the server stopped.
         #[cfg(target_os = "macos")]
         if let tao::event::Event::LoopDestroyed = event {
-            if crate::is_server() && crate::platform::is_installed_daemon(false) {
-                log::info!("--server terminated while the service is installed, exit(-1)");
-                std::process::exit(-1);
-            }
+            crate::platform::macos::exit_server_on_loop_destroyed();
         }
         *control_flow = ControlFlow::WaitUntil(
             std::time::Instant::now() + std::time::Duration::from_millis(100),
