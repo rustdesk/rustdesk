@@ -154,9 +154,9 @@ Future<void> submitMobileText(
           !text.contains(_outsidePrintableAscii));
   // Tab can move focus, and numeric fields can trim tabs or line breaks.
   // A later correction could then erase text that preceded the paste.
-  if ((peer.platform == kPeerPlatformLinux &&
+  if (((peer.platform == kPeerPlatformLinux ||
+              peer.platform == kPeerPlatformWindows) &&
           text.contains(RegExp(r'[\t\r\n]'))) ||
-      (peer.platform == kPeerPlatformWindows && text.contains('\n')) ||
       (waylandKeys && text.contains(RegExp(r'''['"`~@^=+\[\]{}\\|]''')))) {
     resetContext();
   }
