@@ -2092,6 +2092,9 @@ impl Connection<'_> {
         {
             if crate::platform::current_is_wayland() {
                 platform_additions.insert("is_wayland".into(), json!(true));
+                if input_service::wayland_use_uinput() {
+                    platform_additions.insert("wayland_uinput".into(), json!(true));
+                }
             }
         }
         #[cfg(target_os = "windows")]
