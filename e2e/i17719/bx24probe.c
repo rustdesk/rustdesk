@@ -43,6 +43,19 @@ int main(int argc, char **argv) {
             printf(" %s=%u,%u,%u", bars[i], px[2], px[1], px[0]);
         }
         printf("\n");
+        if (argc > 4) {
+            FILE *o = fopen(argv[4], "wb");
+            if (o) {
+                fprintf(o, "P6\n%u %u\n255\n", f.width, f.height);
+                for (uint32_t yy = 0; yy < f.height; yy++)
+                    for (uint32_t xx = 0; xx < f.width; xx++) {
+                        const uint8_t *q = p + (size_t)yy * f.stride + (size_t)xx * 4;
+                        uint8_t rgb[3] = {q[2], q[1], q[0]};
+                        fwrite(rgb, 1, 3, o);
+                    }
+                fclose(o);
+            }
+        }
         p_drmtap_frame_release(ctx, &f);
     }
     p_drmtap_close(ctx);
