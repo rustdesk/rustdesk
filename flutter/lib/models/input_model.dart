@@ -198,6 +198,9 @@ class ToReleaseRawKeys {
   RawKeyEvent? lastLCommandKeyEvent;
   RawKeyEvent? lastRCommandKeyEvent;
   RawKeyEvent? lastSuperKeyEvent;
+  // GTK decodes both Win keys to superKey, so the right one needs its own
+  // record, or holding both replays only one release.
+  RawKeyEvent? lastRSuperKeyEvent;
 
   reset() {
     lastLShiftKeyEvent = null;
@@ -209,12 +212,14 @@ class ToReleaseRawKeys {
     lastLCommandKeyEvent = null;
     lastRCommandKeyEvent = null;
     lastSuperKeyEvent = null;
+    lastRSuperKeyEvent = null;
   }
 
   // Track by the key itself, not by the modifier flags: with Ctrl held, a
   // Super press also has isControlPressed set and must still be recorded,
   // or its release is never replayed and Win stays down on the peer.
-  void _set(LogicalKeyboardKey logicKey, RawKeyEvent? e) {
+  void _set(LogicalKeyboardKey logicKey, PhysicalKeyboardKey physicalKey,
+      RawKeyEvent? e) {
     if (logicKey == LogicalKeyboardKey.altLeft) {
       lastLAltKeyEvent = e;
     } else if (logicKey == LogicalKeyboardKey.altRight) {
@@ -231,16 +236,19 @@ class ToReleaseRawKeys {
       lastLCommandKeyEvent = e;
     } else if (logicKey == LogicalKeyboardKey.metaRight) {
       lastRCommandKeyEvent = e;
+    } else if (logicKey == LogicalKeyboardKey.superKey &&
+        physicalKey == PhysicalKeyboardKey.metaRight) {
+      lastRSuperKeyEvent = e;
     } else if (logicKey == LogicalKeyboardKey.superKey) {
       lastSuperKeyEvent = e;
     }
   }
 
   updateKeyDown(LogicalKeyboardKey logicKey, RawKeyDownEvent e) =>
-      _set(logicKey, e);
+      _set(logicKey, e.physicalKey, e);
 
   updateKeyUp(LogicalKeyboardKey logicKey, RawKeyUpEvent e) =>
-      _set(logicKey, null);
+      _set(logicKey, e.physicalKey, null);
 
   release(KeyEventResult Function(RawKeyEvent e) handleRawKeyEvent) {
     for (final key in [
@@ -253,6 +261,7 @@ class ToReleaseRawKeys {
       lastLCommandKeyEvent,
       lastRCommandKeyEvent,
       lastSuperKeyEvent,
+      lastRSuperKeyEvent,
     ]) {
       if (key != null) {
         handleRawKeyEvent(RawKeyUpEvent(
