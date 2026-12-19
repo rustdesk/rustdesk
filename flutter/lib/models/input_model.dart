@@ -1155,6 +1155,53 @@ class InputModel {
     );
   }
 
+  // A compositor shortcut such as Super+1 takes focus before Super is
+  // released. The release replayed then is a lone Win tap that opens Start on
+  // Windows, so tap Ctrl on the peer while Win is still down.
+  void _maskLostRawWinRelease() {
+    // handleRawKeyEvent drops the replay here, so the record is never cleared
+    // and every later crossing would tap again.
+    if (isViewOnly || !isInputSourceFlutter) return;
+    // Only the replayed release of a physical Win key can open Start; a key
+    // remapped to Super reaches the peer as itself.
+    if (peerPlatform != kPeerPlatformWindows ||
+        ![
+          toReleaseRawKeys.lastLCommandKeyEvent,
+          toReleaseRawKeys.lastRCommandKeyEvent,
+          toReleaseRawKeys.lastSuperKeyEvent,
+        ].any((e) =>
+            e?.physicalKey == PhysicalKeyboardKey.metaLeft ||
+            e?.physicalKey == PhysicalKeyboardKey.metaRight)) {
+      return;
+    }
+    final pressed = RawKeyboard.instance.keysPressed;
+    if (pressed.any({
+          LogicalKeyboardKey.controlLeft,
+          LogicalKeyboardKey.controlRight,
+          LogicalKeyboardKey.altLeft,
+          LogicalKeyboardKey.altRight,
+          LogicalKeyboardKey.shiftLeft,
+          LogicalKeyboardKey.shiftRight,
+        }.contains) ||
+        // Swapped, Super reaches Windows as Ctrl.
+        bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: 'allow_swap_key')) {
+      return;
+    }
+    // A single press message, so Ctrl cannot stay down on the peer. Meta keeps
+    // the legacy modifier sync from releasing Win before Ctrl.
+    bind.sessionInputKey(
+      sessionId: sessionId,
+      name: 'VK_CONTROL',
+      down: false,
+      press: true,
+      alt: false,
+      ctrl: false,
+      shift: false,
+      command: true,
+    );
+  }
+
   void _syncFlutterShortcutModifiersAfterViewOnly(PhysicalKeyboardKey incoming,
       {bool raw = false}) {
     if (!isInputSourceFlutter) return;
@@ -1444,6 +1491,7 @@ class InputModel {
 
   void enterOrLeave(bool enter) {
     toReleaseKeys.release(handleKeyEvent);
+    _maskLostRawWinRelease();
     toReleaseRawKeys.release(handleRawKeyEvent);
     _pointerMovedAfterEnter = false;
     _pointerInsideImage = enter;
