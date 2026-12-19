@@ -31,20 +31,14 @@ void main() {
     });
   });
 
-  test('iOS requests NumLock only for plain digits on Wayland uinput', () {
-    bool request(PhysicalKeyboardKey key,
-            {bool modified = false, bool uinput = true}) =>
-        shouldRequestIosNumLock(key.usbHidUsage & 0xFFFF,
-            modified: modified,
-            platformAdditions: uinput ? {'wayland_uinput': true} : {});
-
-    expect(request(PhysicalKeyboardKey.numpad4, uinput: false), isFalse);
-    expect(request(PhysicalKeyboardKey.numpad4, modified: true), isFalse);
-    expect(request(PhysicalKeyboardKey.numpad1), isTrue);
-    expect(request(PhysicalKeyboardKey.numpad4), isTrue);
-    expect(request(PhysicalKeyboardKey.numpad0), isTrue);
-    expect(request(PhysicalKeyboardKey.digit4), isFalse);
-    expect(request(PhysicalKeyboardKey.numpadDecimal), isFalse);
+  test('iOS requests NumLock only for unmodified input on Wayland uinput', () {
+    const uinput = {'wayland_uinput': true};
+    expect(shouldRequestIosNumLock(modified: false, platformAdditions: uinput),
+        isTrue);
+    expect(shouldRequestIosNumLock(modified: true, platformAdditions: uinput),
+        isFalse);
+    expect(shouldRequestIosNumLock(modified: false, platformAdditions: {}),
+        isFalse);
   });
 
   group('shouldApplyTerminalInputModifiers', () {

@@ -560,7 +560,7 @@ class InputModel {
     return isUpper != shiftPressed;
   }
 
-  int _buildLockModes(bool iosCapsLock, {int? usbHid}) {
+  int _buildLockModes(bool iosCapsLock) {
     const capslock = 1;
     const numlock = 2;
     const scrolllock = 3;
@@ -569,7 +569,12 @@ class InputModel {
       if (iosCapsLock) {
         lockModes |= (1 << capslock);
       }
-      // Ignore "NumLock/ScrollLock" on iOS for now.
+      // Rust applies NumLock only to keypad digits, decimal and operators.
+      if (shouldRequestIosNumLock(
+          modified: ctrl || alt || shift || command,
+          platformAdditions: parent.target?.ffiModel.pi.platformAdditions)) {
+        lockModes |= (1 << numlock);
+      }
     } else {
       if (HardwareKeyboard.instance.lockModesEnabled
           .contains(KeyboardLockMode.capsLock)) {
@@ -583,13 +588,6 @@ class InputModel {
           .contains(KeyboardLockMode.scrollLock)) {
         lockModes |= (1 << scrolllock);
       }
-    }
-    if (isIOS &&
-        usbHid != null &&
-        shouldRequestIosNumLock(usbHid,
-            modified: ctrl || alt || shift || command,
-            platformAdditions: parent.target?.ffiModel.pi.platformAdditions)) {
-      lockModes |= (1 << numlock);
     }
     return lockModes;
   }
@@ -1236,7 +1234,7 @@ class InputModel {
   /// Send Key Event
   void newKeyboardMode(
       String character, int usbHid, bool down, bool iosCapsLock) {
-    final lockModes = _buildLockModes(iosCapsLock, usbHid: usbHid);
+    final lockModes = _buildLockModes(iosCapsLock);
     bind.sessionHandleFlutterKeyEvent(
         sessionId: sessionId,
         character: character,

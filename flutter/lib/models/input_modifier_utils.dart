@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import '../consts.dart';
 
 /// Identifies where terminal input originated so paste data can bypass all
 /// keyboard-only transformations.
@@ -46,13 +47,12 @@ bool shouldReleaseStaleMobileShift({
 }
 
 // Portal hosts cannot query NumLock. Requesting it there can switch it off.
-bool shouldRequestIosNumLock(int usbHid,
-    {required bool modified, required Map<String, dynamic>? platformAdditions}) {
-  if (modified || platformAdditions?['wayland_uinput'] != true) return false;
-  // The bridge uses the low 16 bits. Keypad 0 follows 9 in USB HID.
-  const usageMask = 0xFFFF;
-  return usbHid >= (PhysicalKeyboardKey.numpad1.usbHidUsage & usageMask) &&
-      usbHid <= (PhysicalKeyboardKey.numpad0.usbHidUsage & usageMask);
+bool shouldRequestIosNumLock({
+  required bool modified,
+  required Map<String, dynamic>? platformAdditions,
+}) {
+  return !modified &&
+      platformAdditions?[kPlatformAdditionsWaylandUinput] == true;
 }
 
 /// Applies the terminal Ctrl/Alt one-shot modifiers to a single input payload.
