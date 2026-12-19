@@ -153,3 +153,34 @@ fn both_outputs_failing_retains_format_and_paces_recovery() {
     });
     assert_eq!(attempts, 1);
 }
+
+#[test]
+fn default_output_switch_discards_old_output_and_restarts_without_a_new_format() {
+    let (mut handler, _) = recovery_handler();
+    let _ = begin_pending(&mut handler);
+    handler.audio_buffer.append_pcm2(&[0.5; 64]);
+    let now = Instant::now();
+
+    handler.default_output_changed(now);
+    assert!(drain_audio(&handler).is_empty());
+
+    handler.recover_playback_with(now, |candidate, requested| {
+        assert_eq!(requested, format(INPUT_RATE, CHANNELS));
+        install_output(candidate, Arc::new(AtomicBool::new(false)));
+        candidate.channels = CHANNELS;
+        candidate.audio_decoder = Some(decoder(INPUT_RATE));
+        candidate.audio_resampler =
+            create_audio_resampler(INPUT_RATE, OUTPUT_RATE, CHANNELS).unwrap();
+        Ok(())
+    });
+    handler.handle_frame(audio_frame());
+    assert!(!drain_audio(&handler).is_empty());
+}
+
+#[test]
+fn default_output_switch_before_first_audio_format_does_not_open_playback() {
+    let mut handler = AudioHandler::default();
+    let now = Instant::now();
+    handler.default_output_changed(now);
+    handler.recover_playback_with(now, |_, _| panic!("No audio format received yet"));
+}

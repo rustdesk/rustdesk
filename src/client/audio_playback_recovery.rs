@@ -1,4 +1,7 @@
-use super::{AudioDecoder, AudioFormat, AudioHandler, MediaData, Mono, Stereo};
+use super::{
+    audio_output_watch::OutputWatch, AudioDecoder, AudioFormat, AudioHandler, MediaData, Mono,
+    Stereo,
+};
 use cpal::StreamError;
 use crossbeam_queue::SegQueue;
 use hbb_common::{log, tokio::time::Instant, ResultType};
@@ -154,12 +157,29 @@ impl AudioHandler {
         self.finish_playback_start(result);
     }
 
+    pub(super) fn default_output_changed(&mut self, now: Instant) {
+        if self.playback_recovery.format.is_none() {
+            // The first stream will already open on the current default endpoint.
+            return;
+        }
+        log::info!("Windows default audio output changed; replacing the playback stream");
+        // Don't keep rendering to the old endpoint after a user-selected route change.
+        // Clearing also discards any pending replacement opened on the old route.
+        self.clear_playback_stream();
+        self.playback_recovery.retry_at = Some(now);
+    }
+
     pub(super) fn receive_audio(
         &mut self,
         receiver: &mpsc::Receiver<MediaData>,
+        output_watch: Option<&OutputWatch>,
     ) -> Result<MediaData, mpsc::RecvError> {
         receive_with_recovery(receiver, RECOVERY_INTERVAL, || {
-            self.recover_playback_with(Instant::now(), Self::restart_playback);
+            let now = Instant::now();
+            if output_watch.is_some_and(OutputWatch::take_changed) {
+                self.default_output_changed(now);
+            }
+            self.recover_playback_with(now, Self::restart_playback);
         })
     }
 }
