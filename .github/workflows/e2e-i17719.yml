@@ -1,0 +1,65 @@
+# Throwaway command loop for issue #17719: a Kubuntu 26.04 (Plasma 6, KWin Wayland) VM on QEMU std
+# VGA (bochs-drm, no render node), RustDesk installed as a service, a Flutter controller under Xvfb
+# on the runner. Runs every new e2e/i17719/cmd/*.sh on the branch. RESULT lines go to this log and
+# to results.txt on e2e/i17719-out; everything else is pushed there encrypted to e2e/i17719/e2e.pub.
+name: e2e i17719 bochs BX24
+
+on:
+  push:
+    branches: [e2e/i17719]
+    paths: [.github/workflows/e2e-i17719.yml]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - name: command loop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BR: e2e/i17719
+        run: |
+          set -u
+          export W=$HOME/w; mkdir -p $W/out; cd $W
+          REPO="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git config --global user.name e2e; git config --global user.email e2e@localhost
+          git init -q src && git -C src remote add origin "$REPO"
+          git init -q outrepo && git -C outrepo remote add origin "$REPO"
+          touch done.txt $W/out/results.txt
+          push_out() {
+            rm -f $W/outrepo/*
+            grep -h '^RESULT' $W/out/results.txt > $W/outrepo/results.txt || true
+            tar -czf $W/o.tgz -C $W out
+            k=$(openssl rand -hex 32); iv=$(openssl rand -hex 16)
+            openssl enc -aes-256-cbc -K "$k" -iv "$iv" -in $W/o.tgz -out $W/outrepo/out.tgz.enc
+            printf '%s\n%s\n' "$k" "$iv" | openssl pkeyutl -encrypt -pubin -inkey $W/src/e2e/i17719/e2e.pub \
+              -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 \
+              | base64 -w0 > $W/outrepo/key.b64
+            git -C $W/outrepo add -A
+            git -C $W/outrepo commit -qm "out $(date -u +%T)" --allow-empty
+            git -C $W/outrepo push -qf origin HEAD:refs/heads/${BR}-out || true
+          }
+          end=$((SECONDS + 330*60))
+          while [ $SECONDS -lt $end ]; do
+            git -C src fetch -q origin "$BR" && git -C src checkout -q -f FETCH_HEAD
+            for f in $(ls src/e2e/i17719/cmd/*.sh 2>/dev/null | sort); do
+              n=$(basename "$f" .sh)
+              grep -qx "$n" done.txt && continue
+              echo "$n" >> done.txt
+              echo "== $n start $(date -u +%T)" >> out/loop.log
+              timeout 3000 bash "$f" > "out/$n.log" 2>&1
+              echo "exit=$? $(date -u +%T)" >> "out/$n.log"
+              echo "== $n end $(date -u +%T)" >> out/loop.log
+              echo "== $n $(tail -1 out/$n.log)"
+              grep -h '^RESULT' "out/$n.log" | tee -a out/results.txt || true
+              push_out
+            done
+            [ -f src/e2e/i17719/cmd/STOP ] && break
+            sleep 10
+          done
+          push_out
+          cat $W/out/results.txt >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
