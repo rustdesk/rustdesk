@@ -1599,14 +1599,14 @@ pub fn handle_key(evt: &KeyEvent) {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn use_host_numlock(evt: &KeyEvent, platform: &str, wayland: bool) -> bool {
+pub(super) fn use_host_numlock(evt: &KeyEvent, platform: &str, uinput: bool) -> bool {
     // whoami 1.6.0 reports iOS as Platform::Unknown("iOS").
-    wayland
+    uinput
         && matches!(platform, "iOS" | "Unknown: iOS")
         && evt.mode.enum_value() == Ok(KeyboardMode::Map)
         && crate::keyboard::is_numpad_rdev_key(&crate::keyboard::keycode_to_rdev_key(evt.chr()))
-        // Older iOS clients can request NumLock. Only uinput can read it before toggling.
-        && !(LockModesHandler::is_modifier_enabled(evt, ControlKey::NumLock) && wayland_use_uinput())
+        // Older iOS clients can explicitly request NumLock.
+        && !LockModesHandler::is_modifier_enabled(evt, ControlKey::NumLock)
 }
 
 #[cfg(target_os = "linux")]
@@ -2789,6 +2789,11 @@ mod keypad_tests {
         }
         evt.set_chr(LEFT);
         assert!(!use_host_numlock(&evt, "iOS", true));
+
+        evt.set_chr(KP_DECIMAL);
+        evt.modifiers.push(ControlKey::NumLock.into());
+        assert!(!use_host_numlock(&evt, "Unknown: iOS", true));
+        assert!(!use_host_numlock(&evt, "Unknown: iOS", false));
     }
 }
 

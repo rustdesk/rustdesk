@@ -2666,7 +2666,7 @@ impl Connection<'_> {
                 use_host_numlock: use_host_numlock(
                     &msg,
                     &self.lr.my_platform,
-                    !crate::platform::is_x11(),
+                    input_service::wayland_use_uinput(),
                 ),
                 msg,
                 press,
