@@ -1605,6 +1605,8 @@ pub(super) fn use_host_numlock(evt: &KeyEvent, platform: &str, wayland: bool) ->
         && matches!(platform, "iOS" | "Unknown: iOS")
         && evt.mode.enum_value() == Ok(KeyboardMode::Map)
         && crate::keyboard::is_numpad_rdev_key(&crate::keyboard::keycode_to_rdev_key(evt.chr()))
+        // Older iOS clients can request NumLock. Only uinput can read it before toggling.
+        && !(LockModesHandler::is_modifier_enabled(evt, ControlKey::NumLock) && wayland_use_uinput())
 }
 
 #[cfg(target_os = "linux")]
@@ -1612,8 +1614,7 @@ pub(super) fn handle_wayland_keypad(evt: &KeyEvent) {
     if EXITING.load(Ordering::SeqCst) {
         return;
     }
-    // iOS reports no NumLock state. Keep CapsLock handling, but let the host
-    // interpret the mapped keypad key without toggling NumLock.
+    // Keep CapsLock handling and let the host interpret the mapped keypad key.
     let _lock = LockModesHandler::new_handler(evt, false);
     map_keyboard_mode(evt);
 }
