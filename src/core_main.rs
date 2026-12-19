@@ -105,6 +105,10 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
         i += 1;
     }
+    #[cfg(target_os = "macos")]
+    if crate::platform::is_installed() && is_user_main_ipc_scope_cli_command(&args) {
+        crate::platform::macos::use_root_home_if_root();
+    }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if args.is_empty() {
         #[cfg(target_os = "linux")]

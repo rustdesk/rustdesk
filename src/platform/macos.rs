@@ -1047,6 +1047,33 @@ pub fn is_installed() -> bool {
     false
 }
 
+/// macOS sudo keeps the caller's HOME, and the config paths follow HOME. A root CLI command would
+/// then store into the caller's own config files and replace them with root-owned copies, which
+/// the caller's `--server` can no longer read. Use root's own home instead, as sudo does on Linux.
+/// Must run before anything loads the config.
+pub fn use_root_home_if_root() {
+    use hbb_common::libc;
+    use std::{
+        ffi::{CStr, OsStr},
+        os::unix::ffi::OsStrExt,
+    };
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    // SAFETY: getpwuid returns null or a pointer to static storage, copied before any other call.
+    let home = unsafe {
+        let pw = libc::getpwuid(0);
+        if pw.is_null() || (*pw).pw_dir.is_null() {
+            return;
+        }
+        CStr::from_ptr((*pw).pw_dir).to_bytes().to_vec()
+    };
+    let home = OsStr::from_bytes(&home);
+    if std::env::var_os("HOME").as_deref() != Some(home) {
+        std::env::set_var("HOME", home);
+    }
+}
+
 pub fn quit_gui() {
     unsafe {
         let () = msg_send!(NSApp(), terminate: nil);
