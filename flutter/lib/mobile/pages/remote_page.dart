@@ -141,9 +141,9 @@ Future<void> submitMobileText(
     if (text.length == 1 && text.trim().isNotEmpty) {
       return input.dispatch(() => sendKey(text, false));
     }
-    // Tab can move focus and Linefeed can be dropped. A later correction
+    // Tab can move focus and editors can ignore CR or LF. A later correction
     // must not backspace over text that was already in the field.
-    if (text.contains('\t') || text.contains('\n')) resetContext();
+    if (text.contains(RegExp(r'[\t\r\n]'))) resetContext();
   }
   final validate = mobileTextValidator(peer);
   validate?.call(text);
