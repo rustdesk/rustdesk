@@ -1,0 +1,58 @@
+# Temporary: libapp.so overlays for the #17728 follow-up e2e (Linux controller).
+name: e2e-17728b-build
+on:
+  push:
+    branches: [e2e/17728b-build]
+    paths: [RUN]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: docker.io/library/ubuntu:22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        rev:
+          - 7c6e7b8af8c19b681abe171e0240f6c31f61deed
+          - ef19f46c4
+          - dfd80a758
+    steps:
+      - name: Base tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl ca-certificates xz-utils unzip zip sudo file >/dev/null
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with: { path: h, persist-credentials: false }
+      - name: Checkout the revision
+        run: |
+          git init -q src && cd src
+          git remote add origin https://github.com/rustdesk/rustdesk.git
+          case "${{ matrix.rev }}" in
+            ef19f46c4|dfd80a758) git fetch -q --depth 5 origin refs/heads/fix/gtk-both-super-keys ;;
+            *) git fetch -q --depth 1 origin ${{ matrix.rev }} ;;
+          esac
+          git checkout -q ${{ matrix.rev }}
+          git log -1 --format='%H %s'
+          cp $GITHUB_WORKSPACE/h/bridge/generated_bridge*.dart flutter/lib/
+      - name: Deps
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+            libayatana-appindicator3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libxdo-dev libpulse-dev libva-dev >/dev/null
+          curl -sSfLo /tmp/f.tar.xz https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.24.5-stable.tar.xz
+          echo "a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae  /tmp/f.tar.xz" | sha256sum -c
+          tar xJf /tmp/f.tar.xz -C /opt
+          echo "/opt/flutter/bin" >> $GITHUB_PATH
+      - name: Build libapp.so
+        run: |
+          git config --global --add safe.directory '*'
+          cd src && mkdir -p target/release && touch target/release/liblibrustdesk.so
+          cd flutter && flutter pub get --enforce-lockfile && flutter build linux --release
+          sha256sum build/linux/x64/release/bundle/lib/libapp.so
+          cp build/linux/x64/release/bundle/lib/libapp.so $GITHUB_WORKSPACE/libapp.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libapp-${{ matrix.rev }}
+          path: libapp.so
+          retention-days: 2
