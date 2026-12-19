@@ -638,6 +638,10 @@ fn drm_enumerate_settled(reason: &str) -> Vec<DrmDisplayInfo> {
     cur
 }
 
+const DRM_REFRESH_SETTLE_STEP: std::time::Duration = std::time::Duration::from_millis(300);
+const DRM_REFRESH_SETTLE_TRIES: u32 = 10;
+/// Undriven outputs the last settled refresh saw; only a new one is waited for.
+static DRM_UNDRIVEN_SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// The SINGLE writer of DRM_DISPLAY_CACHE (+ DRM_DISPLAY_GENERATION), off the caller's thread and
 /// SINGLE-FLIGHT: a request arriving during a run coalesces into exactly one follow-up.
 fn schedule_drm_cache_refresh() {
@@ -669,16 +673,16 @@ fn schedule_drm_cache_refresh() {
         return; // a worker is already active; it will observe PENDING and refresh again
     }
     let mut slot = RefreshSlot(true);
+    let mut settle_left = DRM_REFRESH_SETTLE_TRIES;
     let spawned = std::thread::Builder::new()
         .name("drm-cache-refresh".into())
         .spawn(move || loop {
             PENDING.store(false, Ordering::Release);
-            let fresh = std::panic::catch_unwind(drm_enumerate_all_displays)
+            let (fresh, undriven) = std::panic::catch_unwind(drm_enumerate_all_displays)
                 .unwrap_or_else(|_| {
                     log::error!("drm: display enumeration panicked; treating as no displays");
                     (Vec::new(), Vec::new())
-                })
-                .0;
+                });
             let changed = {
                 let mut cache = match DRM_DISPLAY_CACHE.lock() {
                     Ok(g) => g,
@@ -694,6 +698,18 @@ fn schedule_drm_cache_refresh() {
             if changed {
                 DRM_DISPLAY_GENERATION.fetch_add(1, Ordering::Release);
                 log::info!("drm: display cache refreshed (topology changed)");
+            }
+            // A replugged output reads connected before the compositor lights its CRTC, and that
+            // modeset sends no uevent: look again while an output is newly undriven.
+            let mut seen = DRM_UNDRIVEN_SEEN.lock().unwrap_or_else(|p| p.into_inner());
+            if settle_left > 0 && undriven.iter().any(|u| !seen.contains(u)) {
+                drop(seen);
+                settle_left -= 1;
+                std::thread::sleep(DRM_REFRESH_SETTLE_STEP);
+                PENDING.store(true, Ordering::Release);
+            } else {
+                *seen = undriven;
+                settle_left = DRM_REFRESH_SETTLE_TRIES;
             }
             // Exit only if no request arrived during this enumeration. The re-check after releasing
             // the slot closes the lost-wakeup window (a request that set PENDING just before it).
