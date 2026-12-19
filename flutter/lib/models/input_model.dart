@@ -1178,6 +1178,7 @@ class InputModel {
           toReleaseRawKeys.lastLCommandKeyEvent,
           toReleaseRawKeys.lastRCommandKeyEvent,
           toReleaseRawKeys.lastSuperKeyEvent,
+          toReleaseRawKeys.lastRSuperKeyEvent,
         ].any((e) =>
             e?.physicalKey == PhysicalKeyboardKey.metaLeft ||
             e?.physicalKey == PhysicalKeyboardKey.metaRight)) {
