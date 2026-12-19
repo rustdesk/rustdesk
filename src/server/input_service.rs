@@ -1600,10 +1600,11 @@ pub fn handle_key(evt: &KeyEvent) {
 
 #[cfg(target_os = "linux")]
 pub(super) fn use_host_numlock(evt: &KeyEvent, platform: &str, wayland: bool) -> bool {
+    // whoami 1.6.0 reports iOS as Platform::Unknown("iOS").
     wayland
+        && matches!(platform, "iOS" | "Unknown: iOS")
         && evt.mode.enum_value() == Ok(KeyboardMode::Map)
         && crate::keyboard::is_numpad_rdev_key(&crate::keyboard::keycode_to_rdev_key(evt.chr()))
-        && platform == hbb_common::whoami::Platform::Ios.to_string()
 }
 
 #[cfg(target_os = "linux")]
@@ -2781,6 +2782,7 @@ mod keypad_tests {
         for code in [KP4, KP_DECIMAL] {
             evt.set_chr(code);
             assert!(use_host_numlock(&evt, "iOS", true));
+            assert!(use_host_numlock(&evt, "Unknown: iOS", true));
             assert!(!use_host_numlock(&evt, "iOS", false));
             assert!(!use_host_numlock(&evt, "Linux", true));
         }
