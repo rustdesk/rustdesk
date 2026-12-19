@@ -566,10 +566,12 @@ class InputModel {
     const scrolllock = 3;
     int lockModes = 0;
     if (isIOS) {
-      if (iosCapsLock) {
-        lockModes |= (1 << capslock);
-      }
-      // Ignore "NumLock/ScrollLock" on iOS for now.
+      lockModes = iosLockModes(
+        capslock,
+        numlock,
+        capsLock: iosCapsLock,
+        isWayland: parent.target?.ffiModel.pi.isWayland == true,
+      );
     } else {
       if (HardwareKeyboard.instance.lockModesEnabled
           .contains(KeyboardLockMode.capsLock)) {
