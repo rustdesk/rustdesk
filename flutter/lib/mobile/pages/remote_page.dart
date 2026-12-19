@@ -76,6 +76,7 @@ bool hasMobileTouchCommandModifier(InputModel inputModel) {
       (inputModel.command && !keyboard.isMetaPressed);
 }
 
+const _x11OptionalXdoVersion = '1.4.6';
 const _waylandShiftedKeysVersion = '1.2.4';
 const _waylandTextVersion = '1.4.6';
 const _waylandAsciiKeysVersion = '1.4.7';
@@ -128,6 +129,12 @@ Future<void> submitMobileText(
     final scalars = text.runes.length;
     if (!text.contains(_outsideX11KeyText) &&
         (text.length == scalars || text.characters.length == scalars)) {
+      // Older releases linked libxdo directly. Individual keys can turn ₽ into 8.
+      if (scalars > 1 &&
+          peer.version.isNotEmpty &&
+          versionCmp(peer.version, _x11OptionalXdoVersion) < 0) {
+        return input.submit(text);
+      }
       return input.submitScalarKeys(
           text, (c) => sendKey(c == ' ' ? 'VK_SPACE' : c, false));
     }
