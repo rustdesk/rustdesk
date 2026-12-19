@@ -261,6 +261,18 @@ impl RenderConverter {
         let rc = unsafe { f(self.ctx, &mut rotation) };
         super::drm_reader::plane_rotation_answer(rc, rotation)
     }
+
+    /// Whether the loaded libdrmtap exports `drmtap_set_sdr_white` (>= 0.6.2, ABI level 3).
+    pub fn supports_sdr_white(&self) -> bool {
+        self.lib.set_sdr_white.is_some()
+    }
+
+    /// Set the SDR diffuse white reference in nits (`0` = default 203, or `10..=10000`) for
+    /// HDR -> SDR tone-mapping on this render context.
+    pub fn set_sdr_white(&mut self, nits: u32) -> bool {
+        // SAFETY: self.ctx is a live render context owned by this converter.
+        unsafe { self.lib.set_sdr_white(self.ctx, nits) }
+    }
 }
 
 impl Drop for RenderConverter {
