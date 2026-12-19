@@ -45,35 +45,14 @@ bool shouldReleaseStaleMobileShift({
   return true;
 }
 
-class IosWaylandKeypad {
-  final _textKeys = <PhysicalKeyboardKey>{};
-
-  bool handle(KeyEvent event,
-      {required bool Function() useText,
-      required ValueChanged<String> sendText}) {
-    final key = event.physicalKey;
-    if (event is KeyUpEvent) return _textKeys.remove(key);
-
-    // USB HID places keypad 0 immediately after 9.
-    const digits = '1234567890';
-    final index = key.usbHidUsage - PhysicalKeyboardKey.numpad1.usbHidUsage;
-    if (index < 0 || index >= digits.length) return false;
-
-    // Modifiers can change while the digit is held.
-    if (event is KeyDownEvent) {
-      if (!useText()) {
-        _textKeys.remove(key);
-        return false;
-      }
-      _textKeys.add(key);
-    } else if (!_textKeys.contains(key)) {
-      return false;
-    }
-    sendText(digits[index]);
-    return true;
-  }
-
-  void clear() => _textKeys.clear();
+// Portal hosts cannot query NumLock. Requesting it there can switch it off.
+bool shouldRequestIosNumLock(int usbHid,
+    {required bool modified, required Map<String, dynamic>? platformAdditions}) {
+  if (modified || platformAdditions?['wayland_uinput'] != true) return false;
+  // The bridge uses the low 16 bits. Keypad 0 follows 9 in USB HID.
+  const usageMask = 0xFFFF;
+  return usbHid >= (PhysicalKeyboardKey.numpad1.usbHidUsage & usageMask) &&
+      usbHid <= (PhysicalKeyboardKey.numpad0.usbHidUsage & usageMask);
 }
 
 /// Applies the terminal Ctrl/Alt one-shot modifiers to a single input payload.

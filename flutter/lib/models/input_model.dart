@@ -392,7 +392,6 @@ class InputModel {
 
   final ToReleaseRawKeys toReleaseRawKeys = ToReleaseRawKeys();
   final ToReleaseKeys toReleaseKeys = ToReleaseKeys();
-  late final _iosWaylandKeypad = IosWaylandKeypad();
   late final _localFlutterShortcuts = LocalFlutterShortcutDispatcher(
     onTriggered: (action) {
       final ffi = parent.target;
@@ -561,7 +560,7 @@ class InputModel {
     return isUpper != shiftPressed;
   }
 
-  int _buildLockModes(bool iosCapsLock) {
+  int _buildLockModes(bool iosCapsLock, {int? usbHid}) {
     const capslock = 1;
     const numlock = 2;
     const scrolllock = 3;
@@ -584,6 +583,13 @@ class InputModel {
           .contains(KeyboardLockMode.scrollLock)) {
         lockModes |= (1 << scrolllock);
       }
+    }
+    if (isIOS &&
+        usbHid != null &&
+        shouldRequestIosNumLock(usbHid,
+            modified: ctrl || alt || shift || command,
+            platformAdditions: parent.target?.ffiModel.pi.platformAdditions)) {
+      lockModes |= (1 << numlock);
     }
     return lockModes;
   }
@@ -940,7 +946,6 @@ class InputModel {
             up: e is KeyUpEvent,
             mapMode: true);
       }
-      if (isIOS && _handleIosWaylandKeypad(e)) return KeyEventResult.handled;
       // FIXME: e.character is wrong for dead keys, eg: ^ in de
       newKeyboardMode(
           e.character ?? '',
@@ -957,18 +962,6 @@ class InputModel {
     }
 
     return KeyEventResult.handled;
-  }
-
-  bool _handleIosWaylandKeypad(KeyEvent e) {
-    if (parent.target?.ffiModel.pi.isWayland != true) return false;
-    // Older uinput hosts can ignore text or assume a US keyboard layout.
-    const minLayoutVersion = '1.5.1';
-    return _iosWaylandKeypad.handle(e,
-        useText: () =>
-            !(ctrl || alt || shift || command) &&
-            versionCmp(peerVersion, minLayoutVersion) >= 0,
-        sendText: (digit) =>
-            bind.sessionInputString(sessionId: sessionId, value: digit));
   }
 
   void _trackFlutterShortcutKey(
@@ -1243,7 +1236,7 @@ class InputModel {
   /// Send Key Event
   void newKeyboardMode(
       String character, int usbHid, bool down, bool iosCapsLock) {
-    final lockModes = _buildLockModes(iosCapsLock);
+    final lockModes = _buildLockModes(iosCapsLock, usbHid: usbHid);
     bind.sessionHandleFlutterKeyEvent(
         sessionId: sessionId,
         character: character,
@@ -1428,7 +1421,6 @@ class InputModel {
   /// Reset key modifiers to false, including [shift], [ctrl], [alt] and [command].
   void resetModifiers() {
     shift = ctrl = alt = command = false;
-    if (isIOS) _iosWaylandKeypad.clear();
     if (parent.target?.closed == true) _localFlutterShortcuts.clear();
   }
 
