@@ -3199,6 +3199,84 @@ pub(super) fn change_resolution_directly(
     }
 }
 
+pub(crate) fn current_display_frequency(name: &str) -> Option<u32> {
+    let device_name = str_to_device_name(name);
+    unsafe {
+        let mut dm: DEVMODEW = std::mem::zeroed();
+        dm.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+        if EnumDisplaySettingsW(device_name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) == 0 {
+            log::warn!(
+                "Failed to get current display frequency for '{}', error {}",
+                name,
+                io::Error::last_os_error()
+            );
+            return None;
+        }
+        (dm.dmDisplayFrequency > 1).then_some(dm.dmDisplayFrequency)
+    }
+}
+
+pub(crate) fn restore_resolution_with_frequency(
+    name: &str,
+    width: usize,
+    height: usize,
+    frequency: Option<u32>,
+) -> ResultType<()> {
+    let device_name = str_to_device_name(name);
+    let target_hz = frequency.filter(|&hz| hz > 1);
+    unsafe {
+        let mut cur_dm: DEVMODEW = std::mem::zeroed();
+        cur_dm.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+        if EnumDisplaySettingsW(device_name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut cur_dm) == 0 {
+            bail!(
+                "failed to get current display settings, error {}",
+                io::Error::last_os_error()
+            );
+        }
+        let freq_matches = target_hz.map_or(true, |hz| cur_dm.dmDisplayFrequency == hz);
+        if cur_dm.dmPelsWidth as usize == width
+            && cur_dm.dmPelsHeight as usize == height
+            && freq_matches
+        {
+            return Ok(());
+        }
+
+        let mut dm: DEVMODEW = std::mem::zeroed();
+        dm.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+        dm.dmPelsWidth = width as _;
+        dm.dmPelsHeight = height as _;
+        dm.dmFields = DM_PELSHEIGHT | DM_PELSWIDTH;
+        if let Some(hz) = target_hz {
+            dm.dmDisplayFrequency = hz;
+            dm.dmFields |= DM_DISPLAYFREQUENCY;
+            log::trace!(
+                "Change resolution of '{}' to ({},{})@{}Hz",
+                name,
+                width,
+                height,
+                hz
+            );
+        } else {
+            log::trace!("Change resolution of '{}' to ({},{})", name, width, height);
+        }
+        let res = ChangeDisplaySettingsExW(
+            device_name.as_ptr(),
+            &mut dm,
+            NULL as _,
+            CDS_UPDATEREGISTRY | CDS_GLOBAL | CDS_RESET,
+            NULL,
+        );
+        if res != DISP_CHANGE_SUCCESSFUL {
+            bail!(
+                "ChangeDisplaySettingsExW failed, res={}, error {}",
+                res,
+                io::Error::last_os_error()
+            );
+        }
+        Ok(())
+    }
+}
+
 pub fn user_accessible_folder() -> ResultType<PathBuf> {
     let disk = std::env::var("SystemDrive").unwrap_or("C:".to_string());
     let dir1 = PathBuf::from(format!("{}\\ProgramData", disk));
