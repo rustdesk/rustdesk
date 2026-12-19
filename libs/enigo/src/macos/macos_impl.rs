@@ -143,6 +143,40 @@ impl Enigo {
         self.flags |= flag;
     }
 
+    fn record_mouse_down(&mut self) {
+        let now = std::time::Instant::now();
+        if let Some(t) = self.last_click_time {
+            if t.elapsed().as_millis() as u32 <= self.double_click_interval {
+                self.multiple_click += 1;
+            } else {
+                self.multiple_click = 1;
+            }
+        }
+        self.last_click_time = Some(now);
+    }
+
+    /// Post a left button event at the absolute target even while Quartz is processing the move.
+    pub fn left_button_at(&mut self, (x, y): (i32, i32), down: bool) -> crate::ResultType {
+        let kind = if down {
+            self.record_mouse_down();
+            CGEventType::LeftMouseDown
+        } else {
+            CGEventType::LeftMouseUp
+        };
+        let src = self
+            .event_source
+            .as_ref()
+            .ok_or("Missing mouse event source")?;
+        let point = CGPoint::new(x as f64, y as f64);
+        let event = CGEvent::new_mouse_event(src.clone(), kind, point, CGMouseButton::Left)
+            .map_err(|_| "Failed to create left button event")?;
+        if self.multiple_click > 1 {
+            event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, self.multiple_click);
+        }
+        self.post(event, None);
+        Ok(())
+    }
+
     // Just check F11 for minimal changes.
     // Since enigo (legacy mode) is deprecated, it is currently in maintenance only.
     fn post(&self, event: CGEvent, keycode: Option<u16>) {
@@ -281,15 +315,7 @@ impl MouseControllable for Enigo {
     }
 
     fn mouse_down(&mut self, button: MouseButton) -> crate::ResultType {
-        let now = std::time::Instant::now();
-        if let Some(t) = self.last_click_time {
-            if t.elapsed().as_millis() as u32 <= self.double_click_interval {
-                self.multiple_click += 1;
-            } else {
-                self.multiple_click = 1;
-            }
-        }
-        self.last_click_time = Some(now);
+        self.record_mouse_down();
         let (current_x, current_y) = Self::mouse_location();
         let (button, event_type, btn_value) = match button {
             MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseDown, None),
