@@ -10,6 +10,27 @@ import 'mobile_text_input_test.dart' show InputFixture;
 void main() {
   final platforms =
       TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS});
+  testWidgets('tap confirmation clears only text sent to the previous field',
+      (tester) async {
+    final input = InputFixture();
+    await input.mount(tester);
+    final client = currentClient(tester);
+    final android = defaultTargetPlatform == TargetPlatform.android;
+    if (!android) await input.type(tester, 'n', composing: true);
+    input.controller.resetSentContext();
+    await tester.pump();
+    // Reattaching here also cancels Gboard Shift and the numeric layout.
+    expect(currentClient(tester), client);
+    if (!android) expect(tester.testTextInput.editingState?['text'], ' n');
+
+    await input.type(tester, 'g', composing: android);
+    input.controller.resetSentContext();
+    await input.type(tester, 'hello');
+    expect(input.backspaces, 0);
+    expect(input.sent, [('g', false), ('hello', false)]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: platforms);
+
   testWidgets(
       'context reset keeps web input active without reopening native IME',
       (tester) async {

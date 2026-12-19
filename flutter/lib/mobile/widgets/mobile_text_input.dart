@@ -37,7 +37,15 @@ bool isMobileEditingCommand(LogicalKeyboardKey key) =>
         key.keyId <= LogicalKeyboardKey.f12.keyId);
 
 class MobileTextInputController extends ChangeNotifier {
+  // Android IMEs also mark ordinary predictive English words as composing.
+  final _ime = MobileImeInput(
+      forwardComposing: defaultTargetPlatform == TargetPlatform.android);
+
   void resetContext() => notifyListeners();
+
+  void resetSentContext() {
+    if (_ime.hasSentText) resetContext();
+  }
 }
 
 class MobileTextInput extends StatefulWidget {
@@ -74,9 +82,7 @@ class MobileTextInput extends StatefulWidget {
 
 class _MobileTextInputState extends State<MobileTextInput>
     with TextInputClient, DeltaTextInputClient, WidgetsBindingObserver {
-  // Android IMEs also mark ordinary predictive English words as composing.
-  final _ime = MobileImeInput(
-      forwardComposing: defaultTargetPlatform == TargetPlatform.android);
+  MobileImeInput get _ime => widget.controller._ime;
   final _commandKeys = <PhysicalKeyboardKey>{};
   final _floatingCursor = MobileFloatingCursor();
   TextInputConnection? _connection;
@@ -118,7 +124,8 @@ class _MobileTextInputState extends State<MobileTextInput>
       oldWidget.controller.removeListener(_reset);
       widget.controller.addListener(_reset);
     }
-    if (oldWidget.commandMode != widget.commandMode &&
+    if ((oldWidget.controller != widget.controller ||
+            oldWidget.commandMode != widget.commandMode) &&
         widget.enabled &&
         widget.focusNode.hasFocus) {
       _reset();

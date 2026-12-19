@@ -21,6 +21,8 @@ class MobileImeInput {
   int _sentCursor = 0;
   int? _boundaryOffset = 0;
 
+  bool get hasSentText => _sent.isNotEmpty;
+
   bool get composing =>
       value.isComposingRangeValid && !value.composing.isCollapsed;
 
