@@ -732,6 +732,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                         : RawTouchGestureDetectorRegion(
                                             child: getBodyForMobile(),
                                             ffi: gFFI,
+                                            // Text sent before the tap is confirmed
+                                            // still belongs to the previous field.
+                                            onBeforeSingleTap: _textController
+                                                .resetSentContext,
                                           )),
                               );
                             }),
