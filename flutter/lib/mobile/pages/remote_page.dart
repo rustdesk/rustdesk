@@ -141,9 +141,6 @@ Future<void> submitMobileText(
     if (text.length == 1 && text.trim().isNotEmpty) {
       return input.dispatch(() => sendKey(text, false));
     }
-    // Tab can move focus and editors can ignore CR or LF. A later correction
-    // must not backspace over text that was already in the field.
-    if (text.contains(RegExp(r'[\t\r\n]'))) resetContext();
   }
   final validate = mobileTextValidator(peer);
   validate?.call(text);
@@ -155,8 +152,11 @@ Future<void> submitMobileText(
           peer.version.isNotEmpty &&
           versionCmp(peer.version, _waylandAsciiKeysVersion) >= 0 &&
           !text.contains(_outsidePrintableAscii));
-  // Windows editors can also drop Unicode line feeds.
-  if ((peer.platform == kPeerPlatformWindows && text.contains('\n')) ||
+  // Tab can move focus, and numeric fields can trim tabs or line breaks.
+  // A later correction could then erase text that preceded the paste.
+  if ((peer.platform == kPeerPlatformLinux &&
+          text.contains(RegExp(r'[\t\r\n]'))) ||
+      (peer.platform == kPeerPlatformWindows && text.contains('\n')) ||
       (waylandKeys && text.contains(RegExp(r'''['"`~@^=+\[\]{}\\|]''')))) {
     resetContext();
   }
