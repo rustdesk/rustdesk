@@ -60,25 +60,30 @@ void main() {
 
   test('Linux text dispatch follows the receiver keyboard backend', () async {
     final sent = <String>[];
-    final peer = mobileLinuxPeer('1.2.3');
+    final peer = mobileLinuxPeer('1.4.5');
     final input = MobileInputSession(
         canSend: () => true, sendText: (text) async => sent.add('seq:$text'));
     Future<void> submit(String text) => submitMobileText(input, peer, text,
         resetContext: () => sent.add('reset'),
         sendKey: (key, shift) async => sent.add(shift ? 'Shift+$key' : key));
-    // Correcting "teh" to "the" sends "he" after two Backspaces.
     await submit('a');
     await submit('é');
+    await submit('100₽');
+    await submit('10—20');
+    expect(sent, ['a', 'é', 'seq:100₽', 'seq:10—20']);
+    sent.clear();
+    peer.version = '1.4.6';
+    // Correcting "teh" to "the" sends "he" after two Backspaces.
     await submit('he');
     await submit(' A!');
     await submit('\r');
-    expect(sent, ['a', 'é', 'h', 'e', 'VK_SPACE', 'A', '!', 'seq:\r']);
+    expect(sent, ['h', 'e', 'VK_SPACE', 'A', '!', 'seq:\r']);
     sent.clear();
     await submit('\n');
     expect(sent, ['reset', 'seq:\n']);
 
     // Without libxdo, replacing a dropped paste would erase earlier text.
-    for (final word in ['你好', 'café', '안녕하세요']) {
+    for (final word in ['100₽', '你好', 'café', '안녕하세요']) {
       sent.clear();
       await submit(word);
       expect(sent, word.split(''));
@@ -91,6 +96,7 @@ void main() {
     expect(sent, ['seq:e\u0301', 'a', '😀', 'seq:👍🏽', 'seq:🇨🇦']);
 
     sent.clear();
+    peer.version = '1.2.3';
     peer.platformAdditions[kPlatformAdditionsIsWayland] = true;
     await submit('a');
     await submit('ow ');
