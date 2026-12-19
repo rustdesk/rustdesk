@@ -4747,8 +4747,7 @@ dependencies = [
 [[package]]
 name = "mio"
 version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2886843bf800fba2e3377cff24abf6379b4c4d5c6681eaf9ea5b0d15090450bd"
+source = "git+https://github.com/fufesou/mio?rev=692fe20db831014763cbb4eb7d139464b67abaf8#692fe20db831014763cbb4eb7d139464b67abaf8"
 dependencies = [
  "libc",
  "wasi 0.11.0+wasi-snapshot-preview1",
