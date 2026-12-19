@@ -569,12 +569,7 @@ class InputModel {
       if (iosCapsLock) {
         lockModes |= (1 << capslock);
       }
-      // Rust applies NumLock only to keypad digits, decimal and operators.
-      if (shouldRequestIosNumLock(
-          modified: ctrl || alt || shift || command,
-          platformAdditions: parent.target?.ffiModel.pi.platformAdditions)) {
-        lockModes |= (1 << numlock);
-      }
+      // Ignore "NumLock/ScrollLock" on iOS for now.
     } else {
       if (HardwareKeyboard.instance.lockModesEnabled
           .contains(KeyboardLockMode.capsLock)) {

@@ -288,7 +288,7 @@ enum MessageInput {
         msg: KeyEvent,
         press: bool,
         #[cfg(target_os = "linux")]
-        from_ios: bool,
+        use_host_numlock: bool,
     },
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Pointer((PointerDeviceEvent, i32)),
@@ -1387,12 +1387,14 @@ impl Connection<'_> {
                         mut msg,
                         press,
                         #[cfg(target_os = "linux")]
-                        from_ios,
+                        use_host_numlock,
                     } => {
                         #[cfg(target_os = "linux")]
-                        if from_ios {
-                            uinput::filter_ios_numlock(&mut msg);
-                        }
+                        let handle_key = if use_host_numlock {
+                            handle_wayland_keypad
+                        } else {
+                            handle_key
+                        };
                         sent_keys = true;
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
@@ -2107,9 +2109,6 @@ impl Connection<'_> {
             if crate::platform::current_is_wayland() {
                 platform_additions.insert("is_wayland".into(), json!(true));
             }
-            if input_service::wayland_use_uinput() {
-                platform_additions.insert("wayland_uinput".into(), json!(true));
-            }
         }
         #[cfg(target_os = "windows")]
         {
@@ -2663,10 +2662,14 @@ impl Connection<'_> {
         // Switch to the primary display.
         self.tx_input
             .send(MessageInput::Key {
+                #[cfg(target_os = "linux")]
+                use_host_numlock: use_host_numlock(
+                    &msg,
+                    &self.lr.my_platform,
+                    !crate::platform::is_x11(),
+                ),
                 msg,
                 press,
-                #[cfg(target_os = "linux")]
-                from_ios: self.lr.my_platform == "iOS",
             })
             .ok();
     }

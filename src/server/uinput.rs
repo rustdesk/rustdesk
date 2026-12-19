@@ -13,8 +13,6 @@ use hbb_common::{
 mod layout;
 pub(crate) mod session;
 
-pub(super) use layout::filter_ios_numlock;
-
 pub(super) fn prepare_layout(event: &base::message_proto::KeyEvent) {
     layout::prepare_layout(event);
 }

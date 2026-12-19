@@ -1,6 +1,5 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import '../consts.dart';
 
 /// Identifies where terminal input originated so paste data can bypass all
 /// keyboard-only transformations.
@@ -44,15 +43,6 @@ bool shouldReleaseStaleMobileShift({
     return false;
   }
   return true;
-}
-
-// Portal hosts cannot query NumLock. Requesting it there can switch it off.
-bool shouldRequestIosNumLock({
-  required bool modified,
-  required Map<String, dynamic>? platformAdditions,
-}) {
-  return !modified &&
-      platformAdditions?[kPlatformAdditionsWaylandUinput] == true;
 }
 
 /// Applies the terminal Ctrl/Alt one-shot modifiers to a single input payload.

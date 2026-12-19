@@ -31,16 +31,6 @@ void main() {
     });
   });
 
-  test('iOS requests NumLock only for unmodified input on Wayland uinput', () {
-    const uinput = {'wayland_uinput': true};
-    expect(shouldRequestIosNumLock(modified: false, platformAdditions: uinput),
-        isTrue);
-    expect(shouldRequestIosNumLock(modified: true, platformAdditions: uinput),
-        isFalse);
-    expect(shouldRequestIosNumLock(modified: false, platformAdditions: {}),
-        isFalse);
-  });
-
   group('shouldApplyTerminalInputModifiers', () {
     test('rejects terminal control bytes and multi-character sequences', () {
       for (final input in ['\x00', '\x03', '\t', '\n', '\r', '\x1B', '\x7F']) {
