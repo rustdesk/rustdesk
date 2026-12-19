@@ -106,7 +106,9 @@ mod installer_shell;
 pub(crate) mod keyboard;
 mod verified_update;
 mod msi_registry;
-pub(crate) use acl::current_process_user_sid_string;
+pub(crate) use acl::{
+    current_process_user_sid_string, ipc_session_user_sid_string, process_user_sid_string,
+};
 pub use acl::set_path_permission;
 use installer_handoff::{run_cmds, InstallCommands};
 use installer_shell::{

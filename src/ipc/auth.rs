@@ -141,6 +141,17 @@ pub(crate) fn is_allowed_windows_session_scoped_peer(
         )
 }
 
+#[cfg(any(windows, test))]
+pub(super) const SYSTEM_SID: &str = "S-1-5-18";
+
+#[cfg(any(windows, test))]
+fn is_allowed_windows_main_peer_account(
+    peer_sid: Option<&str>,
+    expected_sid: Option<&str>,
+) -> bool {
+    peer_sid.is_some_and(|sid| sid == SYSTEM_SID || Some(sid) == expected_sid)
+}
+
 #[cfg(windows)]
 #[inline]
 fn is_allowed_windows_portable_service_peer(
@@ -778,7 +789,7 @@ where
 
 #[cfg(windows)]
 impl ConnectionTmpl<parity_tokio_ipc::Connection> {
-    fn peer_pid(&self) -> Option<u32> {
+    pub(super) fn peer_pid(&self) -> Option<u32> {
         let pipe_handle = self.inner.get_ref().as_raw_handle();
         if pipe_handle.is_null() {
             return None;
@@ -807,16 +818,18 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
         let server_session_id = crate::platform::windows::get_current_process_session_id();
         let peer_session_id =
             peer_pid.and_then(crate::platform::windows::get_session_id_of_process);
-        let peer_is_system_result =
-            peer_pid.map(crate::platform::windows::is_process_running_as_system);
-        let peer_is_system = peer_is_system_result
+        let peer_sid_result = peer_pid.map(crate::platform::windows::process_user_sid_string);
+        let peer_sid = peer_sid_result
             .as_ref()
-            .and_then(|r| r.as_ref().ok().copied());
-        let session_authorized = is_allowed_windows_session_scoped_peer(
-            peer_is_system.unwrap_or(false),
-            peer_session_id,
-            server_session_id,
-        );
+            .and_then(|result| result.as_deref().ok());
+        let peer_is_system = peer_sid.map(|sid| sid == SYSTEM_SID);
+        let expected_sid_result = server_session_id
+            .filter(|session| peer_session_id == Some(*session) && peer_is_system == Some(false))
+            .map(crate::platform::windows::ipc_session_user_sid_string);
+        let expected_sid = expected_sid_result
+            .as_ref()
+            .and_then(|result| result.as_deref().ok());
+        let session_authorized = is_allowed_windows_main_peer_account(peer_sid, expected_sid);
         let peer_is_elevated_result = if session_authorized {
             None
         } else {
@@ -837,16 +850,15 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
                 peer_session_id
             );
         }
-        // Main IPC trusts same-session peers, LocalSystem, and elevated administrators.
+        // Main IPC trusts the expected account in this session, LocalSystem, and elevated administrators.
         // Service-scoped IPC channels keep their own stricter authorization paths.
         let authorized = session_authorized || peer_is_elevated.unwrap_or(false);
         if !authorized {
-            if let (Some(pid), Some(Err(err))) = (peer_pid, peer_is_system_result.as_ref()) {
-                log::debug!(
-                    "Failed to determine whether peer process is SYSTEM, pid={}, err={}",
-                    pid,
-                    err
-                );
+            if let Some(Err(err)) = peer_sid_result {
+                log::trace!("Failed to read main IPC client SID: {err:#}");
+            }
+            if let Some(Err(err)) = expected_sid_result {
+                log::trace!("Failed to read expected main IPC user SID: {err:#}");
             }
             if let (Some(pid), Some(Err(err))) = (peer_pid, peer_is_elevated_result.as_ref()) {
                 log::debug!(
@@ -968,6 +980,20 @@ mod tests {
             None,
             Some(1)
         ));
+    }
+
+    #[test]
+    fn windows_main_peer_requires_the_expected_account() {
+        use super::{is_allowed_windows_main_peer_account, SYSTEM_SID};
+
+        let expected = Some("S-1-5-21-1-2-3-1000");
+        let other = Some("S-1-5-21-1-2-3-1001");
+        let system = Some(SYSTEM_SID);
+        assert!(is_allowed_windows_main_peer_account(expected, expected));
+        assert!(is_allowed_windows_main_peer_account(system, None));
+        assert!(!is_allowed_windows_main_peer_account(other, expected));
+        assert!(!is_allowed_windows_main_peer_account(expected, None));
+        assert!(!is_allowed_windows_main_peer_account(None, None));
     }
 
     #[test]

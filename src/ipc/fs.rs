@@ -1,6 +1,6 @@
 #[cfg(target_os = "linux")]
 use super::ipc_auth::active_uid;
-use crate::ipc::{connect, Data};
+use crate::ipc::{connect, connect_with_path, Data};
 use hbb_common::{config, log, ResultType};
 use std::{
     ffi::CString,
@@ -650,7 +650,14 @@ fn read_pid_file_secure(path: &Path) -> Option<usize> {
 
 #[inline]
 async fn probe_existing_listener(postfix: &str) -> bool {
-    let Ok(mut stream) = connect(1000, postfix).await else {
+    const PROBE_TIMEOUT_MS: u64 = 1_000;
+    if postfix.is_empty() {
+        // A previous build can still own a live main socket after an upgrade.
+        // Only probe reachability here. No application data is sent.
+        let path = config::Config::ipc_path(postfix);
+        return connect_with_path(PROBE_TIMEOUT_MS, &path).await.is_ok();
+    }
+    let Ok(mut stream) = connect(PROBE_TIMEOUT_MS, postfix).await else {
         return false;
     };
     if postfix != crate::POSTFIX_SERVICE {
@@ -661,7 +668,7 @@ async fn probe_existing_listener(postfix: &str) -> bool {
     }
     // A configuration error still confirms that the service is alive.
     matches!(
-        stream.next_timeout(1000).await,
+        stream.next_timeout(PROBE_TIMEOUT_MS).await,
         Ok(Some(
             Data::SyncConfig(Some(_)) | Data::SecurityConfigError(_)
         ))

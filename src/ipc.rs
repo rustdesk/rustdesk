@@ -88,6 +88,8 @@ use ipc_fs::{
     check_pid, ensure_secure_ipc_parent_dir, scrub_secure_ipc_parent_dir,
     should_scrub_parent_entries_after_check_pid, write_pid,
 };
+#[cfg(windows)]
+pub(crate) use ipc_windows::cm::authorize_client as authorize_windows_cm_client;
 // Gated with the module that uses it, so a `drm`-less build does not carry an unused import.
 #[cfg(all(target_os = "linux", feature = "drm"))]
 use ipc_fs::remove_ipc_entry_via_secure_parent_fd;
@@ -757,6 +759,8 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
         {
             if postfix == "_portable_service" {
                 portable_service_listener_security_attributes()
+            } else if postfix == ipc_windows::cm::POSTFIX {
+                ipc_windows::cm::listener_security_attributes()
             } else if is_windows_main_or_service_ipc(postfix) {
                 ipc_windows::listener_security_attributes()
             } else {
@@ -773,7 +777,9 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
         Err(err) => {
             log::error!("Failed to set ipc{} security: {}", postfix, err);
             #[cfg(windows)]
-            if postfix == "_portable_service" || is_windows_main_or_service_ipc(postfix) {
+            if matches!(postfix, "_portable_service" | ipc_windows::cm::POSTFIX)
+                || is_windows_main_or_service_ipc(postfix)
+            {
                 // Protected endpoints must not start with default ACLs.
                 return Err(err.into());
             }
@@ -1609,7 +1615,7 @@ fn user_main_ipc_server_uid() -> ResultType<u32> {
 
 pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmpl<ConnClient>> {
     #[cfg(windows)]
-    if is_windows_main_or_service_ipc(postfix) {
+    if is_windows_main_or_service_ipc(postfix) || postfix == ipc_windows::cm::POSTFIX {
         return Ok(ConnectionTmpl::new(
             timeout(
                 ms_timeout,
@@ -1623,15 +1629,19 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
         if postfix == crate::POSTFIX_SERVICE {
             return connect_root_service(ms_timeout).await;
         }
-        let use_user_main_ipc = USE_USER_MAIN_IPC.with(|use_user_main| use_user_main.get());
-        let is_root_main_ipc =
-            unsafe { hbb_common::libc::geteuid() == 0 } && postfix.is_empty() && use_user_main_ipc;
-        if is_root_main_ipc {
-            let uid = user_main_ipc_server_uid()?;
-            return unix_credentials::verified_main(ms_timeout, uid).await;
+        let uid = unsafe { hbb_common::libc::geteuid() };
+        if postfix.is_empty() {
+            let target = if uid == 0 && USE_USER_MAIN_IPC.with(Cell::get) {
+                user_main_ipc_server_uid()?
+            } else {
+                uid
+            };
+            return unix_credentials::verified_main(ms_timeout, target).await;
         }
-        let path = Config::ipc_path(postfix);
-        return connect_with_path(ms_timeout, &path).await;
+        let path = Config::ipc_path_for_uid(uid, postfix);
+        let connection = connect_with_path(ms_timeout, &path).await?;
+        unix_credentials::verify_scoped_server_uid(|| connection.peer_uid(), postfix, uid)?;
+        return Ok(connection);
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -2301,11 +2311,12 @@ pub async fn notify_deployed() -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn send_url_scheme(url: String) -> ResultType<()> {
-    connect(1_000, "_url")
-        .await?
-        .send(&Data::UrlLink(url))
-        .await?;
-    Ok(())
+    let mut connection = connect(1_000, "_url").await?;
+    #[cfg(target_os = "macos")]
+    if !url.is_empty() && url != IPC_ACTION_CLOSE {
+        ipc_auth::ensure_peer_executable_matches_current_by_pid_opt(connection.peer_pid(), "_url")?;
+    }
+    connection.send(&Data::UrlLink(url)).await
 }
 
 // Emit `close` events to ipc.
@@ -2453,31 +2464,15 @@ pub async fn get_terminal_session_count() -> ResultType<usize> {
     let mut last_err: Option<anyhow::Error> = None;
     for candidate_uid in candidate_uids {
         let socket_path = Config::ipc_path_for_uid(candidate_uid, "");
-        let connect_result = timeout(timeout_ms, Endpoint::connect(&socket_path))
-            .await
-            .map_err(|err| {
-                anyhow::anyhow!(
-                    "Timeout connecting to terminal ipc at {}: {}",
-                    socket_path,
-                    err
-                )
-            });
-        let connection = match connect_result {
-            Ok(Ok(connection)) => connection,
-            Ok(Err(err)) => {
-                last_err = Some(anyhow::anyhow!(
-                    "Failed to connect to terminal ipc at {}: {}",
-                    socket_path,
-                    err
-                ));
-                continue;
-            }
+        let mut ipc_conn = match unix_credentials::verified_main(timeout_ms, candidate_uid).await {
+            Ok(connection) => connection,
             Err(err) => {
-                last_err = Some(err);
+                last_err = Some(err.context(format!(
+                    "Failed to connect to terminal ipc at {socket_path}"
+                )));
                 continue;
             }
         };
-        let mut ipc_conn = ConnectionTmpl::new(connection);
         if let Err(err) = ipc_conn.send(&Data::TerminalSessionCount(0)).await {
             last_err = Some(anyhow::anyhow!(
                 "Failed to request terminal session count via ipc at {}: {}",

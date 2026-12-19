@@ -1,9 +1,11 @@
 use super::{
-    connect_with_path, ipc_auth::ensure_peer_executable_matches_current_by_pid_opt, Connection,
+    connect_with_path,
+    ipc_auth::{ensure_peer_executable_matches_current_by_pid_opt, verify_service_uid},
+    Connection,
 };
 use hbb_common::{
     anyhow::{anyhow, ensure},
-    config::Config,
+    config::{self, Config},
     ResultType,
 };
 
@@ -21,6 +23,23 @@ fn verify_main_peer(connection: &Connection, target: u32) -> ResultType<()> {
         "Unexpected main IPC server UID"
     );
     ensure_peer_executable_matches_current_by_pid_opt(connection.peer_pid(), "")
+}
+
+pub(super) fn verify_scoped_server_uid(
+    peer_uid: impl FnOnce() -> Option<u32>,
+    postfix: &str,
+    current_uid: u32,
+) -> ResultType<()> {
+    if config::is_service_ipc_postfix(postfix) {
+        return verify_service_uid(peer_uid());
+    }
+    if cfg!(target_os = "macos") && postfix == "_url" {
+        ensure!(
+            peer_uid() == Some(current_uid),
+            "Unexpected URL IPC server UID"
+        );
+    }
+    Ok(())
 }
 
 // Full service sync delegates credential changes to the actual user main server.
@@ -57,6 +76,21 @@ mod tests {
     const TEST_TIMEOUT_MS: u64 = 10_000;
     // libtest also exits successfully when an exact filter selects no tests.
     const OWNER_VERIFIED: i32 = 42;
+
+    #[test]
+    fn scoped_server_uids() {
+        for postfix in ["_uinput_keyboard", "_uinput_mouse", "_uinput_control"] {
+            assert!(verify_scoped_server_uid(|| Some(0), postfix, 501).is_ok());
+            assert!(verify_scoped_server_uid(|| Some(501), postfix, 501).is_err());
+            assert!(verify_scoped_server_uid(|| None, postfix, 501).is_err());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(verify_scoped_server_uid(|| Some(501), "_url", 501).is_ok());
+            assert!(verify_scoped_server_uid(|| Some(502), "_url", 501).is_err());
+            assert!(verify_scoped_server_uid(|| None, "_url", 501).is_err());
+        }
+    }
 
     #[tokio::test]
     async fn service_sync_requires_main_listener_owner() -> ResultType<()> {

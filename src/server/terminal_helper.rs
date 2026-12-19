@@ -21,7 +21,7 @@
 //! - Helper process launching
 
 use hbb_common::{
-    anyhow::{anyhow, Context, Result},
+    anyhow::{anyhow, ensure, Context, Result},
     log,
 };
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
@@ -29,7 +29,11 @@ use std::{
     ffi::{c_void, OsStr},
     fs::File,
     io::{Read, Write},
-    os::windows::{ffi::OsStrExt, io::FromRawHandle, raw::HANDLE as RawHandle},
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, FromRawHandle},
+        raw::HANDLE as RawHandle,
+    },
     ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -63,7 +67,8 @@ use windows::{
         System::{
             Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
             Pipes::{
-                ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+                ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
+                PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
             },
             Threading::{
                 CreateEventW, CreateProcessAsUserW, WaitForSingleObject, CREATE_NO_WINDOW,
@@ -567,7 +572,7 @@ pub fn create_named_pipe_server(
         CreateNamedPipeW(
             PCWSTR::from_raw(wide_name.as_ptr()),
             access_mode,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1, // max instances
             PIPE_BUFFER_SIZE,
             PIPE_BUFFER_SIZE,
@@ -674,6 +679,17 @@ pub fn wait_for_pipe_connection(
 
     // Success: transfer pipe ownership to File, event_handle drops
     Ok(unsafe { File::from_raw_handle(pipe_handle.into_raw().0 as RawHandle) })
+}
+
+pub(super) fn verify_pipe_client_process(pipe: &File, expected_pid: u32) -> Result<()> {
+    let mut client_pid = 0;
+    unsafe { GetNamedPipeClientProcessId(HANDLE(pipe.as_raw_handle()), &mut client_pid) }
+        .context("Failed to query terminal pipe client PID")?;
+    ensure!(
+        client_pid != 0 && client_pid == expected_pid,
+        "Unexpected terminal pipe client PID: expected {expected_pid}, got {client_pid}"
+    );
+    Ok(())
 }
 
 /// Launch terminal helper process as the logged-in user using the provided token.
@@ -1088,5 +1104,36 @@ fn open_pipe(pipe_name: &str, for_read: bool) -> Result<File> {
             pipe_name,
             e
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::{
+        Security::TOKEN_QUERY,
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+
+    #[test]
+    fn terminal_pipes_verify_the_client_process() -> Result<()> {
+        const TEST_PIPE_TIMEOUT_MS: u32 = 1_000;
+        let mut token = HANDLE::default();
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }?;
+        let token = OwnedHandle::new(token);
+        let user_token = UserToken::new(token.as_raw().0 as usize);
+        let client_pid = std::process::id();
+
+        for for_input in [true, false] {
+            let pipe_name = format!(r"\\.\pipe\rustdesk_term_test_{}", uuid::Uuid::new_v4());
+            let pipe =
+                OwnedHandle::new(create_named_pipe_server(&pipe_name, for_input, user_token)?);
+            let _client = open_pipe(&pipe_name, !for_input)?;
+            let server = wait_for_pipe_connection(pipe, &pipe_name, TEST_PIPE_TIMEOUT_MS)?;
+
+            verify_pipe_client_process(&server, client_pid)?;
+            assert!(verify_pipe_client_process(&server, client_pid.wrapping_add(1)).is_err());
+        }
+        Ok(())
     }
 }
