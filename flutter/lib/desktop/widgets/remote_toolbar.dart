@@ -1653,7 +1653,8 @@ class ScreenAdjustor {
           } catch (_) {
             return;
           }
-          stateGlobal.setMaximized(false);
+          // onWindowUnmaximize updates the look if the compositor restores
+          // the window; Hyprland keeps a tiled window maximized.
           // Wait for the window manager and Flutter view metrics to reflect
           // the restored window before calculating and setting its frame.
           await Future.delayed(Duration(milliseconds: 300));
@@ -1670,7 +1671,7 @@ class ScreenAdjustor {
       } catch (_) {
         return;
       }
-      stateGlobal.setMaximized(false);
+      if (!isLinux) stateGlobal.setMaximized(false);
     }
   }
 
