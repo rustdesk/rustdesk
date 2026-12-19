@@ -284,7 +284,12 @@ enum MessageInput {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Mouse(InputMouse),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    Key((KeyEvent, bool)),
+    Key {
+        msg: KeyEvent,
+        press: bool,
+        #[cfg(target_os = "linux")]
+        from_ios: bool,
+    },
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Pointer((PointerDeviceEvent, i32)),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1378,7 +1383,16 @@ impl Connection<'_> {
                             mouse_input.show_cursor,
                         );
                     }
-                    MessageInput::Key((mut msg, press)) => {
+                    MessageInput::Key {
+                        mut msg,
+                        press,
+                        #[cfg(target_os = "linux")]
+                        from_ios,
+                    } => {
+                        #[cfg(target_os = "linux")]
+                        if from_ios {
+                            uinput::filter_ios_numlock(&mut msg);
+                        }
                         sent_keys = true;
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
@@ -2092,9 +2106,9 @@ impl Connection<'_> {
         {
             if crate::platform::current_is_wayland() {
                 platform_additions.insert("is_wayland".into(), json!(true));
-                if input_service::wayland_use_uinput() {
-                    platform_additions.insert("wayland_uinput".into(), json!(true));
-                }
+            }
+            if input_service::wayland_use_uinput() {
+                platform_additions.insert("wayland_uinput".into(), json!(true));
             }
         }
         #[cfg(target_os = "windows")]
@@ -2647,7 +2661,14 @@ impl Connection<'_> {
     fn input_key(&self, msg: KeyEvent, press: bool) {
         // to-do: if is the legacy mode, and the key is function key "LockScreen".
         // Switch to the primary display.
-        self.tx_input.send(MessageInput::Key((msg, press))).ok();
+        self.tx_input
+            .send(MessageInput::Key {
+                msg,
+                press,
+                #[cfg(target_os = "linux")]
+                from_ios: self.lr.my_platform == "iOS",
+            })
+            .ok();
     }
 
     // Auto Login: the password and Return the client would otherwise type itself, typed only if a

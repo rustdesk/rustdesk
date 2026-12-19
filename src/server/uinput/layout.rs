@@ -3,11 +3,13 @@ use std::{collections::HashMap, ops::RangeInclusive, ptr::NonNull};
 use xkbcommon_dl::{self as xkb, keysyms};
 
 mod cache;
+mod numlock;
 mod source;
 mod wayland;
 mod xwayland;
 
 pub(super) use cache::{is_available, prepare_layout, prewarm_layout, resolve};
+pub(in crate::server) use numlock::filter_ios_numlock;
 
 pub(super) const XKB_KEYCODE_OFFSET: u16 = 8;
 const CAPS_LOCK_BIT: usize = 1;
