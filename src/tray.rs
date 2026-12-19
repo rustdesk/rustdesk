@@ -141,6 +141,10 @@ fn make_tray() -> hbb_common::ResultType<()> {
         event_loop.set_activation_policy(tao::platform::macos::ActivationPolicy::Accessory);
     }
     event_loop.run(move |event, _, control_flow| {
+        #[cfg(target_os = "macos")]
+        if let tao::event::Event::LoopDestroyed = event {
+            crate::platform::macos::exit_server_on_loop_destroyed();
+        }
         *control_flow = ControlFlow::WaitUntil(
             std::time::Instant::now() + std::time::Duration::from_millis(100),
         );
