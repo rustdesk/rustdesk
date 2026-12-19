@@ -16,6 +16,7 @@ void main() {
   for (final (platform, version, text, sample) in [
     ('X11', '1.5.4', '12\t34', 'a Tab'),
     ('X11', '1.5.4', 'a\nb', 'a line feed'),
+    ('X11', '1.5.4', 'a\rb', 'a carriage return'),
     ('X11', '1.5.4', 'a\r\nb', 'CRLF'),
     (kPeerPlatformWindows, '1.4.5', 'ab\ncd', 'a line break'),
     (kPeerPlatformLinux, '1.4.5', "it's", 'an apostrophe'),
@@ -77,7 +78,7 @@ void main() {
     await submit('he');
     await submit(' A!');
     await submit('\r');
-    expect(sent, ['h', 'e', 'VK_SPACE', 'A', '!', 'seq:\r']);
+    expect(sent, ['h', 'e', 'VK_SPACE', 'A', '!', 'reset', 'seq:\r']);
     sent.clear();
     await submit('\n');
     expect(sent, ['reset', 'seq:\n']);
