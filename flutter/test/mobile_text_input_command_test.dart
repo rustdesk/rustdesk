@@ -24,10 +24,22 @@ class _CommandInput extends Fake implements InputModel {
     return KeyEventResult.handled;
   }
 
-  Future<void> expectCommand(
-      WidgetTester tester, LogicalKeyboardKey key) async {
-    await tester.sendKeyEvent(key);
-    expect(events, [(key, KeyDownEvent), (key, KeyUpEvent)]);
+  KeyEventResult route(KeyEvent event) =>
+      handleMobileCommandKey(event, inputModel: this);
+
+  Future<void> expectCommand(WidgetTester tester, LogicalKeyboardKey trigger,
+      {List<LogicalKeyboardKey> modifiers = const []}) async {
+    final keys = [...modifiers, trigger];
+    for (final key in keys) {
+      expect(await tester.sendKeyDownEvent(key), isTrue);
+    }
+    for (final key in keys.reversed) {
+      expect(await tester.sendKeyUpEvent(key), isTrue);
+    }
+    expect(events, [
+      for (final key in keys) (key, KeyDownEvent),
+      for (final key in keys.reversed) (key, KeyUpEvent),
+    ]);
     events.clear();
   }
 }
@@ -59,9 +71,7 @@ void main() {
       (tester) async {
     final input = InputFixture();
     final commands = _CommandInput();
-    await input.mount(tester,
-        onRemoteKey: (event) =>
-            handleMobileCommandKey(event, inputModel: commands));
+    await input.mount(tester, onRemoteKey: commands.route);
     await input.type(tester, 'hello', composing: true);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
@@ -77,9 +87,7 @@ void main() {
       (tester) async {
     final input = InputFixture();
     final commands = _CommandInput();
-    await input.mount(tester,
-        onRemoteKey: (event) =>
-            handleMobileCommandKey(event, inputModel: commands));
+    await input.mount(tester, onRemoteKey: commands.route);
     await commands.expectCommand(tester, LogicalKeyboardKey.contextMenu);
     await commands.expectCommand(tester, LogicalKeyboardKey.numpad4);
     await commands.expectCommand(tester, LogicalKeyboardKey.numpad7);
@@ -103,43 +111,16 @@ void main() {
   testWidgets('physical shortcuts work during Android predictive composition',
       (tester) async {
     final input = InputFixture();
-    final events = <(LogicalKeyboardKey, Type)>[];
-    await input.mount(tester, onRemoteKey: (event) {
-      events.add((event.logicalKey, event.runtimeType));
-      return KeyEventResult.handled;
-    });
+    final commands = _CommandInput();
+    await input.mount(tester, onRemoteKey: commands.route);
     await input.type(tester, 'hello', composing: true);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
-    final shiftDown =
-        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-    expect(await tester.sendKeyDownEvent(LogicalKeyboardKey.altRight), isTrue);
-    expect(await tester.sendKeyEvent(LogicalKeyboardKey.digit1), isTrue);
-    expect(await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight), isTrue);
-    final shiftUp = await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-    expect(shiftDown, isTrue);
-    expect(shiftUp, isTrue);
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
-    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-    expect(events, [
-      (LogicalKeyboardKey.shiftLeft, KeyDownEvent),
-      (LogicalKeyboardKey.altRight, KeyDownEvent),
-      (LogicalKeyboardKey.digit1, KeyDownEvent),
-      (LogicalKeyboardKey.digit1, KeyUpEvent),
-      (LogicalKeyboardKey.altRight, KeyUpEvent),
-      (LogicalKeyboardKey.shiftLeft, KeyUpEvent),
-      (LogicalKeyboardKey.altLeft, KeyDownEvent),
-      (LogicalKeyboardKey.keyF, KeyDownEvent),
-      (LogicalKeyboardKey.keyF, KeyUpEvent),
-      (LogicalKeyboardKey.altLeft, KeyUpEvent),
-      (LogicalKeyboardKey.controlLeft, KeyDownEvent),
-      (LogicalKeyboardKey.keyA, KeyDownEvent),
-      (LogicalKeyboardKey.keyA, KeyUpEvent),
-      (LogicalKeyboardKey.controlLeft, KeyUpEvent),
-    ]);
+    await commands.expectCommand(tester, LogicalKeyboardKey.digit1,
+        modifiers: [LogicalKeyboardKey.shiftLeft, LogicalKeyboardKey.altRight]);
+    await commands.expectCommand(tester, LogicalKeyboardKey.keyF,
+        modifiers: [LogicalKeyboardKey.altLeft]);
+    await commands.expectCommand(tester, LogicalKeyboardKey.keyA,
+        modifiers: [LogicalKeyboardKey.controlLeft]);
     await input.type(tester, 'hello!');
     expect(input.remoteText, 'hello!');
     expect(input.errors, isEmpty);
@@ -150,25 +131,11 @@ void main() {
 Future<void> verifyAltGr(WidgetTester tester) async {
   final input = InputFixture();
   final commands = _CommandInput();
-  await input.mount(tester,
-      onRemoteKey: (event) =>
-          handleMobileCommandKey(event, inputModel: commands));
+  await input.mount(tester, onRemoteKey: commands.route);
   final android = defaultTargetPlatform == TargetPlatform.android;
   final letter = android ? LogicalKeyboardKey.digit1 : LogicalKeyboardKey.keyL;
-  final handled = await tester.sendKeyDownEvent(LogicalKeyboardKey.altRight);
-  final letterDown = await tester.sendKeyDownEvent(letter);
-  final letterUp = await tester.sendKeyUpEvent(letter);
-  final released = await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight);
-  expect(handled, isTrue);
-  expect(letterDown, isTrue);
-  expect(letterUp, isTrue);
-  expect(released, isTrue);
-  expect(commands.events, [
-    (LogicalKeyboardKey.altRight, KeyDownEvent),
-    (letter, KeyDownEvent),
-    (letter, KeyUpEvent),
-    (LogicalKeyboardKey.altRight, KeyUpEvent),
-  ]);
+  await commands
+      .expectCommand(tester, letter, modifiers: [LogicalKeyboardKey.altRight]);
   expect(input.sent, isEmpty);
   await input.type(tester, 'a');
   expect(input.remoteText, 'a');

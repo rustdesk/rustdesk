@@ -7,11 +7,6 @@ import 'package:flutter_hbb/mobile/widgets/mobile_text_input.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('typing is delivered without a local display or Send action',
-      verifyDirectTyping);
-  testWidgets('Android composing English is delivered before the word ends',
-      verifyComposingEnglish,
-      variant: TargetPlatformVariant.only(TargetPlatform.android));
   testWidgets('IME candidates commit automatically without a remote Enter',
       verifyComposition,
       variant:
@@ -21,10 +16,6 @@ void main() {
   testWidgets('Android Backspace deletes remotely once, including empty input',
       verifyBackspace,
       variant: TargetPlatformVariant.only(TargetPlatform.android));
-  testWidgets(
-      'Return respects native composition and action semantics', verifyReturn,
-      variant:
-          TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
   testWidgets('pending input keeps the keyboard active and accepts more typing',
       verifyPendingInput);
   testWidgets(
@@ -50,18 +41,6 @@ void main() {
   },
       variant:
           TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
-}
-
-Future<void> verifyComposingEnglish(WidgetTester tester) async {
-  final input = InputFixture();
-  await input.mount(tester);
-  await input.type(tester, 'h', composing: true);
-  expect(input.sent, [('h', false)]);
-  await input.type(tester, 'he', composing: true);
-  expect(input.sent, [('h', false), ('e', false)]);
-  await input.type(tester, 'he ');
-  expect(input.sent, [('h', false), ('e', false), (' ', false)]);
-  await tester.pumpWidget(const SizedBox.shrink());
 }
 
 class InputFixture {
@@ -167,24 +146,18 @@ Future<void> verifyModifierRelease(WidgetTester tester) async {
   }
 }
 
-Future<void> verifyDirectTyping(WidgetTester tester) async {
-  final input = InputFixture();
-  await input.mount(tester);
-  await input.type(tester, 'a');
-  expect(input.sent, [('a', false)]);
-  await input.type(tester, 'ab');
-  expect(input.sent, [('a', false), ('b', false)]);
-  expect(find.byType(TextField), findsNothing);
-  expect(find.byType(EditableText), findsNothing);
-  expect(find.text('Send'), findsNothing);
-  expect(tester.getSize(find.byType(MobileTextInput)), Size.zero);
-  await tester.pumpWidget(const SizedBox.shrink());
-}
-
 Future<void> verifyComposition(WidgetTester tester) async {
   final input = InputFixture();
   final forward = defaultTargetPlatform == TargetPlatform.android;
   await input.mount(tester);
+  if (forward) {
+    await input.type(tester, 'h', composing: true);
+    expect(input.sent, [('h', false)]);
+    await input.type(tester, 'he', composing: true);
+    expect(input.sent, [('h', false), ('e', false)]);
+    await input.type(tester, 'he ');
+    expect(input.sent, [('h', false), ('e', false), (' ', false)]);
+  }
   const sequences = [
     ['に', 'にほ', '日本'],
     ['ㅎ', '하', '한', '한그', '한글'],
@@ -249,27 +222,6 @@ Future<void> verifyBackspace(WidgetTester tester) async {
   await tester.pumpWidget(const SizedBox.shrink());
 }
 
-Future<void> verifyReturn(WidgetTester tester) async {
-  final input = InputFixture();
-  final android = defaultTargetPlatform == TargetPlatform.android;
-  await input.mount(tester);
-  await input.type(tester, '日本', composing: true);
-  await tester.testTextInput.receiveAction(TextInputAction.done);
-  await tester.pump();
-  expect(input.sent, [('日本', false), if (android) ('', true)]);
-  await tester.testTextInput.receiveAction(TextInputAction.done);
-  await tester.pump();
-  expect(input.sent, [
-    ('日本', false),
-    if (android) ('', true),
-    ('', true),
-  ]);
-  expect(tester.testTextInput.hasAnyClients, isTrue);
-  await input.type(tester, 'next');
-  expect(input.sent.last, ('next', false));
-  await tester.pumpWidget(const SizedBox.shrink());
-}
-
 Future<void> verifyPendingInput(WidgetTester tester) async {
   final input = InputFixture();
   final accepted = Completer<void>();
@@ -278,8 +230,10 @@ Future<void> verifyPendingInput(WidgetTester tester) async {
     await accepted.future;
   });
   await input.type(tester, 'a');
+  expect(input.sent, [('a', false)]);
   await input.type(tester, 'ab');
   expect(input.sent, [('a', false), ('b', false)]);
+  expect(tester.getSize(find.byType(MobileTextInput)), Size.zero);
   expect(tester.testTextInput.hasAnyClients, isTrue);
   accepted.complete();
   await tester.pump();

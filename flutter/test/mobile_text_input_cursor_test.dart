@@ -27,49 +27,28 @@ void main() {
     expect(input.errors, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
-  testWidgets('swiping away an indented line preserves surrounding text',
-      (tester) async {
-    final input = InputFixture();
-    final editor = RemoteEditor()
-      ..text = 'test\n.\nnext'
-      ..cursor = 'test\n'.length;
-    await mount(tester, input, editor);
+  testIndentedLine('swiping away an indented line preserves surrounding text',
+      (tester, input, editor) async {
     await input.type(tester, '    return 1');
     await input.type(tester, '');
     await input.type(tester, 'x');
     expect(editor.text, 'test\nx.\nnext');
-    expect(input.errors, isEmpty);
-    await tester.pumpWidget(const SizedBox.shrink());
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
-  testWidgets('replacing mixed indentation preserves the preceding line',
-      (tester) async {
-    final input = InputFixture();
-    final editor = RemoteEditor()
-      ..text = 'test\n.\nnext'
-      ..cursor = 'test\n'.length;
-    await mount(tester, input, editor);
+  });
+  testIndentedLine('replacing mixed indentation preserves the preceding line',
+      (tester, input, editor) async {
     await input.type(tester, '\t    pass');
     await input.type(tester, 'x');
     expect(editor.text, 'test\n    x.\nnext');
-    expect(input.errors, isEmpty);
-    await tester.pumpWidget(const SizedBox.shrink());
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
-  testWidgets('replacing a tab-indented word twice keeps a single copy',
-      (tester) async {
-    final input = InputFixture();
-    final editor = RemoteEditor()
-      ..text = 'test\n.\nnext'
-      ..cursor = 'test\n'.length;
-    await mount(tester, input, editor);
+  });
+  testIndentedLine('replacing a tab-indented word twice keeps a single copy',
+      (tester, input, editor) async {
     await input.type(tester, '\t\tpass');
     await input.type(tester, 'x');
     expect(editor.text, 'test\nx.\nnext');
     await input.type(tester, 'x');
     expect(editor.text, 'test\nx.\nnext');
     expect(editor.cursor, 'test\nx'.length);
-    expect(input.errors, isEmpty);
-    await tester.pumpWidget(const SizedBox.shrink());
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  });
   testWidgets('swiping a word after unindenting preserves the next line',
       (tester) async {
     final input = InputFixture();
@@ -142,6 +121,20 @@ void main() {
       await input.type(tester, word, composing: true);
       expect(editor.text, word);
     }
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+}
+
+void testIndentedLine(String name,
+    Future<void> Function(WidgetTester, InputFixture, RemoteEditor) run) {
+  testWidgets(name, (tester) async {
+    final input = InputFixture();
+    final editor = RemoteEditor()
+      ..text = 'test\n.\nnext'
+      ..cursor = 'test\n'.length;
+    await mount(tester, input, editor);
+    await run(tester, input, editor);
+    expect(input.errors, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 }
