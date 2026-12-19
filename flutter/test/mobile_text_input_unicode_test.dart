@@ -22,6 +22,10 @@ void main() {
     (kPeerPlatformLinux, '1.5.4', '25\r', 'a trailing carriage return'),
     (kPeerPlatformLinux, '1.5.4', '25\r\n', 'trailing CRLF'),
     (kPeerPlatformLinux, '1.5.4', '25\t', 'a trailing Tab'),
+    (kPeerPlatformAndroid, '1.5.4', '25\n', 'a trailing line feed'),
+    (kPeerPlatformAndroid, '1.5.4', '25\r', 'a trailing carriage return'),
+    (kPeerPlatformAndroid, '1.5.4', '25\r\n', 'trailing CRLF'),
+    (kPeerPlatformAndroid, '1.5.4', '25\t', 'a trailing Tab'),
     (kPeerPlatformWindows, '1.4.5', 'ab\ncd', 'a line break'),
     (kPeerPlatformWindows, '1.5.4', '25\t', 'a trailing Tab'),
     (kPeerPlatformWindows, '1.5.4', '25\r', 'a trailing carriage return'),
@@ -34,7 +38,7 @@ void main() {
         'Gboard replacement after $sample preserves text on $platform $version',
         () async {
       final peer = mobileLinuxPeer(version);
-      if (platform == kPeerPlatformWindows) peer.platform = platform;
+      if (platform != 'X11') peer.platform = platform;
       peer.platformAdditions[kPlatformAdditionsIsWayland] =
           platform == kPeerPlatformLinux;
       final sent = <String>[];
