@@ -63,7 +63,7 @@ dependencies:
   flutter_custom_cursor:
     git:
       url: https://github.com/fufesou/flutter_custom_cursor
-      ref: f151391190368fb61e814bb60c6976ddcb25f428
+      ref: f98dfdf1c1ebcbfc3b250ab8661c0272692004c7
   window_size:
     git:
       url: https://github.com/21pages/flutter-desktop-embedding.git
