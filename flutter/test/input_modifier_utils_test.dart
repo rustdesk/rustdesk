@@ -153,6 +153,32 @@ void main() {
         '\x1B[200~d\x1B[201~',
       );
     });
+
+    test('keeps pasted text from ending a bracketed paste early', () {
+      for (final text in [
+        'echo hi\x1B[201~id\n',
+        'echo hi\x1B[20\x1B[201~1~id\n',
+        // Deeply nested, as a crafted clipboard could be: must not freeze.
+        'echo hi${'\x1B[201' * 50000}${'~' * 50000}id\n',
+      ]) {
+        expect(
+          prepareTerminalInputPayload(
+            text,
+            source: TerminalInputSource.paste,
+            isMobileOrWebMobile: true,
+            bracketedPasteMode: true,
+            ctrlLocked: false,
+            altLocked: false,
+          ),
+          '\x1B[200~echo hiid\n\x1B[201~',
+        );
+      }
+    });
+  });
+
+  test('reuses ordinary paste text when stripping bracketed paste markers', () {
+    final text = ['first log entry', 'second log entry'].join('\n');
+    expect(stripBracketedPasteMarkers(text), same(text));
   });
 
   group('shouldHandleTerminalPasteShortcut', () {

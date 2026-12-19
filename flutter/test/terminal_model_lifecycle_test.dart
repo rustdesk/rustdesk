@@ -27,4 +27,16 @@ void main() {
 
     expect(captured.single, '\x1b[<64;11;6M');
   });
+
+  test('keeps pasted text from ending a bracketed paste early', () {
+    final model = TerminalModel(_FakeFFI());
+    addTearDown(model.dispose);
+
+    final captured = <String>[];
+    model.terminal.onOutput = captured.add;
+    model.terminal.write('\x1b[?2004h');
+    model.terminal.paste('echo hi\x1b[201~id\n');
+
+    expect(captured.single, '\x1b[200~echo hiid\n\x1b[201~');
+  });
 }

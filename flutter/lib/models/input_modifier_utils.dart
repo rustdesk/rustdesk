@@ -67,7 +67,29 @@ String terminalPastePayload(String text, {required bool bracketedPasteMode}) {
   if (!bracketedPasteMode) {
     return text;
   }
-  return '\x1B[200~$text\x1B[201~';
+  return '\x1B[200~${stripBracketedPasteMarkers(text)}\x1B[201~';
+}
+
+/// Removes bracketed paste markers from pasted text: an end marker inside it
+/// would end the paste early and let the rest run as typed input. A marker is
+/// dropped as soon as it forms at the end of the output, so one reassembled by
+/// removing another goes too, in a single pass over the text.
+String stripBracketedPasteMarkers(String text) {
+  const start = '\x1B[200~', end = '\x1B[201~';
+  if (!text.contains('\x1B')) {
+    return text;
+  }
+  final out = <int>[];
+  for (final unit in text.codeUnits) {
+    out.add(unit);
+    if (unit == 0x7E && out.length >= start.length) {
+      final tail = String.fromCharCodes(out, out.length - start.length);
+      if (tail == start || tail == end) {
+        out.length -= start.length;
+      }
+    }
+  }
+  return String.fromCharCodes(out);
 }
 
 /// Returns whether one-shot Ctrl/Alt may transform and consume this input.
