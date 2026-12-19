@@ -206,6 +206,12 @@ terminfo = "0.8"
 winit = "0.30"
 wayland-client = "0.31"
 xkbcommon-dl = { version = "0.4", features = ["x11"] }
+# Privacy mode. Already built for winit and softbuffer; the optional x11rb 0.12 above serves
+# file copy-paste only.
+drm = "0.12"
+wayland-protocols = { version = "0.32", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+x11rb-randr = { package = "x11rb", version = "0.13", features = ["randr"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 # Cargo.lock holds openssl at 0.10.78 / openssl-sys 0.9.114, the last releases that build on

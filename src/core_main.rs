@@ -407,6 +407,8 @@ pub fn core_main() -> Option<CoreMainAction> {
             }
             #[cfg(windows)]
             crate::privacy_mode::restore_reg_connectivity(true, false);
+            #[cfg(target_os = "linux")]
+            crate::privacy_mode::linux::repair_stale();
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             {
                 crate::start_server(true, false);
@@ -418,6 +420,10 @@ pub fn core_main() -> Option<CoreMainAction> {
                 // prevent server exit when encountering errors from tray
                 hbb_common::allow_err!(handler.join());
             }
+            return None;
+        } else if args[0] == "--repair-privacy-mode" {
+            #[cfg(target_os = "linux")]
+            crate::privacy_mode::linux::repair_after_stop(args.get(1).map(String::as_str));
             return None;
         } else if args[0] == "--import-config" {
             if args.len() == 2 {

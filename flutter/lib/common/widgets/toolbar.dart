@@ -78,7 +78,7 @@ bool _isWindowsMode1PrivacyImpl(String privacyModeImpl) {
       privacyModeImpl == kPrivacyModeImplExcludeFromCapture;
 }
 
-// macOS privacy mode blacks out all online displays. Windows Mode 1 also
+// macOS and Linux privacy modes black out all online displays. Windows Mode 1 also
 // covers every local monitor with privacy overlay windows, so remote display
 // switching does not weaken local privacy protection.
 //
@@ -88,6 +88,7 @@ bool _isWindowsMode1PrivacyImpl(String privacyModeImpl) {
 // https://webrtc.googlesource.com/src/+/1845922d5a1bf9c27deeffb4a8c8daea124434c1/modules/desktop_capture/win/screen_capturer_win_magnifier.cc
 bool allowDisplaySwitchInPrivacyMode(PeerInfo pi, String privacyModeImpl) {
   return pi.platform == kPeerPlatformMacOS ||
+      pi.platform == kPeerPlatformLinux ||
       (pi.platform == kPeerPlatformWindows &&
           _isWindowsMode1PrivacyImpl(privacyModeImpl) &&
           versionCmp(pi.version, '1.4.8') >= 0);

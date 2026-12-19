@@ -11,6 +11,7 @@ use hbb_common::{
 };
 
 mod layout;
+pub(crate) mod privacy;
 pub(crate) mod session;
 
 pub(super) fn prepare_layout(event: &base::message_proto::KeyEvent) {
@@ -1142,6 +1143,10 @@ pub mod service {
                                         } => {
                                             *RESOLUTION.lock().unwrap() = ((minx, maxx), (miny, maxy));
                                             allow_err!(stream.send(&Data::Empty).await);
+                                        }
+                                        ipc::DataControl::BlockLocalInput => {
+                                            super::privacy::hold(&mut stream).await;
+                                            break;
                                         }
                                     }
                                     _ => {
