@@ -45,13 +45,32 @@ bool shouldReleaseStaleMobileShift({
   return true;
 }
 
-String? iosWaylandKeypadDigit(PhysicalKeyboardKey key,
-    {required bool modified}) {
-  if (modified) return null;
-  // USB HID places keypad 0 immediately after 9.
-  const digits = '1234567890';
-  final index = key.usbHidUsage - PhysicalKeyboardKey.numpad1.usbHidUsage;
-  return index >= 0 && index < digits.length ? digits[index] : null;
+class IosWaylandKeypad {
+  final _textKeys = <PhysicalKeyboardKey>{};
+
+  bool handle(KeyEvent event,
+      {required bool Function() useText,
+      required ValueChanged<String> sendText}) {
+    final key = event.physicalKey;
+    if (event is KeyUpEvent) return _textKeys.remove(key);
+
+    // USB HID places keypad 0 immediately after 9.
+    const digits = '1234567890';
+    final index = key.usbHidUsage - PhysicalKeyboardKey.numpad1.usbHidUsage;
+    if (index < 0 || index >= digits.length) return false;
+
+    // Modifiers can change while the digit is held.
+    if (event is KeyDownEvent) {
+      if (!useText()) return false;
+      _textKeys.add(key);
+    } else if (!_textKeys.contains(key)) {
+      return false;
+    }
+    sendText(digits[index]);
+    return true;
+  }
+
+  void clear() => _textKeys.clear();
 }
 
 /// Applies the terminal Ctrl/Alt one-shot modifiers to a single input payload.

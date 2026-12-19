@@ -31,16 +31,63 @@ void main() {
     });
   });
 
-  test('iOS sends plain keypad digits as text on Wayland', () {
-    String? digit(PhysicalKeyboardKey key, {bool modified = false}) =>
-        iosWaylandKeypadDigit(key, modified: modified);
+  test('iOS Wayland keypad keeps the initial route through repeat and release',
+      () {
+    final keypad = IosWaylandKeypad();
+    final text = <String>[];
+    const down = KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.numpad4,
+        logicalKey: LogicalKeyboardKey.numpad4,
+        timeStamp: Duration.zero);
+    final repeat = KeyRepeatEvent(
+        physicalKey: down.physicalKey,
+        logicalKey: down.logicalKey,
+        timeStamp: Duration.zero);
+    final up = KeyUpEvent(
+        physicalKey: down.physicalKey,
+        logicalKey: down.logicalKey,
+        timeStamp: Duration.zero);
+    bool handle(KeyEvent event, {required bool modified}) =>
+        keypad.handle(event, useText: () => !modified, sendText: text.add);
 
-    expect(digit(PhysicalKeyboardKey.numpad4), '4');
-    expect(digit(PhysicalKeyboardKey.numpad6), '6');
-    expect(digit(PhysicalKeyboardKey.numpad0), '0');
-    expect(digit(PhysicalKeyboardKey.numpad4, modified: true), isNull);
-    expect(digit(PhysicalKeyboardKey.digit4), isNull);
-    expect(digit(PhysicalKeyboardKey.numpadDecimal), isNull);
+    expect(handle(down, modified: true), isFalse);
+    expect(handle(repeat, modified: false), isFalse);
+    expect(handle(up, modified: false), isFalse);
+    expect(text, isEmpty);
+
+    expect(handle(down, modified: false), isTrue);
+    expect(handle(repeat, modified: true), isTrue);
+    expect(handle(up, modified: true), isTrue);
+    expect(text, ['4', '4']);
+
+    expect(handle(down, modified: false), isTrue);
+    keypad.clear();
+    expect(handle(up, modified: false), isFalse);
+  });
+
+  test('iOS Wayland text input only handles keypad digits', () {
+    final keypad = IosWaylandKeypad();
+    final text = <String>[];
+    bool press(PhysicalKeyboardKey key, LogicalKeyboardKey logical) =>
+        keypad.handle(
+            KeyDownEvent(
+                physicalKey: key,
+                logicalKey: logical,
+                timeStamp: Duration.zero),
+            useText: () => true,
+            sendText: text.add);
+
+    expect(
+        press(PhysicalKeyboardKey.numpad6, LogicalKeyboardKey.numpad6), isTrue);
+    expect(
+        press(PhysicalKeyboardKey.numpad0, LogicalKeyboardKey.numpad0), isTrue);
+    expect(
+        press(PhysicalKeyboardKey.digit4, LogicalKeyboardKey.digit4), isFalse);
+    expect(
+        press(PhysicalKeyboardKey.numpadDecimal,
+            LogicalKeyboardKey.numpadDecimal),
+        isFalse);
+    expect(text, ['6', '0']);
   });
 
   group('shouldApplyTerminalInputModifiers', () {

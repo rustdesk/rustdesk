@@ -392,6 +392,7 @@ class InputModel {
 
   final ToReleaseRawKeys toReleaseRawKeys = ToReleaseRawKeys();
   final ToReleaseKeys toReleaseKeys = ToReleaseKeys();
+  late final _iosWaylandKeypad = IosWaylandKeypad();
   late final _localFlutterShortcuts = LocalFlutterShortcutDispatcher(
     onTriggered: (action) {
       final ffi = parent.target;
@@ -960,18 +961,14 @@ class InputModel {
 
   bool _handleIosWaylandKeypad(KeyEvent e) {
     if (parent.target?.ffiModel.pi.isWayland != true) return false;
-    final digit = iosWaylandKeypadDigit(e.physicalKey,
-        modified: ctrl || alt || shift || command);
     // Older uinput hosts can ignore text or assume a US keyboard layout.
     const minLayoutVersion = '1.5.1';
-    if (digit == null || versionCmp(peerVersion, minLayoutVersion) < 0) {
-      return false;
-    }
-    // A text event includes the release and avoids toggling remote NumLock.
-    if (e is KeyDownEvent || e is KeyRepeatEvent) {
-      bind.sessionInputString(sessionId: sessionId, value: digit);
-    }
-    return true;
+    return _iosWaylandKeypad.handle(e,
+        useText: () =>
+            !(ctrl || alt || shift || command) &&
+            versionCmp(peerVersion, minLayoutVersion) >= 0,
+        sendText: (digit) =>
+            bind.sessionInputString(sessionId: sessionId, value: digit));
   }
 
   void _trackFlutterShortcutKey(
@@ -1431,6 +1428,7 @@ class InputModel {
   /// Reset key modifiers to false, including [shift], [ctrl], [alt] and [command].
   void resetModifiers() {
     shift = ctrl = alt = command = false;
+    if (isIOS) _iosWaylandKeypad.clear();
     if (parent.target?.closed == true) _localFlutterShortcuts.clear();
   }
 
