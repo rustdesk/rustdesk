@@ -251,6 +251,20 @@ jobs:
           flutter-version: ${{ matrix.job.arch == 'aarch64' && env.FLUTTER_WINDOWS_ARM_VERSION || env.FLUTTER_VERSION }}
           architecture: x64
 
+      - name: Put Flutter on PATH
+        shell: pwsh
+        run: |
+          $root = "${{ steps.flutter.outputs['CACHE-PATH'] }}"
+          if ($root -match '^/([a-zA-Z])/(.*)$') { $root = "$($Matches[1]):\$($Matches[2] -replace '/', '\')" }
+          if (-not $root -or -not (Test-Path "$root\bin\flutter.bat")) {
+            $root = Get-ChildItem -Path "$env:RUNNER_TOOL_CACHE\flutter", 'C:\hostedtoolcache\windows\flutter', 'D:\hostedtoolcache\windows\flutter' -Directory -ErrorAction SilentlyContinue |
+              Where-Object { Test-Path "$($_.FullName)\bin\flutter.bat" } | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $root) { throw 'Flutter SDK not found after install' }
+          Write-Host "Flutter SDK: $root"
+          Add-Content -Path $env:GITHUB_PATH -Value "$root\bin"
+          Add-Content -Path $env:GITHUB_ENV -Value "SDR_FLUTTER_ROOT=$root"
+
       - name: Force arm64 Dart SDK + engine
         # The x64 SDK subosito installs bundles an x64 Dart with a matching engine-dart-sdk.stamp,
         # so update_dart_sdk.ps1 short-circuits (stamp matches -> return) and keeps x64 Dart;
@@ -295,7 +309,7 @@ jobs:
           # The `main` release is re-uploaded in place: a new engine needs its hash here.
           if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
           Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
-          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+          mv -Force windows-x64-release/*  "$env:SDR_FLUTTER_ROOT/bin/cache/artifacts/engine/windows-x64-release/"
 
       - name: Patch flutter
         # x64 stays on Flutter 3.24.5, which needs the dropdown filter patch.
@@ -1222,7 +1236,7 @@ jobs:
           CREATE_DMG="$(command -v create-dmg)"
           CREATE_DMG="$(readlink -f "$CREATE_DMG")"
           sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
-          create-dmg --icon "RustDesk.app" 200 190 --hide-extension "RustDesk.app" --window-size 800 400 --app-drop-link 600 185 rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg ./flutter/build/macos/Build/Products/Release/RustDesk.app
+          create-dmg --icon "StackDeskRemote.app" 200 190 --hide-extension "StackDeskRemote.app" --window-size 800 400 --app-drop-link 600 185 rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg ./flutter/build/macos/Build/Products/Release/StackDeskRemote.app
 
       - name: Upload unsigned macOS app
         if: env.UPLOAD_ARTIFACT == 'true'
@@ -1245,17 +1259,17 @@ jobs:
           rm -rf *.dmg || true
           # the identity secret carries its own shell quoting, so expand it inline like the dmg codesign below
           bash ./.github/scripts/sign-macos-app.sh \
-            ./flutter/build/macos/Build/Products/Release/RustDesk.app \
+            ./flutter/build/macos/Build/Products/Release/StackDeskRemote.app \
             ${{ secrets.MACOS_CODESIGN_IDENTITY }} \
             ./flutter/macos/Runner/Release.entitlements
           if [ "$PUBLISH_UPDATE_METADATA" = "true" ]; then
-            reported_version="$(./flutter/build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/RustDesk --version)"
+            reported_version="$(./flutter/build/macos/Build/Products/Release/StackDeskRemote.app/Contents/MacOS/StackDeskRemote --version)"
             if [ "$reported_version" != "$VERSION" ]; then
               echo "::error::RustDesk reports version '$reported_version', expected '$VERSION'"
               exit 1
             fi
           fi
-          create-dmg --icon "RustDesk.app" 200 190 --hide-extension "RustDesk.app" --window-size 800 400 --app-drop-link 600 185 rustdesk-${{ env.VERSION }}.dmg ./flutter/build/macos/Build/Products/Release/RustDesk.app
+          create-dmg --icon "StackDeskRemote.app" 200 190 --hide-extension "StackDeskRemote.app" --window-size 800 400 --app-drop-link 600 185 rustdesk-${{ env.VERSION }}.dmg ./flutter/build/macos/Build/Products/Release/StackDeskRemote.app
           codesign --force --options runtime -s ${{ secrets.MACOS_CODESIGN_IDENTITY }} --deep --strict rustdesk-${{ env.VERSION }}.dmg -vvv
           # notarize the rustdesk-${{ env.VERSION }}.dmg
           rcodesign notary-submit --api-key-path ${{ github.workspace }}/rustdesk.json  --staple rustdesk-${{ env.VERSION }}.dmg

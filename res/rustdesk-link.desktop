@@ -1,7 +1,7 @@
 [Desktop Entry]
-Name=RustDesk
+Name=Stack Desk Remote
 NoDisplay=true
-MimeType=x-scheme-handler/rustdesk;
+MimeType=x-scheme-handler/stackdeskremote;
 TryExec=rustdesk
 Exec=rustdesk %u
 Icon=rustdesk
