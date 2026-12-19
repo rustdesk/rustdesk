@@ -118,7 +118,15 @@ void main() {
         submit: (text, _) => submitMobileText(session, peer, text,
             resetContext: input.controller.resetContext,
             sendKey: (key, shift) async => input.remoteText += key));
-    for (final sample in ['ok😀', '1\u202f000', 'a\u00a0b', '中\u3000文']) {
+    for (final sample in [
+      'ok😀',
+      '1\u202f000',
+      'a\u00a0b',
+      '中\u3000文',
+      '\u200e-25',
+      '\u061c-٢٥',
+      '19\u200f/12\u200f/2026',
+    ]) {
       input.controller.resetContext();
       input.remoteText = 'test';
       await input.type(tester, sample);
