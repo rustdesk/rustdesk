@@ -1,8 +1,8 @@
-# Throwaway: virtual-display PR e2e and PR #17407 peer compatibility, on the builds of the run in e2e/build_run.txt.
-name: pr17407-vd-test
+# Throwaway: PR #17737 virtual-display e2e on the build of the run in e2e/build_run.txt; controls from run 50584707293.
+name: pr17737-vd-test
 on:
   push:
-    branches: [e2e/pr17407-vd]
+    branches: [e2e/pr17737-vd]
     paths: [.github/workflows/test.yml, e2e/**]
 permissions:
   contents: read
@@ -15,9 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { build: master, artifact: master }
-          - { build: vd, artifact: vd }
-          - { build: vdnr, artifact: vdnr, run: "50590700076" }
+          - { build: vd2, artifact: vd2 }
+          - { build: oldctl, artifact: vd2 }
+          - { build: master, artifact: master, run: "50584707293" }
+          - { build: vd, artifact: vd, run: "50584707293" }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:

@@ -1,15 +1,16 @@
-param([Parameter(Mandatory)] [ValidateSet('master', 'vd', 'vdnr', 'oldctl', 'oldhost', 'shot-oldctl', 'shot-oldhost')] [string] $Build)
-# PR #17407 virtual-display e2e on one Windows runner with the Amyuni driver: the build under test is
+param([Parameter(Mandatory)] [ValidateSet('master', 'vd', 'vd2', 'oldctl')] [string] $Build)
+# PR #17737 virtual-display e2e on one Windows runner with the Amyuni driver: the build under test is
 # installed (service + CM) and the same installation is the controller, over direct IP to 127.0.0.1.
 #  A. seed: connect, "+" once, close.
-#  B. View Only: connect with View Only on, turn it off, "+", close.
-#  C. reconnect without View Only: how many virtual displays the host plugs in.
-#  D. CM revokes keyboard/mouse, the session reconnects (server restart), "+" in the reconnected session.
-# master/vd: master fea5ca3fc / the virtual-display PR d1655b6ba on both sides. With the official 1.5.5:
-#  oldctl: 1.5.5 controller (portable) -> d1655b6ba host; B presses "+" while View Only is still on; no D.
-#  oldhost: d1655b6ba controller (portable, from the build folder) -> 1.5.5 host.
-#  shot-oldctl / shot-oldhost: PR #17407 58b8375c7 host / controller with 1.5.5 on the other side: A, then
-#  screenshots of display 0 and 1 by shortcut from a View Only session (no input loops back on one runner).
+#  B. View Only connection with the saved display: the host plugs nothing; the saved entry stays.
+#  C. normal connection: the saved display is restored.
+#  D. from a clean state (saved entry removed, no virtual display): CM revokes keyboard/mouse, the
+#     session reconnects after a server restart, "+" in the reconnected session.
+# vd2: #17737 a62bd7216 on both sides. Controls: master fea5ca3fc, vd = the previous head d1655b6ba.
+# oldctl: the official 1.5.5 controller (portable) -> a62bd7216 host: B expects the "Peer denied" box
+#  for "+" in View Only and the session still open after its Close button; no C or D.
+# Every CHECK line compares with the value expected for this build; the script exits 1 when one differs
+# or the flow stops early, 0 otherwise.
 $official = (Resolve-Path official\rustdesk-1.5.5-x86_64.exe -ErrorAction SilentlyContinue)
 $hostInstaller = if ($Build -in @('oldhost', 'shot-oldhost')) { $official } else { (Resolve-Path build\rustdesk.exe) }
 $ErrorActionPreference = 'Stop'
@@ -18,6 +19,15 @@ New-Item -ItemType Directory -Force $out, "$out\shots", "$out\uia", "$out\logs" 
 
 function Step($n) { Write-Output "`n===== $n  $(Get-Date -Format o)" }
 function Result($k, $v) { $line = "RESULT $Build $k = $v"; Write-Host $line; Add-Content "$out\results.txt" $line }
+$script:failed = 0
+$script:flowDone = $false
+function Check($k, $actual, $expected) {
+    if ($expected -is [hashtable]) { $expected = $expected[$Build] }
+    $ok = "$actual" -eq "$expected"
+    if (-not $ok) { $script:failed++ }
+    $line = "CHECK $Build $(if ($ok) { 'pass' } else { 'FAIL' }) $k actual=$actual expected=$expected"
+    Write-Host $line; Add-Content "$out\results.txt" $line
+}
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 Add-Type @'
@@ -181,6 +191,7 @@ function Vd-Option {
 
 Step "configure ($Build) before install"
 Write-Output "session: $((Get-Process -Id $PID).SessionId) user: $(whoami)"
+# Diagnostic only: query.exe exits 1 without an interactive session; the script's own exit code decides.
 try { query user 2>&1 | Out-String | Write-Output } catch { Write-Output "query user: $_" }
 $pw = 'Rd' + [guid]::NewGuid().ToString('N').Substring(0, 12)
 Write-Output "::add-mask::$pw"
@@ -336,7 +347,8 @@ function Plus-Once($label) {
     Shot "submenu-$label"
     $x = Find-Plus $dx $label
     Result "plus_found_$label" ($null -ne $x)
-    if ($null -ne $x) { [In]::Click($x, $RowY); Start-Sleep 8; Shot "after-plus-$label" }
+    $script:afterPlusBox = $null
+    if ($null -ne $x) { [In]::Click($x, $RowY); Start-Sleep 8; Shot "after-plus-$label"; $script:afterPlusBox = Dialog-Button "after_plus_$label" }
     # Escape does not close the menu; its toolbar button does. Re-read the position: the toolbar may have moved.
     $dx2 = Display-X "$label-close"
     if ($null -ne $dx2) { [In]::Click($dx2, $IconY); Start-Sleep 2 }
@@ -350,7 +362,8 @@ function Menu-Shot($label, $fromRed) {
     [In]::Click($dx, $IconY); Start-Sleep 2
     [In]::Move($dx + 34, $VdDy); Start-Sleep 2
     Shot "menu-$label"
-    Result "menu_plus_$label" ($null -ne (Find-Plus $dx $label))
+    $script:menuPlus = ($null -ne (Find-Plus $dx $label))
+    Result "menu_plus_$label" $script:menuPlus
     [In]::Click($dx, $IconY); Start-Sleep 2
 }
 function Monitors { [In]::GetSystemMetrics(80) }
@@ -417,6 +430,18 @@ function Connect($label) {
     Write-Output "connected ($label): ctl=$($null -ne $ctl) established=$(Established)"
     Shot "connected-$label"
 }
+function Ctl-Window { Find-Top { param($w) $w.Current.Name -like '*127.0.0.1*' -and (Cm-Pids) -notcontains $w.Current.ProcessId } 5 }
+function Clear-VdOption {
+    $f = Peer-File
+    if ($null -eq $f) { return }
+    $lines = @(Get-Content -LiteralPath $f.FullName | Where-Object { $_ -notmatch '^\s*virtual-display\s*=' })
+    [IO.File]::WriteAllText($f.FullName, (($lines -join "`n") + "`n"), $utf8)
+}
+function Dialog-Button($label) {
+    $b = Blue-Button
+    Result "dialog_$label" $(if ($null -eq $b) { 'none' } else { "$($b[0]),$($b[1])" })
+    return $b
+}
 function Close-Session($label) {
     Rd-Procs | Set-Content "$out\procs-$label.txt"
     $pids = @(Ctl-Procs | ForEach-Object { [int]$_.ProcessId })
@@ -436,91 +461,90 @@ try {
     State 'A_connected'
     Plus-Once 'A'
     State 'A_after_plus'
+    Check 'A_monitors_after_plus' (Monitors) 2
+    Check 'A_saved_after_plus' (Vd-Option) "',0'"
+    Check 'A_no_box_after_plus' ($null -eq $script:afterPlusBox) $true
     Close-Session 'A'
+    Check 'A_monitors_after_close' (Monitors) 1
 
-    if ($Build -like 'shot-*') {
-        Step "S. screenshots of display 0 and 1 from a View Only session"
-        Set-ViewOnly $true
-        Connect 'S'
-        State 'S_connected'
-        [In]::Move(512, 520); Start-Sleep 1
-        [In]::Chord([byte[]](0x11, 0x12, 0x10, 0x50), [byte[]](0x1D, 0x38, 0x2A, 0x19)); Start-Sleep 8
-        Shot 'S-screenshot-display0'
-        Click-Dialog "S-cancel" | Out-Null
-        [In]::Move(512, 520); Start-Sleep 1
-        [In]::Chord([byte[]](0x11, 0x12, 0x10, 0x27), [byte[]](0x1D, 0x38, 0x2A, 0x4D)); Start-Sleep 6
-        Shot 'S-switched'
-        [In]::Chord([byte[]](0x11, 0x12, 0x10, 0x50), [byte[]](0x1D, 0x38, 0x2A, 0x19)); Start-Sleep 8
-        Shot 'S-screenshot-display1'
-        Click-Dialog "S-cancel2" | Out-Null
-        Shot 'S-closed'
-        State 'S_end'
-        throw 'shot: done after S'
-    }
-
-    Step "B. View Only: connect, turn it off, +, close"
+    Step "B. View Only connection with the saved display"
     Set-ViewOnly $true
     Result 'view_only_set' (ViewOnly-Flag)
     Connect 'B'
     State 'B_connected'
+    $box = Dialog-Button 'B_connected'
+    Check 'B_monitors_view_only' (Monitors) @{ vd2 = 1; vd = 1; master = 2; oldctl = 1 }
+    Check 'B_saved_view_only' (Vd-Option) @{ vd2 = "',0'"; vd = "''"; master = "',0'"; oldctl = "',0'" }
     if ($Build -eq 'oldctl') {
-        # 1.5.5 shows the virtual-display menu in View Only; the 8d105da8a host refuses the toggle.
+        # 1.5.5 restores the saved display at connect and offers the menu in View Only. The box for the
+        # restore races 1.5.5's first-image handler, which dismisses every dialog: recorded, not checked.
+        if ($null -ne $box) { [In]::Click($box[0], $box[1]); Start-Sleep 3 }
         Plus-Once 'B_view_only'
+        $box2 = $script:afterPlusBox
+        Check 'B_refusal_box_after_plus' ($null -ne $box2) $true
         State 'B_after_plus_view_only'
+        Check 'B_monitors_after_plus' (Monitors) 1
+        # Known limit: the released controller saves the refused entry.
+        Check 'B_saved_after_plus' (Vd-Option) "',0,0'"
+        if ($null -ne $box2) { [In]::Click($box2[0], $box2[1]); Start-Sleep 3 }
+        Shot 'B-after-close-button'
+        Check 'B_session_open_after_close_button' (((Established) -gt 0) -and ($null -ne (Ctl-Window))) $true
         Close-Session 'B'
+    } else {
+        Check 'B_no_box' ($null -eq $box) $true
+        Menu-Shot 'B-view-only' 144
+        Check 'B_menu_offers_plus' $script:menuPlus @{ vd2 = $false; vd = $false; master = $true }
+        Close-Session 'B'
+        Check 'B_monitors_after_close' (Monitors) 1
+
+        Step "C. normal connection restores the saved display"
         Set-ViewOnly $false
-        Step "C. reconnect without View Only"
         Connect 'C'
         Start-Sleep 10
         State 'C_connected'
-        throw 'oldctl: done after C'
-    }
-    Menu-Shot 'B-view-only' 144
-    # Ctrl+Alt+Shift+V is bound to toggle_view_only in RustDesk_local.toml. The pointer has to be on the canvas.
-    [In]::Click(512, 520); Start-Sleep 1
-    [In]::Chord([byte[]](0x11, 0x12, 0x10, 0x56), [byte[]](0x1D, 0x38, 0x2A, 0x2F))
-    # With View Only off, input over the canvas reaches the controlled side, which is this same desktop,
-    # and comes back: take the pointer off the canvas at once and let the loop settle.
-    [In]::Move(150, 500)
-    Start-Sleep 8
-    Result 'view_only_after_shortcut' (ViewOnly-Flag)
-    Shot 'B-after-shortcut'
-    Plus-Once 'B'
-    State 'B_after_plus'
-    Close-Session 'B'
+        Check 'C_monitors_restored' (Monitors) @{ vd2 = 2; vd = 1; master = 2 }
+        Check 'C_saved' (Vd-Option) @{ vd2 = "',0'"; vd = "''"; master = "',0'" }
+        Close-Session 'C'
+        Check 'C_monitors_after_close' (Monitors) 1
 
-    Step "C. reconnect without View Only"
-    if ((ViewOnly-Flag) -ne 'false') { Result 'view_only_forced_off' (ViewOnly-Flag); Set-ViewOnly $false }
-    Connect 'C'
-    Start-Sleep 10
-    State 'C_connected'
-
-    Step "D. CM revokes keyboard/mouse, the session reconnects, +"
-    Result 'revoke' ([In]::PostClick($script:cmH, $CmKeyboard[0], $CmKeyboard[1]))
-    Start-Sleep 4
-    Shot 'D-after-revoke'
-    Menu-Shot 'D-revoked' 108
-    Server-Procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    $deadline = (Get-Date).AddSeconds(15)
-    while ((Established) -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
-    Result 'established_after_kill' (Established)
-    # The controller shows "Connection error" without auto-retry; its Retry reconnects the same session.
-    for ($i = 1; $i -le 5 -and (Established) -eq 0; $i++) {
-        Start-Sleep 10
-        Result "server_procs_$i" (@(Server-Procs).Count)
-        Shot "D-dialog-$i"
-        if (Click-Dialog "D-retry-$i") {
-            $deadline = (Get-Date).AddSeconds(30)
-            while ((Established) -eq 0 -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+        Step "D. clean state; CM revokes keyboard/mouse, the session reconnects, +"
+        # Without this, a restore at the reconnect adds to the display the killed server left plugged in.
+        Clear-VdOption
+        Result 'D_saved_cleared' (Vd-Option)
+        Connect 'D'
+        State 'D_connected'
+        Check 'D_monitors_clean' (Monitors) 1
+        Result 'revoke' ([In]::PostClick($script:cmH, $CmKeyboard[0], $CmKeyboard[1]))
+        Start-Sleep 4
+        Shot 'D-after-revoke'
+        Menu-Shot 'D-revoked' 108
+        Server-Procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        $deadline = (Get-Date).AddSeconds(15)
+        while ((Established) -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
+        Result 'established_after_kill' (Established)
+        # The controller shows "Connection error" without auto-retry; its Retry reconnects the same session.
+        for ($i = 1; $i -le 5 -and (Established) -eq 0; $i++) {
+            Start-Sleep 10
+            Result "server_procs_$i" (@(Server-Procs).Count)
+            Shot "D-dialog-$i"
+            if (Click-Dialog "D-retry-$i") {
+                $deadline = (Get-Date).AddSeconds(30)
+                while ((Established) -eq 0 -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+            }
         }
+        Check 'D_reconnected' ((Established) -gt 0) $true
+        Start-Sleep 20
+        Place-Cm
+        Shot 'D-reconnected'
+        State 'D_reconnected'
+        Check 'D_monitors_reconnected' (Monitors) 1
+        Plus-Once 'D'
+        State 'D_after_plus'
+        Check 'D_monitors_after_plus' (Monitors) 2
+        Check 'D_saved_after_plus' (Vd-Option) "',0'"
+        Check 'D_no_box_after_plus' ($null -eq $script:afterPlusBox) $true
     }
-    Result 'established_after_reconnect' (Established)
-    Start-Sleep 20
-    Place-Cm
-    Shot 'D-reconnected'
-    State 'D_reconnected'
-    Plus-Once 'D'
-    State 'D_after_plus'
+    $script:flowDone = $true
 } catch {
     Write-Output "UI flow stopped: $_"
     Write-Output $_.ScriptStackTrace
@@ -538,3 +562,7 @@ $grep = Get-ChildItem -LiteralPath "$out\logs" -Recurse -File -Force | ForEach-O
 $grep | Set-Content "$out\log-grep.txt"
 Step "results"
 Get-Content "$out\results.txt"
+if (-not $script:flowDone) { Write-Output "FAIL: the UI flow stopped early"; exit 1 }
+if ($script:failed -gt 0) { Write-Output "FAIL: $($script:failed) check(s) differ"; exit 1 }
+Write-Output "PASS: all checks"
+exit 0
