@@ -1,0 +1,82 @@
+#!/bin/bash
+# X11 controller driver for the post-merge keyboard smoke e2e (from refs/e2e/i17728-harness).
+export DISPLAY=:89 HOME=/home/ubuntu
+PEER=$(cat /work/peername); BUILD=$(cat /work/build 2>/dev/null)
+RD=/usr/share/rustdesk/rustdesk; [ "$BUILD" = base ] && RD=/opt/base/usr/share/rustdesk/rustdesk
+read -r ID PW < /work/cred-$PEER.txt
+F=~/.config/rustdesk/peers/$ID.toml
+log() { echo "$(date -u +%H:%M:%S.%3N) $*" | tee -a /work/steps.log; }
+win() { xdotool search --name "$ID" 2>/dev/null | tail -1; }
+kc() { python3 /work/kc.py "$@"; }
+case "$1" in
+setup)
+  Xvfb :89 -screen 0 1600x1000x24 >/work/xvfb.log 2>&1 &
+  sleep 2
+  eval "$(dbus-launch --sh-syntax)"; echo "export DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" > /work/dbus.env
+  mkdir -p ~/.config/openbox && cp /work/rc.xml ~/.config/openbox/rc.xml
+  openbox >/work/openbox.log 2>&1 &
+  mkdir -p ~/.config/rustdesk
+  printf "[options]\ninput-source = 'Input source 2'\n" > ~/.config/rustdesk/RustDesk_local.toml
+  cp /work/srv.toml ~/.config/rustdesk/RustDesk2.toml
+  sleep 1; log setup done ;;
+connect)
+  . /work/dbus.env
+  $RD --connect "$ID" --password "$PW" >/work/client.log 2>&1 &
+  log "connect $PEER via $BUILD ($RD)" ;;
+peercfg) # keyboard_mode swap viewonly
+  sed -i -e "/^keyboard_mode *=/d" -e "/^allow_swap_key *=/d" -e "/^view_only *=/d" "$F"
+  sed -i "1i keyboard_mode = '$2'\nallow_swap_key = $3\nview_only = $4" "$F"
+  grep -E "^(keyboard_mode|allow_swap_key|view_only)" "$F" | tr '\n' ' '; echo ;;
+xkb)
+  setxkbmap -layout us -option "" ${2:+-option $2}
+  log "xkb options=${2:-none}: $(xmodmap -pke | grep -E '^keycode +(37|64|66|133) ' | awk '{print $2"="$4}' | tr '\n' ' ')" ;;
+kill) pkill -9 -x rustdesk; sleep 2; log killed ;;
+focus) w=$(win); wmctrl -s 0; xdotool windowactivate --sync "$w"; xdotool mousemove --window "$w" 700 450; log focus ;;
+shot) w=$(win); xwd -id "$w" -out /work/s.xwd && convert xwd:/work/s.xwd "/work/shots/$2.png"; log "shot $2" ;;
+click) w=$(win); xdotool mousemove --window "$w" $2 $3; sleep 0.3; xdotool click 1; sleep 0.5; xdotool mousemove --window "$w" 700 450; log "click $2 $3" ;;
+wclick) w=$(win); W=$(xdotool getwindowgeometry "$w" | awk "/Geometry/{split(\$2,a,\"x\"); print a[1]}"); x=$(( W / 2 + $2 )); xdotool mousemove --window "$w" $x $3; sleep 0.4; xdotool click 1; log "click center$2 $3" ;;
+wmove) w=$(win); W=$(xdotool getwindowgeometry "$w" | awk "/Geometry/{split(\$2,a,\"x\"); print a[1]}"); xdotool mousemove --window "$w" $(( W / 2 + $2 )) $3 ;;
+src) grep -h input-source ~/.config/rustdesk/RustDesk_local.toml ;;
+tbopen) "$0" wclick 0 57; sleep 1 ;;
+is1) log "== IS1 Super held while switching to Input source 1 [$2]"; "$0" wclick 20 45; sleep 1; "$0" wmove 0 57; sleep 0.6
+  log "Super down (pointer on toolbar)"; xdotool keydown super; sleep 0.4; "$0" wclick 0 57; sleep 1; "$0" wclick 68 129; sleep 1.2
+  log "Super up"; xdotool keyup super; sleep 1.5; log "source now: $("$0" src)"; "$0" shot "$2-is1-up"
+  "$0" key Escape; sleep 1.5
+  for i in 1 2 3 4; do if [ $((i % 2)) = 1 ]; then log "crossing $i: in"; "$0" wmove 0 400; else log "crossing $i: out"; xdotool mousemove 5 5; fi; sleep 1.5; done
+  "$0" shot "$2-is1-x4"
+  log "== IS1 restore Input source 2 [$2]"; "$0" wclick 20 45; sleep 1; "$0" wclick 0 57; sleep 1; "$0" wclick 68 200; sleep 1.2; log "source now: $("$0" src)"
+  xdotool mousemove 5 5; sleep 1; log "restore crossing: in"; "$0" wmove 0 400; sleep 2.5; "$0" shot "$2-is1-r1"
+  log "restore crossing: out"; xdotool mousemove 5 5; sleep 1.2; log "restore crossing: in"; "$0" wmove 0 400; sleep 2; "$0" shot "$2-is1-r2"; log "== IS1 end [$2]" ;;
+b1) log "== B1 both Win keys held, Super+1 [$2]"; log "Super_R down, Super_L down, 1 (W-1 -> desktop 2), both up there"; kc 134:d s:0.3 133:d s:0.4 10:t s:0.6 133:u s:0.2 134:u; sleep 1; "$0" back; sleep 3; "$0" shot "$2-b1-back"; "$0" key Escape; sleep 1; "$0" type "ab "; sleep 2; "$0" shot "$2-b1-typed"; log "== B1 cleanup [$2]"; "$0" key Escape; sleep 0.5; kc 133:t s:0.3 134:t; sleep 1.5; "$0" key Escape; sleep 1 ;;
+b2) log "== B2 Super_R released in view, Super_L lost [$2]"; log "Super_L down, Super_R down, Super_R up, 1 (W-1 -> desktop 2), Super_L up there"; kc 133:d s:0.3 134:d s:0.3 134:u s:0.3 10:t s:0.6 133:u; sleep 1; "$0" back; sleep 3; "$0" shot "$2-b2-back"; "$0" key Escape; sleep 1; "$0" type "ab "; sleep 2; "$0" shot "$2-b2-typed"; log "== B2 cleanup [$2]"; "$0" key Escape; sleep 0.5; kc 133:t s:0.3 134:t; sleep 1.5; "$0" key Escape; sleep 1 ;;
+lb1) log "== LB1 both Win keys held, Super+1 [$2]"; log "Super_R down, Super_L down, 1 (W-1 -> desktop 2), both up there"; kc 134:d s:0.3 133:d s:0.4 10:t s:0.6 133:u s:0.2 134:u; sleep 1; "$0" back; sleep 2; "$0" type "ab"; sleep 1.5; "$0" shot "$2-lb1" ;;
+lb2) log "== LB2 Super_R released in view, Super_L lost [$2]"; log "Super_L down, Super_R down, Super_R up, 1 (W-1 -> desktop 2), Super_L up there"; kc 133:d s:0.3 134:d s:0.3 134:u s:0.3 10:t s:0.6 133:u; sleep 1; "$0" back; sleep 2; "$0" type "ab"; sleep 1.5; "$0" shot "$2-lb2" ;;
+lclean) log "== cleanup: tap both Super keys in view, Return"; kc 133:t s:0.3 134:t; sleep 0.5; "$0" key Return; sleep 1 ;;
+mark) log "== mark $2" ;;
+superone) log "Super down"; xdotool keydown super; sleep 0.4; log "1 (W-1 -> desktop 2)"; xdotool key 1; sleep 0.6; log "Super up (to another window)"; xdotool keyup super; sleep 1 ;;
+back) log "back to desktop 1"; wmctrl -s 0; sleep 0.5; w=$(win); xdotool mousemove --window "$w" 650 420; sleep 0.2; xdotool mousemove --window "$w" 700 450; log "pointer over image" ;;
+key) shift; log "key $*"; xdotool key --delay 120 "$@" ;;
+type) shift; log "type $*"; xdotool type --delay 120 "$*" ;;
+leavein) log "pointer out and back"; xdotool mousemove 5 5; sleep 0.5; w=$(win); xdotool mousemove --window "$w" 700 450; sleep 0.3 ;;
+s1) log "== S1 Super+1 [$2]"; "$0" superone; "$0" back; sleep 3; "$0" shot "$2-s1"; "$0" key Escape; sleep 1 ;;
+s1r) log "== S1R right Super+1 [$2]"; log "Super_R down"; kc 134:d s:0.4 10:t s:0.6 134:u; sleep 1; "$0" back; sleep 3; "$0" shot "$2-s1r"; "$0" key Escape; sleep 1 ;;
+s2) log "== S2 single Win [$2]"; "$0" key super; sleep 2.5; "$0" shot "$2-s2"; "$0" key Escape; sleep 1 ;;
+s3) log "== S3 Win+R [$2]"; "$0" key super+r; sleep 2.5; "$0" shot "$2-s3"; "$0" key Escape; sleep 1 ;;
+s4) log "== S4 Ctrl/Alt held across leave/enter [$2]"; xdotool keydown ctrl; "$0" leavein; xdotool keyup ctrl; "$0" type "c "; xdotool keydown alt; "$0" leavein; xdotool keyup alt; "$0" type "a "; sleep 1; "$0" shot "$2-s4" ;;
+s5) log "== S5 type after Super+1 [$2]"; "$0" superone; "$0" back; sleep 2; "$0" key Escape; sleep 1; "$0" type "s5 "; sleep 1.5; "$0" shot "$2-s5" ;;
+s6) log "== S6 Ctrl held, Ctrl+Super+1 [$2]"; xdotool keydown ctrl; "$0" superone; xdotool keyup ctrl; "$0" back; sleep 3; "$0" shot "$2-s6"; log "== S6 cleanup [$2]"; "$0" key super; sleep 1.5; "$0" key Escape; sleep 1 ;;
+s7) log "== S7 Super held, pointer out and back [$2]"; xdotool keydown super; sleep 0.3; "$0" leavein; sleep 0.5; log "Super up (in window)"; xdotool keyup super; sleep 2; "$0" shot "$2-s7"; "$0" key Escape; sleep 1 ;;
+s8) log "== S8 Win+E [$2]"; "$0" key super+e; sleep 4; "$0" shot "$2-s8"; "$0" key alt+F4; sleep 1.5 ;;
+s9) log "== S9 Win+D twice [$2]"; "$0" key super+d; sleep 2.5; "$0" shot "$2-s9"; "$0" key super+d; sleep 2 ;;
+s10) log "== S10 Super down in view, up outside, then type [$2]"; xdotool keydown super; sleep 0.3; log "pointer out"; xdotool mousemove 5 5; sleep 0.5; log "Super up (outside)"; xdotool keyup super; sleep 0.5; w=$(win); log "pointer in"; xdotool mousemove --window "$w" 700 450; sleep 1.5; "$0" type "s10 "; sleep 1.5; "$0" shot "$2-s10"; "$0" key Escape; sleep 1 ;;
+s11) log "== S11 Shift+Super+Left [$2]"; log "Super down"; xdotool keydown super; sleep 0.2; log "Shift down"; xdotool keydown shift; sleep 0.3; log "Left (S-W-Left -> desktop 2)"; xdotool key Left; sleep 0.6; log "Shift, Super up (to another window)"; xdotool keyup shift; xdotool keyup super; sleep 1; "$0" back; sleep 3; "$0" shot "$2-s11"; "$0" key Escape; sleep 1 ;;
+r) log "== R $2: physical keycode $3 (+1) [$4]"; kc $3:d s:0.4 10:t s:0.6 $3:u; sleep 1; "$0" back; sleep 3; "$0" shot "$4-r-$2"; "$0" key Escape; sleep 1.5; "$0" type "r "; sleep 1.5 ;;
+t1) log "== T1 type text [$2]"; "$0" type "Hello World 123!"; sleep 1; "$0" key Return; sleep 1 ;;
+t2) log "== T2 Ctrl/Alt/Shift combos [$2]"; "$0" key ctrl+x alt+x shift+x; sleep 0.5; "$0" key Return; sleep 1 ;;
+esc) [ "$PEER" != linux ] && "$0" key Escape; true ;;
+mleave) log "== ML $3 held across pointer leave, released outside [$4]"; kc $2:d; sleep 0.3; log "pointer out"; xdotool mousemove 5 5; sleep 0.5; log "$3 up (outside)"; kc $2:u; sleep 0.3; w=$(win); log "pointer in"; xdotool mousemove --window "$w" 700 450; sleep 1; "$0" esc; sleep 0.5; "$0" type "m"; sleep 1 ;;
+mdesk) log "== MD $3 held across a desktop switch [$4]"; kc $2:d; sleep 0.3; log "desktop 2 (focus lost)"; wmctrl -s 1; sleep 0.6; log "$3 up (other desktop)"; kc $2:u; sleep 0.5; "$0" back; sleep 1.5; "$0" esc; sleep 0.5; "$0" type "m"; sleep 1 ;;
+ls1) log "== LS1 Super+1 then type [$2]"; "$0" superone; "$0" back; sleep 2; "$0" type "ab"; sleep 1.5 ;;
+ls1r) log "== LS1R right Super+1 then type [$2]"; log "Super_R down"; kc 134:d s:0.4 10:t s:0.6 134:u; sleep 1; "$0" back; sleep 2; "$0" type "ab"; sleep 1.5 ;;
+*) echo "usage"; exit 1 ;;
+esac
