@@ -758,7 +758,7 @@ fn check_hwcodec_process_with(mut spawn_probe: impl FnMut() -> Option<std::proce
         if HwCodecConfig::already_set() {
             return;
         }
-        log::info!("Check hwcodec config, attempt {attempt}/{PROBE_ATTEMPTS}");
+        log::trace!("Check hwcodec config, attempt {attempt}/{PROBE_ATTEMPTS}");
         let mut child = match spawn_probe() {
             Some(child) => child,
             None => {
@@ -779,15 +779,19 @@ fn check_hwcodec_process_with(mut spawn_probe: impl FnMut() -> Option<std::proce
         std::thread::sleep(std::time::Duration::from_millis(30));
         match child.try_wait() {
             Ok(Some(status)) => {
-                log::info!("Check hwcodec config, exit with: {status}")
+                log::trace!("Check hwcodec config, exit with: {status}")
             }
             Ok(None) => {
-                log::info!("Check hwcodec config, status not ready yet, let's really wait");
+                log::trace!("Check hwcodec config, status not ready yet, let's really wait");
                 let res = child.wait();
-                log::info!("Check hwcodec config, wait result: {res:?}");
+                log::trace!("Check hwcodec config, wait result: {res:?}");
             }
             Err(e) => {
-                log::error!("Check hwcodec config, error attempting to wait: {e}")
+                hbb_common::throttled_log!(
+                    std::time::Duration::from_secs(30),
+                    error,
+                    "Check hwcodec config, error attempting to wait: {e}"
+                )
             }
         }
         if HwCodecConfig::already_set() {
