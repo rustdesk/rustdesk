@@ -31,8 +31,25 @@ public static class In {
         for (int i = vks.Length - 1; i >= 0; i--) { keybd_event(vks[i], scans[i], Ext(vks[i]) | 2u, UIntPtr.Zero); System.Threading.Thread.Sleep(60); }
     }
     static uint Ext(byte vk) { return (vk >= 0x21 && vk <= 0x2E) ? 1u : 0u; }
-    public static void Dummy() {
+    // A filled dialog button: a blue run 50-200 px wide, still blue 18 px lower, with white 6 px above it.
+    // The rightmost one on the first row that has one, as "x,y" in bitmap coordinates (32bpp BGRA).
+    public static string BlueButton(byte[] p, int w, int h, int stride) {
+        for (int y = 8; y < h - 24; y += 2) {
+            int best = -1, start = -1;
+            for (int x = 0; x <= w; x++) {
+                if (x < w && Blue(p, stride, x, y)) { if (start < 0) start = x; continue; }
+                if (start >= 0) {
+                    int len = x - start;
+                    if (len >= 50 && len <= 200 && White(p, stride, start + len / 2, y - 6) && Blue(p, stride, start + 4, y + 18)) best = start + len / 2;
+                    start = -1;
+                }
+            }
+            if (best >= 0) return best + "," + (y + 12);
+        }
+        return "";
     }
+    static bool Blue(byte[] p, int s, int x, int y) { int i = y * s + x * 4; return p[i] > 200 && p[i + 2] < 60 && p[i + 1] > 80 && p[i + 1] < 170; }
+    static bool White(byte[] p, int s, int x, int y) { int i = y * s + x * 4; return p[i] > 245 && p[i + 1] > 245 && p[i + 2] > 245; }
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -79,7 +96,7 @@ function Shot($name) {
         $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
         $bmp.Save(("$out\shots\{0:D2}-$name.png" -f $script:shotN), [System.Drawing.Imaging.ImageFormat]::Png)
         $g.Dispose(); $bmp.Dispose()
-    } catch { Write-Output "screenshot $name failed: $_" }
+    } catch { Write-Host "screenshot $name failed: $_" }
 }
 
 $AE = [System.Windows.Automation.AutomationElement]
@@ -265,18 +282,38 @@ function Clusters($cols) {
     if ($null -ne $start) { $out += , @($start, $prev) }
     return , @($out | Where-Object { $_[1] - $_[0] -ge 3 })
 }
-# The toolbar sometimes starts collapsed to its handle; its red close button shows it is expanded.
-function Ensure-Toolbar {
-    for ($i = 0; $i -lt 3; $i++) {
+function Blue-Button {
+    $bmp = Grab 300 200 700 450
+    $d = $bmp.LockBits((New-Object System.Drawing.Rectangle 0, 0, $bmp.Width, $bmp.Height), [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $bytes = New-Object byte[] ($d.Stride * $d.Height)
+    [System.Runtime.InteropServices.Marshal]::Copy($d.Scan0, $bytes, 0, $bytes.Length)
+    $r = [In]::BlueButton($bytes, $d.Width, $d.Height, $d.Stride)
+    $bmp.UnlockBits($d); $bmp.Dispose()
+    if ($r -eq '') { return $null }
+    $xy = $r.Split(',')
+    return @((300 + [int]$xy[0]), (200 + [int]$xy[1]))
+}
+function Click-Dialog($label) {
+    $b = Blue-Button
+    Result "dialog_button_$label" $(if ($null -eq $b) { 'none' } else { "$($b[0]),$($b[1])" })
+    if ($null -ne $b) { [In]::Click($b[0], $b[1]); Start-Sleep 2 }
+    return ($null -ne $b)
+}
+# An unpinned toolbar collapses 5 s after the pointer enters the canvas; the chevron on its handle
+# expands it. Park the pointer on the CM afterwards so it stays expanded.
+function Ensure-Toolbar($label) {
+    for ($i = 1; $i -le 3; $i++) {
         $r = Red-Center
         if ($null -ne $r) { return $r }
-        [In]::Click(532, 48)
+        [In]::Click(531, 43)
+        [In]::Move(150, 500)
         Start-Sleep 2
+        Shot "expand-$label-$i"
     }
-    return $null
+    return (Red-Center)
 }
 function Display-X($label) {
-    $r = Ensure-Toolbar
+    $r = Ensure-Toolbar $label
     if ($null -eq $r) { Result "toolbar_$label" 'no red close button'; return $null }
     if ($null -eq $script:redOffset) { $script:redOffset = $r - 476; Result 'red_offset' $script:redOffset }
     $icons = (Clusters (Dark-Columns 200 900 ($IconY - 9) ($IconY + 9)) | ForEach-Object { "$($_[0])-$($_[1])" }) -join ' '
@@ -386,13 +423,14 @@ try {
         [In]::Move(512, 520); Start-Sleep 1
         [In]::Chord([byte[]](0x11, 0x12, 0x10, 0x50), [byte[]](0x1D, 0x38, 0x2A, 0x19)); Start-Sleep 8
         Shot 'S-screenshot-display0'
-        [In]::Chord([byte[]](0x1B), [byte[]](0x01)); Start-Sleep 2
+        Click-Dialog "S-cancel" | Out-Null
         [In]::Move(512, 520); Start-Sleep 1
         [In]::Chord([byte[]](0x11, 0x12, 0x10, 0x27), [byte[]](0x1D, 0x38, 0x2A, 0x4D)); Start-Sleep 6
         Shot 'S-switched'
         [In]::Chord([byte[]](0x11, 0x12, 0x10, 0x50), [byte[]](0x1D, 0x38, 0x2A, 0x19)); Start-Sleep 8
         Shot 'S-screenshot-display1'
-        [In]::Chord([byte[]](0x1B), [byte[]](0x01)); Start-Sleep 2
+        Click-Dialog "S-cancel2" | Out-Null
+        Shot 'S-closed'
         State 'S_end'
         throw 'shot: done after S'
     }
@@ -420,15 +458,6 @@ try {
     Start-Sleep 4
     Result 'view_only_after_shortcut' (ViewOnly-Flag)
     Shot 'B-after-shortcut'
-    # Exploration: the menus around Display Settings, for a click path if the shortcut did nothing.
-    $dx = Display-X 'B-explore'
-    if ($null -ne $dx) {
-        foreach ($k in 1, 2) {
-            [In]::Click($dx + 34 * $k, $IconY); Start-Sleep 2
-            Shot "B-menu-plus$k"
-            [In]::Click($dx + 34 * $k, $IconY); Start-Sleep 2
-        }
-    }
     Plus-Once 'B'
     State 'B_after_plus'
     Close-Session 'B'
@@ -447,10 +476,18 @@ try {
     $deadline = (Get-Date).AddSeconds(15)
     while ((Established) -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
     Result 'established_after_kill' (Established)
-    $deadline = (Get-Date).AddSeconds(90)
-    while ((Established) -eq 0 -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+    # The controller shows "Connection error" without auto-retry; its Retry reconnects the same session.
+    for ($i = 1; $i -le 5 -and (Established) -eq 0; $i++) {
+        Start-Sleep 10
+        Result "server_procs_$i" (@(Server-Procs).Count)
+        Shot "D-dialog-$i"
+        if (Click-Dialog "D-retry-$i") {
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Established) -eq 0 -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+        }
+    }
     Result 'established_after_reconnect' (Established)
-    Start-Sleep 25
+    Start-Sleep 20
     Place-Cm
     Shot 'D-reconnected'
     State 'D_reconnected'
