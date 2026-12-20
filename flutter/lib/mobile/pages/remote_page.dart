@@ -1224,6 +1224,12 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
   }
 }
 
+double _videoScale(FfiModel peer, double scale) {
+  if (!peer.isPeerLinux) return scale;
+  final displays = peer.pi.getCurDisplays();
+  return displays.isEmpty ? scale : scale / displays.first.scale;
+}
+
 class ImagePaint extends StatelessWidget {
   final FfiModel ffiModel;
   ImagePaint({Key? key, required this.ffiModel}) : super(key: key);
@@ -1232,13 +1238,7 @@ class ImagePaint extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = Provider.of<ImageModel>(context);
     final c = Provider.of<CanvasModel>(context);
-    var s = c.scale;
-    if (ffiModel.isPeerLinux) {
-      final displays = ffiModel.pi.getCurDisplays();
-      if (displays.isNotEmpty) {
-        s = s / displays[0].scale;
-      }
-    }
+    final s = _videoScale(ffiModel, c.scale);
     final adjust = c.getAdjustY();
     return CustomPaint(
       painter: ImagePainter(
@@ -1282,10 +1282,13 @@ class CursorPaint extends StatelessWidget {
     final longEdge = image.width > image.height ? image.width : image.height;
     final minimum = kMinCursorSize / longEdge;
     final scale = s < minimum ? minimum : s;
-    // The pointer follows the video even when the cursor is enlarged.
+    // ImagePainter truncates only the video origin in source pixels.
+    final videoScale = _videoScale(ffiModel, s);
+    double origin(double offset) =>
+        (offset / videoScale).truncateToDouble() * videoScale;
     return Transform.translate(
-      offset: Offset(m.x * s + c.x - hotx * scale,
-          m.y * s + c.y + c.getAdjustY() - hoty * scale),
+      offset: Offset(m.x * s + origin(c.x) - hotx * scale,
+          m.y * s + origin(c.y + c.getAdjustY()) - hoty * scale),
       child: CustomPaint(
         painter: ImagePainter(image: image, x: 0, y: 0, scale: scale),
       ),

@@ -41,9 +41,9 @@ class _Canvas extends ChangeNotifier implements CanvasModel {
   @override
   Size get size => const Size(200, 160);
   @override
-  double get x => 0;
+  double x = 0;
   @override
-  double get y => 0;
+  double y = 0;
   @override
   double getAdjustY() => 0;
   @override
@@ -252,12 +252,17 @@ void main() {
             await tester.pumpWidget(const SizedBox.shrink());
           }));
   testWidgets(
-      'mobile minimum size keeps the padded DRM cursor on target',
+      'mobile minimum size keeps the padded DRM cursor on target after a pan',
       (tester) => tester.runAsync(() async {
-            final canvas = _Canvas(kRemoteViewStyleAdaptive)..scale = 0.125;
+            final canvas = _Canvas(kRemoteViewStyleAdaptive)
+              ..scale = 0.125
+              ..x = 1.23
+              ..y = -1.1;
             final ffi = _FFI(canvas);
             ffi.ffiModel.pi
               ..platform = kPeerPlatformLinux
+              ..currentDisplay = 0
+              ..displays.add(_Display()..scale = 2)
               ..platformAdditions[kPlatformAdditionsIsWayland] = true;
             final cursor = ffi.cursorModel..id = 'drm';
             addTearDown(canvas.dispose);
@@ -280,8 +285,10 @@ void main() {
             final hotspot = Offset(paint.x.truncateToDouble() + 12,
                     paint.y.truncateToDouble() + 12) *
                 paint.scale;
+            // At 1/16 video scale the pan truncates to (19, -17) source pixels.
+            const videoOrigin = Offset(19 / 16, -17 / 16);
             expect(tester.getTopLeft(overlay) + hotspot,
-                const Offset(120.125, 64.125));
+                videoOrigin + const Offset(120.125, 64.125));
           }));
   testWidgets(
       'Retina overlay and floating mouse keep logical size and hotspot',
