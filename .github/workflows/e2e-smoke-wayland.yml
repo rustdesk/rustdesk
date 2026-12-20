@@ -1,0 +1,59 @@
+# Throwaway post-merge smoke, command loop: an Ubuntu 26.04 GNOME (Wayland) VM on the runner with the
+# master CI deb of 65131e611 installed as a service. Runs every new e2e/smoke/wl/cmd/*.sh on the branch;
+# after each one pushes only an encrypted pack of $W/out to e2e/smoke-wl-out. Check lines go to this log.
+name: e2e smoke host Wayland VM
+
+on:
+  push:
+    branches: [e2e/smoke-wl]
+    paths: [.github/workflows/e2e-smoke-wayland.yml]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    steps:
+      - name: command loop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BR: e2e/smoke-wl
+        run: |
+          set -u
+          export W=$HOME/w; mkdir -p $W/out; cd $W
+          REPO="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git config --global user.name e2e; git config --global user.email e2e@localhost
+          git init -q src && git -C src remote add origin "$REPO"
+          git init -q outrepo && git -C outrepo remote add origin "$REPO"
+          touch done.txt
+          push_out() {
+            rm -rf $W/outrepo/pack
+            cp -r $W/out $W/packsrc
+            (cd $W/outrepo && bash $W/src/e2e/smoke/pack.sh $W/packsrc wl >/dev/null)
+            rm -rf $W/packsrc
+            cp $W/out/loop.log $W/outrepo/ 2>/dev/null || true
+            git -C $W/outrepo add -A
+            git -C $W/outrepo commit -qm "out $(date -u +%T)" --allow-empty
+            git -C $W/outrepo push -qf origin HEAD:refs/heads/${BR}-out || true
+          }
+          end=$((SECONDS + 190*60))
+          while [ $SECONDS -lt $end ]; do
+            git -C src fetch -q origin "$BR" && git -C src checkout -q -f FETCH_HEAD
+            for f in $(ls src/e2e/smoke/wl/cmd/*.sh 2>/dev/null | sort); do
+              n=$(basename "$f" .sh)
+              grep -qx "$n" done.txt && continue
+              echo "$n" >> done.txt
+              echo "== $n start $(date -u +%T)" >> out/loop.log
+              timeout 3000 bash "$f" > "out/$n.log" 2>&1
+              echo "exit=$? $(date -u +%T)" >> "out/$n.log"
+              echo "== $n end $(date -u +%T)" >> out/loop.log
+              echo "== $n"; grep -hE '^(RESULT|case exit|exit=|verdict exit|wl[-a-z]* +(PASS|FAIL))' "out/$n.log" | grep -v RD_PW || true
+              push_out
+            done
+            [ -f src/e2e/smoke/wl/cmd/STOP ] && break
+            sleep 10
+          done
+          push_out
