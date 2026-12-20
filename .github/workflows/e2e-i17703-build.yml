@@ -1,9 +1,9 @@
-# Throwaway e2e for issue #17703 (not for merge): build the base and fix variants.
+# Throwaway e2e for PR #17714 edge resizing (not for merge): build the base and pr variants.
 name: e2e-i17703-build
 
 on:
   push:
-    branches: [e2e/i17703-build]
+    branches: [e2e/pr17714-edge-build]
     paths: [e2e/i17703/BUILD]
 
 permissions:
@@ -11,8 +11,8 @@ permissions:
   actions: read
 
 env:
-  # master 15624fb6f "Full Flutter CI": rustdesk-1.5.5-x86_64.deb and bridge-artifact
-  MASTER_CI_RUN: "50218663096"
+  # master 7e4f03952 "Full Flutter CI": librustdesk.so and bridge-artifact (no flutter_ffi.rs change since 15624fb6f)
+  MASTER_CI_RUN: "50511788436"
 
 jobs:
   build:

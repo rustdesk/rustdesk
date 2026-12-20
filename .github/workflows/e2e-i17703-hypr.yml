@@ -1,10 +1,10 @@
 # Throwaway e2e for issue #17703 (not for merge): Arch + Hyprland VM on the runner,
 # driven by e2e/i17703/hypr/cmd/*.sh pushed to this branch; output goes to <branch>-out.
-# Run 4 (2026-12-18): the Hyprland-only fix, 96b0d9a63.
+# PR #17714 edge-resize check (2026-12-20): RustDesk's own edge resizing of a floating main window, base vs pr.
 name: e2e-i17703-hypr
 on:
   push:
-    branches: ['e2e/i17703-hypr']
+    branches: ['e2e/pr17714-edge-hypr']
     paths: ['.github/workflows/e2e-i17703-hypr.yml']
 permissions:
   contents: write
@@ -17,7 +17,7 @@ jobs:
       - name: command loop
         env:
           GH_TOKEN: ${{ github.token }}
-          BR: e2e/i17703-hypr
+          BR: e2e/pr17714-edge-hypr
         run: |
           set -u
           export W=$HOME/w; mkdir -p $W/out; cd $W
