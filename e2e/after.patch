@@ -1,0 +1,13 @@
+diff --git a/flutter/lib/models/server_model.dart b/flutter/lib/models/server_model.dart
+index a97feeb69..5bb28cccf 100644
+--- a/flutter/lib/models/server_model.dart
++++ b/flutter/lib/models/server_model.dart
+@@ -650,7 +650,7 @@ class ServerModel with ChangeNotifier {
+       return CustomAlertDialog(
+         title:
+             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+-          Text(translate(title)),
++          Flexible(child: Text(translate(title))),
+           IconButton(onPressed: close, icon: const Icon(Icons.close))
+         ]),
+         content: Column(
