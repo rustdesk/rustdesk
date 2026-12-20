@@ -1,0 +1,113 @@
+# Throwaway post-merge smoke: host-side release of held keys on master. Linux: the master CI .deb of
+# 65131e611 (Full Flutter CI 50575100693). macOS: the nightly aarch64 dmg of 7e4f03952, whose Rust
+# code equals 65131e611 (only flutter/lib/models/input_model.dart differs).
+name: e2e smoke host Linux macOS
+
+on:
+  push:
+    branches: [e2e/smoke-host]
+    paths: [e2e/smoke/UNIX]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  DEB_ARTIFACT: "17346537832"
+  DMG_URL: https://github.com/rustdesk/rustdesk/releases/download/nightly/rustdesk-1.5.5-aarch64.dmg
+  DMG_SHA256: 1aae9055968c5eedfb560f2049604d7ef464a93557791582469133dd12e15589
+  PROTO_SHA: 65131e61131d90f3609a48c9945ae9ce8adb2b2c
+  CASES: default,cursor,second,drop,dropsecond,dropidle,dropother
+
+jobs:
+  linux:
+    name: linux x11
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      DISPLAY: ":99"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Prepare the host
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/rustdesk/rustdesk/actions/artifacts/$DEB_ARTIFACT/zip" > deb.zip
+          mkdir deb && unzip -q deb.zip -d deb && sha256sum deb/*.deb
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb x11-utils libgtk-3-0t64 libxcb-randr0 libxdo3 libxfixes3 \
+            libxcb-shape0 libxcb-xfixes0 libasound2t64 libva2 libva-drm2 libva-x11-2 \
+            libgstreamer-plugins-base1.0-0 gstreamer1.0-pipewire libegl1 libgles2 libpulse0 libvdpau1 libunwind8
+          dpkg-deb -x deb/*.deb host
+          ldd host/usr/share/rustdesk/lib/librustdesk.so | grep 'not found' || true
+          sed "s/@UID@/$(id -u)/g; s/@USER@/$(id -un)/g" e2e/smoke/loginctl | sudo tee /usr/bin/loginctl >/dev/null
+          sudo chmod 755 /usr/bin/loginctl
+          (Xvfb :99 -screen 0 1280x800x24 -nolisten tcp -ac >/tmp/xvfb.log 2>&1 &)
+          sleep 2
+          xdpyinfo | head -5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Protobuf for the probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/rustdesk/rustdesk/contents/libs/base/protos/message.proto?ref=$PROTO_SHA" -H 'Accept: application/vnd.github.raw' > message.proto
+          python -m pip install --disable-pip-version-check -q protobuf==5.29.3 grpcio-tools==1.71.0
+          python -m grpc_tools.protoc -I . --python_out e2e/smoke message.proto
+      - name: Run
+        run: PY=python bash e2e/smoke/run-unix.sh "$CASES" "$PWD/host" linux
+      - name: Verdict
+        run: python -I e2e/smoke/verdict.py "$HOME/e2e-out"
+      - name: Pack
+        if: always()
+        run: bash e2e/smoke/pack.sh "$HOME/e2e-out" linux-x11
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: smoke-linux-x11
+          path: pack
+          retention-days: 3
+
+  macos:
+    name: macos
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Host app (nightly, pinned)
+        run: |
+          curl -sfL -o rd.dmg "$DMG_URL"
+          echo "$DMG_SHA256  rd.dmg" | shasum -a 256 -c
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/rdmnt rd.dmg
+          ditto /tmp/rdmnt/RustDesk.app "$HOME/hostapp/RustDesk.app"
+          hdiutil detach /tmp/rdmnt
+          codesign -dv "$HOME/hostapp/RustDesk.app" 2>&1 | grep -E 'Identifier|TeamIdentifier|Timestamp' || true
+          defaults read "$HOME/hostapp/RustDesk.app/Contents/Info.plist" CFBundleShortVersionString
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Protobuf for the probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/rustdesk/rustdesk/contents/libs/base/protos/message.proto?ref=$PROTO_SHA" -H 'Accept: application/vnd.github.raw' > message.proto
+          python -m pip install --disable-pip-version-check -q protobuf==5.29.3 grpcio-tools==1.71.0
+          python -m grpc_tools.protoc -I . --python_out e2e/smoke message.proto
+      - name: Run
+        run: PY=python bash e2e/smoke/run-unix.sh "$CASES" "$HOME/hostapp/RustDesk.app" macos
+      - name: Verdict
+        run: python -I e2e/smoke/verdict.py "$HOME/e2e-out"
+      - name: Pack
+        if: always()
+        run: bash e2e/smoke/pack.sh "$HOME/e2e-out" macos
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: smoke-macos
+          path: pack
+          retention-days: 3

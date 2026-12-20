@@ -1,0 +1,69 @@
+# Throwaway post-merge smoke: host-side release of held keys on master. The nightly of 7e4f03952 has the
+# same Rust code as master 65131e611 (only flutter/lib/models/input_model.dart differs).
+name: e2e smoke host Windows
+
+on:
+  push:
+    branches: [e2e/smoke-host]
+    paths: [e2e/smoke/WIN]
+
+permissions:
+  contents: read
+
+env:
+  EXE_URL: https://github.com/rustdesk/rustdesk/releases/download/nightly/rustdesk-1.5.5-x86_64.exe
+  EXE_SHA256: 8b4a534aa15e5e91b51d9217183a85afce745e775b4b11ce2a46a85c2c5d4047
+  PROTO_SHA: 65131e61131d90f3609a48c9945ae9ce8adb2b2c
+
+jobs:
+  run:
+    name: windows ${{ matrix.host }}
+    runs-on: windows-2022
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: installed
+            cases: default,cursor,second,drop,dropsecond,dropidle,dropother
+          - host: portable
+            cases: default,second,drop,dropsecond
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Host exe (nightly, pinned)
+        shell: bash
+        run: |
+          mkdir host
+          curl -sfL -o host/rustdesk.exe "$EXE_URL"
+          echo "$EXE_SHA256  host/rustdesk.exe" | sha256sum -c
+      - name: Protobuf for the probe
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/rustdesk/rustdesk/contents/libs/base/protos/message.proto?ref=$PROTO_SHA" -H 'Accept: application/vnd.github.raw' > message.proto
+          python -m pip install --disable-pip-version-check -q protobuf==5.29.3 grpcio-tools==1.71.0
+          python -m grpc_tools.protoc -I . --python_out e2e/smoke message.proto
+      - name: Run
+        if: matrix.host == 'installed'
+        shell: powershell
+        run: .\e2e\smoke\run-win.ps1 -Cases ${{ matrix.cases }}
+      - name: Run
+        if: matrix.host == 'portable'
+        shell: powershell
+        run: .\e2e\smoke\run-portable.ps1 -Cases ${{ matrix.cases }}
+      - name: Verdict
+        shell: bash
+        run: python -I e2e/smoke/verdict.py C:/e2e-out
+      - name: Pack
+        if: always()
+        shell: bash
+        run: bash e2e/smoke/pack.sh /c/e2e-out win-${{ matrix.host }}
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: smoke-win-${{ matrix.host }}
+          path: pack
+          retention-days: 3
