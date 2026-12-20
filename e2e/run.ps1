@@ -17,7 +17,7 @@ $out = "$env:RUNNER_TEMP\e2e-out"
 New-Item -ItemType Directory -Force $out, "$out\shots", "$out\uia", "$out\logs" | Out-Null
 
 function Step($n) { Write-Output "`n===== $n  $(Get-Date -Format o)" }
-function Result($k, $v) { $line = "RESULT $Build $k = $v"; Write-Output $line; Add-Content "$out\results.txt" $line }
+function Result($k, $v) { $line = "RESULT $Build $k = $v"; Write-Host $line; Add-Content "$out\results.txt" $line }
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 Add-Type @'
@@ -219,8 +219,10 @@ function Grab($x0, $y0, $w, $h) {
     $g.Dispose()
     return $bmp
 }
+# The widest red run on the toolbar row is its close button (~28 px); the mirrored tab row below
+# the title bar also shows a small red shield icon in the same rows.
 function Red-Center {
-    $bmp = Grab 0 50 1024 30
+    $bmp = Grab 0 55 1024 22
     $xs = @()
     for ($x = 0; $x -lt $bmp.Width; $x++) {
         for ($y = 0; $y -lt $bmp.Height; $y++) {
@@ -229,8 +231,17 @@ function Red-Center {
         }
     }
     $bmp.Dispose()
-    if ($xs.Count -lt 4) { return $null }
-    return [int](($xs[0] + $xs[-1]) / 2)
+    $best = $null; $start = $null; $prev = $null
+    foreach ($x in ($xs + @(100000))) {
+        if ($null -ne $start -and $x -gt $prev + 3) {
+            if ($null -eq $best -or ($prev - $start) -gt ($best[1] - $best[0])) { $best = @($start, $prev) }
+            $start = $null
+        }
+        if ($null -eq $start) { $start = $x }
+        $prev = $x
+    }
+    if ($null -eq $best -or ($best[1] - $best[0]) -lt 16) { return $null }
+    return [int](($best[0] + $best[1]) / 2)
 }
 function Dark-Columns($x0, $x1, $y0, $y1) {
     $bmp = Grab $x0 $y0 ($x1 - $x0) ($y1 - $y0)
