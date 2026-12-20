@@ -40,27 +40,6 @@ pub(super) struct Names {
 
 impl Source {
     pub fn read() -> ResultType<Self> {
-        // A greeter may still have a working desktop source without a named
-        // display. Only use its seat map when discovery fails.
-        #[cfg(feature = "drm")]
-        if crate::platform::linux::drm_capture_enabled()
-            && crate::platform::linux::is_login_screen_wayland_cached()
-            && !base::platform::linux::wayland_probe::env_names_wayland_endpoint()
-        {
-            match Self::read_desktop() {
-                Ok(source) => return Ok(source),
-                Err(err) if err.is::<UnreliableSource>() => return Err(err),
-                Err(err) => hbb_common::log::trace!("No greeter desktop layout: {err}"),
-            }
-            return Ok(Self::Wayland {
-                keymap: super::wayland::read_greeter_keymap()?,
-                group: None,
-            });
-        }
-        Self::read_desktop()
-    }
-
-    fn read_desktop() -> ResultType<Self> {
         let connection = Connection::new_session()?;
         if name_has_owner(&connection, "org.gnome.Shell")? {
             if let Some(names) = gnome_layout()? {
@@ -75,7 +54,7 @@ impl Source {
         // KWin 5 does not publish the layout service for a single-layout map.
         if kde_layouts || name_has_owner(&connection, "org.kde.KWin")? {
             return Ok(Self::Wayland {
-                keymap: super::wayland::read_keymap()?,
+                keymap: kde_keymap()?,
                 group: if kde_layouts {
                     Some(kde_layout_group(&connection)?)
                 } else {
@@ -114,6 +93,18 @@ fn name_has_owner(connection: &Connection, name: &str) -> ResultType<bool> {
     );
     let (owned,): (bool,) = proxy.method_call("org.freedesktop.DBus", "NameHasOwner", (name,))?;
     Ok(owned)
+}
+
+fn kde_keymap() -> ResultType<Vec<u8>> {
+    // The greeter can reach KWin on the session bus without a named Wayland display.
+    #[cfg(feature = "drm")]
+    if crate::platform::linux::drm_capture_enabled()
+        && crate::platform::linux::is_login_screen_wayland_cached()
+        && !base::platform::linux::wayland_probe::env_names_wayland_endpoint()
+    {
+        return super::wayland::read_greeter_keymap();
+    }
+    super::wayland::read_keymap()
 }
 
 fn kde_layout_group(connection: &Connection) -> ResultType<u32> {
