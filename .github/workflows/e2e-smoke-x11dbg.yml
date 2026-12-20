@@ -69,6 +69,7 @@ jobs:
         run: |
           PY=python bash e2e/smoke/run-unix.sh default "$PWD/host" ${{ matrix.host }}-h025
           cp $HOME/xi2.log $HOME/e2e-out/xi2-a.log; : > $HOME/xi2.log
+          for i in $(seq 1 30); do ss -ltn | grep -q ':21118 ' || break; sleep 1; done; pkill -x rustdesk || true; sleep 2
           E2E_TYPE_HOLD=1 PY=python bash e2e/smoke/run-unix.sh default "$PWD/host" ${{ matrix.host }}-h1
           cp $HOME/xi2.log $HOME/e2e-out/xi2-b.log
           grep -h "typing" $HOME/e2e-out/case-*.txt
