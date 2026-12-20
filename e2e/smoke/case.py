@@ -510,6 +510,8 @@ def typing_control(ctl):
     names = list(KEYS)
     seq = [("LShift", True), ("H", True), ("H", False), ("LShift", False), ("I", True), ("I", False)]
     seen = []
+    stamps = []
+    hold = float(os.environ.get("E2E_TYPE_HOLD", "0.25"))
     stop = threading.Event()
 
     def sample():
@@ -521,6 +523,7 @@ def typing_control(ctl):
             for n in names:
                 if (n in cur) != (n in last):
                     seen.append(f"{n} {'down' if n in cur else 'up'}")
+                    stamps.append(f"{now()} {n} {'down' if n in cur else 'up'}")
             last = cur
             time.sleep(0.005)
 
@@ -529,14 +532,15 @@ def typing_control(ctl):
     time.sleep(0.3)
     for name, down in seq:
         ctl.key(name, down)
-        time.sleep(0.25)
-    time.sleep(0.5)
+        time.sleep(hold)
+    time.sleep(0.5 + 2 * hold)
     stop.set()
     t.join()
     expected = [f"{n} {'down' if d else 'up'}" for n, d in seq]
     left = sorted(keys_down(names))
     ok = seen == expected and not left
     log(f"typing control {'ok' if ok else 'FAILED'}: seen {seen}, still down {left}")
+    log(f"typing transitions: {stamps}")
     return {"ok": ok, "seen": seen, "expected": expected, "still_down": left}
 
 
