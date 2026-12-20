@@ -68,8 +68,6 @@ class _Image extends ChangeNotifier implements ImageModel {
 class _Input extends Fake implements InputModel {
   @override
   final relativeMouseMode = false.obs;
-  @override
-  final localCursorDisplayScale = Rxn<double>();
 }
 
 class _Display extends Display {
@@ -248,6 +246,17 @@ void main() {
             await tester.pump();
             await _ensureRegistered(cursor);
             _expectSize(registrations.last, (16, 16));
+
+            // The second display stays 100 logical pixels wide at its new density.
+            final pi = ffi.ffiModel.pi;
+            pi.displays[1] = _Display()
+              ..x = 100
+              ..width = 150
+              ..scale = 1.5;
+            pi.updateLocalCursorDisplay();
+            await tester.pump();
+            await _ensureRegistered(cursor);
+            _expectSize(registrations.last, (21, 21));
             await mouse.removePointer();
             await tester.pumpWidget(const SizedBox.shrink());
           }));

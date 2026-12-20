@@ -790,8 +790,8 @@ class FfiModel with ChangeNotifier {
 
   Future<void> updateCurDisplay(SessionID sessionId,
       {updateCursorPos = false}) async {
-    // Display selection or layout can change without changing the bounding rect.
-    parent.target?.inputModel.localCursorDisplayScale.value = null;
+    // A display can change density without changing the desktop bounds.
+    _pi.updateLocalCursorDisplay();
     final newRect = displaysRect();
     if (newRect == null) {
       return;
@@ -4603,6 +4603,19 @@ class PeerInfo with ChangeNotifier {
       return displays[display].scale;
     }
     return 1.0;
+  }
+
+  final localCursorDisplayScale = Rxn<double>();
+  Offset? _localCursorPosition;
+
+  // Keep the mapped position for display refreshes, but only notify on scale changes.
+  void updateLocalCursorDisplay([Offset? position]) {
+    final local = currentDisplay == kAllDisplayValue
+        ? position ?? _localCursorPosition
+        : null;
+    _localCursorPosition = local;
+    localCursorDisplayScale.value =
+        local == null ? null : displayScaleAt(local);
   }
 
   double displayScaleAt(Offset position) {

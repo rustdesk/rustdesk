@@ -1324,12 +1324,12 @@ class _ImagePaintState extends State<ImagePaint> {
         peer.pi.currentDisplay != kAllDisplayValue) {
       return child;
     }
-    final scale = widget.ffi.inputModel.localCursorDisplayScale;
-    return MouseRegion(
-      onEnter: (_) => scale.value = display.scale,
-      onHover: (_) => scale.value = display.scale,
-      child: child,
-    );
+    void track(PointerEvent event) {
+      final point = event.localPosition / widget.ffi.canvasModel.scale;
+      peer.pi.updateLocalCursorDisplay(Offset(display.x, display.y) + point);
+    }
+
+    return MouseRegion(onEnter: track, onHover: track, child: child);
   }
 
   MouseCursor _buildCustomCursor(BuildContext context, double scale) {
@@ -1557,7 +1557,7 @@ double _cursorImageScale(FFI ffi, CursorModel cursor,
   final rect = peer.rect;
   if (rect != null) {
     final localScale =
-        useLocalPointer ? ffi.inputModel.localCursorDisplayScale.value : null;
+        useLocalPointer ? peer.pi.localCursorDisplayScale.value : null;
     final displayScale = localScale ??
         peer.pi
             .displayScaleAt(Offset(cursor.x + rect.left, cursor.y + rect.top));
