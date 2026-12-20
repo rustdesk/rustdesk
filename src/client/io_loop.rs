@@ -162,9 +162,6 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
-        // A reconnect reuses the session, and desktop hosts announce keyboard permission only
-        // when it is off: a revoke from the previous connection must not outlive it.
-        *self.handler.server_keyboard_enabled.write().unwrap() = true;
         #[cfg(target_os = "windows")]
         let _file_clip_context_holder = {
             // `is_port_forward()` will not reach here, but we still check it for clarity.
