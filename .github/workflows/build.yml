@@ -1,4 +1,4 @@
-# Throwaway: Flutter Windows x64 builds for the PR #17407 virtual-display e2e (old = ba3b16cb7, new = 8d105da8a).
+# Throwaway: Flutter Windows x64 builds: master fea5ca3fc, the virtual-display PR d1655b6ba, PR #17407 58b8375c7.
 name: pr17407-build
 on:
   push:
@@ -11,7 +11,7 @@ env:
   LLVM_VERSION: "15.0.6"
   FLUTTER_VERSION: "3.24.5"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
-  # Flutter Nightly Build of 7e4f03952: same FFI signatures as both builds.
+  # Flutter Nightly Build of 7e4f03952: same FFI signatures as all three builds.
   BRIDGE_RUN: "50558024430"
 jobs:
   build:
@@ -21,8 +21,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: old, sha: ba3b16cb7c28eb5d29e22c73244f27bcd445b8f1 }
-          - { name: new, sha: 8d105da8a623e68ce1ed260215a237aae810dabb }
+          - { name: master, sha: fea5ca3fcde562d456f2e977e3366ff1eb159907 }
+          - { name: vd, sha: d1655b6bac264e2387d484787585a52e3916aee3 }
+          - { name: p17407, sha: 58b8375c775017e2b937969f3b1dbc3db6229875 }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -37,6 +38,13 @@ jobs:
       - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
         with:
           version: ${{ env.LLVM_VERSION }}
+      - name: Ensure unzip is available for Flutter
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            choco install unzip --yes --no-progress
+            echo "C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
+          fi
       - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
         with:
           channel: "stable"
