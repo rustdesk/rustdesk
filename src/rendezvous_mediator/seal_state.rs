@@ -154,7 +154,7 @@ impl SealState {
             Mode::Probing(n) if timed_out => Mode::Probing(n + 1),
             Mode::Sealed if timed_out => Mode::Resealing,
             Mode::Fallback(r) if timed_out => {
-                Mode::Fallback((r.max(PROBE_EVERY - 5) + 1) % PROBE_EVERY)
+                Mode::Fallback(((r + 1) % PROBE_EVERY).max(PROBE_EVERY - 4))
             }
             Mode::Fallback(r) => Mode::Fallback((r + 1) % PROBE_EVERY),
             mode => mode,
@@ -705,8 +705,13 @@ mod tests {
             "a socket that fell back during an outage probes soon after its server answers"
         );
         assert_eq!(
-            rounds(&mut state, &[true; 10]).await,
-            [false, false, false, false, true, false, false, false, false, true],
+            rounds(&mut state, &[true, false, false, false]).await,
+            [false, false, false, true],
+            "so does one whose probe went unanswered"
+        );
+        assert_eq!(
+            rounds(&mut state, &[true; 8]).await,
+            [false, false, false, true, false, false, false, true],
             "one that nothing answers keeps probing"
         );
     }
