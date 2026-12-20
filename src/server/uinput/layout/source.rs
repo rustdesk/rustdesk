@@ -40,18 +40,27 @@ pub(super) struct Names {
 
 impl Source {
     pub fn read() -> ResultType<Self> {
-        // The DRM greeter server starts without a desktop bus or Wayland endpoint.
-        // A seat map alone is sufficient only for a single XKB group.
+        // A greeter may still have a working desktop source without a named
+        // display. Only use its seat map when discovery fails.
         #[cfg(feature = "drm")]
         if crate::platform::linux::drm_capture_enabled()
             && crate::platform::linux::is_login_screen_wayland_cached()
             && !base::platform::linux::wayland_probe::env_names_wayland_endpoint()
         {
+            match Self::read_desktop() {
+                Ok(source) => return Ok(source),
+                Err(err) if err.is::<UnreliableSource>() => return Err(err),
+                Err(err) => hbb_common::log::trace!("No greeter desktop layout: {err}"),
+            }
             return Ok(Self::Wayland {
                 keymap: super::wayland::read_greeter_keymap()?,
                 group: None,
             });
         }
+        Self::read_desktop()
+    }
+
+    fn read_desktop() -> ResultType<Self> {
         let connection = Connection::new_session()?;
         if name_has_owner(&connection, "org.gnome.Shell")? {
             if let Some(names) = gnome_layout()? {
