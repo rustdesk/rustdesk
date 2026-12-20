@@ -168,7 +168,11 @@ pub fn is_peer_naming_cursors_by_content(ver: i64) -> bool {
 /// A decoded RGBA cursor may occupy at most 1 MiB.
 pub(crate) const MAX_CURSOR_SIZE: i32 = 512;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", any(feature = "drm", test))
+))]
 pub(crate) fn cursor_cache_id(key: impl std::hash::Hash) -> u64 {
     use std::{collections::hash_map::DefaultHasher, hash::Hasher};
     // Legacy Web decoders need JS-safe integers. Zero is the service's initial ID.

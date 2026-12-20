@@ -38,7 +38,7 @@ use std::{
 use terminfo::{capability as cap, Database};
 use wallpaper;
 
-// Cursor density is capture metadata, independent of either endpoint's UI.
+#[cfg(any(feature = "drm", test))]
 mod cursor;
 
 pub const PA_SAMPLE_RATE: u32 = 48000;
@@ -838,7 +838,6 @@ pub fn get_cursor() -> ResultType<Option<u64>> {
             }
         }
     });
-    let res = res.map(cursor::x11_cursor_id);
     Ok(res)
 }
 
@@ -891,23 +890,20 @@ pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
             }
         }
     }
-    let scale = cursor::x11_cursor_scale();
-    let matches = |id| cursor::cache_id(id, scale) == hcursor;
     let mut res = None;
     DISPLAY.with(|conn| {
         if let Ok(ref mut d) = conn.try_borrow_mut() {
             if !d.is_null() {
                 unsafe {
                     let img = XFixesGetCursorImage(**d);
-                    if !img.is_null() && matches((*img).cursor_serial as u64) {
+                    if !img.is_null() && hcursor == (*img).cursor_serial as u64 {
                         let mut cd: CursorData = Default::default();
                         cd.hotx = (*img).xhot as _;
                         cd.hoty = (*img).yhot as _;
                         cd.width = (*img).width as _;
                         cd.height = (*img).height as _;
                         // to-do: how about if it is 0
-                        cd.id = hcursor;
-                        cd.scale = scale;
+                        cd.id = (*img).cursor_serial as _;
                         let pixels =
                             std::slice::from_raw_parts((*img).pixels, (cd.width * cd.height) as _);
                         // cd.colors.resize(pixels.len() * 4, 0);
