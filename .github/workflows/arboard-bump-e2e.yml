@@ -6,6 +6,7 @@ name: arboard bump e2e (#17736)
 on:
   push:
     branches: [e2e/arboard-bump-17736]
+    paths: [e2e/BUILD]
 
 permissions:
   contents: read

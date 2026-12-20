@@ -112,10 +112,14 @@ def section_a(conn):
         wait_image(conn)
         ref = exp.ref_bitmap() if src in ("bitmap", "prtsc") else exp.color_pattern(W, H, exp.SEED)
         c = first_rgba(conn)
-        res["controller"] = exp.compare(rgb_alpha(c)[0], ref) if c else "no ImageRgba received"
+        if c:
+            rgb, res["alpha"] = rgb_alpha(c)
+            res["controller"] = exp.compare(rgb, ref)
+        else:
+            res["controller"] = "no ImageRgba received"
         res["images_sent"] = len(images(conn.clips))
         res.update(host_readers(ref, ["rawdib", "pillow", "chrome"]))
-        report(f"A-{src}", res, ["controller", "images_sent", "rawdib", "pillow", "chrome", "formats"])
+        report(f"A-{src}", res, ["controller", "alpha", "images_sent", "rawdib", "pillow", "chrome", "formats"])
 
 
 def section_b(conn):
@@ -161,8 +165,12 @@ def section_c(conn):
     res["received"] = names(conn.clips)
     res["images_sent"] = len(images(conn.clips))
     c = first_rgba(conn)
-    res["controller"] = exp.compare(rgb_alpha(c)[0], rgb) if c else "no ImageRgba received"
-    report("C-bitmap-and-png", res, ["images_sent", "received", "controller", "formats"])
+    if c:
+        got, res["alpha"] = rgb_alpha(c)
+        res["controller"] = exp.compare(got, rgb)
+    else:
+        res["controller"] = "no ImageRgba received"
+    report("C-bitmap-and-png", res, ["images_sent", "received", "controller", "alpha", "formats"])
 
 
 def section_d(conn):
@@ -194,7 +202,10 @@ def section_f(conn):
     conn.pump(3)
     res = {"writer": (r.stdout + r.stderr).strip(), "images_sent": len(images(conn.clips)),
            "received": names(conn.clips), "formats": ", ".join(exp.formats())}
-    report("F-winforms-setimage", res, ["images_sent", "writer", "received"])
+    c = first_rgba(conn)
+    if c:
+        res["alpha"] = rgb_alpha(c)[1]
+    report("F-winforms-setimage", res, ["images_sent", "writer", "alpha", "received"])
 
 
 def gdi_by_pid():
