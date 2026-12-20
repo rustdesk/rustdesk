@@ -1,6 +1,7 @@
 # Throwaway e2e for issue #17703 (not for merge): Arch + Hyprland VM on the runner,
 # driven by e2e/i17703/hypr/cmd/*.sh pushed to this branch; output goes to <branch>-out.
 # PR #17714 edge-resize check (2026-12-20): RustDesk's own edge resizing of a floating main window, base vs pr.
+# Start: 2026-12-20.
 name: e2e-i17703-hypr
 on:
   push:
