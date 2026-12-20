@@ -1,4 +1,4 @@
-# Throwaway: Flutter Windows x64 builds: master fea5ca3fc, the virtual-display PR d1655b6ba, PR #17407 58b8375c7.
+# Throwaway: Flutter Windows x64 builds for the virtual-display PR e2e.
 name: pr17407-build
 on:
   push:
@@ -21,9 +21,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: master, sha: fea5ca3fcde562d456f2e977e3366ff1eb159907 }
-          - { name: vd, sha: d1655b6bac264e2387d484787585a52e3916aee3 }
-          - { name: p17407, sha: 58b8375c775017e2b937969f3b1dbc3db6229875 }
+          # Control: the virtual-display PR without the keyboard-flag reset (master, vd, p17407: run 50584707293).
+          - { name: vdnr, sha: 049ca2487c474aa8f0356e5a8c8f6df15be45df3 }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
