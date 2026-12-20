@@ -1,0 +1,116 @@
+# Throwaway: post-merge keyboard smoke (KeyEvent path) on Windows and macOS controllers built from master 65131e611, Input source 2.
+# The Linux peer runs elsewhere; its address and password arrive RSA-encrypted per run.
+name: e2e-smoke-ctl
+on:
+  push:
+    branches: [e2e/smoke-ctl]
+    paths: [e2e/smoke/RUN]
+permissions:
+  contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  BR: e2e/smoke-ctl
+  BUILD_RUN: "50580402390"
+jobs:
+  ctl:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        os: [win, mac]
+        build: [fix]
+    runs-on: ${{ matrix.os == 'win' && 'windows-2022' || 'macos-15' }}
+    timeout-minutes: 240
+    env:
+      JOB: ${{ matrix.os }}-${{ matrix.build }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: e2e/smoke
+      - name: Download the fix build
+        if: matrix.build == 'fix'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ matrix.os == 'win' && 'rustdesk-windows-x86_64' || 'rustdesk-macos-aarch64' }}
+          path: ${{ runner.temp }}/fix
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Download the controller
+        run: |
+          mkdir -p "$RUNNER_TEMP/rd" "$RUNNER_TEMP/k" "$RUNNER_TEMP/up"
+          cd "$RUNNER_TEMP/rd"
+          if [ "${{ matrix.build }}" = fix ]; then
+            if [ "${{ matrix.os }}" = win ]; then
+              mv "$RUNNER_TEMP/fix" rustdesk; sha256sum rustdesk/data/app.so rustdesk/librustdesk.dll
+            else
+              ditto -x -k "$RUNNER_TEMP/fix/RustDesk.app.zip" .; xattr -cr RustDesk.app
+              shasum -a 256 RustDesk.app/Contents/Frameworks/App.framework/Versions/A/App
+              swiftc -O "$GITHUB_WORKSPACE/e2e/smoke/ev.swift" -o "$RUNNER_TEMP/ev"; sw_vers
+            fi
+          elif [ "${{ matrix.os }}" = win ]; then
+            gh release download nightly -R rustdesk/rustdesk -p 'rustdesk-*-x86_64.exe'
+            sha256sum rustdesk-*.exe
+          else
+            gh release download nightly -R rustdesk/rustdesk -p 'rustdesk-*-aarch64.dmg'
+            shasum -a 256 rustdesk-*.dmg
+            hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mnt" rustdesk-*.dmg >/dev/null
+            ditto "$RUNNER_TEMP/mnt/RustDesk.app" RustDesk.app
+            hdiutil detach "$RUNNER_TEMP/mnt" >/dev/null
+            xattr -cr RustDesk.app
+            swiftc -O "$GITHUB_WORKSPACE/e2e/smoke/ev.swift" -o "$RUNNER_TEMP/ev"
+            sw_vers
+          fi
+          openssl version
+      - name: Key for the peer secret
+        run: |
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$RUNNER_TEMP/k/key.pem" 2>/dev/null
+          mkdir -p pub && openssl pkey -in "$RUNNER_TEMP/k/key.pem" -pubout -out pub/pub.pem
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pub-${{ env.JOB }}
+          path: pub/pub.pem
+          retention-days: 2
+      - name: Wait for the peer secret
+        run: |
+          f="e2e/smoke/secret-$GITHUB_RUN_ID-$JOB.b64"
+          for i in $(seq 1 1080); do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/$f?ref=$BR" --jq .content 2>/dev/null | tr -d '\n' | base64 -d > "$RUNNER_TEMP/k/s.b64" && test -s "$RUNNER_TEMP/k/s.b64"; then break; fi
+            sleep 10
+          done
+          test -s "$RUNNER_TEMP/k/s.b64"
+          base64 -d < "$RUNNER_TEMP/k/s.b64" | openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/k/key.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 > "$RUNNER_TEMP/k/s.txt"
+          test "$(wc -l < "$RUNNER_TEMP/k/s.txt" | tr -d ' ')" = 2
+          echo "::add-mask::$(sed -n 1p "$RUNNER_TEMP/k/s.txt")"
+          echo "::add-mask::$(sed -n 1p "$RUNNER_TEMP/k/s.txt" | cut -d: -f1)"
+          echo "::add-mask::$(sed -n 2p "$RUNNER_TEMP/k/s.txt")"
+          echo secret ok
+      - name: Run the scenarios (Windows)
+        if: matrix.os == 'win'
+        shell: pwsh
+        run: |
+          $exe = if ('${{ matrix.build }}' -eq 'fix') { "$env:RUNNER_TEMP\rd\rustdesk\rustdesk.exe" } else { (Get-ChildItem "$env:RUNNER_TEMP\rd\rustdesk-*.exe").FullName }
+          & "$env:GITHUB_WORKSPACE\e2e\smoke\win.ps1" -Secret "$env:RUNNER_TEMP\k\s.txt" -Exe $exe -Out "$env:RUNNER_TEMP\out"
+      - name: Run the scenarios (macOS)
+        if: matrix.os == 'mac'
+        run: bash e2e/smoke/mac.sh "$RUNNER_TEMP/k/s.txt" "$RUNNER_TEMP/rd/RustDesk.app" "$RUNNER_TEMP/out"
+      - name: Encrypt the results
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP"
+          rm -f k/s.txt k/s.b64
+          mkdir -p out && tar czf out.tgz out
+          K=$(openssl rand -hex 32); IV=$(openssl rand -hex 16)
+          openssl enc -aes-256-cbc -K "$K" -iv "$IV" -in out.tgz -out up/out.enc
+          printf '%s\n%s\n' "$K" "$IV" | openssl pkeyutl -encrypt -pubin -inkey "$GITHUB_WORKSPACE/e2e/smoke/pub.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 > up/out.key
+          rm -f out.tgz; ls -la up
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: out-${{ env.JOB }}
+          path: ${{ runner.temp }}/up/
+          retention-days: 2
