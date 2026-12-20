@@ -14,7 +14,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [old, new]
+        include:
+          - { build: old, artifact: old }
+          - { build: new, artifact: new }
+          - { build: oldctl, artifact: new }
+          - { build: oldhost, artifact: new }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -26,7 +30,14 @@ jobs:
         run: |
           run=$(tr -d '[:space:]' < e2e/build_run.txt)
           if [ -z "$run" ]; then echo "::error::e2e/build_run.txt is empty"; exit 1; fi
-          gh run download "$run" -R "$GITHUB_REPOSITORY" -n "flutter-x64-${{ matrix.build }}" -D build && ls build | head
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n "flutter-x64-${{ matrix.artifact }}" -D build && ls build | head
+      - name: Official 1.5.5
+        if: matrix.build == 'oldctl' || matrix.build == 'oldhost'
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force official | Out-Null
+          Invoke-WebRequest -Uri https://github.com/rustdesk/rustdesk/releases/download/1.5.5/rustdesk-1.5.5-x86_64.exe -OutFile official\rustdesk-1.5.5-x86_64.exe
+          if ((Get-FileHash official\rustdesk-1.5.5-x86_64.exe -Algorithm SHA256).Hash -ne '24102101febd3cecd44a31b015c36221bb21bd5369a580435252b43353888cd9') { throw 'rustdesk-1.5.5-x86_64.exe: SHA-256 mismatch' }
       - name: Amyuni driver
         shell: powershell
         run: |

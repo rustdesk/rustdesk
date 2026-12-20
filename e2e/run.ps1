@@ -1,10 +1,15 @@
-param([Parameter(Mandatory)] [ValidateSet('old', 'new')] [string] $Build)
+param([Parameter(Mandatory)] [ValidateSet('old', 'new', 'oldctl', 'oldhost')] [string] $Build)
 # PR #17407 virtual-display e2e on one Windows runner with the Amyuni driver: the build under test is
 # installed (service + CM) and the same installation is the controller, over direct IP to 127.0.0.1.
 #  A. seed: connect, "+" once, close.
 #  B. View Only: connect with View Only on, turn it off, "+", close.
 #  C. reconnect without View Only: how many virtual displays the host plugs in.
 #  D. CM revokes keyboard/mouse, the session reconnects (server restart), "+" in the reconnected session.
+# old/new: the PR build at ba3b16cb7 / 8d105da8a on both sides. Peer compatibility with the official 1.5.5:
+#  oldctl: 1.5.5 controller (portable) -> 8d105da8a host; B presses "+" while View Only is still on; no D.
+#  oldhost: 8d105da8a controller (portable, from the build folder) -> 1.5.5 host.
+$official = (Resolve-Path official\rustdesk-1.5.5-x86_64.exe -ErrorAction SilentlyContinue)
+$hostInstaller = if ($Build -eq 'oldhost') { $official } else { (Resolve-Path build\rustdesk.exe) }
 $ErrorActionPreference = 'Stop'
 $out = "$env:RUNNER_TEMP\e2e-out"
 New-Item -ItemType Directory -Force $out, "$out\shots", "$out\uia", "$out\logs" | Out-Null
@@ -177,7 +182,7 @@ foreach ($cfg in "$sysRoot\config", "$env:APPDATA\RustDesk\config") {
 
 
 Step "install"
-$p = Start-Process -FilePath (Resolve-Path build\rustdesk.exe) -ArgumentList '--silent-install' -PassThru
+$p = Start-Process -FilePath $hostInstaller -ArgumentList '--silent-install' -PassThru
 if (-not $p.WaitForExit(240000)) { Write-Output 'silent install still running after 240 s' }
 $deadline = (Get-Date).AddSeconds(180)
 while (-not (Get-NetTCPConnection -LocalPort 21118 -State Listen -ErrorAction SilentlyContinue)) {
@@ -312,7 +317,13 @@ function State($label) {
 function Ctl-Procs { @(Get-CimInstance Win32_Process -Filter "Name='rustdesk.exe'" | Where-Object { $_.CommandLine -match '--connect' }) }
 function Server-Procs { @(Get-CimInstance Win32_Process -Filter "Name='rustdesk.exe'" | Where-Object { $_.CommandLine -match '--server' }) }
 function Established { @(Get-NetTCPConnection -LocalPort 21118 -State Established -ErrorAction SilentlyContinue).Count }
-$exe = "$env:ProgramFiles\RustDesk\rustdesk.exe"
+$exe = switch ($Build) {
+    'oldctl' { $official }
+    'oldhost' { (Resolve-Path build\rustdesk.exe) }
+    default { "$env:ProgramFiles\RustDesk\rustdesk.exe" }
+}
+Result 'host_installer' (Split-Path -Leaf $hostInstaller)
+Result 'controller' $exe
 $script:cmH = [IntPtr]::Zero
 function Place-Cm {
     $cm = Find-Top { param($w) (Cm-Pids) -contains $w.Current.ProcessId } 60
@@ -356,6 +367,18 @@ try {
     Result 'view_only_set' (ViewOnly-Flag)
     Connect 'B'
     State 'B_connected'
+    if ($Build -eq 'oldctl') {
+        # 1.5.5 shows the virtual-display menu in View Only; the 8d105da8a host refuses the toggle.
+        Plus-Once 'B_view_only'
+        State 'B_after_plus_view_only'
+        Close-Session 'B'
+        Set-ViewOnly $false
+        Step "C. reconnect without View Only"
+        Connect 'C'
+        Start-Sleep 10
+        State 'C_connected'
+        throw 'oldctl: done after C'
+    }
     # Ctrl+Alt+Shift+V is bound to toggle_view_only in RustDesk_local.toml. The pointer has to be on the canvas.
     [In]::Click(512, 520); Start-Sleep 1
     [In]::Chord([byte[]](0x11, 0x12, 0x10, 0x56), [byte[]](0x1D, 0x38, 0x2A, 0x2F))
