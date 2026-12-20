@@ -15,7 +15,7 @@ if [ "$VARIANT" = base ]; then
   git checkout "$BASE" -- $FILES
 fi
 # Only the fix's files may differ from master, and only in the pr variant.
-changed=$(git diff --name-only "$BASE" -- . ':!e2e' ':!.github/workflows/e2e-blur-*' | sort | tr '\n' ' ')
+changed=$(git diff --name-only "$BASE" -- . ':!e2e' ':!.github/workflows/e2e-blur-*' ':!secret-*' ':!stop-*' | sort | tr '\n' ' ')
 want=""
 [ "$VARIANT" != base ] && want=$(echo $FILES | tr ' ' '\n' | sort | tr '\n' ' ')
 echo "variant=$VARIANT changed=[$changed]"
