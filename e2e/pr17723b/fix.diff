@@ -1,0 +1,35 @@
+diff --git a/src/server/drm_capturer.rs b/src/server/drm_capturer.rs
+index 3b571406d..291950298 100644
+--- a/src/server/drm_capturer.rs
++++ b/src/server/drm_capturer.rs
+@@ -1994,6 +1994,22 @@ fn refresh_unavailable_async() {
+     }
+ }
+ 
++/// A refresh published while no stream listens, between a rebuild's old stream closing and the
++/// new one subscribing, reaches no consumer, and the new stream starts past its generation. A
++/// display the fresh handshake list has and DRM_STATE lacks is that sign: re-probe off-thread.
++fn reprobe_if_handshake_has_more(handshake: &[DrmDisplayInfo]) {
++    let missing = match &*DRM_STATE.lock().unwrap() {
++        ProbeState::Available(_, advertised) => handshake.iter().any(|d| {
++            let key = connector_key(d);
++            !advertised.iter().any(|a| connector_key(a) == key)
++        }),
++        _ => false,
++    };
++    if missing {
++        refresh_available_async();
++    }
++}
++
+ fn refresh_available_async() {
+     if DRM_PROBE_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+         return;
+@@ -2501,6 +2517,7 @@ pub(super) fn get_capturer_info(
+     }
+     // Built FIRST: a transient `_drm` outage must NOT count toward the flap threshold below.
+     let (capturer, displays, wire_idx, origin) = IpcDrmCapturer::new(display_idx as i32, expected)?;
++    reprobe_if_handshake_has_more(&displays);
+     // The initial build counts 0, so demotion fires on the (RAPID_REBUILD_MAX + 1)-th in a window.
+     if let Some(key) = key.clone() {
+         let now = Instant::now();

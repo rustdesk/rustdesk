@@ -1,0 +1,71 @@
+# Throwaway: librustdesk.so of PR #17723 plus fix.diff (re-probe when the handshake list shows a
+# display DRM_STATE lacks), built exactly like the base and pr libs in e2e-pr17723b-build.yml.
+name: e2e pr17723b fix lib
+
+on:
+  push:
+    branches: [e2e/pr17723b]
+    paths: [e2e/pr17723b/FIX]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # Flutter Nightly Build of master 7e4f03952; src/flutter_ffi.rs is unchanged since e52d5a3c7.
+  BRIDGE_RUN: "50558024430"
+  PR_SHA: 9e00b8b23ce69276eaf639c6fb8a051aeb7271a8
+  BASE_SHA: e52d5a3c74c51fd0bd2862835576f529fb366940
+
+jobs:
+  build-linux:
+    name: linux lib ${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fix]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ env.PR_SHA }}
+          persist-credentials: false
+          submodules: recursive
+      - name: Restore bridge files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$BRIDGE_RUN" -R "$GITHUB_REPOSITORY" -n bridge-artifact -D .
+      - name: Build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential clang libclang-dev cmake nasm pkg-config \
+            libgtk-3-dev libxdo-dev libpulse-dev libasound2-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev libva-dev libvdpau-dev libxcb-randr0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxfixes-dev libvpx-dev libyuv-dev libopus-dev \
+            libaom-dev libpam0g-dev libdbus-1-dev libssl-dev libunwind-dev libdrm-dev
+          mkdir -p "$HOME/pc"
+          printf 'prefix=/usr\nlibdir=/usr/lib/x86_64-linux-gnu\nincludedir=/usr/include\nName: libyuv\nDescription: libyuv\nVersion: 0\nLibs: -L${libdir} -lyuv\nCflags: -I${includedir}\n' > "$HOME/pc/libyuv.pc"
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: "1.75"
+      - name: Build the library
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          git log -1 --format='%H %s'
+          git fetch -q https://github.com/${{ github.repository }}.git e2e/pr17723b
+          git show FETCH_HEAD:e2e/pr17723b/fix.diff | git apply -v
+          sed -i 's|^            log::info!("Displays changed");$|            log::info!("Displays changed (e2e: {} displays)", SYNC_DISPLAYS.lock().unwrap().displays.len());|' src/server/display_service.rs
+          git diff --stat
+          git diff src/server/display_service.rs | grep -c 'e2e: {} displays'
+          export PKG_CONFIG_PATH="$HOME/pc"
+          cargo build --locked --release --lib --features flutter,linux-pkg-config,drm,drm-wake
+          ls -l target/release/liblibrustdesk.so
+          sha256sum target/release/liblibrustdesk.so
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-drm-lib-${{ matrix.variant }}
+          path: target/release/liblibrustdesk.so
+          retention-days: 2
