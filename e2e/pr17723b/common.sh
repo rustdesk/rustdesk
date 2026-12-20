@@ -1,7 +1,7 @@
 # Sourced by every cmd/*.sh. Throwaway credentials only: logs and this branch are public.
 W=$HOME/w
 SRC=$W/src
-E=$SRC/e2e/pr17723
+E=$SRC/e2e/pr17723b
 OSPW=e2epass1
 RDPW=e2eRDpw7
 SSHO="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -i $W/vmkey"

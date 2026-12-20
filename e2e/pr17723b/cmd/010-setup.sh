@@ -1,17 +1,11 @@
 set -x
-source $HOME/w/src/e2e/pr17723/common.sh
+source $HOME/w/src/e2e/pr17723b/common.sh
 cd $W
-# The two debs first: the PR artifact expires 2026-12-19 19:20 UTC, the nightly asset is replaced
-# by the next nightly. base = nightly of e52d5a3c7 (the PR's merge base, run 50416197451);
-# pr = Full Flutter CI 50370298421 of 9e00b8b23 (PR head).
-mkdir -p $W/deb/base $W/deb/pr
+# base.deb only provides the package (service, Flutter UI, libdrmtap 0.6.4); its librustdesk.so is
+# replaced by the two libraries built by e2e-pr17723b-build.yml. The controller is extracted from it.
+mkdir -p $W/deb/base
 gh release download nightly -R rustdesk/rustdesk -p 'rustdesk-1.5.5-x86_64.deb' -D $W/deb/base
-gh api repos/rustdesk/rustdesk/actions/artifacts/17262167523/zip > $W/deb/pr.zip && unzip -o -q -d $W/deb/pr $W/deb/pr.zip
-cat > $W/deb/SHA256SUMS <<EOT
-ef8c9e4a1b3f993f1e3c5fee6249fb4c60eedae3b080d31e1acca2459e157ac8  $W/deb/base/rustdesk-1.5.5-x86_64.deb
-a2887323cb8760aa5a929178d3dbd4de2fd41b77065811bdefb1206cf3f2ef75  $W/deb/pr/rustdesk-1.5.5-x86_64.deb
-EOT
-sha256sum -c $W/deb/SHA256SUMS && echo "RESULT debs: base and pr sha256 verified" || { echo "RESULT debs: sha256 mismatch"; exit 1; }
+echo "514bd249cb26c503fef25be4f56905f016942a4b66be3cd3519ced78085bd5ee  $W/deb/base/rustdesk-1.5.5-x86_64.deb" | sha256sum -c && echo "RESULT deb: nightly sha256 verified" || { echo "RESULT deb: sha256 mismatch"; exit 1; }
 echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
 sudo apt-get update -q

@@ -1,13 +1,13 @@
-# Throwaway command loop for PR #17723: an Ubuntu 26.04 GNOME (Wayland) VM with two virtio-gpu
+# Throwaway command loop for PR #17723 (retry vs capture rebuild): an Ubuntu 26.04 GNOME (Wayland) VM with two virtio-gpu
 # heads on the runner, RustDesk installed as a service, a Flutter controller under Xvfb on the
-# runner. Runs every new e2e/pr17723/cmd/*.sh on the branch. RESULT lines go to this log and to
-# results.txt on e2e/pr17723-out; everything else is pushed there encrypted to e2e/pr17723/e2e.pub.
-name: e2e pr17723 drm replug
+# runner. Runs every new e2e/pr17723b/cmd/*.sh on the branch. RESULT lines go to this log and to
+# results.txt on e2e/pr17723b-out; everything else is pushed there encrypted to e2e/pr17723b/e2e.pub.
+name: e2e pr17723b retry vs capture rebuild
 
 on:
   push:
-    branches: [e2e/pr17723]
-    paths: [.github/workflows/e2e-pr17723.yml]
+    branches: [e2e/pr17723b]
+    paths: [.github/workflows/e2e-pr17723b.yml]
 
 permissions:
   contents: write
@@ -21,7 +21,7 @@ jobs:
       - name: command loop
         env:
           GH_TOKEN: ${{ github.token }}
-          BR: e2e/pr17723
+          BR: e2e/pr17723b
         run: |
           set -u
           export W=$HOME/w; mkdir -p $W/out; cd $W
@@ -36,7 +36,7 @@ jobs:
             tar -czf $W/o.tgz -C $W out
             k=$(openssl rand -hex 32); iv=$(openssl rand -hex 16)
             openssl enc -aes-256-cbc -K "$k" -iv "$iv" -in $W/o.tgz -out $W/outrepo/out.tgz.enc
-            printf '%s\n%s\n' "$k" "$iv" | openssl pkeyutl -encrypt -pubin -inkey $W/src/e2e/pr17723/e2e.pub \
+            printf '%s\n%s\n' "$k" "$iv" | openssl pkeyutl -encrypt -pubin -inkey $W/src/e2e/pr17723b/e2e.pub \
               -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 \
               | base64 -w0 > $W/outrepo/key.b64
             git -C $W/outrepo add -A
@@ -46,7 +46,7 @@ jobs:
           end=$((SECONDS + 330*60))
           while [ $SECONDS -lt $end ]; do
             git -C src fetch -q origin "$BR" && git -C src checkout -q -f FETCH_HEAD
-            for f in $(ls src/e2e/pr17723/cmd/*.sh 2>/dev/null | sort); do
+            for f in $(ls src/e2e/pr17723b/cmd/*.sh 2>/dev/null | sort); do
               n=$(basename "$f" .sh)
               grep -qx "$n" done.txt && continue
               echo "$n" >> done.txt
@@ -58,7 +58,7 @@ jobs:
               grep -h '^RESULT' "out/$n.log" | tee -a out/results.txt || true
               push_out
             done
-            [ -f src/e2e/pr17723/cmd/STOP ] && break
+            [ -f src/e2e/pr17723b/cmd/STOP ] && break
             sleep 10
           done
           push_out

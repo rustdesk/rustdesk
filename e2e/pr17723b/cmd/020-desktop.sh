@@ -1,5 +1,5 @@
 set -x
-source $HOME/w/src/e2e/pr17723/common.sh
+source $HOME/w/src/e2e/pr17723b/common.sh
 vm 'export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null; apt-get install -yq ubuntu-desktop-minimal > /tmp/apt.log 2>&1; echo apt=$?; tail -3 /tmp/apt.log; systemctl set-default graphical.target; dpkg -l gnome-shell gdm3 mutter | tail -3'
 vm 'mkdir -p /etc/gdm3; printf "[daemon]\nAutomaticLoginEnable=true\nAutomaticLogin=alice\n" > /etc/gdm3/custom.conf'
 # No screen blanking or lock during the test.
