@@ -2163,7 +2163,8 @@ class InputModel {
     _panEventChain = _panEventChain.then((_) async {
       if (gen != _panEventGeneration) return;
       try {
-        await bind.sessionSendPointer(sessionId: sessionId, msg: msg);
+        await bind.sessionSendPointer(sessionId: sessionId, msg: msg)
+            .timeout(const Duration(seconds: 10));
       } catch (e) {
         debugPrint('[InputModel] failed to send pan event $type: $e');
       }
@@ -2213,7 +2214,8 @@ class InputModel {
     _panEventChain = _panEventChain.then((_) async {
       if (gen != _panEventGeneration) return;
       try {
-        await bind.sessionSendPointer(sessionId: sessionId, msg: msg);
+        await bind.sessionSendPointer(sessionId: sessionId, msg: msg)
+            .timeout(const Duration(seconds: 10));
       } catch (e) {
         debugPrint('[InputModel] failed to send pan event PanEnd: $e');
       }

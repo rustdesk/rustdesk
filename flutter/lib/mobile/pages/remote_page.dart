@@ -165,6 +165,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // interception off underneath the new session, and its trackpad 2-finger
     // drags would reach Flutter as synthesized touch drags again.
     gFFI.invokeMethod(AndroidChannel.kSetTrackpadScrollEnabled, false);
+    // Reset the Dart-side trackpad latch at the same teardown boundary, before
+    // any await. A delayed reset in FFI.close() could otherwise resume after a
+    // new RemotePage has already started a gesture and clear the new session's
+    // state (mobileReset() repeats the reset at the next session start).
+    gFFI.inputModel.resetTrackpadGestureState();
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
     gFFI.dialogManager.hideMobileActionsOverlay(store: false);

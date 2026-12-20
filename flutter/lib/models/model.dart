@@ -3790,12 +3790,12 @@ class FFI {
     ffiModel.waitForImageDialogShow.value = true;
     ffiModel.waitForImageTimer?.cancel();
     ffiModel.waitForImageTimer = null;
-    // `close()` already resets the gesture state, but it is not guaranteed to
-    // run: the remote page's dispose() can be suspended before reaching it if
-    // the app is backgrounded (see RemotePage.dispose). Repeat it here —
-    // `start()` calls mobileReset() before `sessionAddSync` — so the reused
-    // InputModel cannot carry a latched trackpad gesture, or a pan send queued
-    // against the previous connection, into the new one.
+    // `RemotePage.dispose()` resets the gesture state before its first await,
+    // but it is not guaranteed to run: the dispose can be suspended before
+    // reaching it if the app is backgrounded (see RemotePage.dispose). Repeat
+    // it here — `start()` calls mobileReset() before `sessionAddSync` — so the
+    // reused InputModel cannot carry a latched trackpad gesture, or a pan send
+    // queued against the previous connection, into the new one.
     inputModel.resetTrackpadGestureState();
     inputModel.invalidateQueuedPanEvents();
   }
@@ -4091,7 +4091,10 @@ class FFI {
     // Dispose relative mouse mode resources to ensure cursor is restored
     inputModel.disposeRelativeMouseMode();
     inputModel.disposeSideButtonTracking();
-    inputModel.resetTrackpadGestureState();
+    // Trackpad gesture state is reset by RemotePage.dispose() before its first
+    // await and again by mobileReset() at the next session start. Do not reset
+    // it here: this method has awaits, and a delayed close() could otherwise
+    // clear a newer session's gesture state after mobileReset() has run.
     if (closeSession) {
       await bind.sessionClose(sessionId: sessionId);
     }
