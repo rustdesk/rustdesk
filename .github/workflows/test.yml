@@ -1,4 +1,4 @@
-# Throwaway: PR #17407 virtual-display e2e on the builds of the run named in e2e/build_run.txt.
+# Throwaway: virtual-display PR e2e and PR #17407 peer compatibility, on the builds of the run in e2e/build_run.txt.
 name: pr17407-vd-test
 on:
   push:
@@ -15,10 +15,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { build: old, artifact: old }
-          - { build: new, artifact: new }
-          - { build: oldctl, artifact: new }
-          - { build: oldhost, artifact: new }
+          - { build: master, artifact: master }
+          - { build: vd, artifact: vd }
+          - { build: oldctl, artifact: vd }
+          - { build: oldhost, artifact: vd }
+          - { build: shot-oldctl, artifact: p17407 }
+          - { build: shot-oldhost, artifact: p17407 }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -32,7 +34,7 @@ jobs:
           if [ -z "$run" ]; then echo "::error::e2e/build_run.txt is empty"; exit 1; fi
           gh run download "$run" -R "$GITHUB_REPOSITORY" -n "flutter-x64-${{ matrix.artifact }}" -D build && ls build | head
       - name: Official 1.5.5
-        if: matrix.build == 'oldctl' || matrix.build == 'oldhost'
+        if: contains(matrix.build, 'old')
         shell: powershell
         run: |
           New-Item -ItemType Directory -Force official | Out-Null

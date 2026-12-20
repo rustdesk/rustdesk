@@ -1,15 +1,17 @@
-param([Parameter(Mandatory)] [ValidateSet('old', 'new', 'oldctl', 'oldhost')] [string] $Build)
+param([Parameter(Mandatory)] [ValidateSet('master', 'vd', 'oldctl', 'oldhost', 'shot-oldctl', 'shot-oldhost')] [string] $Build)
 # PR #17407 virtual-display e2e on one Windows runner with the Amyuni driver: the build under test is
 # installed (service + CM) and the same installation is the controller, over direct IP to 127.0.0.1.
 #  A. seed: connect, "+" once, close.
 #  B. View Only: connect with View Only on, turn it off, "+", close.
 #  C. reconnect without View Only: how many virtual displays the host plugs in.
 #  D. CM revokes keyboard/mouse, the session reconnects (server restart), "+" in the reconnected session.
-# old/new: the PR build at ba3b16cb7 / 8d105da8a on both sides. Peer compatibility with the official 1.5.5:
-#  oldctl: 1.5.5 controller (portable) -> 8d105da8a host; B presses "+" while View Only is still on; no D.
-#  oldhost: 8d105da8a controller (portable, from the build folder) -> 1.5.5 host.
+# master/vd: master fea5ca3fc / the virtual-display PR d1655b6ba on both sides. With the official 1.5.5:
+#  oldctl: 1.5.5 controller (portable) -> d1655b6ba host; B presses "+" while View Only is still on; no D.
+#  oldhost: d1655b6ba controller (portable, from the build folder) -> 1.5.5 host.
+#  shot-oldctl / shot-oldhost: PR #17407 58b8375c7 host / controller with 1.5.5 on the other side: A, then
+#  screenshots of display 0 and 1 by shortcut from a View Only session (no input loops back on one runner).
 $official = (Resolve-Path official\rustdesk-1.5.5-x86_64.exe -ErrorAction SilentlyContinue)
-$hostInstaller = if ($Build -eq 'oldhost') { $official } else { (Resolve-Path build\rustdesk.exe) }
+$hostInstaller = if ($Build -in @('oldhost', 'shot-oldhost')) { $official } else { (Resolve-Path build\rustdesk.exe) }
 $ErrorActionPreference = 'Stop'
 $out = "$env:RUNNER_TEMP\e2e-out"
 New-Item -ItemType Directory -Force $out, "$out\shots", "$out\uia", "$out\logs" | Out-Null
@@ -25,8 +27,11 @@ public static class In {
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint f, UIntPtr e);
     public static void Chord(byte[] vks, byte[] scans) {
-        for (int i = 0; i < vks.Length; i++) { keybd_event(vks[i], scans[i], 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60); }
-        for (int i = vks.Length - 1; i >= 0; i--) { keybd_event(vks[i], scans[i], 2, UIntPtr.Zero); System.Threading.Thread.Sleep(60); }
+        for (int i = 0; i < vks.Length; i++) { keybd_event(vks[i], scans[i], Ext(vks[i]), UIntPtr.Zero); System.Threading.Thread.Sleep(60); }
+        for (int i = vks.Length - 1; i >= 0; i--) { keybd_event(vks[i], scans[i], Ext(vks[i]) | 2u, UIntPtr.Zero); System.Threading.Thread.Sleep(60); }
+    }
+    static uint Ext(byte vk) { return (vk >= 0x21 && vk <= 0x2E) ? 1u : 0u; }
+    public static void Dummy() {
     }
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
@@ -171,7 +176,7 @@ verification-method = 'use-permanent-password'
 approve-mode = 'password'
 "@
 $sysRoot = 'C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk'
-$sc = '{"enabled":true,"pass_through":false,"bindings":[{"action":"toggle_view_only","mods":["primary","alt","shift"],"key":"v"}]}'
+$sc = '{"enabled":true,"pass_through":false,"bindings":[{"action":"toggle_view_only","mods":["primary","alt","shift"],"key":"v"},{"action":"screenshot","mods":["primary","alt","shift"],"key":"p"},{"action":"switch_display_next","mods":["primary","alt","shift"],"key":"arrow_right"}]}'
 New-Item -ItemType Directory -Force "$env:APPDATA\RustDesk\config" | Out-Null
 [IO.File]::WriteAllText("$env:APPDATA\RustDesk\config\RustDesk_local.toml", "[options]`nkeyboard-shortcuts = '$sc'`n", $utf8)
 foreach ($cfg in "$sysRoot\config", "$env:APPDATA\RustDesk\config") {
@@ -318,8 +323,8 @@ function Ctl-Procs { @(Get-CimInstance Win32_Process -Filter "Name='rustdesk.exe
 function Server-Procs { @(Get-CimInstance Win32_Process -Filter "Name='rustdesk.exe'" | Where-Object { $_.CommandLine -match '--server' }) }
 function Established { @(Get-NetTCPConnection -LocalPort 21118 -State Established -ErrorAction SilentlyContinue).Count }
 $exe = switch ($Build) {
-    'oldctl' { $official }
-    'oldhost' { (Resolve-Path build\rustdesk.exe) }
+    { $_ -in @('oldctl', 'shot-oldctl') } { $official }
+    { $_ -in @('oldhost', 'shot-oldhost') } { (Resolve-Path build\rustdesk.exe) }
     default { "$env:ProgramFiles\RustDesk\rustdesk.exe" }
 }
 Result 'host_installer' (Split-Path -Leaf $hostInstaller)
@@ -361,6 +366,25 @@ try {
     Plus-Once 'A'
     State 'A_after_plus'
     Close-Session 'A'
+
+    if ($Build -like 'shot-*') {
+        Step "S. screenshots of display 0 and 1 from a View Only session"
+        Set-ViewOnly $true
+        Connect 'S'
+        State 'S_connected'
+        [In]::Move(512, 520); Start-Sleep 1
+        [In]::Chord([byte[]](0x11, 0x12, 0x10, 0x50), [byte[]](0x1D, 0x38, 0x2A, 0x19)); Start-Sleep 8
+        Shot 'S-screenshot-display0'
+        [In]::Chord([byte[]](0x1B), [byte[]](0x01)); Start-Sleep 2
+        [In]::Move(512, 520); Start-Sleep 1
+        [In]::Chord([byte[]](0x11, 0x12, 0x10, 0x27), [byte[]](0x1D, 0x38, 0x2A, 0x4D)); Start-Sleep 6
+        Shot 'S-switched'
+        [In]::Chord([byte[]](0x11, 0x12, 0x10, 0x50), [byte[]](0x1D, 0x38, 0x2A, 0x19)); Start-Sleep 8
+        Shot 'S-screenshot-display1'
+        [In]::Chord([byte[]](0x1B), [byte[]](0x01)); Start-Sleep 2
+        State 'S_end'
+        throw 'shot: done after S'
+    }
 
     Step "B. View Only: connect, turn it off, +, close"
     Set-ViewOnly $true
