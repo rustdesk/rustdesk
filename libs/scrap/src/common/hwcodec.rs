@@ -805,3 +805,55 @@ fn check_hwcodec_process_with(mut spawn_probe: impl FnMut() -> Option<std::proce
         "Check hwcodec config failed after {PROBE_ATTEMPTS} attempts, hardware encoding stays disabled in this process"
     );
 }
+
+// `mod tests` (hwcodec/tests.rs) only compiles on windows with the vram feature, so the
+// retry regression test lives here in a unix-gated module instead. The CI scrap test job
+// needs `--features hwcodec` (see the ci.yml change in this PR) for it to compile.
+#[cfg(all(test, unix))]
+mod probe_tests {
+    use super::*;
+
+    struct RestoreGlobals {
+        config: Option<HwCodecConfig>,
+        set_by_ipc: bool,
+    }
+
+    impl Drop for RestoreGlobals {
+        fn drop(&mut self) {
+            *CONFIG.lock().unwrap() = self.config.take();
+            *CONFIG_SET_BY_IPC.lock().unwrap() = self.set_by_ipc;
+        }
+    }
+
+    // A probe that dies without reporting anything (e.g. a driver aborts while tearing the
+    // VAAPI context down) must be retried; one that reports must stop the loop after a
+    // single attempt. Before the retry fix the loop body ran exactly once, so the first
+    // assertion below fails with 1 != 3.
+    #[test]
+    fn probe_is_retried_when_it_dies_without_reporting() {
+        let _restore = RestoreGlobals {
+            config: CONFIG.lock().unwrap().take(),
+            set_by_ipc: std::mem::replace(&mut *CONFIG_SET_BY_IPC.lock().unwrap(), false),
+        };
+
+        // Scenario 1: every probe exits abnormally and never reports. The loop must run
+        // all 3 attempts instead of giving up after the first crash.
+        let attempts = std::cell::Cell::new(0usize);
+        check_hwcodec_process_with(|| {
+            attempts.set(attempts.get() + 1);
+            std::process::Command::new("false").spawn().ok()
+        });
+        assert_eq!(attempts.get(), 3);
+
+        // Scenario 2: the probe reports over IPC on the first attempt. The loop must
+        // stop right there; spawning more probes would waste startup time.
+        let attempts = std::cell::Cell::new(0usize);
+        check_hwcodec_process_with(|| {
+            attempts.set(attempts.get() + 1);
+            // Emulate the probe having delivered its result via IPC.
+            *CONFIG_SET_BY_IPC.lock().unwrap() = true;
+            std::process::Command::new("false").spawn().ok()
+        });
+        assert_eq!(attempts.get(), 1);
+    }
+}
