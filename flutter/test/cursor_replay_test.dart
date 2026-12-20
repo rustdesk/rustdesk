@@ -48,6 +48,16 @@ class _Canvas extends Fake implements CanvasModel {
   final ViewStyle viewStyle = ViewStyle.defaultViewStyle();
 }
 
+class _WindowPeer extends FfiModel {
+  _WindowPeer(FFI ffi) : super(WeakReference(ffi));
+
+  @override
+  handleMsgBox(Map<String, dynamic> evt, SessionID sessionId, String peerId) {}
+
+  @override
+  handlePeerInfo(Map<String, dynamic> evt, String peerId, bool isCache) async {}
+}
+
 Uint8List _pixels(int size, int seed) =>
     Uint8List.fromList(List.generate(size * size * 4, (i) => (i + seed) % 256));
 
@@ -223,17 +233,21 @@ void main() {
     await _feed(ffi, '1', size: 16);
     final carried = ffi.ffiModel.cachedPeerData.toString();
     expect(carried, isNot(contains('colors')));
-    expect(CachedPeerData.fromString(carried)!.lastCursorId['id'], '1',
+    final snapshot = CachedPeerData.fromString(carried)!;
+    expect(snapshot.lastCursorId['id'], '1',
         reason: 'a shape arriving is the shape in use');
 
-    final moved = _FFI();
-    addTearDown(moved.cursorModel.disposeImages);
-    moved.cursor.core.addAll(ffi.cursor.core);
-    _select(moved, '1');
-    await _settle();
-    expect(moved.cursor.fetched, ['1']);
-    expect(moved.cursorModel.cache?.id, '1');
-    expect(moved.cursorModel.image?.width, 16);
+    for (final live in [false, true]) {
+      final moved = _FFI();
+      addTearDown(moved.cursorModel.disposeImages);
+      moved.cursor.core.addAll(ffi.cursor.core);
+      final peer = _WindowPeer(moved);
+      if (live) peer.cachedPeerData.lastCursorId = {'id': '2'};
+      await peer.handleCachedPeerData(snapshot, 'peer');
+      await _settle();
+      expect(moved.cursor.fetched, [live ? '2' : '1']);
+      expect(moved.cursorModel.image?.width, live ? 8 : 16);
+    }
   });
 
   test('a tab closing does not delete the cursors of another tab', () async {

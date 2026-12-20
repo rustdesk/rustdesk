@@ -322,9 +322,11 @@ class FfiModel with ChangeNotifier {
     updatePrivacyMode(data.updatePrivacyMode, sessionId, peerId);
     setConnectionType(peerId, data.secure, data.direct, data.streamType);
     await handlePeerInfo(data.peerInfo, peerId, true);
-    if (data.lastCursorId.isNotEmpty) {
-      updateLastCursorId(data.lastCursorId);
-      handleCursorId(data.lastCursorId);
+    final live = cachedPeerData.lastCursorId;
+    final cursor = live.isEmpty ? data.lastCursorId : live;
+    if (cursor.isNotEmpty) {
+      updateLastCursorId(cursor);
+      handleCursorId(cursor);
     }
   }
 
@@ -4227,6 +4229,14 @@ class FFI {
 
     final cb = ffiModel.startEventListener(sessionId, id);
 
+    // The core keeps every shape. Until we know how to decode its pixels,
+    // remember only the latest selection for the new window to restore.
+    bool deferCursor(String cursorId) {
+      if (isNewPeer || ffiModel.pi.platform.isNotEmpty) return false;
+      ffiModel.cachedPeerData.lastCursorId = {'id': cursorId};
+      return true;
+    }
+
     imageModel.updateUserTextureRender();
     final hasGpuTextureRender = bind.mainHasGpuTextureRender();
     final SimpleWrapper<bool> isToNewWindowNotified = SimpleWrapper(false);
@@ -4240,6 +4250,7 @@ class FFI {
           final args = jsonEncode({'id': id, 'close': display == null});
           final cachedData = await DesktopMultiWindow.invokeMethod(
               tabWindowId, kWindowEventGetCachedSessionData, args);
+          if (closed) return;
           if (cachedData == null) {
             // unreachable
             debugPrint('Unreachable, the cached data is empty.');
@@ -4273,6 +4284,9 @@ class FFI {
             debugPrint('json.decode fail1(): $e, ${message.field0}');
           }
           if (event != null) {
+            if (event['name'] == 'cursor_id' && deferCursor(event['id'])) {
+              return;
+            }
             await cb(event);
           }
         } else if (message is EventToUI_Rgba) {
@@ -4291,6 +4305,7 @@ class FFI {
             platformFFI.nextRgba(sessionId, display);
           }
         } else if (message is EventToUI_Cursor) {
+          if (deferCursor(message.id)) return;
           await ffiModel.handleCursorData(message.id, message.hotx,
               message.hoty, message.width, message.height, message.colors,
               message.scale);
