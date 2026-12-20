@@ -1315,9 +1315,10 @@ class InputModel {
   /// kPrimaryButton). See the field comment on [_trackpadTwoFinger].
   ///
   /// [phase] is one of "begin" / "update" / "end"; [dx]/[dy] the per-frame
-  /// delta in raw screen pixels for "update" (0 otherwise); [x]/[y] the
-  /// gesture's raw screen pixel position. Only arrives while the remote page
-  /// has the interception enabled, so the session is live.
+  /// delta in physical pixels for "update" (0 otherwise); [x]/[y] the
+  /// gesture's position in physical pixels relative to the FlutterView. Only
+  /// arrives while the remote page has the interception enabled, so the
+  /// session is live.
   ///
   /// The deltas are normalized to logical pixels here, exactly once, before
   /// they enter the scroll path: the framework's pointer converter divides
@@ -1361,10 +1362,10 @@ class InputModel {
     }
   }
 
-  /// Raw screen pixels -> remote canvas coords, mirroring
+  /// FlutterView-local physical pixels -> remote canvas coords, mirroring
   /// [_pointerPositionForRemoteCanvas] for the native trackpad callback, which
-  /// has no PointerEvent. Raw pixels are screen-absolute, so divide by the
-  /// device pixel ratio first to get the logical global position the
+  /// has no PointerEvent. The native side subtracts the FlutterView origin, so
+  /// divide by the device pixel ratio to get the logical local position the
   /// event-based helper starts from.
   Offset _nativePositionForRemoteCanvas(double rawX, double rawY) {
     final mediaData = MediaQueryData.fromView(
@@ -1586,6 +1587,15 @@ class InputModel {
       // it cannot go stale the way a Dart-side one could.
       if (_trackpadTwoFinger) {
         return;
+      }
+      // Respect relative mouse mode exactly like the physical-mouse hover
+      // branch below; otherwise a locked/warped remote cursor fights this
+      // absolute move.
+      if (_relativeMouse.enabled.value) {
+        _relativeMouse.updatePointerRegionTopLeftGlobal(e);
+        if (_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
+          return;
+        }
       }
       // Absolute positioning: map the (Android-driven) cursor position to remote
       // canvas coords, exactly like a real mouse hover. Unlike a relative

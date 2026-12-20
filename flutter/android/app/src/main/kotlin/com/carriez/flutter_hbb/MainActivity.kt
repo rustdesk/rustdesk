@@ -22,6 +22,7 @@ import android.util.Log
 import android.view.WindowManager
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -85,6 +86,7 @@ class MainActivity : FlutterActivity() {
     // gesture recognizer ever sees it.
     private var trackpadScrollEnabled = false
     private var trackpadDragActive = false
+    private var trackpadDeviceId = Int.MIN_VALUE
     // The DOWN event of a possible synthetic trackpad gesture, kept until we
     // know whether the gesture is a tap (replay DOWN + UP to Flutter) or a
     // 2-finger drag (consume and forward as scroll).
@@ -96,6 +98,19 @@ class MainActivity : FlutterActivity() {
     private val trackpadTouchSlop by lazy {
         ViewConfiguration.get(this).scaledTouchSlop.toFloat()
     }
+    private val flutterViewLocation = IntArray(2)
+
+    private fun localPosition(ev: MotionEvent): Pair<Float, Float> {
+        val view = findViewById<View>(FlutterActivity.FLUTTER_VIEW_ID)
+        if (view != null) {
+            view.getLocationOnScreen(flutterViewLocation)
+            return Pair(
+                ev.rawX - flutterViewLocation[0],
+                ev.rawY - flutterViewLocation[1]
+            )
+        }
+        return Pair(ev.rawX, ev.rawY)
+    }
 
     private fun clearTrackpadGesture() {
         if (pendingTrackpadDown != null || trackpadDragActive) {
@@ -104,6 +119,7 @@ class MainActivity : FlutterActivity() {
         pendingTrackpadDown?.recycle()
         pendingTrackpadDown = null
         trackpadDragActive = false
+        trackpadDeviceId = Int.MIN_VALUE
     }
 
     private fun isSyntheticTrackpadDrag(event: MotionEvent): Boolean {
@@ -135,15 +151,17 @@ class MainActivity : FlutterActivity() {
 
     private fun onSyntheticTrackpadDown(ev: MotionEvent) {
         clearTrackpadGesture()
+        val local = localPosition(ev)
         pendingTrackpadDown = MotionEvent.obtain(ev)
-        trackpadDownX = ev.rawX
-        trackpadDownY = ev.rawY
-        trackpadLastX = ev.rawX
-        trackpadLastY = ev.rawY
+        trackpadDeviceId = ev.deviceId
+        trackpadDownX = local.first
+        trackpadDownY = local.second
+        trackpadLastX = local.first
+        trackpadLastY = local.second
         // Latch the trackpad gesture immediately so its hover frames are
         // suppressed while the press is still pending. The Dart side opens no
         // pan and sends nothing until the first scroll update.
-        sendTrackpadScroll("begin", 0f, 0f, ev.rawX, ev.rawY)
+        sendTrackpadScroll("begin", 0f, 0f, local.first, local.second)
     }
 
     private fun startTrackpadDrag(ev: MotionEvent) {
@@ -152,11 +170,12 @@ class MainActivity : FlutterActivity() {
         trackpadDragActive = true
         // The begin was already sent on DOWN. Send the displacement
         // accumulated up to (and including) this MOVE so no motion is lost.
-        val dx = ev.rawX - trackpadLastX
-        val dy = ev.rawY - trackpadLastY
-        trackpadLastX = ev.rawX
-        trackpadLastY = ev.rawY
-        sendTrackpadScroll("update", dx, dy, ev.rawX, ev.rawY)
+        val local = localPosition(ev)
+        val dx = local.first - trackpadLastX
+        val dy = local.second - trackpadLastY
+        trackpadLastX = local.first
+        trackpadLastY = local.second
+        sendTrackpadScroll("update", dx, dy, local.first, local.second)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
@@ -169,17 +188,32 @@ class MainActivity : FlutterActivity() {
             return super.dispatchTouchEvent(ev)
         }
 
+        // Once a synthetic trackpad gesture is in flight, only events from the
+        // same input device may drive (or end) it. A concurrently held
+        // touchscreen finger or a physical mouse delivers events from another
+        // device; let those flow to Flutter untouched.
+        val gestureInFlight = pendingTrackpadDown != null || trackpadDragActive
+        if (gestureInFlight && ev.deviceId != trackpadDeviceId) {
+            return super.dispatchTouchEvent(ev)
+        }
+
         // The synthetic trackpad gesture is always a single pointer. If a
-        // multi-pointer stream shows up while a tap is pending, hand the
-        // stored DOWN to Flutter first so its pointer sequence stays intact.
+        // multi-pointer stream shows up from the trackpad device while a tap or
+        // drag is pending, release our state and hand the stored DOWN to
+        // Flutter first so its pointer sequence stays intact.
         if (ev.pointerCount != 1) {
             val down = pendingTrackpadDown
             if (down != null) {
                 pendingTrackpadDown = null
+                trackpadDragActive = false
+                trackpadDeviceId = Int.MIN_VALUE
                 sendTrackpadScroll("end", 0f, 0f, trackpadLastX, trackpadLastY)
                 val downHandled = super.dispatchTouchEvent(down)
                 down.recycle()
                 return super.dispatchTouchEvent(ev) || downHandled
+            }
+            if (trackpadDragActive) {
+                clearTrackpadGesture()
             }
             return super.dispatchTouchEvent(ev)
         }
@@ -190,20 +224,24 @@ class MainActivity : FlutterActivity() {
                     onSyntheticTrackpadDown(ev)
                     return true
                 }
-                clearTrackpadGesture()
+                if (pendingTrackpadDown != null || trackpadDragActive) {
+                    clearTrackpadGesture()
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (trackpadDragActive) {
-                    val dx = ev.rawX - trackpadLastX
-                    val dy = ev.rawY - trackpadLastY
-                    trackpadLastX = ev.rawX
-                    trackpadLastY = ev.rawY
-                    sendTrackpadScroll("update", dx, dy, ev.rawX, ev.rawY)
+                    val local = localPosition(ev)
+                    val dx = local.first - trackpadLastX
+                    val dy = local.second - trackpadLastY
+                    trackpadLastX = local.first
+                    trackpadLastY = local.second
+                    sendTrackpadScroll("update", dx, dy, local.first, local.second)
                     return true
                 }
                 if (pendingTrackpadDown != null) {
-                    val dx = ev.rawX - trackpadDownX
-                    val dy = ev.rawY - trackpadDownY
+                    val local = localPosition(ev)
+                    val dx = local.first - trackpadDownX
+                    val dy = local.second - trackpadDownY
                     if (dx * dx + dy * dy > trackpadTouchSlop * trackpadTouchSlop) {
                         startTrackpadDrag(ev)
                     }
@@ -212,18 +250,22 @@ class MainActivity : FlutterActivity() {
             }
             MotionEvent.ACTION_UP -> {
                 if (trackpadDragActive) {
+                    val local = localPosition(ev)
                     trackpadDragActive = false
-                    sendTrackpadScroll("end", 0f, 0f, ev.rawX, ev.rawY)
+                    trackpadDeviceId = Int.MIN_VALUE
+                    sendTrackpadScroll("end", 0f, 0f, local.first, local.second)
                     return true
                 }
                 val down = pendingTrackpadDown
                 if (down != null) {
+                    val local = localPosition(ev)
                     pendingTrackpadDown = null
+                    trackpadDeviceId = Int.MIN_VALUE
                     // No movement past touch slop: it is a tap (or the second
                     // tap of a double-tap). Release the trackpad latch first,
                     // then replay the original DOWN + UP so Flutter's
                     // Tap/DoubleTap recognizers see the click.
-                    sendTrackpadScroll("end", 0f, 0f, ev.rawX, ev.rawY)
+                    sendTrackpadScroll("end", 0f, 0f, local.first, local.second)
                     val downHandled = super.dispatchTouchEvent(down)
                     down.recycle()
                     val upHandled = super.dispatchTouchEvent(ev)
@@ -232,14 +274,18 @@ class MainActivity : FlutterActivity() {
             }
             MotionEvent.ACTION_CANCEL -> {
                 if (trackpadDragActive) {
+                    val local = localPosition(ev)
                     trackpadDragActive = false
-                    sendTrackpadScroll("end", 0f, 0f, ev.rawX, ev.rawY)
+                    trackpadDeviceId = Int.MIN_VALUE
+                    sendTrackpadScroll("end", 0f, 0f, local.first, local.second)
                     return true
                 }
                 if (pendingTrackpadDown != null) {
+                    val local = localPosition(ev)
                     pendingTrackpadDown?.recycle()
                     pendingTrackpadDown = null
-                    sendTrackpadScroll("end", 0f, 0f, ev.rawX, ev.rawY)
+                    trackpadDeviceId = Int.MIN_VALUE
+                    sendTrackpadScroll("end", 0f, 0f, local.first, local.second)
                     // Flutter never saw the DOWN, so it needs no cancel.
                     return true
                 }
@@ -548,7 +594,7 @@ class MainActivity : FlutterActivity() {
                         if (!trackpadScrollEnabled) {
                             // A gesture in flight when the remote page goes away
                             // must not leak into the next one.
-                            trackpadDragActive = false
+                            clearTrackpadGesture()
                         }
                         result.success(true)
                     } else {
