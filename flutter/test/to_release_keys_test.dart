@@ -48,4 +48,15 @@ void main() {
         _up(PhysicalKeyboardKey.altRight, LogicalKeyboardKey.altRight));
     expect(_replayed(input), [LogicalKeyboardKey.altLeft]);
   });
+
+  test('replays the release of a held AltGr', () {
+    final input = InputModel(WeakReference(_Session()));
+    input.handleKeyDownEventModifiers(
+        _down(PhysicalKeyboardKey.altRight, LogicalKeyboardKey.altGraph));
+    expect(_replayed(input), [LogicalKeyboardKey.altGraph]);
+
+    input.handleKeyUpEventModifiers(
+        _up(PhysicalKeyboardKey.altRight, LogicalKeyboardKey.altGraph));
+    expect(_replayed(input), isEmpty);
+  });
 }
