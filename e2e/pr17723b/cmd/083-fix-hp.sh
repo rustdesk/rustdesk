@@ -8,4 +8,4 @@ gh run view $RUN -R rustdesk/rustdesk --json conclusion,jobs --jq '.conclusion, 
 rm -rf $W/drm-fix; gh run download $RUN -R rustdesk/rustdesk -n linux-drm-lib-fix -D $W/drm-fix
 echo "RESULT lib fix: $(sha256sum $W/drm-fix/liblibrustdesk.so | cut -c1-16) count_log=$(grep -c 'e2e: ' $W/drm-fix/liblibrustdesk.so)"
 vmcp $W/drm-fix/liblibrustdesk.so root@127.0.0.1:/root/drm-fix.so
-bash $E/race.sh fix 20
+bash $E/race.sh fix 20 fix-hp
