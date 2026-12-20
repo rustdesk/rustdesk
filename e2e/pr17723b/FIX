@@ -1,1 +1,1 @@
-fix = pr 9e00b8b23 + fix.diff
+fix = pr 9e00b8b23 + fix.diff (retry: no submodule recursion)

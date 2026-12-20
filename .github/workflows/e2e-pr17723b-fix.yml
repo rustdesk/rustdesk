@@ -55,7 +55,7 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
           git log -1 --format='%H %s'
-          git fetch -q https://github.com/${{ github.repository }}.git e2e/pr17723b
+          git fetch -q --no-recurse-submodules https://github.com/${{ github.repository }}.git e2e/pr17723b
           git show FETCH_HEAD:e2e/pr17723b/fix.diff | git apply -v
           sed -i 's|^            log::info!("Displays changed");$|            log::info!("Displays changed (e2e: {} displays)", SYNC_DISPLAYS.lock().unwrap().displays.len());|' src/server/display_service.rs
           git diff --stat
