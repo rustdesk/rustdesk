@@ -5,15 +5,16 @@
 //! and from then on every 64th, about every 16 minutes, to notice an upgrade. An unanswered round
 //! says nothing about the seal, so it brings the next hello within four rounds again: a socket that
 //! fell back during an outage seals again soon after its server is back, and one that nothing
-//! answers keeps trying. The key is kept until a welcome under it, so a restart under it falls back
-//! at once, its first registration taking a hello. A sealed datagram that opens makes the socket
-//! sealed, where nothing goes plaintext and a plaintext answer to a registration is dropped as
-//! forged. So is a plaintext push while probing: no registration has gone out for a server to send
-//! it after. A missed answer while sealed is retried both under the session and with a hello, since
-//! a server restart retires every session; the session stays for pushes until a welcome replaces
-//! it. Such a socket never falls back: its server seals. Only a new socket, which may reach another
-//! server, probes afresh. A server past its hello budget answers with a cookie: the hello goes
-//! again with it. Anyone who saw the hello can forge one, so a cookie seals nothing.
+//! answers keeps trying. Once the server answers a plaintext registration, the key is kept until a
+//! welcome under it, so a restart under it falls back at once, its first registration taking a
+//! hello. A sealed datagram that opens makes the socket sealed, where nothing goes plaintext and a
+//! plaintext answer to a registration is dropped as forged. So is a plaintext push while probing:
+//! no registration has gone out for a server to send it after. A missed answer while sealed is
+//! retried both under the session and with a hello, since a server restart retires every session;
+//! the session stays for pushes until a welcome replaces it. Such a socket never falls back: its
+//! server seals. Only a new socket, which may reach another server, probes afresh. A server past
+//! its hello budget answers with a cookie: the hello goes again with it. Anyone who saw the hello
+//! can forge one, so a cookie seals nothing.
 
 use super::{Sink, TargetAddr};
 use hbb_common::{
@@ -127,7 +128,8 @@ impl SealState {
         }
     }
 
-    /// Keeps for the next start whether hellos under this key go unanswered.
+    /// Keeps for the next start whether hellos under this key go unanswered. Called on what the
+    /// server sends, so hellos that nothing answered, as with no network, keep nothing.
     pub(super) fn remember(&self) {
         let Some(unanswered) = self.unanswered() else {
             return;

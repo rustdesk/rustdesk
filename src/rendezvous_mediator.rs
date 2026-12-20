@@ -485,6 +485,7 @@ impl RendezvousMediator {
                                     rz.register_peer(seal.round_sink(&mut socket, &addr)).await?;
                                     last_register_sent = Some(Instant::now());
                                 } else if seal.on_message(sealed, &msg.union) {
+                                    seal.remember();
                                     rz.handle_resp(msg.union, seal.reply_sink(&mut socket, &addr, sealed), &server, &mut update_latency).await?;
                                 }
                             } else {
@@ -522,7 +523,6 @@ impl RendezvousMediator {
                     if timeout || (last_register_sent.is_none() && expired) {
                         seal.on_round(timeout);
                         seal.refresh().await;
-                        seal.remember();
                         if timeout {
                             fails += 1;
                             if fails >= MAX_FAILS2 {
