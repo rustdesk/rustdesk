@@ -442,6 +442,9 @@ class InputModel {
   final isPhysicalMouse = false.obs;
   int _lastButtons = 0;
   int _pressedMouseButtons = 0;
+  static const _mouseMoveInterval = Duration(milliseconds: 4);
+  Timer? _mouseMoveTimer;
+  Map<String, dynamic>? _pendingMouseMove;
   Offset lastMousePos = Offset.zero;
   int _lastWheelTsUs = 0;
   // Android speeds up a wheel turned fast, to up to four notches a notch:
@@ -521,6 +524,7 @@ class InputModel {
 
     // Sync relative mouse mode state to global state for UI components (e.g., tab bar hint).
     _relativeMouseModeDisposer = ever(relativeMouseMode, (bool value) {
+      if (value) _cancelMouseMove();
       final peerId = id;
       if (peerId.isNotEmpty) {
         stateGlobal.relativeMouseModeState[peerId] = value;
@@ -1495,6 +1499,7 @@ class InputModel {
   /// Used for side button releases that must go through even if permissions
   /// changed after the matching down was sent.
   Future<void> _sendMouseUnchecked(String type, MouseButtons button) async {
+    _flushMouseMove();
     await bind.sessionSendMouse(
         sessionId: sessionId,
         msg: json.encode(modify({'type': type, 'buttons': button.value})));
@@ -1508,6 +1513,7 @@ class InputModel {
   }
 
   void enterOrLeave(bool enter) {
+    _flushMouseMove();
     toReleaseKeys.release(handleKeyEvent);
     _maskLostRawWinRelease();
     toReleaseRawKeys.release(handleRawKeyEvent);
@@ -1638,6 +1644,7 @@ class InputModel {
   }
 
   void disposeRelativeMouseMode() {
+    _cancelMouseMove();
     _relativeMouse.dispose();
     onRelativeMouseModeDisabled = null;
     // Cancel the relative mouse mode observer and clean up global state.
@@ -1689,6 +1696,7 @@ class InputModel {
   }
 
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
+    _flushMouseMove();
     _lastScale = 1.0;
     _stopFling = true;
     if (isViewOnly) return;
@@ -2032,6 +2040,7 @@ class InputModel {
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (e is PointerScrollEvent) {
+      _flushMouseMove();
       final scrollDelta = windowsWheelDelta(e.scrollDelta);
       if (_sendWheelNotchParts(scrollDelta)) return;
       final rawDx = scrollDelta.dx;
@@ -2333,6 +2342,39 @@ class InputModel {
     return evt;
   }
 
+  void _cancelMouseMove() {
+    _mouseMoveTimer?.cancel();
+    _mouseMoveTimer = null;
+    _pendingMouseMove = null;
+  }
+
+  // Button messages carry no position. Deliver the last move before a click
+  // or release, even when it falls inside the current sampling interval.
+  void _flushMouseMove({bool endBurst = true}) {
+    final move = _pendingMouseMove;
+    _pendingMouseMove = null;
+    if (endBurst || move == null) _cancelMouseMove();
+    if (move == null || parent.target?.closed != false) return;
+    if (isViewOnly && !showMyCursor) return;
+    bind.sessionSendMouse(sessionId: sessionId, msg: json.encode(move));
+  }
+
+  bool _deferMouseMove(Map<String, dynamic> evt, bool onExit) {
+    if (onExit || evt['type'] != kMouseEventTypeDefault) {
+      _flushMouseMove();
+      return false;
+    }
+    if (_mouseMoveTimer != null) {
+      _pendingMouseMove = modify(evt);
+      return true;
+    }
+    // Send the first point immediately. Continuous motion must not defer
+    // the next sample indefinitely by restarting the timer.
+    _mouseMoveTimer = Timer.periodic(
+        _mouseMoveInterval, (_) => _flushMouseMove(endBurst: false));
+    return false;
+  }
+
   Map<String, dynamic>? handleMouse(
     Map<String, dynamic> evt,
     Offset offset, {
@@ -2343,6 +2385,7 @@ class InputModel {
     final evtToPeer = processEventToPeer(evt, offset,
         onExit: onExit, moveCanvas: moveCanvas, edgeScroll: edgeScroll);
     if (evtToPeer != null) {
+      if (isDesktop && _deferMouseMove(evtToPeer, onExit)) return evtToPeer;
       bind.sessionSendMouse(
           sessionId: sessionId, msg: json.encode(modify(evtToPeer)));
     }
