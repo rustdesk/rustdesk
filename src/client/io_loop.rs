@@ -162,9 +162,6 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
-        // A reconnect reuses the session, and desktop hosts announce keyboard permission only
-        // when it is off: a revoke from the previous connection must not outlive it.
-        *self.handler.server_keyboard_enabled.write().unwrap() = true;
         #[cfg(target_os = "windows")]
         let _file_clip_context_holder = {
             // `is_port_forward()` will not reach here, but we still check it for clarity.
@@ -1486,27 +1483,8 @@ impl<T: InvokeUiSession> Remote<T> {
         if !self.peer_info.is_support_virtual_display() {
             return;
         }
-        let (displays, refused) = {
-            let lc = self.handler.lc.read().unwrap();
-            (
-                lc.get_option("virtual-display"),
-                lc.view_only.v || !*self.handler.server_keyboard_enabled.read().unwrap(),
-            )
-        };
-        if refused {
-            // The host refuses virtual displays without keyboard permission, so this connection
-            // starts without the remembered ones. An Amyuni entry ("0") is only a count, and a
-            // later "+" would add to a count the host does not have.
-            let kept = displays
-                .split(',')
-                .filter(|d| *d != "0")
-                .collect::<Vec<_>>()
-                .join(",");
-            if kept != displays {
-                self.handler.set_option("virtual-display".to_owned(), kept);
-            }
-            return;
-        }
+        let lc = self.handler.lc.read().unwrap();
+        let displays = lc.get_option("virtual-display");
         for d in displays.split(',') {
             if let Ok(index) = d.parse::<i32>() {
                 let mut misc = Misc::new();
