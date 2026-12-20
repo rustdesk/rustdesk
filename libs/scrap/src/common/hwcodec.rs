@@ -724,40 +724,68 @@ pub fn start_check_process() {
     }
     use hbb_common::allow_err;
     use std::sync::Once;
+    // The probe is this same binary in `--check-hwcodec-config` mode: it reports what it found over
+    // IPC and the result lands in `HwCodecConfig`. The probe can die before reporting anything, e.g.
+    // a driver creates and tests the hardware encoder/decoder successfully and then aborts while
+    // tearing the context down. Nothing is reported then, the config stays empty, and every later
+    // connection falls back to software encoding for the rest of this process' life. Retry a few
+    // times so that one crashing probe does not permanently disable hardware encoding.
+    const PROBE_ATTEMPTS: usize = 3;
     let f = || {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(_) = exe.file_name().to_owned() {
-                let arg = "--check-hwcodec-config";
-                if let Ok(mut child) = std::process::Command::new(exe).arg(arg).spawn() {
-                    #[cfg(windows)]
-                    hwcodec::common::child_exit_when_parent_exit(child.id());
-                    // wait up to 30 seconds, it maybe slow on windows startup for poorly performing machines
-                    for _ in 0..30 {
-                        std::thread::sleep(std::time::Duration::from_secs(1));
-                        if let Ok(Some(_)) = child.try_wait() {
-                            break;
-                        }
-                    }
-                    allow_err!(child.kill());
-                    std::thread::sleep(std::time::Duration::from_millis(30));
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            log::info!("Check hwcodec config, exit with: {status}")
-                        }
-                        Ok(None) => {
-                            log::info!(
-                                "Check hwcodec config, status not ready yet, let's really wait"
-                            );
-                            let res = child.wait();
-                            log::info!("Check hwcodec config, wait result: {res:?}");
-                        }
-                        Err(e) => {
-                            log::error!("Check hwcodec config, error attempting to wait: {e}")
-                        }
-                    }
-                }
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(e) => {
+                log::error!("Check hwcodec config, get current exe failed: {e}");
+                return;
             }
         };
+        for attempt in 1..=PROBE_ATTEMPTS {
+            if HwCodecConfig::already_set() {
+                return;
+            }
+            log::info!("Check hwcodec config, attempt {attempt}/{PROBE_ATTEMPTS}");
+            let arg = "--check-hwcodec-config";
+            let mut child = match std::process::Command::new(exe.as_path()).arg(arg).spawn() {
+                Ok(child) => child,
+                Err(e) => {
+                    log::error!("Check hwcodec config, spawn failed: {e}");
+                    return;
+                }
+            };
+            #[cfg(windows)]
+            hwcodec::common::child_exit_when_parent_exit(child.id());
+            // wait up to 30 seconds, it maybe slow on windows startup for poorly performing machines
+            for _ in 0..30 {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if let Ok(Some(_)) = child.try_wait() {
+                    break;
+                }
+            }
+            allow_err!(child.kill());
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    log::info!("Check hwcodec config, exit with: {status}")
+                }
+                Ok(None) => {
+                    log::info!("Check hwcodec config, status not ready yet, let's really wait");
+                    let res = child.wait();
+                    log::info!("Check hwcodec config, wait result: {res:?}");
+                }
+                Err(e) => {
+                    log::error!("Check hwcodec config, error attempting to wait: {e}")
+                }
+            }
+            if HwCodecConfig::already_set() {
+                return;
+            }
+            if attempt < PROBE_ATTEMPTS {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        }
+        log::warn!(
+            "Check hwcodec config failed after {PROBE_ATTEMPTS} attempts, hardware encoding stays disabled in this process"
+        );
     };
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
