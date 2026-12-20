@@ -54,7 +54,7 @@ dependencies:
   window_manager:
     git:
       url: https://github.com/rustdesk-org/window_manager
-      ref: cf4aef0512092fad9344a27ffe1c47ad83269dfc
+      ref: 294d6996e5a3a87f11c8e855c4b2b9c2e49e0409
   desktop_multi_window:
     git:
       url: https://github.com/rustdesk-org/rustdesk_desktop_multi_window

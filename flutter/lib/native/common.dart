@@ -15,6 +15,9 @@ final isWebOnWindows_ = false;
 final isWebOnLinux_ = false;
 final isWebOnMacOS_ = false;
 
+final isHyprland_ = Platform.isLinux &&
+    (Platform.environment['HYPRLAND_INSTANCE_SIGNATURE'] ?? '').isNotEmpty;
+
 /// Whether GTK runs on an X server (X11 or XWayland) rather than on Wayland.
 bool isGdkX11Display_() {
   try {

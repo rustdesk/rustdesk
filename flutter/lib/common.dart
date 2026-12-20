@@ -61,6 +61,7 @@ final isWebDesktop = isWebDesktop_;
 final isWebOnWindows = isWebOnWindows_;
 final isWebOnLinux = isWebOnLinux_;
 final isWebOnMacOs = isWebOnMacOS_;
+final isHyprland = isHyprland_;
 var isMobile = isAndroid || isIOS;
 var version = '';
 int androidVersion = 0;
@@ -2123,7 +2124,11 @@ Future<bool> restoreWindowPosition(WindowType type,
       if (lpos.isMaximized == true) {
         await restorePos();
         if (!(bind.isIncomingOnly() || bind.isOutgoingOnly())) {
-          await windowManager.maximize();
+          // Hyprland maps every tiled window maximized, and takes any maximize
+          // request as a toggle of its own maximize mode.
+          if (!isHyprland || !await windowManager.isMaximized()) {
+            await windowManager.maximize();
+          }
         }
       } else {
         final storeSize = !bind.isIncomingOnly() || bind.isOutgoingOnly();
@@ -2180,6 +2185,8 @@ Future<bool> restoreWindowPosition(WindowType type,
         await restoreFrame();
         // An duration is needed to avoid the window being restored after maximized.
         Future.delayed(Duration(milliseconds: 300), () async {
+          // See the main window above.
+          if (isHyprland && await wc.isMaximized()) return;
           await wc.maximize();
         });
       } else {
