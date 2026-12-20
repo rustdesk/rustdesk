@@ -49,11 +49,11 @@ jobs:
       - name: Run
         if: matrix.host == 'installed'
         shell: powershell
-        run: .\e2e\smoke\run-win.ps1 -Cases ${{ matrix.cases }}
+        run: .\e2e\smoke\run-win.ps1 -Cases '${{ matrix.cases }}'
       - name: Run
         if: matrix.host == 'portable'
         shell: powershell
-        run: .\e2e\smoke\run-portable.ps1 -Cases ${{ matrix.cases }}
+        run: .\e2e\smoke\run-portable.ps1 -Cases '${{ matrix.cases }}'
       - name: Verdict
         shell: bash
         run: python -I e2e/smoke/verdict.py C:/e2e-out

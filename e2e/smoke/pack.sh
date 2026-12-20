@@ -6,6 +6,7 @@ set -euo pipefail
 D=$1
 N=$2
 PUB=$(cd "$(dirname "$0")" && pwd)/pub.pem
+mkdir -p "$D"
 find "$D" -type f \( -name '*.txt' -o -name '*.log' -o -name '*.json' -o -name '*.md' \) | while read -r f; do
     perl -pi -e 's/\b\d{9,10}\b/<id>/g' "$f"
     if [ -n "${RD_PW:-}" ]; then RD_PW="$RD_PW" perl -pi -e 's/\Q$ENV{RD_PW}\E/<pw>/g' "$f"; fi
