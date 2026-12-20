@@ -75,7 +75,7 @@ static ENDPOINT_WAS_NAMED: std::sync::atomic::AtomicBool =
 /// Read before `connect_to_env`, which removes `WAYLAND_SOCKET` from the environment on both its
 /// success and its bad-fd path; and latched, so a consumed variable cannot turn a process that WAS
 /// pointed at a compositor into one that is free to go looking for another.
-pub(super) fn env_names_wayland_endpoint() -> bool {
+pub fn env_names_wayland_endpoint() -> bool {
     use std::sync::atomic::Ordering;
     let named = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
         .iter()
@@ -129,7 +129,7 @@ fn seat0_runtime_dir() -> ResultType<PathBuf> {
 /// Scanned rather than guessed: `wl_display_add_socket_auto` takes the first FREE name up to
 /// `wayland-32`, and a greeter is where leftovers accumulate across compositor restarts. Only that
 /// name pattern, because the same directory holds pipewire and dbus sockets.
-fn wayland_sockets_in(dir: &Path) -> Vec<PathBuf> {
+pub fn wayland_sockets_in(dir: &Path) -> Vec<PathBuf> {
     use std::os::unix::fs::FileTypeExt;
     let mut paths: Vec<PathBuf> = match std::fs::read_dir(dir) {
         Ok(entries) => entries

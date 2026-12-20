@@ -24,7 +24,26 @@ struct KeyboardState {
 }
 
 pub(super) fn read_keymap() -> ResultType<Vec<u8>> {
-    let connection = Connection::connect_to_env()?;
+    read_keymap_from(Connection::connect_to_env()?)
+}
+
+#[cfg(feature = "drm")]
+pub(super) fn read_greeter_keymap() -> ResultType<Vec<u8>> {
+    use std::{os::unix::net::UnixStream, path::Path};
+
+    let uid = unsafe { libc::geteuid() };
+    if uid == 0 {
+        bail!("Cannot query a greeter compositor as root");
+    }
+    let dir = format!("/run/user/{uid}");
+    let sockets = base::platform::linux::wayland_probe::wayland_sockets_in(Path::new(&dir));
+    let [socket] = sockets.as_slice() else {
+        bail!("Expected one greeter socket, found {}", sockets.len());
+    };
+    read_keymap_from(Connection::from_socket(UnixStream::connect(socket)?)?)
+}
+
+fn read_keymap_from(connection: Connection) -> ResultType<Vec<u8>> {
     let mut queue = connection.new_event_queue();
     connection.display().get_registry(&queue.handle(), ());
     let mut state = KeyboardState::default();
