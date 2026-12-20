@@ -1512,9 +1512,14 @@ class InputModel {
   // next key, so tap Ctrl on the peer while Alt is still down.
   void _maskLostRawAltRelease() {
     if (isViewOnly || !isInputSourceFlutter) return;
+    // A key remapped to Alt reaches the peer as itself.
     if (peerPlatform != kPeerPlatformWindows ||
-        (toReleaseRawKeys.lastLAltKeyEvent == null &&
-            toReleaseRawKeys.lastRAltKeyEvent == null)) {
+        ![
+          toReleaseRawKeys.lastLAltKeyEvent,
+          toReleaseRawKeys.lastRAltKeyEvent,
+        ].any((e) =>
+            e?.physicalKey == PhysicalKeyboardKey.altLeft ||
+            e?.physicalKey == PhysicalKeyboardKey.altRight)) {
       return;
     }
     // Swapped, Meta reaches Windows as Ctrl.
