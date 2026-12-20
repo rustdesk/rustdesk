@@ -500,6 +500,11 @@ class _RemotePageState extends State<RemotePage>
       // and let OS to handle events instead.
       _rawKeyFocusNode.unfocus();
     }
+    if (isLinux) {
+      // The pointer can stay over the image, so no leave replays the release
+      // of a key held when another window took the keyboard.
+      _ffi.inputModel.releaseHeldKeys();
+    }
     stateGlobal.isFocused.value = false;
     _syncMacOSKeyboardGrab();
 
