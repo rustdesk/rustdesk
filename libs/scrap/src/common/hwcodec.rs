@@ -853,7 +853,11 @@ mod probe_tests {
             attempts.set(attempts.get() + 1);
             // Emulate the probe having delivered its result via IPC.
             *CONFIG_SET_BY_IPC.lock().unwrap() = true;
-            Some(std::process::Command::new("false").spawn().expect("scenario 2 spawn false"))
+            Some(
+                std::process::Command::new("false")
+                    .spawn()
+                    .expect("scenario 2 spawn false"),
+            )
         });
         assert_eq!(attempts.get(), 1);
     }
