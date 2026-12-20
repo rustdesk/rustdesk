@@ -807,9 +807,10 @@ fn check_hwcodec_process_with(mut spawn_probe: impl FnMut() -> Option<std::proce
 }
 
 // `mod tests` (hwcodec/tests.rs) only compiles on windows with the vram feature, so the
-// retry regression test lives here in a unix-gated module instead. The CI scrap test job
-// needs `--features hwcodec` (see the ci.yml change in this PR) for it to compile.
-#[cfg(all(test, unix))]
+// retry regression test lives here instead. The gate mirrors the platform set of
+// check_hwcodec_process_with (not android/ios, which do not compile it). The CI scrap
+// test job needs `--features hwcodec` (see the ci.yml change in this PR) to compile it.
+#[cfg(all(test, unix, not(any(target_os = "android", target_os = "ios"))))]
 mod probe_tests {
     use super::*;
 
@@ -852,7 +853,7 @@ mod probe_tests {
             attempts.set(attempts.get() + 1);
             // Emulate the probe having delivered its result via IPC.
             *CONFIG_SET_BY_IPC.lock().unwrap() = true;
-            std::process::Command::new("false").spawn().ok()
+            Some(std::process::Command::new("false").spawn().expect("scenario 2 spawn false"))
         });
         assert_eq!(attempts.get(), 1);
     }
