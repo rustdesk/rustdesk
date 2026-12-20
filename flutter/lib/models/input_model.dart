@@ -1507,6 +1507,13 @@ class InputModel {
     await _sendMouseUnchecked(type, button);
   }
 
+  void releaseHeldKeys() {
+    toReleaseKeys.release(handleKeyEvent);
+    _maskLostRawWinRelease();
+    toReleaseRawKeys.release(handleRawKeyEvent);
+    resetModifiers();
+  }
+
   void enterOrLeave(bool enter) {
     toReleaseKeys.release(handleKeyEvent);
     _maskLostRawWinRelease();
