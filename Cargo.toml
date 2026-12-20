@@ -236,7 +236,7 @@ libxdo-sys = { path = "libs/libxdo-sys-stub" }
 # Keep submitted Windows pipe I/O alive through completion (tokio-rs/mio#2014)
 # and handle delayed ERROR_PIPE_LISTENING after connect (tokio-rs/mio#2058, RustDesk #17500).
 # Remove this override when Tokio resolves to a Mio release with both fixes.
-mio = { git = "https://github.com/fufesou/mio", rev = "ec28b6db15852b358bdfd7fd5a6327072fc3173b" }
+mio = { git = "https://github.com/rustdesk-org/mio", rev = "ec28b6db15852b358bdfd7fd5a6327072fc3173b" }
 # Upstream reserves a frame's whole declared length as soon as its header is in, so a header alone
 # buys an allocation the size it names, bounded only by max_frame_size. This fork grows the read
 # buffer one read_buffer_size chunk at a time as the bytes actually arrive. Patched rather than

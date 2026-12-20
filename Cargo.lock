@@ -4747,7 +4747,7 @@ dependencies = [
 [[package]]
 name = "mio"
 version = "1.0.3"
-source = "git+https://github.com/fufesou/mio?rev=ec28b6db15852b358bdfd7fd5a6327072fc3173b#ec28b6db15852b358bdfd7fd5a6327072fc3173b"
+source = "git+https://github.com/rustdesk-org/mio?rev=ec28b6db15852b358bdfd7fd5a6327072fc3173b#ec28b6db15852b358bdfd7fd5a6327072fc3173b"
 dependencies = [
  "libc",
  "wasi 0.11.0+wasi-snapshot-preview1",
