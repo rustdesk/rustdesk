@@ -424,9 +424,11 @@ impl RendezvousMediator {
             host_prefix: Self::get_host_prefix(&host),
             keep_alive: crate::DEFAULT_KEEP_ALIVE,
         };
+        let key = crate::get_key(true).await;
         let mut seal = seal_state::SealState::new(
-            &crate::get_key(true).await,
+            &key,
             crate::using_public_server(),
+            seal_state::kept_unanswered(&key),
             seal_state::device_key,
         );
 
@@ -519,6 +521,7 @@ impl RendezvousMediator {
                     if timeout || (last_register_sent.is_none() && expired) {
                         seal.on_round(timeout);
                         seal.refresh().await;
+                        seal.remember();
                         if timeout {
                             fails += 1;
                             if fails >= MAX_FAILS2 {

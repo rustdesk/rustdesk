@@ -1,21 +1,25 @@
 //! Which registration datagrams go sealed, and which received ones are acted on.
 //!
 //! A socket starts out probing: every registration goes sealed. Two unanswered in a row and the
-//! server is taken for one without the seal: registrations go plaintext, and every fourth one
-//! takes a hello to notice an upgrade. A sealed datagram that opens makes the socket sealed, where
-//! nothing goes plaintext and a plaintext answer to a registration is dropped as forged. So is
-//! a plaintext push while probing: no registration has gone out for a server to send it after. A
-//! missed answer while sealed is retried both under the session and with a hello, since a server
-//! restart retires every session; the session stays for pushes until a welcome replaces it. Such
-//! a socket never falls back: its server seals. Only a new socket, which may reach another
-//! server, probes afresh. A server past its hello budget answers with a cookie: the hello goes
-//! again with it. Anyone who saw the hello can forge one, so a cookie seals nothing.
+//! server is taken for one without the seal: registrations go plaintext, and every 64th one, about
+//! every 16 minutes, takes a hello to notice an upgrade. So does the one after the first answer
+//! that follows an unanswered round, which says nothing about the seal: a socket that fell back
+//! during an outage seals again as soon as its server is back. The key is kept until a welcome
+//! under it, so a restart under it falls back at once, its first registration taking a hello. A
+//! sealed datagram that opens makes the socket sealed, where nothing goes plaintext and a plaintext
+//! answer to a registration is dropped as forged. So is a plaintext push while probing: no
+//! registration has gone out for a server to send it after. A missed answer while sealed is retried
+//! both under the session and with a hello, since a server restart retires every session; the
+//! session stays for pushes until a welcome replaces it. Such a socket never falls back: its server
+//! seals. Only a new socket, which may reach another server, probes afresh. A server past its hello
+//! budget answers with a cookie: the hello goes again with it. Anyone who saw the hello can forge
+//! one, so a cookie seals nothing.
 
 use super::{Sink, TargetAddr};
 use hbb_common::{
     anyhow::bail,
     bytes::BytesMut,
-    config::{Config, RS_PUB_KEY},
+    config::{Config, Status, RS_PUB_KEY},
     protobuf::Message as _,
     rendezvous_proto::{rendezvous_message, RendezvousMessage},
     sodiumoxide::crypto::sign,
@@ -27,7 +31,9 @@ use hbb_common::{
 use std::future::Future;
 
 const PROBE_TRIES: u8 = 2;
-const PROBE_EVERY: u8 = 4;
+const PROBE_EVERY: u8 = 64;
+/// The `Status` entry naming the key whose hellos went unanswered when last tried.
+const UNANSWERED: &str = "udp-seal-unanswered";
 
 tokio::task_local! {
     // The session a sealed push came under, for the task that answers it.
@@ -55,6 +61,11 @@ pub(super) struct SealState {
     mode: Mode,
 }
 
+/// Whether hellos under `key` went unanswered when this device last tried them.
+pub(super) fn kept_unanswered(key: &str) -> bool {
+    !key.is_empty() && Status::get(UNANSWERED) == key
+}
+
 /// The device's signing key; the server has its public half from RegisterPk.
 pub(super) fn device_key() -> Option<sign::SecretKey> {
     sign::SecretKey::from_slice(&Config::get_key_pair().0)
@@ -63,10 +74,12 @@ pub(super) fn device_key() -> Option<sign::SecretKey> {
 impl SealState {
     /// Without a key for this server nothing is sealed and every path runs as before, `device`
     /// not called. The public server's key stands in for an empty setting, and it is no key for
-    /// any other server.
+    /// any other server. `unanswered` says hellos under this key went unanswered when last tried:
+    /// the socket then starts fallen back, and its first round probes.
     pub(super) fn new(
         key: &str,
         public_server: bool,
+        unanswered: bool,
         device: impl FnOnce() -> Option<sign::SecretKey>,
     ) -> Self {
         let server = if key == RS_PUB_KEY && !public_server {
@@ -74,10 +87,16 @@ impl SealState {
         } else {
             crate::common::get_rs_pk(key)
         };
+        let seal = server.and_then(|pk| ClientSeal::new(&pk, device()));
+        let mode = match seal {
+            // on_round moves the count on before the first round goes, to the round that probes.
+            Some(_) if unanswered => Mode::Fallback(PROBE_EVERY - 2),
+            _ => Mode::Probing(0),
+        };
         Self {
             key: key.to_owned(),
-            seal: server.and_then(|pk| ClientSeal::new(&pk, device())),
-            mode: Mode::Probing(0),
+            seal,
+            mode,
         }
     }
 
@@ -95,7 +114,31 @@ impl SealState {
         device: impl FnOnce() -> Option<sign::SecretKey>,
     ) {
         if self.key != key {
-            *self = Self::new(key, public_server, device);
+            *self = Self::new(key, public_server, false, device);
+        }
+    }
+
+    /// Whether hellos under this key go unanswered, or `None` while that is not settled.
+    fn unanswered(&self) -> Option<bool> {
+        match self.mode {
+            Mode::Probing(_) => None,
+            Mode::Fallback(_) => Some(true),
+            Mode::Sealed | Mode::Resealing => Some(false),
+        }
+    }
+
+    /// Keeps for the next start whether hellos under this key go unanswered.
+    pub(super) fn remember(&self) {
+        let Some(unanswered) = self.unanswered() else {
+            return;
+        };
+        if unanswered != kept_unanswered(&self.key) {
+            let key = if unanswered {
+                self.key.clone()
+            } else {
+                String::new()
+            };
+            Status::set(UNANSWERED, key);
         }
     }
 
@@ -108,6 +151,7 @@ impl SealState {
             Mode::Probing(n) if timed_out && n + 1 >= PROBE_TRIES => Mode::Fallback(0),
             Mode::Probing(n) if timed_out => Mode::Probing(n + 1),
             Mode::Sealed if timed_out => Mode::Resealing,
+            Mode::Fallback(_) if timed_out => Mode::Fallback(PROBE_EVERY - 2),
             Mode::Fallback(r) => Mode::Fallback((r + 1) % PROBE_EVERY),
             mode => mode,
         };
@@ -303,7 +347,7 @@ mod tests {
         let (pk, sk) = sign::gen_keypair();
         let device = || Some(sign::gen_keypair().1);
         (
-            SealState::new(&crate::encode64(pk.0), false, device),
+            SealState::new(&crate::encode64(pk.0), false, false, device),
             ServerKey::new(&sk, [1u8; 32]).unwrap(),
         )
     }
@@ -336,24 +380,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_unanswered_hellos_fall_back_and_every_fourth_round_probes() {
+    async fn two_unanswered_hellos_fall_back_and_every_64th_round_probes() {
         let (mut state, _) = state();
-        let timeouts = [false, true, true, false, false, false, false, false];
-        assert_eq!(
-            rounds(&mut state, &timeouts).await,
-            [true, true, false, false, false, true, false, false]
-        );
+        let mut timeouts = vec![false, true, true];
+        timeouts.resize(131, false);
+        let probed: Vec<usize> = rounds(&mut state, &timeouts)
+            .await
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &sealed)| sealed.then_some(i))
+            .collect();
+        assert_eq!(probed, [0, 1, 65, 129]);
     }
 
     #[tokio::test]
     async fn without_a_key_for_this_server_nothing_is_sealed() {
         for key in ["", RS_PUB_KEY] {
-            let mut state = SealState::new(key, false, || panic!("no key to prove to"));
+            let mut state = SealState::new(key, false, false, || panic!("no key to prove to"));
             assert_eq!(rounds(&mut state, &[false, true, true]).await, [false; 3]);
             let bytes = BytesMut::from(&udp_seal::MAGIC[..]);
             assert_eq!(state.open(bytes.clone()), Some((bytes, false)));
         }
-        let mut public = SealState::new(RS_PUB_KEY, true, || None);
+        let mut public = SealState::new(RS_PUB_KEY, true, false, || None);
         assert_eq!(rounds(&mut public, &[false]).await, [true]);
     }
 
@@ -389,7 +437,7 @@ mod tests {
             state.on_message(false, &answer) && state.on_message(false, &push),
             "an older server answers and pushes in plaintext"
         );
-        let mut off = SealState::new("", false, || None);
+        let mut off = SealState::new("", false, false, || None);
         assert!(
             off.on_message(false, &answer) && off.on_message(false, &push),
             "without a key nothing changes"
@@ -498,7 +546,9 @@ mod tests {
     #[tokio::test]
     async fn a_fallen_back_probe_registers_in_plaintext_beside_its_hello() {
         let (mut state, _) = state();
-        rounds(&mut state, &[false, true, true, false, false, false]).await;
+        let mut timeouts = vec![false, true, true];
+        timeouts.resize(66, false);
+        rounds(&mut state, &timeouts).await;
         let register_peer = message(|m| m.set_register_peer(RegisterPeer::default()));
         let probe = registration(&mut state, &register_peer).await;
         assert_eq!(probe.len(), 2);
@@ -606,7 +656,7 @@ mod tests {
     #[tokio::test]
     async fn a_key_saved_or_changed_while_running_seals_from_the_next_round() {
         let register_peer = message(|m| m.set_register_peer(RegisterPeer::default()));
-        let mut state = SealState::new(RS_PUB_KEY, false, || None);
+        let mut state = SealState::new(RS_PUB_KEY, false, false, || None);
         assert_eq!(rounds(&mut state, &[false]).await, [false]);
         for _ in 0..2 {
             let (pk, sk) = sign::gen_keypair();
@@ -621,6 +671,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_key_whose_hellos_went_unanswered_registers_at_once_beside_a_hello() {
+        let (pk, sk) = sign::gen_keypair();
+        let server = ServerKey::new(&sk, [1u8; 32]).unwrap();
+        let mut state = SealState::new(&crate::encode64(pk.0), false, true, || None);
+        state.on_round(false);
+        assert!(state.opening_hello().is_none(), "it registers at once");
+        let register_peer = message(|m| m.set_register_peer(RegisterPeer::default()));
+        let first = registration(&mut state, &register_peer).await;
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0], register_peer.write_to_bytes().unwrap());
+        let (_, mut reply) = server.open(&first[1], || 1).unwrap();
+        let welcome = server.seal(&mut reply, 0, b"", || 0).unwrap();
+        assert!(state.open(BytesMut::from(&welcome[..])).unwrap().1);
+        assert_eq!(
+            rounds(&mut state, &[false, true, true]).await,
+            [true; 3],
+            "a welcome seals it"
+        );
+    }
+
+    #[tokio::test]
+    async fn after_an_unanswered_round_the_round_after_the_next_answer_probes() {
+        let (mut state, _) = state();
+        rounds(&mut state, &[false, true, true]).await;
+        assert_eq!(
+            rounds(&mut state, &[true, true, false, false]).await,
+            [false, false, true, false],
+            "a socket that fell back during an outage seals again once its server answers"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fallback_is_kept_for_the_next_start_until_a_welcome() {
+        let (mut state, server) = state();
+        assert_eq!(state.unanswered(), None, "probing settles nothing");
+        rounds(&mut state, &[false, true, true]).await;
+        assert_eq!(state.unanswered(), Some(true));
+        welcomed(&mut state, &server, 0);
+        assert_eq!(state.unanswered(), Some(false));
+        let mut off = SealState::new("", false, false, || None);
+        rounds(&mut off, &[false, true, true]).await;
+        assert_eq!(off.unanswered(), None, "nothing is kept without a key");
+    }
+
+    #[tokio::test]
     async fn a_socket_with_no_session_opens_with_a_hello_alone() {
         let (mut state, server) = state();
         let hello = state.opening_hello().unwrap();
@@ -631,7 +726,7 @@ mod tests {
         assert!(state.opening_hello().is_some());
         rounds(&mut state, &[true, true]).await;
         assert!(state.opening_hello().is_none(), "it fell back");
-        let mut off = SealState::new(RS_PUB_KEY, false, || None);
+        let mut off = SealState::new(RS_PUB_KEY, false, false, || None);
         assert!(off.opening_hello().is_none());
     }
 }
