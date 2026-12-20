@@ -1,0 +1,58 @@
+# Throwaway: PR #17407 virtual-display e2e on the builds of the run named in e2e/build_run.txt.
+name: pr17407-vd-test
+on:
+  push:
+    branches: [e2e/pr17407-vd]
+    paths: [.github/workflows/test.yml, e2e/**]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  e2e:
+    name: e2e ${{ matrix.build }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [old, new]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Download build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          run=$(tr -d '[:space:]' < e2e/build_run.txt)
+          if [ -z "$run" ]; then echo "::error::e2e/build_run.txt is empty"; exit 1; fi
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n "flutter-x64-${{ matrix.build }}" -D build && ls build | head
+      - name: Amyuni driver
+        shell: powershell
+        run: |
+          Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+          if ((Get-FileHash usbmmidd_v2.zip -Algorithm SHA256).Hash -ne '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51') { throw 'usbmmidd_v2.zip: SHA-256 mismatch' }
+          Expand-Archive usbmmidd_v2.zip -DestinationPath drv
+          Remove-Item -Path drv\usbmmidd_v2\Win32 -Recurse
+          Remove-Item -Path drv\usbmmidd_v2\deviceinstaller64.exe, drv\usbmmidd_v2\deviceinstaller.exe, drv\usbmmidd_v2\usbmmidd.bat
+      - name: Run
+        shell: powershell
+        run: .\e2e\run.ps1 -Build ${{ matrix.build }}
+      - name: Encrypt outputs
+        if: always()
+        shell: bash
+        run: |
+          set -e
+          enc="$RUNNER_TEMP/enc"; mkdir -p "$enc"
+          tar --force-local -czf "$RUNNER_TEMP/out.tgz" -C "$RUNNER_TEMP" e2e-out
+          k=$(openssl rand -hex 32); iv=$(openssl rand -hex 16)
+          openssl enc -aes-256-cbc -K "$k" -iv "$iv" -in "$RUNNER_TEMP/out.tgz" -out "$enc/out.tgz.enc"
+          printf '%s\n%s\n' "$k" "$iv" | openssl pkeyutl -encrypt -pubin -inkey e2e/pub.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0 > "$enc/key.b64"
+          rm -f "$RUNNER_TEMP/out.tgz"
+          ls -l "$enc"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-${{ matrix.build }}
+          path: ${{ runner.temp }}/enc
+          retention-days: 3
