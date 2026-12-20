@@ -378,6 +378,7 @@ $exe = switch ($Build) {
 Result 'host_installer' (Split-Path -Leaf $hostInstaller)
 Result 'controller' $exe
 $script:cmH = [IntPtr]::Zero
+$script:ctlRect = $null
 function Place-Cm {
     $cm = Find-Top { param($w) (Cm-Pids) -contains $w.Current.ProcessId } 60
     if ($null -eq $cm) { Write-Output 'no CM window'; return }
@@ -389,6 +390,17 @@ function Connect($label) {
     Start-Process -FilePath $exe -ArgumentList '--connect', '127.0.0.1', '--password', $pw
     $ctl = Find-Top { param($w) $w.Current.Name -like '*127.0.0.1*' -and (Cm-Pids) -notcontains $w.Current.ProcessId } 60
     Start-Sleep 5
+    # Later sessions reopen at the size and place the peer saved; the toolbar positions are calibrated on A's.
+    if ($null -ne $ctl) {
+        $h = [IntPtr]$ctl.Current.NativeWindowHandle
+        if ($null -eq $script:ctlRect) { $script:ctlRect = [In]::Rect($h) }
+        else {
+            $r = @($script:ctlRect.Split(',') | ForEach-Object { [int]$_ })
+            [In]::SetWindowPos($h, [IntPtr]::Zero, $r[0], $r[1], $r[2] - $r[0], $r[3] - $r[1], 0x4) | Out-Null
+            Start-Sleep 2
+        }
+        Result "ctl_rect_$label" ([In]::Rect($h))
+    }
     Place-Cm
     Start-Sleep 20
     Write-Output "connected ($label): ctl=$($null -ne $ctl) established=$(Established)"
