@@ -1,19 +1,19 @@
 //! Which registration datagrams go sealed, and which received ones are acted on.
 //!
 //! A socket starts out probing: every registration goes sealed. Two unanswered in a row and the
-//! server is taken for one without the seal: registrations go plaintext, and every 64th one, about
-//! every 16 minutes, takes a hello to notice an upgrade. So does the one after the first answer
-//! that follows an unanswered round, which says nothing about the seal: a socket that fell back
-//! during an outage seals again as soon as its server is back. The key is kept until a welcome
-//! under it, so a restart under it falls back at once, its first registration taking a hello. A
-//! sealed datagram that opens makes the socket sealed, where nothing goes plaintext and a plaintext
-//! answer to a registration is dropped as forged. So is a plaintext push while probing: no
-//! registration has gone out for a server to send it after. A missed answer while sealed is retried
-//! both under the session and with a hello, since a server restart retires every session; the
-//! session stays for pushes until a welcome replaces it. Such a socket never falls back: its server
-//! seals. Only a new socket, which may reach another server, probes afresh. A server past its hello
-//! budget answers with a cookie: the hello goes again with it. Anyone who saw the hello can forge
-//! one, so a cookie seals nothing.
+//! server is taken for one without the seal: registrations go plaintext, the fourth takes a hello,
+//! and from then on every 64th, about every 16 minutes, to notice an upgrade. An unanswered round
+//! says nothing about the seal, so it brings the next hello within four rounds again: a socket that
+//! fell back during an outage seals again soon after its server is back, and one that nothing
+//! answers keeps trying. The key is kept until a welcome under it, so a restart under it falls back
+//! at once, its first registration taking a hello. A sealed datagram that opens makes the socket
+//! sealed, where nothing goes plaintext and a plaintext answer to a registration is dropped as
+//! forged. So is a plaintext push while probing: no registration has gone out for a server to send
+//! it after. A missed answer while sealed is retried both under the session and with a hello, since
+//! a server restart retires every session; the session stays for pushes until a welcome replaces
+//! it. Such a socket never falls back: its server seals. Only a new socket, which may reach another
+//! server, probes afresh. A server past its hello budget answers with a cookie: the hello goes
+//! again with it. Anyone who saw the hello can forge one, so a cookie seals nothing.
 
 use super::{Sink, TargetAddr};
 use hbb_common::{
@@ -148,10 +148,14 @@ impl SealState {
             return;
         }
         let mode = match self.mode {
-            Mode::Probing(n) if timed_out && n + 1 >= PROBE_TRIES => Mode::Fallback(0),
+            Mode::Probing(n) if timed_out && n + 1 >= PROBE_TRIES => {
+                Mode::Fallback(PROBE_EVERY - 4)
+            }
             Mode::Probing(n) if timed_out => Mode::Probing(n + 1),
             Mode::Sealed if timed_out => Mode::Resealing,
-            Mode::Fallback(_) if timed_out => Mode::Fallback(PROBE_EVERY - 2),
+            Mode::Fallback(r) if timed_out => {
+                Mode::Fallback((r.max(PROBE_EVERY - 5) + 1) % PROBE_EVERY)
+            }
             Mode::Fallback(r) => Mode::Fallback((r + 1) % PROBE_EVERY),
             mode => mode,
         };
@@ -380,7 +384,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_unanswered_hellos_fall_back_and_every_64th_round_probes() {
+    async fn two_unanswered_hellos_fall_back_to_probing_the_fourth_then_every_64th_round() {
         let (mut state, _) = state();
         let mut timeouts = vec![false, true, true];
         timeouts.resize(131, false);
@@ -390,7 +394,7 @@ mod tests {
             .enumerate()
             .filter_map(|(i, &sealed)| sealed.then_some(i))
             .collect();
-        assert_eq!(probed, [0, 1, 65, 129]);
+        assert_eq!(probed, [0, 1, 5, 69]);
     }
 
     #[tokio::test]
@@ -546,9 +550,7 @@ mod tests {
     #[tokio::test]
     async fn a_fallen_back_probe_registers_in_plaintext_beside_its_hello() {
         let (mut state, _) = state();
-        let mut timeouts = vec![false, true, true];
-        timeouts.resize(66, false);
-        rounds(&mut state, &timeouts).await;
+        rounds(&mut state, &[false, true, true, false, false, false]).await;
         let register_peer = message(|m| m.set_register_peer(RegisterPeer::default()));
         let probe = registration(&mut state, &register_peer).await;
         assert_eq!(probe.len(), 2);
@@ -692,13 +694,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn after_an_unanswered_round_the_round_after_the_next_answer_probes() {
+    async fn an_unanswered_round_while_fallen_back_brings_a_probe_within_four_rounds() {
         let (mut state, _) = state();
-        rounds(&mut state, &[false, true, true]).await;
+        let mut timeouts = vec![false, true, true];
+        timeouts.resize(13, false);
+        rounds(&mut state, &timeouts).await;
         assert_eq!(
-            rounds(&mut state, &[true, true, false, false]).await,
-            [false, false, true, false],
-            "a socket that fell back during an outage seals again once its server answers"
+            rounds(&mut state, &[true, false, false, false]).await,
+            [false, false, false, true],
+            "a socket that fell back during an outage probes soon after its server answers"
+        );
+        assert_eq!(
+            rounds(&mut state, &[true; 10]).await,
+            [false, false, false, false, true, false, false, false, false, true],
+            "one that nothing answers keeps probing"
         );
     }
 
