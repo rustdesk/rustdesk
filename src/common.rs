@@ -1466,7 +1466,7 @@ fn get_tcp_proxy_addr() -> String {
 }
 
 /// Send an HTTP request via the rendezvous server's TCP proxy using protobuf.
-/// Connects with `connect_tcp` + `secure_tcp`, sends `HttpProxyRequest`,
+/// Connects with `connect_tcp` + `secure_tcp_required`, sends `HttpProxyRequest`,
 /// receives `HttpProxyResponse`.
 ///
 /// The entire operation (connect + handshake + send + receive) is wrapped in
@@ -1504,7 +1504,7 @@ async fn tcp_proxy_request(
     timeout(overall_timeout, async {
         let mut conn = socket_client::connect_tcp(&*tcp_addr, CONNECT_TIMEOUT).await?;
         let key = crate::get_key(true).await;
-        secure_tcp_silent(&mut conn, &key).await?;
+        secure_tcp_required(&mut conn, &key).await?;
 
         let mut req = HttpProxyRequest::new();
         req.method = method.to_uppercase();
@@ -2385,10 +2385,6 @@ pub async fn secure_tcp(conn: &mut Stream, key: &str) -> ResultType<()> {
     secure_tcp_impl(conn, key, true).await
 }
 
-async fn secure_tcp_silent(conn: &mut Stream, key: &str) -> ResultType<()> {
-    secure_tcp_impl(conn, key, false).await
-}
-
 /// Like [`secure_tcp`], but returns only once the server's key exchange has actually encrypted
 /// the stream; a server that answers with anything else, or with nothing, is an error, so the
 /// caller can withhold what it was about to send instead of sending it in the clear.
@@ -2398,7 +2394,8 @@ pub async fn secure_tcp_required(conn: &mut Stream, key: &str) -> ResultType<()>
     if use_ws() {
         return Ok(());
     }
-    if key_exchange(conn, key, true).await? {
+    // The API proxy opens a new connection for every heartbeat.
+    if key_exchange(conn, key, false).await? {
         Ok(())
     } else {
         bail!("the rendezvous server did not complete the key exchange");
@@ -3439,6 +3436,16 @@ mod tests {
         let mut conn = connect(&host).await;
         secure_tcp(&mut conn, &key).await.unwrap();
         assert!(!conn.is_secured());
+
+        let host = rendezvous_stub(serve).await;
+        let server = &config::EXE_RENDEZVOUS_SERVER;
+        let previous = std::mem::replace(&mut *server.write().unwrap(), host);
+        let result = tcp_proxy_request("GET", "https://example.com/api/test", &[], vec![]).await;
+        *server.write().unwrap() = previous;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("did not complete the key exchange"));
     }
 
     #[tokio::test]
