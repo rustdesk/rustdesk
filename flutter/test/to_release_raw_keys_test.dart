@@ -11,6 +11,7 @@ const int _ctrlR = 0xffe4;
 const int _shiftL = 0xffe1;
 const int _altL = 0xffe9;
 const int _superL = 0xffeb;
+const int _superR = 0xffec;
 
 // X11 hardware keycodes (evdev + 8).
 const Map<int, int> _scanCodes = {
@@ -19,6 +20,7 @@ const Map<int, int> _scanCodes = {
   _shiftL: 50,
   _altL: 64,
   _superL: 133,
+  _superR: 134,
 };
 
 // GDK modifier masks.
@@ -112,6 +114,32 @@ void main() {
       _press(keys, _down(_ctrlL));
       _release(keys, _up(_superL, modifiers: _ctrlMask));
       expect(_replayed(keys), [LogicalKeyboardKey.controlLeft]);
+    });
+
+    test('releases both Win keys held together', () {
+      List<PhysicalKeyboardKey> replayed(ToReleaseRawKeys keys) {
+        final sent = <PhysicalKeyboardKey>[];
+        keys.release((e) {
+          sent.add(e.physicalKey);
+          return KeyEventResult.handled;
+        });
+        return sent;
+      }
+
+      final both = ToReleaseRawKeys();
+      _press(both, _down(_superR));
+      _press(both, _down(_superL));
+      expect(
+        replayed(both),
+        unorderedEquals(
+            [PhysicalKeyboardKey.metaLeft, PhysicalKeyboardKey.metaRight]),
+      );
+
+      final one = ToReleaseRawKeys();
+      _press(one, _down(_superL));
+      _press(one, _down(_superR));
+      _release(one, _up(_superR));
+      expect(replayed(one), [PhysicalKeyboardKey.metaLeft]);
     });
   });
 }
