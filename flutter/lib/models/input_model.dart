@@ -1359,6 +1359,15 @@ class InputModel {
       case 'end':
         _endTrackpadTwoFingerGesture();
         return;
+      case 'long_press':
+        // Buttonless FINGER held still past the long-press threshold: the
+        // native side buffered the DOWN, so it reports the gesture here
+        // instead of replaying an instant tap. Use the same right-click path
+        // as the touchscreen long-press.
+        if (!isViewOnly && !isViewCamera) {
+          unawaited(tap(MouseButtons.right));
+        }
+        return;
     }
   }
 
