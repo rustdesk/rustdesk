@@ -2,7 +2,7 @@
 name: pr17407-build
 on:
   push:
-    branches: [e2e/pr17407-vd]
+    branches: [e2e/pr17737-vd]
     paths: [.github/workflows/build.yml]
 permissions:
   contents: read
@@ -21,8 +21,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Control: the virtual-display PR without the keyboard-flag reset (master, vd, p17407: run 50584707293).
-          - { name: vdnr, sha: 049ca2487c474aa8f0356e5a8c8f6df15be45df3 }
+          # #17737 a62bd7216: keeps saved entries in a restricted connection, answers a refusal with
+          # "Peer denied" (master fea5ca3fc, previous head d1655b6ba: run 50584707293).
+          - { name: vd2, sha: a62bd7216e80c467c83282edf7a64c8608013054 }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
