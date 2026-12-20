@@ -405,22 +405,29 @@ jobs:
 
           # Download printer driver files and extract them to ./rustdesk
           try {
-            Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.4.zip -OutFile rustdesk_printer_driver_v4-1.4.zip
-            Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/printer_driver_adapter.zip -OutFile printer_driver_adapter.zip
-
-            # Check and move the files. The hashes live here, not in a sha256sums file from the
-            # same release, so replacing the release assets cannot also replace what they are checked against.
+            $suffix = ''
+            # Pin SHA-256 hashes in CI because an attacker who can replace the ZIPs
+            # could also replace the sha256sums file in the same release.
             $checksum_driver = 'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5'
-            $downloadsum_driver = Get-FileHash -Path rustdesk_printer_driver_v4-1.4.zip -Algorithm SHA256
             $checksum_adapter = 'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781'
+            if ('${{ matrix.job.arch }}' -eq 'aarch64') {
+                $suffix = '-arm64'
+                $checksum_driver = '40c54efcb5d8d4c3907295d6f6421fbb3950a5302b198d3e8b34b96fb8a87009'
+                $checksum_adapter = 'f22341626fadef002800e52b7c41181e15726b1d51271de1d344df6b7982b7d5'
+            }
+            $baseUrl = 'https://github.com/rustdesk/hbb_common/releases/download/driver'
+            Invoke-WebRequest -Uri "$baseUrl/rustdesk_printer_driver_v4-1.4$suffix.zip" -OutFile rustdesk_printer_driver_v4-1.4.zip
+            Invoke-WebRequest -Uri "$baseUrl/printer_driver_adapter$suffix.zip" -OutFile printer_driver_adapter.zip
+
+            $downloadsum_driver = Get-FileHash -Path rustdesk_printer_driver_v4-1.4.zip -Algorithm SHA256
             $downloadsum_adapter = Get-FileHash -Path printer_driver_adapter.zip -Algorithm SHA256
             if ($checksum_driver -eq $downloadsum_driver.Hash -and $checksum_adapter -eq $downloadsum_adapter.Hash) {
                 Write-Output "rustdesk_printer_driver_v4-1.4, checksums match, extract the file."
                 Expand-Archive rustdesk_printer_driver_v4-1.4.zip -DestinationPath .
                 mkdir ./rustdesk/drivers
-                mv -Force .\rustdesk_printer_driver_v4-1.4 ./rustdesk/drivers/RustDeskPrinterDriver
+                Move-Item -Force ".\rustdesk_printer_driver_v4-1.4$suffix" ./rustdesk/drivers/RustDeskPrinterDriver
                 Expand-Archive printer_driver_adapter.zip -DestinationPath .
-                mv -Force .\printer_driver_adapter.dll ./rustdesk
+                Move-Item -Force ".\printer_driver_adapter$suffix.dll" ./rustdesk/printer_driver_adapter.dll
             } elseif ($checksum_driver -ne $downloadsum_driver.Hash) {
                 # `exit`, not `throw` or Write-Error: the catch below would swallow those and build without the driver.
                 Write-Output "::error::rustdesk_printer_driver_v4-1.4.zip: SHA-256 mismatch"
