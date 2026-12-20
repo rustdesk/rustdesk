@@ -17,8 +17,7 @@ jobs:
         include:
           - { build: master, artifact: master }
           - { build: vd, artifact: vd }
-          - { build: oldctl, artifact: vd }
-          - { build: oldhost, artifact: vd }
+          - { build: vdnr, artifact: vdnr, run: "50590700076" }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -28,7 +27,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          run=$(tr -d '[:space:]' < e2e/build_run.txt)
+          run='${{ matrix.run }}'
+          [ -n "$run" ] || run=$(tr -d '[:space:]' < e2e/build_run.txt)
           if [ -z "$run" ]; then echo "::error::e2e/build_run.txt is empty"; exit 1; fi
           gh run download "$run" -R "$GITHUB_REPOSITORY" -n "flutter-x64-${{ matrix.artifact }}" -D build && ls build | head
       - name: Official 1.5.5

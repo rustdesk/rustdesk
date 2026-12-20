@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)] [ValidateSet('master', 'vd', 'oldctl', 'oldhost', 'shot-oldctl', 'shot-oldhost')] [string] $Build)
+param([Parameter(Mandatory)] [ValidateSet('master', 'vd', 'vdnr', 'oldctl', 'oldhost', 'shot-oldctl', 'shot-oldhost')] [string] $Build)
 # PR #17407 virtual-display e2e on one Windows runner with the Amyuni driver: the build under test is
 # installed (service + CM) and the same installation is the controller, over direct IP to 127.0.0.1.
 #  A. seed: connect, "+" once, close.
@@ -342,6 +342,17 @@ function Plus-Once($label) {
     if ($null -ne $dx2) { [In]::Click($dx2, $IconY); Start-Sleep 2 }
 }
 
+# Display Settings counted from the close button: Display Settings, Keyboard (only with keyboard permission), Chat, REC, close.
+function Menu-Shot($label, $fromRed) {
+    $r = Ensure-Toolbar $label
+    if ($null -eq $r) { Result "menu_$label" 'no red close button'; return }
+    $dx = $r - $fromRed
+    [In]::Click($dx, $IconY); Start-Sleep 2
+    [In]::Move($dx + 34, $VdDy); Start-Sleep 2
+    Shot "menu-$label"
+    Result "menu_plus_$label" ($null -ne (Find-Plus $dx $label))
+    [In]::Click($dx, $IconY); Start-Sleep 2
+}
 function Monitors { [In]::GetSystemMetrics(80) }
 function Peer-File { Get-ChildItem -LiteralPath $peerDir -Filter '127.0.0.1*.toml' -Force -ErrorAction SilentlyContinue | Select-Object -First 1 }
 function ViewOnly-Flag {
@@ -464,10 +475,14 @@ try {
         State 'C_connected'
         throw 'oldctl: done after C'
     }
+    Menu-Shot 'B-view-only' 144
     # Ctrl+Alt+Shift+V is bound to toggle_view_only in RustDesk_local.toml. The pointer has to be on the canvas.
     [In]::Click(512, 520); Start-Sleep 1
     [In]::Chord([byte[]](0x11, 0x12, 0x10, 0x56), [byte[]](0x1D, 0x38, 0x2A, 0x2F))
-    Start-Sleep 4
+    # With View Only off, input over the canvas reaches the controlled side, which is this same desktop,
+    # and comes back: take the pointer off the canvas at once and let the loop settle.
+    [In]::Move(150, 500)
+    Start-Sleep 8
     Result 'view_only_after_shortcut' (ViewOnly-Flag)
     Shot 'B-after-shortcut'
     Plus-Once 'B'
@@ -484,6 +499,7 @@ try {
     Result 'revoke' ([In]::PostClick($script:cmH, $CmKeyboard[0], $CmKeyboard[1]))
     Start-Sleep 4
     Shot 'D-after-revoke'
+    Menu-Shot 'D-revoked' 108
     Server-Procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     $deadline = (Get-Date).AddSeconds(15)
     while ((Established) -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
