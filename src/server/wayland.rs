@@ -636,20 +636,6 @@ fn init_displays() -> ResultType<()> {
 }
 
 #[cfg(feature = "drm")]
-pub(super) fn selectable_display_count() -> usize {
-    monitor_count_for_selection(
-        super::display_service::get_sync_displays().len(),
-        super::drm_capturer::cached_display_count(),
-    )
-}
-
-#[cfg(feature = "drm")]
-fn monitor_count_for_selection(published: usize, drm: Option<usize>) -> usize {
-    // Selecting a published monitor can restart PipeWire after the last capturer stopped.
-    published.max(drm.unwrap_or_default())
-}
-
-#[cfg(feature = "drm")]
 pub(super) fn capture_display_count() -> usize {
     monitor_count_for_capture(
         super::display_service::get_sync_displays().len(),

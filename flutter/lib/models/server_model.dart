@@ -650,7 +650,7 @@ class ServerModel with ChangeNotifier {
       return CustomAlertDialog(
         title:
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-          Text(translate(title)),
+          Flexible(child: Text(translate(title))),
           IconButton(onPressed: close, icon: const Icon(Icons.close))
         ]),
         content: Column(

@@ -4731,10 +4731,6 @@ impl Connection {
 
     fn video_source_count(video_source: VideoSource) -> usize {
         match video_source {
-            #[cfg(all(target_os = "linux", feature = "drm"))]
-            VideoSource::Monitor if !crate::platform::linux::is_x11() => {
-                super::wayland::selectable_display_count()
-            }
             VideoSource::Monitor => display_service::get_sync_displays().len(),
             VideoSource::Camera => camera::Cameras::get_sync_cameras().len(),
         }
