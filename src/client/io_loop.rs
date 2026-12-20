@@ -1511,27 +1511,13 @@ impl<T: InvokeUiSession> Remote<T> {
         if !self.peer_info.is_support_virtual_display() {
             return;
         }
-        let (displays, refused) = {
-            let lc = self.handler.lc.read().unwrap();
-            (
-                lc.get_option("virtual-display"),
-                lc.view_only.v || !*self.handler.server_keyboard_enabled.read().unwrap(),
-            )
-        };
-        if refused {
-            // The host refuses virtual displays without keyboard permission, so this connection
-            // starts without the remembered ones. An Amyuni entry ("0") is only a count, and a
-            // later "+" would add to a count the host does not have.
-            let kept = displays
-                .split(',')
-                .filter(|d| *d != "0")
-                .collect::<Vec<_>>()
-                .join(",");
-            if kept != displays {
-                self.handler.set_option("virtual-display".to_owned(), kept);
-            }
+        let lc = self.handler.lc.read().unwrap();
+        // The host refuses virtual displays without keyboard permission; the saved ones stay for a
+        // later connection that has it.
+        if lc.view_only.v || !*self.handler.server_keyboard_enabled.read().unwrap() {
             return;
         }
+        let displays = lc.get_option("virtual-display");
         for d in displays.split(',') {
             if let Ok(index) = d.parse::<i32>() {
                 let mut misc = Misc::new();

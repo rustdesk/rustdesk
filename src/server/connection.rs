@@ -4098,7 +4098,7 @@ impl Connection<'_> {
                     }
                     #[cfg(windows)]
                     Some(misc::Union::ToggleVirtualDisplay(t)) => {
-                        if !self.view_camera && self.peer_keyboard_enabled() {
+                        if !self.view_camera {
                             self.toggle_virtual_display(t).await;
                         }
                     }
@@ -4992,6 +4992,12 @@ impl Connection<'_> {
             msg_out.set_message_box(res);
             msg_out
         };
+
+        // Released controllers still offer the menu without keyboard permission: tell them.
+        if !self.peer_keyboard_enabled() {
+            self.send(make_msg("Peer denied".to_owned())).await;
+            return;
+        }
 
         if t.on {
             if !virtual_display_manager::is_virtual_display_supported() {
