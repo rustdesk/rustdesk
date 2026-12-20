@@ -2211,7 +2211,7 @@ Future<bool> initUniLinks() async {
   // check cold boot
   try {
     final initialLink = await getInitialLink();
-    print("initialLink: $initialLink");
+    print("initialLink received: ${initialLink?.isNotEmpty == true}");
     if (initialLink == null || initialLink.isEmpty) {
       return false;
     }
@@ -2221,8 +2221,10 @@ Future<bool> initUniLinks() async {
     } else {
       return handleUriLink(uriString: initialLink);
     }
-  } catch (err) {
-    debugPrintStack(label: "$err");
+  } catch (err, stackTrace) {
+    debugPrintStack(
+        label: "Failed to get initial link (${err.runtimeType})",
+        stackTrace: stackTrace);
     return false;
   }
 }
@@ -2238,7 +2240,7 @@ StreamSubscription? listenUniLinks({handleByFlutter = true}) {
   }
 
   final sub = uriLinkStream.listen((Uri? uri) {
-    debugPrint("A uri was received: $uri. handleByFlutter $handleByFlutter");
+    debugPrint("A uri was received. handleByFlutter $handleByFlutter");
     if (uri != null) {
       if (handleByFlutter) {
         handleUriLink(uri: uri);
@@ -2249,7 +2251,8 @@ StreamSubscription? listenUniLinks({handleByFlutter = true}) {
       print("uni listen error: uri is empty.");
     }
   }, onError: (err) {
-    print("uni links error: $err");
+    // A URI parse error can include the whole link, including its credentials.
+    print("Failed to receive a URI link (${err.runtimeType})");
   });
   return sub;
 }
