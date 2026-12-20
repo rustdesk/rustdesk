@@ -12,11 +12,15 @@ import 'package:uuid/uuid.dart';
 
 class _Mouse extends Fake implements RustdeskImpl {
   final events = <(String, String)>[];
+  bool delayMoves = false;
 
   @override
   Future<void> sessionSendMouse(
       {required SessionID sessionId, required String msg, dynamic hint}) async {
     final event = jsonDecode(msg);
+    if (delayMoves && event['type'] == '') {
+      await Future<void>.delayed(Duration.zero);
+    }
     events.add((event['type'], event['x']));
   }
 }
@@ -65,8 +69,9 @@ void main() {
     expect(mouse.events, [('', '10'), ('', '100')]);
   });
 
-  testWidgets('a drag reaches its last position before release',
+  testWidgets('a drag waits for the last move before releasing the button',
       (tester) async {
+    mouse.delayMoves = true;
     final input = session.input;
     input.onPointHoverImage(
         PointerHoverEvent(kind: PointerDeviceKind.mouse, position: _point(10)));

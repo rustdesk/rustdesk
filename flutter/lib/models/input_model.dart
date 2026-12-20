@@ -445,6 +445,7 @@ class InputModel {
   static const _mouseMoveInterval = Duration(milliseconds: 4);
   Timer? _mouseMoveTimer;
   Map<String, dynamic>? _pendingMouseMove;
+  Future<void>? _mouseSend;
   Offset lastMousePos = Offset.zero;
   int _lastWheelTsUs = 0;
   // Android speeds up a wheel turned fast, to up to four notches a notch:
@@ -1500,9 +1501,8 @@ class InputModel {
   /// changed after the matching down was sent.
   Future<void> _sendMouseUnchecked(String type, MouseButtons button) async {
     _flushMouseMove();
-    await bind.sessionSendMouse(
-        sessionId: sessionId,
-        msg: json.encode(modify({'type': type, 'buttons': button.value})));
+    await _sendMouseMessage(
+        json.encode(modify({'type': type, 'buttons': button.value})));
   }
 
   /// Send mouse press event.
@@ -1754,9 +1754,7 @@ class InputModel {
             Offset(x.toDouble(), y.toDouble()));
       } else {
         if (isViewCamera) return;
-        bind.sessionSendMouse(
-            sessionId: sessionId,
-            msg: '{"type": "trackpad", "x": "$x", "y": "$y"}');
+        _sendMouseMessage('{"type": "trackpad", "x": "$x", "y": "$y"}');
       }
     }
   }
@@ -2082,9 +2080,7 @@ class InputModel {
       } else if (dy < 0) {
         dy = accel;
       }
-      bind.sessionSendMouse(
-          sessionId: sessionId,
-          msg: '{"type": "wheel", "x": "$dx", "y": "$dy"}');
+      _sendMouseMessage('{"type": "wheel", "x": "$dx", "y": "$dy"}');
     }
   }
 
@@ -2098,10 +2094,8 @@ class InputModel {
     // One message per step, as the old path sends: an Android peer swipes once
     // per message, whatever its size.
     for (var i = 0; i < steps.x.abs() + steps.y.abs(); i++) {
-      bind.sessionSendMouse(
-          sessionId: sessionId,
-          msg:
-              '{"type": "wheel", "x": "${-steps.x.sign}", "y": "${-steps.y.sign}"}');
+      _sendMouseMessage(
+          '{"type": "wheel", "x": "${-steps.x.sign}", "y": "${-steps.y.sign}"}');
     }
     return true;
   }
@@ -2342,6 +2336,24 @@ class InputModel {
     return evt;
   }
 
+  // The native bridge can run calls on different workers. A release must
+  // wait until the preceding position has entered the session's send queue.
+  Future<void> _sendMouseMessage(String msg, {bool ordered = false}) async {
+    final previous = _mouseSend;
+    if (!ordered && previous == null) {
+      return bind.sessionSendMouse(sessionId: sessionId, msg: msg);
+    }
+    final done = Completer<void>();
+    _mouseSend = done.future;
+    try {
+      if (previous != null) await previous;
+      await bind.sessionSendMouse(sessionId: sessionId, msg: msg);
+    } finally {
+      if (_mouseSend == done.future) _mouseSend = null;
+      done.complete();
+    }
+  }
+
   void _cancelMouseMove() {
     _mouseMoveTimer?.cancel();
     _mouseMoveTimer = null;
@@ -2352,11 +2364,12 @@ class InputModel {
   // or release, even when it falls inside the current sampling interval.
   void _flushMouseMove({bool endBurst = true}) {
     final move = _pendingMouseMove;
+    if (!endBurst && move != null && _mouseSend != null) return;
     _pendingMouseMove = null;
     if (endBurst || move == null) _cancelMouseMove();
     if (move == null || parent.target?.closed != false) return;
     if (isViewOnly && !showMyCursor) return;
-    bind.sessionSendMouse(sessionId: sessionId, msg: json.encode(move));
+    _sendMouseMessage(json.encode(move), ordered: true);
   }
 
   bool _deferMouseMove(Map<String, dynamic> evt, bool onExit) {
@@ -2386,8 +2399,7 @@ class InputModel {
         onExit: onExit, moveCanvas: moveCanvas, edgeScroll: edgeScroll);
     if (evtToPeer != null) {
       if (isDesktop && _deferMouseMove(evtToPeer, onExit)) return evtToPeer;
-      bind.sessionSendMouse(
-          sessionId: sessionId, msg: json.encode(modify(evtToPeer)));
+      _sendMouseMessage(json.encode(modify(evtToPeer)), ordered: isDesktop);
     }
     return evtToPeer;
   }
