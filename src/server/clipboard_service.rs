@@ -76,6 +76,8 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
         #[cfg(target_os = "windows")]
         rt: None,
     };
+    #[cfg(target_os = "windows")]
+    let mut last_read = 0;
 
     while sp.ok() {
         match rx_cb_result.recv_timeout(Duration::from_millis(INTERVAL)) {
@@ -84,6 +86,13 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
                 if sp.name() == FILE_NAME {
                     handler.check_clipboard_file();
                     continue;
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    let Some(seq) = crate::clipboard::settled_clipboard_seq(last_read) else {
+                        continue;
+                    };
+                    last_read = seq;
                 }
                 if let Some(msg) = handler.get_clipboard_msg() {
                     sp.send(msg);

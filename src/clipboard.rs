@@ -81,6 +81,72 @@ pub fn check_clipboard(
     Some(msg)
 }
 
+/// Apps that copy through OLE, such as WinForms `Clipboard.SetImage` and PowerShell
+/// `Set-Clipboard`, change the clipboard two or three times per copy: `OleSetClipboard` offers
+/// the formats, then `OleFlushClipboard` renders them. Reading at every change sends the copy
+/// more than once, and opening the clipboard before the app has flushed makes its copy fail
+/// ("Requested Clipboard operation did not succeed").
+///
+/// Returns the clipboard sequence number to read at, or `None` to skip this change: `last_read`
+/// already read it, or another writer took over during the wait and the notification of its change
+/// reads it. While OLE owns the clipboard, this waits until the clipboard has been closed and
+/// unchanged for `CLIPBOARD_SETTLE`, at most `MAX_WAIT`; any other owner, and a copy with files, is
+/// read at once, as before.
+#[cfg(target_os = "windows")]
+pub fn settled_clipboard_seq(last_read: u32) -> Option<u32> {
+    const CLIPBOARD_SETTLE: Duration = Duration::from_millis(200);
+    const POLL: Duration = Duration::from_millis(20);
+    const MAX_WAIT: Duration = Duration::from_secs(2);
+    use std::time::Instant;
+    use winapi::um::winuser::{
+        GetClipboardSequenceNumber, GetOpenClipboardWindow, IsClipboardFormatAvailable, CF_HDROP,
+    };
+    // 0 means the sequence number is not available; read every change then.
+    let mut seq = unsafe { GetClipboardSequenceNumber() };
+    if seq != 0 && seq == last_read {
+        return None;
+    }
+    // The file clipboard sends a file copy at once. Its text, sent later, would replace the files
+    // on the peer.
+    let has_files = || unsafe { IsClipboardFormatAvailable(CF_HDROP) } != 0;
+    if has_files() {
+        return Some(seq);
+    }
+    let start = Instant::now();
+    let mut settled_from = start;
+    while is_ole_clipboard_owner() {
+        if settled_from.elapsed() >= CLIPBOARD_SETTLE || start.elapsed() >= MAX_WAIT {
+            return Some(seq);
+        }
+        std::thread::sleep(POLL);
+        let now = unsafe { GetClipboardSequenceNumber() };
+        // A number seen after a takeover, or with files on offer, belongs to a new copy.
+        if !is_ole_clipboard_owner() || has_files() {
+            break;
+        }
+        // OleFlushClipboard keeps the clipboard open while it renders, without a new number.
+        if now != seq || !unsafe { GetOpenClipboardWindow() }.is_null() {
+            seq = now;
+            settled_from = Instant::now();
+        }
+    }
+    // A new copy is read by its own notification. Otherwise the OLE owner went away, or offered
+    // files, without changing the clipboard.
+    (unsafe { GetClipboardSequenceNumber() } == seq).then_some(seq)
+}
+
+#[cfg(target_os = "windows")]
+fn is_ole_clipboard_owner() -> bool {
+    use winapi::um::winuser::{GetClassNameW, GetClipboardOwner};
+    let owner = unsafe { GetClipboardOwner() };
+    if owner.is_null() {
+        return false;
+    }
+    let mut class = [0u16; 32];
+    let len = unsafe { GetClassNameW(owner, class.as_mut_ptr(), class.len() as _) };
+    len > 0 && String::from_utf16_lossy(&class[..len as usize]) == "CLIPBRDWNDCLASS"
+}
+
 #[cfg(target_os = "linux")]
 pub fn peek_clipboard(
     ctx: &mut Option<ClipboardContext>,
