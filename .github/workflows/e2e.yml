@@ -13,10 +13,10 @@ env:
   NDK_VERSION: "r28c"
   # Each variant: the tree its APK is built from and the Full Flutter CI run of that tree that
   # provides the Android library and the bridge files.
-  MASTER_SHA: "6bed2a26909576d981ce1bccee079777ec74efb2"
-  MASTER_LIB_RUN: "50754355549"
-  FIX_SHA: ""
-  FIX_LIB_RUN: ""
+  MASTER_SHA: "51e32937abebe71d2c797188e14c411c8791a03b"
+  MASTER_LIB_RUN: "50764163152"
+  FIX_SHA: "fff99f08bf056281d29185f7e31aec2358294c85"
+  FIX_LIB_RUN: "50777757488"
   # Empty: build the APKs in this run. Otherwise the run whose "apk-<variant>" artifacts to reuse.
   APK_RUN: ""
 jobs:
@@ -56,6 +56,10 @@ jobs:
             gh api "repos/$R/actions/artifacts/$id/zip" > "$RUNNER_TEMP/a.zip"
             mkdir -p "$2" && unzip -o -q "$RUNNER_TEMP/a.zip" -d "$2"
           }
+          for i in $(seq 1 50); do  # the library may still be building in LIB_RUN
+            [ -n "$(gh api "repos/$R/actions/runs/$LIB_RUN/artifacts?name=librustdesk.so.x86_64-linux-android" -q '.artifacts[0].id // empty')" ] && break
+            echo "waiting for the library in run $LIB_RUN"; sleep 60
+          done
           head=$(gh run view "$LIB_RUN" -R "$R" --json headSha -q .headSha)
           gh run view "$LIB_RUN" -R "$R" --json headSha,name,event -q '"lib run: \(.name) \(.event) \(.headSha)"'
           [ "$head" = "$TREE" ] || { echo "lib run is of $head, not $TREE"; exit 1; }
@@ -148,7 +152,7 @@ jobs:
           echo "apk-$VARIANT of run $run, tree $(cat "$RUNNER_TEMP/apk/SHA")"
           sha256sum "$RUNNER_TEMP"/apk/*.apk
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install -q "protobuf==6.32.1"
+          "$RUNNER_TEMP/venv/bin/pip" install -q "protobuf==6.32.1" "zstandard==0.23.0"
           pw="p$(openssl rand -hex 10)"
           echo "::add-mask::$pw"
           echo "RD_PW=$pw" >> "$GITHUB_ENV"

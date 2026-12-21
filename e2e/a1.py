@@ -315,6 +315,13 @@ class Ctl(threading.Thread):
         finally:
             self.logged.set()
 
+    def send_clipboard(self, text):
+        """An ordinary text copy as a 1.5 controller sends it: one zstd-compressed Text entry."""
+        import zstandard
+        cb = pb.Clipboard(compress=True, content=zstandard.ZstdCompressor(level=3).compress(text.encode()),
+                          format=pb.ClipboardFormat.Text)
+        self.send(pb.Message(multi_clipboards=pb.MultiClipboards(clipboards=[cb])))
+
     def echo(self):
         """Send a line through the tunnel and wait for the echo server's answer."""
         payload = b'ping-' + secrets.token_hex(6).encode() + b'\n'
@@ -640,8 +647,69 @@ t.close()
 time.sleep(6)
 observe('6d-tunnel-closed')
 
+# 7. Clipboard check for the decompression budget commit: a compressed text copy from the controller
+#    of a remote-desktop session must reach the Android clipboard. Read back by pasting into the
+#    Connection tab's ID field (non-numeric text is kept as typed).
+def paste_readback(want):
+    ns = dump()
+    tab = find(ns, r'^Connection\s+Tab 1 of')
+    if not tab:
+        return 'no Connection tab'
+    tap(tab)
+    time.sleep(3)
+    ns = dump()
+    edits = [n for n in ns if n['cls'].endswith('EditText')]
+    if not edits:
+        keep(ns, 'clip-no-edit')
+        return 'no text field'
+    field = center(edits[0])
+    result = 'not pasted'
+    for how, cmd in (('ctrl+v', 'input keycombination 113 50'), ('KEYCODE_PASTE', 'input keyevent 279'),
+                     ('long-press Paste', None)):
+        tap(field)
+        time.sleep(2)
+        if cmd:
+            sh(cmd)
+        else:
+            sh('input swipe %d %d %d %d 900' % (field + field))
+            time.sleep(2)
+            p = find(dump(), r'^(Paste|PASTE)$')
+            if p:
+                tap(p)
+        time.sleep(2)
+        ns = dump()
+        if any(want in label(n) for n in ns):
+            result = 'pasted (%s)' % how
+            break
+    keep(ns, 'clip-readback')
+    sh('input keycombination 113 29')
+    sh('input keyevent 67')
+    sh('input keyevent 4')
+    time.sleep(1)
+    tab = find(dump(), r'^Share screen\s+Tab 3 of')
+    if tab:
+        tap(tab)
+    return result
+
+
+d = open_ctl('e2edesk4', True, False)
+log('desktop login: %s' % json.dumps(d.result))
+time.sleep(8)
+clip = 'rdclipcheck' + ''.join(secrets.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(10))
+d.send_clipboard(clip)
+time.sleep(4)
+readback = paste_readback(clip)
+clip_log = [l for l in LC.new() if re.search(r'(?i)clipboard', l)]
+save('clipboard-logcat.txt', '\n'.join(clip_log))
+log('[7-clipboard] sent a compressed Text entry, readback: %s' % readback)
+for l in clip_log[-12:]:
+    log('    %s' % re.sub(r'^\S+ (\S+)\s+\d+\s+\d+ (\w) ', r'\1 \2 ', l)[:200])
+d.close()
+time.sleep(4)
+CLIP = {'readback': readback, 'logcat_lines': len(clip_log)}
+
 with open(os.path.join(OUT, 'results.json'), 'w') as f:
-    json.dump(RESULTS, f, indent=1)
+    json.dump(RESULTS + [{'step': '7-clipboard', **CLIP}], f, indent=1)
 
 # Expected on a fixed build. A tunnel alone: no capture, no recording, "TCP tunneling" labels.
 OFF, ON = (False, 0), (True, 1)
@@ -704,6 +772,7 @@ for v in VERDICTS:
         log('  %-30s %s %s' % (v['step'], v['notifications'],
                                ('title=%r' % v['dialog_title']) if v['dialog_title'] else ''))
 log('TOTAL %d/%d steps match the fixed behaviour' % (sum(v['ok'] for v in VERDICTS), len(VERDICTS)))
+log('CLIPBOARD %s' % CLIP['readback'])
 log('--- summary (capture log lines per step; VD state)')
 for r in RESULTS:
     log('%-32s vd=%s capture=%s' % (r['step'], r['vd_state'],
