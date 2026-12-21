@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <desktops><number>2</number><firstdesk>1</firstdesk><popupTime>0</popupTime></desktops>
+  <focus><focusNew>yes</focusNew><followMouse>no</followMouse></focus>
+  <keyboard>
+    <keybind key="W-1"><action name="GoToDesktop"><to>2</to></action></keybind>
+    <keybind key="C-W-1"><action name="GoToDesktop"><to>2</to></action></keybind>
+    <keybind key="S-W-Left"><action name="GoToDesktop"><to>2</to></action></keybind>
+    <keybind key="A-Tab"><action name="NextWindow"><finalactions><action name="Focus"/><action name="Raise"/></finalactions></action></keybind>
+    <keybind key="W-2"><action name="GoToDesktop"><to>1</to></action></keybind>
+  </keyboard>
+</openbox_config>

@@ -1,0 +1,12 @@
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    xvfb openbox xdotool wmctrl x11-xserver-utils x11-apps x11-utils x11-xkb-utils xkb-data imagemagick dbus-x11 python3 libxtst6 \
+    xterm fonts-dejavu-core sway grim foot xinput unzip gcc libc6-dev libwayland-dev libwayland-bin libxkbcommon-dev ca-certificates curl \
+    libegl1 libgles2 >/dev/null && rm -rf /var/lib/apt/lists/*
+COPY rustdesk.deb /tmp/rustdesk.deb
+RUN apt-get update -qq && apt-get install -y -qq /tmp/rustdesk.deb >/dev/null && rm -rf /var/lib/apt/lists/* /tmp/rustdesk.deb
+COPY vk /vk
+RUN cd /vk && wayland-scanner client-header vk.xml vk.h && wayland-scanner private-code vk.xml vk.c \
+ && wayland-scanner client-header vp.xml vp.h && wayland-scanner private-code vp.xml vp.c \
+ && gcc -O2 -o /usr/local/bin/vkbd vkbd.c vk.c vp.c -lwayland-client -lxkbcommon && echo vkbd ok
