@@ -147,7 +147,7 @@ void main() {
   }
 
   for (final nativeClose in [false, true]) {
-    testWidgets('closing input rejects stale composition, native=$nativeClose',
+    testWidgets('resume restores input unless dismissed, native=$nativeClose',
         (tester) async {
       final input = InputFixture();
       await input.mount(tester);
@@ -158,26 +158,19 @@ void main() {
       ];
       addTearDown(() => tester.binding
           .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
-      Future<void>? closing;
       if (nativeClose) {
-        closing = tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-          SystemChannels.textInput.name,
-          SystemChannels.textInput.codec.encodeMethodCall(
-              MethodCall('TextInputClient.onConnectionClosed', [client])),
-          (_) {},
-        );
-      } else {
-        tester.binding
-            .handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-        expect(tester.testTextInput.hasAnyClients, isFalse);
+        tester.testTextInput.closeConnection();
+        await tester.pump();
       }
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      if (!nativeClose) expect(tester.testTextInput.hasAnyClients, isFalse);
       await lateEdit(tester, client, insertion: false);
-      await closing;
       expect(input.sent, sent);
       expect(input.errors, isEmpty);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      input.focus.requestFocus();
       await tester.pump();
+      expect(input.focus.hasFocus, !nativeClose);
+      if (nativeClose) input.focus.requestFocus();
       await input.type(tester, '你好');
       expect(input.sent, [...sent, ('你好', false)]);
       await tester.pumpWidget(const SizedBox.shrink());

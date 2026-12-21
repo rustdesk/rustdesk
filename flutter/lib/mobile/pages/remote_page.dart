@@ -556,15 +556,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       shift: withModifiers && inputModel.shift,
       command: withModifiers && inputModel.command
     );
-    return _mobileInput.dispatch(() => bind.sessionInputKey(
-        sessionId: id,
-        name: name,
-        down: false,
-        press: true,
-        alt: modifiers.alt,
-        ctrl: modifiers.ctrl,
-        shift: modifiers.shift,
-        command: modifiers.command));
+    return _mobileInput.dispatch(() {
+      _checkMobileTextAllowed();
+      return bind.sessionInputKey(
+          sessionId: id,
+          name: name,
+          down: false,
+          press: true,
+          alt: modifiers.alt,
+          ctrl: modifiers.ctrl,
+          shift: modifiers.shift,
+          command: modifiers.command);
+    });
   }
 
   void _reportMobileInputError(Object error, StackTrace stack) {

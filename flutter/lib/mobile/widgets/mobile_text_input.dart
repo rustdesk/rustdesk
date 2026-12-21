@@ -107,14 +107,7 @@ class _MobileTextInputState extends State<MobileTextInput>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (defaultTargetPlatform != TargetPlatform.iOS ||
-        state != AppLifecycleState.inactive ||
-        _connection == null) {
-      return;
-    }
-    // iOS may commit marked text as the app loses foreground focus.
-    _connection?.close();
-    connectionClosed();
+    if (defaultTargetPlatform == TargetPlatform.iOS) _focusChanged();
   }
 
   @override
@@ -143,7 +136,13 @@ class _MobileTextInputState extends State<MobileTextInput>
   }
 
   void _focusChanged() {
-    if (!widget.enabled || !widget.focusNode.hasFocus) {
+    // Retire pending iOS marked text during interruptions, but keep focus
+    // so a system prompt does not dismiss the keyboard permanently.
+    final state = WidgetsBinding.instance.lifecycleState;
+    final interrupted = defaultTargetPlatform == TargetPlatform.iOS &&
+        state != null &&
+        state != AppLifecycleState.resumed;
+    if (!widget.enabled || !widget.focusNode.hasFocus || interrupted) {
       _connection?.close();
       _connection = null;
       _commandKeys.clear();
