@@ -1458,25 +1458,41 @@ pub fn get_job_immutable(id: i32, jobs: &[TransferJob]) -> Option<&TransferJob> 
     jobs.iter().find(|x| x.id() == id)
 }
 
-async fn init_jobs(jobs: &mut Vec<TransferJob>, stream: &mut hbb_common::Stream) -> ResultType<()> {
+async fn init_jobs(
+    jobs: &mut Vec<TransferJob>,
+    stream: &mut hbb_common::Stream,
+) -> ResultType<String> {
+    let mut failed = None;
     for job in jobs.iter_mut() {
         if job.is_last_job {
             continue;
         }
         if let Err(err) = job.init_data_stream(stream).await {
+            // The peer drops the job on this error, so it would never confirm the next file.
+            let err = err.to_string();
+            failed = Some((job.id(), serialize_transfer_job(job, false, false, &err)));
             stream
                 .send(&new_error(job.id(), err, job.file_num()))
                 .await?;
+            // One per tick, as the caller returns one log entry.
+            break;
         }
     }
-    Ok(())
+    let Some((id, job_log)) = failed else {
+        return Ok(String::new());
+    };
+    let _ = remove_job(id, jobs);
+    Ok(job_log)
 }
 
 pub async fn handle_read_jobs(
     jobs: &mut Vec<TransferJob>,
     stream: &mut hbb_common::Stream,
 ) -> ResultType<String> {
-    init_jobs(jobs, stream).await?;
+    let init_log = init_jobs(jobs, stream).await?;
+    if !init_log.is_empty() {
+        return Ok(init_log);
+    }
 
     let mut job_log = Default::default();
     let mut finished = Vec::new();
@@ -1486,6 +1502,10 @@ pub async fn handle_read_jobs(
         }
         match job.read().await {
             Err(err) => {
+                // The peer drops the job on this error, so it would never confirm the next file.
+                let err = err.to_string();
+                job_log = serialize_transfer_job(job, false, false, &err);
+                finished.push(job.id());
                 stream
                     .send(&new_error(job.id(), err, job.file_num()))
                     .await?;
@@ -1943,5 +1963,98 @@ mod tests {
         // Cameras and phones name their photos IMG_0001.JPG.
         assert!(is_compressed_file("IMG_0001.JPG"));
         assert!(is_compressed_file("Backup.ZIP"));
+    }
+
+    // After the listing, a file of job 1 is replaced by a directory, which opens on unix and
+    // fails to read, and the first files of jobs 2 and 3 are removed, so they fail to open.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_file_does_not_hold_up_later_jobs() {
+        let root = TestTempDir::new("rd_read_error");
+        let mut jobs = Vec::new();
+        for (id, dir) in [(1, "one"), (2, "two"), (3, "three"), (4, "four")] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            for name in ["a", "b", "c"] {
+                std::fs::write(root.join(dir).join(name), name).unwrap();
+            }
+            let source = DataSource::FilePath(root.join(dir));
+            let job = TransferJob::new_read(
+                id,
+                JobType::Generic,
+                String::new(),
+                source,
+                0,
+                true,
+                false,
+                true,
+            )
+            .unwrap();
+            jobs.push(job);
+        }
+        let unreadable = root.join("one").join(&jobs[0].files()[1].name);
+        std::fs::remove_file(&unreadable).unwrap();
+        std::fs::create_dir(&unreadable).unwrap();
+        std::fs::remove_file(root.join("two").join(&jobs[1].files()[0].name)).unwrap();
+        std::fs::remove_file(root.join("three").join(&jobs[2].files()[0].name)).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (server, server_peer) = listener.accept().await.unwrap();
+        let mut host =
+            hbb_common::Stream::Tcp(hbb_common::tcp::FramedStream::from(server, server_peer));
+        let mut peer = hbb_common::Stream::Tcp(hbb_common::tcp::FramedStream::from(client, addr));
+        let mut ended = Vec::new();
+        let mut logged = Vec::new();
+        for _ in 0..50 {
+            let log = handle_read_jobs(&mut jobs, &mut host).await.unwrap();
+            if !log.is_empty() {
+                let log: serde_json::Value = serde_json::from_str(&log).unwrap();
+                // As the host's transfer list (cm_file_model.dart) shows the entry.
+                let error = log["error"].as_str().unwrap_or_default();
+                let state = if log["done"] == true {
+                    "done"
+                } else if log["cancel"] == false && !error.is_empty() {
+                    "failed"
+                } else {
+                    "unfinished"
+                };
+                logged.push((log["id"].as_i64().unwrap() as i32, state));
+            }
+            while let Some(Ok(bytes)) = peer.next_timeout(5).await {
+                let msg =
+                    <Message as hbb_common::protobuf::Message>::parse_from_bytes(&bytes).unwrap();
+                let Some(message::Union::FileResponse(response)) = msg.union else {
+                    continue;
+                };
+                match response.union {
+                    // Like the controller, which drops a job on its first error.
+                    Some(file_response::Union::Digest(d))
+                        if !ended.iter().any(|(id, _)| *id == d.id) =>
+                    {
+                        if let Some(job) = jobs.iter_mut().find(|job| job.id() == d.id) {
+                            job.confirm(&FileTransferSendConfirmRequest {
+                                id: d.id,
+                                file_num: d.file_num,
+                                union: Some(file_transfer_send_confirm_request::Union::OffsetBlk(
+                                    0,
+                                )),
+                                ..Default::default()
+                            })
+                            .await;
+                        }
+                    }
+                    Some(file_response::Union::Error(e)) => ended.push((e.id, "failed")),
+                    Some(file_response::Union::Done(d)) => ended.push((d.id, "done")),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(
+            ended,
+            [(2, "failed"), (3, "failed"), (1, "failed"), (4, "done")]
+        );
+        // The host's transfer log gets every job that ended.
+        assert_eq!(logged, ended);
     }
 }
