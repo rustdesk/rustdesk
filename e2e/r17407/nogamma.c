@@ -23,6 +23,8 @@ __attribute__((used)) static struct {
     (const void *)(unsigned long)&CGDisplayGammaTableCapacity,
 };
 
+// Child processes (system tools are arm64e and refuse an arm64 insert) must not inherit it.
 __attribute__((constructor)) static void r17407_loaded(void) {
+  unsetenv("DYLD_INSERT_LIBRARIES");
   fprintf(stderr, "r17407 nogamma test double loaded, R17407_NO_GAMMA=%s\n", getenv("R17407_NO_GAMMA") ?: "(unset)");
 }
