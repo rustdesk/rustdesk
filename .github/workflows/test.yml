@@ -1,24 +1,22 @@
 # Throwaway: PR #17737 virtual-display e2e on the build of the run in e2e/build_run.txt; controls from run 50584707293.
-name: pr17737-vd-test
+name: pr17737-residue-test
 on:
   push:
-    branches: [e2e/pr17737-vd]
+    branches: [e2e/pr17737-residue]
     paths: [.github/workflows/test.yml, e2e/**]
 permissions:
   contents: read
   actions: read
 jobs:
   e2e:
-    name: e2e ${{ matrix.build }}
+    name: e2e ${{ matrix.build }} ${{ matrix.scenario }}
     runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { build: vd2, artifact: vd2 }
-          - { build: oldctl, artifact: vd2 }
-          - { build: master, artifact: master, run: "50584707293" }
-          - { build: vd, artifact: vd, run: "50584707293" }
+          - { build: vd2, artifact: vd2, scenario: residue }
+          - { build: master, artifact: master, run: "50584707293", scenario: residue }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -49,7 +47,7 @@ jobs:
           Remove-Item -Path drv\usbmmidd_v2\deviceinstaller64.exe, drv\usbmmidd_v2\deviceinstaller.exe, drv\usbmmidd_v2\usbmmidd.bat
       - name: Run
         shell: powershell
-        run: .\e2e\run.ps1 -Build ${{ matrix.build }}
+        run: .\e2e\run.ps1 -Build ${{ matrix.build }} -Scenario ${{ matrix.scenario }}
       - name: Encrypt outputs
         if: always()
         shell: bash
@@ -65,6 +63,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: e2e-${{ matrix.build }}
+          name: e2e-${{ matrix.build }}-${{ matrix.scenario }}
           path: ${{ runner.temp }}/enc
           retention-days: 3

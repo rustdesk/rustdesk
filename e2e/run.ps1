@@ -1,4 +1,5 @@
-param([Parameter(Mandatory)] [ValidateSet('master', 'vd', 'vd2', 'oldctl')] [string] $Build)
+param([Parameter(Mandatory)] [ValidateSet('master', 'vd', 'vd2', 'oldctl')] [string] $Build,
+      [ValidateSet('main', 'residue')] [string] $Scenario = 'main')
 # PR #17737 virtual-display e2e on one Windows runner with the Amyuni driver: the build under test is
 # installed (service + CM) and the same installation is the controller, over direct IP to 127.0.0.1.
 #  A. seed: connect, "+" once, close.
@@ -9,6 +10,9 @@ param([Parameter(Mandatory)] [ValidateSet('master', 'vd', 'vd2', 'oldctl')] [str
 # vd2: #17737 a62bd7216 on both sides. Controls: master fea5ca3fc, vd = the previous head d1655b6ba.
 # oldctl: the official 1.5.5 controller (portable) -> a62bd7216 host: B expects the "Peer denied" box
 #  for "+" in View Only and the session still open after its Close button; no C or D.
+# -Scenario residue: R1 "+" once; R2 the --server is killed with the session open, the controller is closed
+#  and the saved entry removed; R3 a new connection sees only the display the killed server left; R4 "Plug out all";
+#  R5 "-" once.
 # Every CHECK line compares with the value expected for this build; the script exits 1 when one differs
 # or the flow stops early, 0 otherwise.
 $official = (Resolve-Path official\rustdesk-1.5.5-x86_64.exe -ErrorAction SilentlyContinue)
@@ -442,6 +446,29 @@ function Dialog-Button($label) {
     Result "dialog_$label" $(if ($null -eq $b) { 'none' } else { "$($b[0]),$($b[1])" })
     return $b
 }
+# Opens Display Settings > Virtual display and clicks "-" ('minus') or "Plug out all" ('all') on the Amyuni submenu.
+function Submenu-Click($label, $what) {
+    $dx = Display-X $label
+    if ($null -eq $dx) { Result "submenu_$label" 'no toolbar'; return $false }
+    [In]::Click($dx, $IconY); Start-Sleep 2
+    [In]::Move($dx + 34, $VdDy); Start-Sleep 2
+    Shot "submenu-$label"
+    $cl = Clusters (Dark-Columns ($dx + 192) ($dx + 424) ($RowY - 8) ($RowY + 8))
+    Result "submenu_clusters_$label" (($cl | ForEach-Object { "$($_[0])-$($_[1])" }) -join ' ')
+    if ($cl.Count -lt 3) { return $false }
+    if ($what -eq 'minus') { $x = [int](($cl[0][0] + $cl[0][1]) / 2); $y = $RowY }
+    else { $x = [int](($cl[0][0] + $cl[2][1]) / 2); $y = $RowY + 35 }
+    [In]::Click($x, $y); Start-Sleep 8
+    Shot "after-$what-$label"
+    $script:afterBox = Dialog-Button "after_$($what)_$label"
+    # A menu item closes the menu; the "-" button leaves it open.
+    $still = Clusters (Dark-Columns ($dx + 192) ($dx + 424) ($RowY - 8) ($RowY + 8))
+    if ($still.Count -ge 3) {
+        $dx2 = Display-X "$label-close"
+        if ($null -ne $dx2) { [In]::Click($dx2, $IconY); Start-Sleep 2 }
+    }
+    return $true
+}
 function Close-Session($label) {
     Rd-Procs | Set-Content "$out\procs-$label.txt"
     $pids = @(Ctl-Procs | ForEach-Object { [int]$_.ProcessId })
@@ -455,6 +482,43 @@ function Close-Session($label) {
 }
 
 try {
+  if ($Scenario -eq 'residue') {
+    Step "R1. connect, + once"
+    State 'start'
+    Connect 'R1'
+    Plus-Once 'R1'
+    State 'R1_after_plus'
+    Check 'R1_monitors_after_plus' (Monitors) 2
+    Step "R2. kill the --server with the session open; close the controller; remove the saved entry"
+    Server-Procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Established) -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
+    Result 'established_after_kill' (Established)
+    Close-Session 'R2'
+    Check 'R2_display_left_by_killed_server' (Monitors) 2
+    Clear-VdOption
+    Result 'R2_saved_cleared' (Vd-Option)
+    $deadline = (Get-Date).AddSeconds(90)
+    while (((@(Server-Procs).Count -eq 0) -or -not (Get-NetTCPConnection -LocalPort 21118 -State Listen -ErrorAction SilentlyContinue)) -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+    Result 'R2_server_procs' (@(Server-Procs).Count)
+    Start-Sleep 5
+    Step "R3. new connection: only the display the killed server left"
+    Connect 'R3'
+    State 'R3_connected'
+    Check 'R3_monitors' (Monitors) 2
+    Step "R4. Plug out all"
+    Check 'R4_menu_found' (Submenu-Click 'R4' 'all') $true
+    State 'R4_after_plug_out_all'
+    # From the source: the restarted server's own count is 0, so "Plug out all" unplugs nothing.
+    Check 'R4_monitors_after_plug_out_all' (Monitors) 2
+    Step "R5. - once"
+    Check 'R5_menu_found' (Submenu-Click 'R5' 'minus') $true
+    State 'R5_after_minus'
+    Check 'R5_monitors_after_minus' (Monitors) 1
+    Check 'R5_no_box' ($null -eq $script:afterBox) $true
+    Close-Session 'R5'
+    Check 'R5_monitors_after_close' (Monitors) 1
+  } else {
     Step "A. seed: connect, + once, close"
     State 'start'
     Connect 'A'
@@ -544,6 +608,7 @@ try {
         Check 'D_saved_after_plus' (Vd-Option) "',0'"
         Check 'D_no_box_after_plus' ($null -eq $script:afterPlusBox) $true
     }
+  }
     $script:flowDone = $true
 } catch {
     Write-Output "UI flow stopped: $_"
