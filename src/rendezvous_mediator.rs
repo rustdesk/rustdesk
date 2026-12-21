@@ -477,7 +477,13 @@ impl RendezvousMediator {
                 n = socket.next() => {
                     match n {
                         Some(Ok((bytes, _))) => {
-                            if seal.on_cookie(&bytes, &mut socket, &addr).await? { continue; }
+                            if let Some(again) = seal.on_cookie(&bytes, &mut socket, &addr).await? {
+                                // A hello that went again with a cookie waits for its welcome from then.
+                                if again && seal.awaits_welcome() {
+                                    last_register_sent = Some(Instant::now());
+                                }
+                                continue;
+                            }
                             let Some((bytes, sealed)) = seal.open(bytes) else { continue };
                             if let Ok(msg) = Message::parse_from_bytes(&bytes) {
                                 if sealed && bytes.is_empty() {
@@ -513,6 +519,11 @@ impl RendezvousMediator {
                     let now = Some(Instant::now());
                     let expired = last_register_resp.map(|x| x.elapsed().as_millis() as i64 >= REG_INTERVAL).unwrap_or(true);
                     let timeout = last_register_sent.map(|x| x.elapsed().as_millis() as i64 >= reg_timeout).unwrap_or(false);
+                    // A hello alone waits a tick for its welcome, not a registration's timeout, and
+                    // one that goes unanswered is no registration that failed, however late the tick.
+                    let hello_sent = last_register_sent.filter(|_| seal.awaits_welcome());
+                    let hello_unanswered = hello_sent.map(|x| x.elapsed().as_millis() as i64 >= seal_state::HELLO_TIMEOUT).unwrap_or(false);
+                    let timeout = timeout && hello_sent.is_none();
                     // temporarily disable exponential backoff for android before we add wakeup trigger to force connect in android
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if crate::using_public_server() { // only turn on this for public server, may help DDNS self-hosting user.
@@ -520,8 +531,8 @@ impl RendezvousMediator {
                             reg_timeout += MIN_REG_TIMEOUT;
                         }
                     }
-                    if timeout || (last_register_sent.is_none() && expired) {
-                        seal.on_round(timeout);
+                    if timeout || hello_unanswered || (last_register_sent.is_none() && expired) {
+                        seal.on_round(timeout || hello_unanswered);
                         seal.refresh().await;
                         if timeout {
                             fails += 1;
@@ -549,6 +560,10 @@ impl RendezvousMediator {
                             None => rz.register_peer(seal.round_sink(&mut socket, &addr)).await?,
                         }
                         last_register_sent = now;
+                        // A hello's wait runs from when it left, which a rebind may have put off.
+                        if seal.awaits_welcome() {
+                            last_register_sent = Some(Instant::now());
+                        }
                     }
                 }
             }

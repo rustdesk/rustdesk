@@ -1,20 +1,24 @@
 //! Which registration datagrams go sealed, and which received ones are acted on.
 //!
-//! A socket starts out probing: every registration goes sealed. Two unanswered in a row and the
-//! server is taken for one without the seal: registrations go plaintext, the fourth takes a hello,
-//! and from then on every 64th, about every 16 minutes, to notice an upgrade. An unanswered round
-//! says nothing about the seal, so it brings the next hello within four rounds again: a socket that
-//! fell back during an outage seals again soon after its server is back, and one that nothing
-//! answers keeps trying. Once the server answers in plaintext, the key is kept until a welcome
-//! under it, so a restart under it falls back at once, its first registration taking a hello. A
-//! sealed datagram that opens makes the socket sealed, where nothing goes plaintext and a plaintext
-//! answer to a registration is dropped as forged. So is a plaintext push while probing: no
-//! registration has gone out for a server to send it after. A missed answer while sealed is retried
-//! both under the session and with a hello, since a server restart retires every session; the
-//! session stays for pushes until a welcome replaces it. Such a socket never falls back: its server
-//! seals. Only a new socket, which may reach another server, probes afresh. A server past its hello
-//! budget answers with a cookie: the hello goes again with it. Anyone who saw the hello can forge
-//! one, so a cookie seals nothing.
+//! A socket starts out probing: a round sends a hello alone, and the registration follows its
+//! welcome. A hello waits a tick, about a second, for its welcome: it is no registration, to wait a
+//! registration's timeout or to count as one that failed. Two unanswered in a row and the server is
+//! taken for one without the seal: registrations go plaintext, the fourth takes a hello, and from
+//! then on every 64th, about every 16 minutes, to notice an upgrade. An unanswered round says
+//! nothing about the seal, so it brings the next hello within four rounds again: a socket that fell
+//! back during an outage seals again soon after its server is back, and one that nothing answers
+//! keeps trying. Once the server answers in plaintext, the key is kept until a welcome under it, so
+//! a restart under it falls back at once, its first registration taking a hello. A sealed datagram
+//! that opens, a welcome that comes after the fallback among them, makes the socket sealed, where
+//! nothing goes plaintext and a plaintext answer to a registration is dropped as forged. So is a
+//! plaintext push while probing: no registration has gone out for a server to send it after, unless
+//! the key was saved on a running socket, which misses the pushes that come while it probes. A
+//! missed answer while sealed is retried both under the session and with a hello, since a server
+//! restart retires every session; the session stays for pushes until a welcome replaces it. Such a
+//! socket never falls back: its server seals. Only a new socket, which may reach another server, or
+//! a changed key probes afresh. A server past its hello budget answers with a cookie: the hello
+//! goes again with it, one sent alone waiting its tick from then. Anyone who saw the hello can
+//! forge one, so a cookie seals nothing.
 
 use super::{Sink, TargetAddr};
 use hbb_common::{
@@ -33,6 +37,9 @@ use std::future::Future;
 
 const PROBE_TRIES: u8 = 2;
 const PROBE_EVERY: u8 = 64;
+/// How long a hello sent alone waits for its welcome, in milliseconds: a tick of the register
+/// loop, short of the timer's slack.
+pub(super) const HELLO_TIMEOUT: i64 = 800;
 /// The `Status` entry naming the key whose server answered in plaintext but not the hellos.
 const UNANSWERED: &str = "udp-seal-unanswered";
 
@@ -176,6 +183,15 @@ impl SealState {
         }
     }
 
+    /// Whether a round on this socket is a hello alone: once one is out, its welcome is what the
+    /// socket waits for, and no registration.
+    pub(super) fn awaits_welcome(&self) -> bool {
+        let sealed = !matches!(self.mode, Mode::Fallback(_));
+        self.seal
+            .as_ref()
+            .is_some_and(|seal| sealed && !seal.has_session())
+    }
+
     /// The round's datagram on a socket with no session yet: a hello alone, so that nothing a
     /// registration does on its way out is done for one. The registration follows the welcome.
     pub(super) fn opening_hello(&mut self) -> Option<Vec<u8>> {
@@ -223,20 +239,22 @@ impl SealState {
         Some((BytesMut::from(&payload[..]), true))
     }
 
-    /// Whether `bytes` was a cookie reply; one to the latest hello sends that hello again with it.
+    /// `None` unless `bytes` was a cookie reply; one to the latest hello sends that hello again with
+    /// it, once, and says so.
     pub(super) async fn on_cookie(
         &mut self,
         bytes: &[u8],
         socket: &mut FramedSocket,
         addr: &TargetAddr<'_>,
-    ) -> ResultType<bool> {
+    ) -> ResultType<Option<bool>> {
         let Some(seal) = self.seal.as_mut().filter(|_| udp_seal::is_cookie(bytes)) else {
-            return Ok(false);
+            return Ok(None);
         };
-        if let Some(again) = seal.on_cookie(bytes) {
-            socket.send_bytes(again.into(), addr.to_owned()).await?;
-        }
-        Ok(true)
+        let Some(again) = seal.on_cookie(bytes) else {
+            return Ok(Some(false));
+        };
+        socket.send_bytes(again.into(), addr.to_owned()).await?;
+        Ok(Some(true))
     }
 
     /// Whether to act on a parsed message. Unless the socket fell back, every registration went
@@ -503,6 +521,10 @@ mod tests {
         assert!(state.open(BytesMut::from(&welcome[..])).unwrap().1);
         assert_eq!(registration(&mut state, &register_peer).await.len(), 1);
         state.on_round(true);
+        assert!(
+            !state.awaits_welcome(),
+            "a missed answer under a session is a registration that failed"
+        );
         let retry = registration(&mut state, &register_peer).await;
         assert_eq!(retry.len(), 2);
         assert!(
@@ -534,7 +556,10 @@ mod tests {
         let mut socket = FramedSocket::new("127.0.0.1:0").await.unwrap();
         let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = TargetAddr::Ip(peer.local_addr().unwrap());
-        assert!(state.on_cookie(&reply, &mut socket, &addr).await.unwrap());
+        assert_eq!(
+            state.on_cookie(&reply, &mut socket, &addr).await.unwrap(),
+            Some(true)
+        );
         let mut buf = [0u8; 2048];
         let wait = std::time::Duration::from_millis(500);
         let n = tokio::time::timeout(wait, peer.recv(&mut buf))
@@ -737,13 +762,17 @@ mod tests {
         let (mut state, server) = state();
         let hello = state.opening_hello().unwrap();
         assert!(server.open(&hello, || 1).unwrap().0.payload.is_empty());
+        assert!(state.awaits_welcome(), "it waits for a welcome");
         welcomed(&mut state, &server, 0);
         assert!(state.opening_hello().is_none());
+        assert!(!state.awaits_welcome());
         state.on_rebind();
         assert!(state.opening_hello().is_some());
         rounds(&mut state, &[true, true]).await;
         assert!(state.opening_hello().is_none(), "it fell back");
+        assert!(!state.awaits_welcome(), "a registration waits its timeout");
         let mut off = SealState::new(RS_PUB_KEY, false, false, || None);
         assert!(off.opening_hello().is_none());
+        assert!(!off.awaits_welcome());
     }
 }
