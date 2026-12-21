@@ -1736,13 +1736,25 @@ class InputModel {
       case 'long_press':
         // Buttonless FINGER held still past the long-press threshold: the
         // native side buffered the DOWN, so it reports the gesture here
-        // instead of replaying an instant tap. Use the same right-click path
-        // as the touchscreen long-press.
+        // instead of replaying an instant tap. Mirror the touchscreen
+        // long-press: in touch mode move to the reported position first and
+        // ignore positions outside the remote image; mouse mode keeps the
+        // cursor where it is.
         if (!isViewOnly && !isViewCamera) {
-          unawaited(tap(MouseButtons.right));
+          unawaited(_nativeTrackpadLongPress(
+              _nativePositionForRemoteCanvas(x, y)));
         }
         return;
     }
+  }
+
+  Future<void> _nativeTrackpadLongPress(Offset position) async {
+    if (parent.target?.ffiModel.touchMode ?? false) {
+      final moved =
+          await parent.target!.cursorModel.move(position.dx, position.dy);
+      if (!moved) return;
+    }
+    await tap(MouseButtons.right);
   }
 
   /// FlutterView-local physical pixels -> remote canvas coords, mirroring
