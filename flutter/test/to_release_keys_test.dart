@@ -11,6 +11,16 @@ class _Session extends Fake implements FFI {
   final SessionID sessionId = const Uuid().v4obj();
 }
 
+// InputModel holds its session weakly, and a session nothing else references
+// can be collected before the constructor reads it.
+final _sessions = <_Session>[];
+
+InputModel _input() {
+  final session = _Session();
+  _sessions.add(session);
+  return InputModel(WeakReference(session));
+}
+
 KeyDownEvent _down(PhysicalKeyboardKey physical, LogicalKeyboardKey logical) =>
     KeyDownEvent(
         physicalKey: physical, logicalKey: logical, timeStamp: Duration.zero);
@@ -34,7 +44,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('replays the release of each Alt key still held', () {
-    final input = InputModel(WeakReference(_Session()));
+    final input = _input();
     input.handleKeyDownEventModifiers(
         _down(PhysicalKeyboardKey.altLeft, LogicalKeyboardKey.altLeft));
     input.handleKeyDownEventModifiers(
@@ -50,7 +60,7 @@ void main() {
   });
 
   test('replays the release of a held AltGr', () {
-    final input = InputModel(WeakReference(_Session()));
+    final input = _input();
     input.handleKeyDownEventModifiers(
         _down(PhysicalKeyboardKey.altRight, LogicalKeyboardKey.altGraph));
     expect(_replayed(input), [LogicalKeyboardKey.altGraph]);
