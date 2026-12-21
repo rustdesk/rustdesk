@@ -1,0 +1,80 @@
+name: e2e fix cmake arm64
+on:
+  push:
+    branches: [e2e/fix-cmake-arm64]
+permissions:
+  contents: read
+env:
+  STEP_NAME: Install CMake for vcpkg on Linux ARM64
+jobs:
+  cmake:
+    name: ${{ matrix.case.name }}
+    runs-on: ubuntu-22.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - { name: fix-pinned, ref: e34ed6f486ceb69763d3686da42481d82ae9db7a, mutate: "", expect: ok }
+          - { name: fix-wrong-hash, ref: e34ed6f486ceb69763d3686da42481d82ae9db7a, mutate: hash, expect: fail }
+          - { name: master, ref: 51e32937abebe71d2c797188e14c411c8791a03b, mutate: "", expect: ok }
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ matrix.case.ref }}
+          persist-credentials: false
+          path: src
+      - name: Runner facts
+        run: |
+          echo "ImageOS=$ImageOS ImageVersion=$ImageVersion arch=$(uname -m)"
+          ldd --version | head -1
+          command -v python3; python3 --version; python3 -m pip --version
+          echo "cmake before: $(command -v cmake) $(cmake --version | head -1)"
+          echo "user base: $(python3 -m site --user-base)"
+          git -C src log -1 --format='tested commit %H %s'
+      - name: Extract the committed step
+        working-directory: src
+        run: |
+          python3 -I ../harness/e2e/extract_step.py .github/workflows/flutter-build.yml "$STEP_NAME" > ../step.sh
+          echo "----- step.sh (verbatim run block) -----"; cat ../step.sh; echo "-----"
+          if [ "${{ matrix.case.mutate }}" = hash ]; then
+            f=.github/requirements/vcpkg-cmake.txt
+            good=$(grep -o 'sha256:[0-9a-f]*' "$f")
+            last=${good: -1}; if [ "$last" = 0 ]; then repl=1; else repl=0; fi
+            sed -i "s/${good}/${good%?}${repl}/" "$f"
+            echo "mutated hash: $(grep -o 'sha256:[0-9a-f]*' "$f")"
+          fi
+          [ -f .github/requirements/vcpkg-cmake.txt ] && { echo "----- requirements -----"; cat .github/requirements/vcpkg-cmake.txt; } || true
+      - name: Run the step as the build job does
+        working-directory: src
+        env:
+          VCPKG_CMAKE_VERSION: "4.3.0" # master's workflow-level env; unused by the fix's step
+        run: |
+          set +e
+          bash --noprofile --norc -eo pipefail ../step.sh > ../step.log 2>&1
+          rc=$?
+          set -e
+          cat ../step.log
+          echo "step exit code: $rc"
+          user_base="$(python3 -m site --user-base)"
+          if [ "${{ matrix.case.expect }}" = ok ]; then
+            test "$rc" = 0
+            "${user_base}/bin/cmake" --version | head -1 | grep -qx 'cmake version 4.3.0'
+            echo "RESULT: installed cmake 4.3.0"
+          else
+            test "$rc" != 0
+            grep -q 'THESE PACKAGES DO NOT MATCH THE HASHES' ../step.log
+            test ! -e "${user_base}/bin/cmake"
+            python3 -m pip show cmake && exit 1 || true
+            echo "RESULT: pip refused the wheel, nothing installed"
+          fi
+      - name: CMake the later vcpkg steps resolve
+        if: matrix.case.expect == 'ok'
+        run: |
+          command -v cmake
+          cmake --version | head -1 | grep -qx 'cmake version 4.3.0'
+          echo "RESULT: PATH resolves cmake 4.3.0"
