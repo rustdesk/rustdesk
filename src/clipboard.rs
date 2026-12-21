@@ -368,10 +368,8 @@ fn append_owner_marker(mut data: Vec<ClipboardData>, side: ClipboardSide) -> Vec
 //
 // Windows needs no filter: a format exists once on its clipboard, so the PNG only replaces the
 // `image/png` written from the RGBA, and the RGBA still provides the CF_DIBV5 that many apps
-// read alone. On macOS arboard writes two pasteboard items and some apps paste both, but
-// keeping one loses data: the pasteboard does not derive `public.png` from the RGBA's TIFF,
-// and the PNG alone has no per-item `public.tiff` and may be broken or another image, since the
-// sender reads the two separately. Writing both into one item needs arboard.
+// read alone. macOS needs none either: arboard writes an RGBA and a complete PNG of the same
+// size into one pasteboard item, so apps paste the image once.
 #[cfg(target_os = "linux")]
 fn keep_first_image(data: &mut Vec<ClipboardData>) {
     let mut seen = false;
