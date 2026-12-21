@@ -1,0 +1,70 @@
+--- a/flutter/lib/models/input_model.dart
++++ b/flutter/lib/models/input_model.dart
+@@ -1299,9 +1299,35 @@
+ 
+   Future<void> get keysSent => _keySent;
+ 
+-  Future<void> _sendKeyInOrder(Future<void> Function() send) {
++  static IOSink? _probeSink;
++  static int _probeSeq = 0;
++  static final bool _probeChain = (() {
++    try {
++      return File('/work/build').readAsStringSync().trim() == 'pr';
++    } catch (_) {
++      return false;
++    }
++  })();
++
++  Future<void> _sendKeyInOrder(Future<void> Function() send,
++      [String what = '']) {
+     if (!isDesktop) return send();
+-    final sent = _keySent.then((_) => send());
++    _probeSink ??=
++        File('/work/keyprobe.log').openWrite(mode: FileMode.append);
++    final seq = ++_probeSeq;
++    final t0 = DateTime.now().microsecondsSinceEpoch;
++    var t1 = t0;
++    Future<void> run() {
++      t1 = DateTime.now().microsecondsSinceEpoch;
++      return send();
++    }
++
++    final sent = _probeChain ? _keySent.then((_) => run()) : run();
++    sent.whenComplete(() {
++      final t2 = DateTime.now().microsecondsSinceEpoch;
++      _probeSink!.writeln(
++          '$seq ${_probeChain ? 'chain' : 'direct'} $t0 $t1 $t2 $what');
++    }).catchError((_) {});
+     _keySent = sent.catchError((Object e) {
+       debugPrint('[InputModel] failed to send a key event: $e');
+     });
+@@ -1325,7 +1351,8 @@
+           alt: alt,
+           ctrl: ctrl,
+           shift: shift,
+-          command: command));
++          command: command),
++          'ik $name ${press ? 'p' : down ? 'd' : 'u'}');
+ 
+   Future<void> _sessionHandleFlutterKeyEvent(
+           {required SessionID sessionId,
+@@ -1338,7 +1365,8 @@
+           character: character,
+           usbHid: usbHid,
+           lockModes: lockModes,
+-          downOrUp: downOrUp));
++          downOrUp: downOrUp),
++          'fk $usbHid ${downOrUp ? 'd' : 'u'}');
+ 
+   Future<void> _sessionHandleFlutterRawKeyEvent(
+           {required SessionID sessionId,
+@@ -1353,7 +1381,8 @@
+           platformCode: platformCode,
+           positionCode: positionCode,
+           lockModes: lockModes,
+-          downOrUp: downOrUp));
++          downOrUp: downOrUp),
++          'raw $positionCode ${downOrUp ? 'd' : 'u'}');
+ 
+   /// Send Key Event
+   void newKeyboardMode(
