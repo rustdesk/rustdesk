@@ -311,7 +311,6 @@ class FileModel {
       final otherSideData = remoteController.directoryData();
       final toPath = otherSideData.directory.path;
       final isWindows = otherSideData.options.isWindows;
-      final showHidden = otherSideData.options.showHidden;
       final jobID = jobController.addTransferJob(entry, false);
       jobController.registerTransferConflictBatch([jobID],
           batchId: int.tryParse(obj['batchId']?.toString() ?? ''));
@@ -321,7 +320,7 @@ class FileModel {
         path: entry.path,
         to: PathUtil.join(toPath, entry.name, isWindows),
         fileNum: 0,
-        includeHidden: showHidden,
+        includeHidden: true,
         isRemote: false,
       );
     } catch (e) {
@@ -668,7 +667,6 @@ class FileController {
 
     final toPath = otherSideData.directory.path;
     final isWindows = otherSideData.options.isWindows;
-    final showHidden = otherSideData.options.showHidden;
     final transferJobs = <(Entry, int)>[];
     final transferJobIds = <int>[];
     for (var from in items.items) {
@@ -695,7 +693,7 @@ class FileController {
           path: from.path,
           to: PathUtil.join(toPath, from.name, isWindows),
           fileNum: 0,
-          includeHidden: showHidden,
+          includeHidden: true,
           isRemote: isRemoteToLocal,
           isDir: from.isDirectory);
       debugPrint(
@@ -728,7 +726,7 @@ class FileController {
       final List<String> paths = [];
 
       final emptyDirs =
-          await fileFetcher.readEmptyDirs(item.path, isLocal, showHidden);
+          await fileFetcher.readEmptyDirs(item.path, isLocal, true);
 
       if (emptyDirs.isEmpty) {
         return;
@@ -752,8 +750,8 @@ class FileController {
   Future<void> _downloadEmptyDirectories(
       Entry entry, int jobID, DirectoryData destination) async {
     try {
-      final emptyDirs = await fileFetcher.readEmptyDirs(
-          entry.path, false, destination.options.showHidden);
+      final emptyDirs =
+          await fileFetcher.readEmptyDirs(entry.path, false, true);
       final localRoot = PathUtil.join(destination.directory.path, entry.name,
           destination.options.isWindows);
       final paths = emptyDirs
