@@ -441,8 +441,7 @@ function open_ip_list_dialog(option) {
                     var values = value.split(/[\s,;\n]+/g);
                     for (var ip in values) {
                         if (!handler.is_valid_ip_rule(ip)) {
-                            if (typeof show_progress === 'function') show_progress(false, translate("Invalid IP") + ": " + ip);
-                            return;
+                            return translate("Invalid IP") + ": " + ip;
                         }
                     }
                     value = values.join("\n");
