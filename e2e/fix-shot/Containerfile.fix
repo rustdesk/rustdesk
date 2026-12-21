@@ -1,0 +1,5 @@
+# fixshot-f: the master image with librustdesk.so replaced by the debug build of the branch head. That build links
+# the system libvpx and libyuv (linux-pkg-config) instead of the static ones of the CI build.
+FROM localhost/fixshot-m
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libvpx9 libyuv0 >/dev/null && rm -rf /var/lib/apt/lists/*
+COPY librustdesk.so /usr/share/rustdesk/lib/librustdesk.so

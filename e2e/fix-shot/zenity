@@ -1,0 +1,9 @@
+#!/bin/sh
+L=/work/zenity.log
+echo "$(date -u +%H:%M:%S.%3N) zenity open: $*" >> $L
+touch /work/zenity.open
+while [ ! -s /work/zenity.answer ]; do sleep 0.1; done
+ans=$(cat /work/zenity.answer); rm -f /work/zenity.answer /work/zenity.open
+echo "$(date -u +%H:%M:%S.%3N) zenity answer: $ans" >> $L
+[ "$ans" = CANCEL ] && exit 1
+echo "$ans"
