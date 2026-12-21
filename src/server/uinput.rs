@@ -18,6 +18,24 @@ pub(super) fn prepare_layout(event: &base::message_proto::KeyEvent) {
     layout::prepare_layout(event);
 }
 
+#[cfg(feature = "drm")]
+fn drm_without_wayland_endpoint() -> bool {
+    crate::platform::linux::drm_capture_enabled()
+        && !base::platform::linux::wayland_probe::env_names_wayland_endpoint()
+}
+
+#[cfg(feature = "drm")]
+pub(super) fn greeter_maps_character(chr: char) -> bool {
+    // Check the base map for a physical key. The click resolves the current lock state.
+    !chr.is_ascii()
+        && drm_without_wayland_endpoint()
+        && matches!(crate::username().as_str(), "gdm" | "sddm" | "plasmalogin")
+        && layout::resolve(chr, (false, false), None)
+            .is_ok_and(|mapping| matches!(mapping.key, Key::Raw(_)))
+        // After logout DISPLAY can name a dead server. Drop the probe connection immediately.
+        && x11rb_randr::connect(None).is_err()
+}
+
 static IPC_CONN_TIMEOUT: u64 = 1000;
 static IPC_REQUEST_TIMEOUT: u64 = 1000;
 static IPC_POSTFIX_KEYBOARD: &str = "_uinput_keyboard";

@@ -42,10 +42,9 @@ impl Source {
     pub fn read() -> ResultType<Self> {
         // GDM 46 runs Shell on a private bus and reads its keyboard from localed.
         #[cfg(feature = "drm")]
-        if crate::platform::linux::drm_capture_enabled()
+        if super::super::drm_without_wayland_endpoint()
             && crate::platform::linux::is_login_screen_wayland_cached()
             && crate::username() == "gdm"
-            && !base::platform::linux::wayland_probe::env_names_wayland_endpoint()
         {
             return gdm_layout().map(Self::Gnome);
         }
@@ -105,11 +104,12 @@ fn name_has_owner(connection: &Connection, name: &str) -> ResultType<bool> {
 }
 
 fn kde_keymap() -> ResultType<Vec<u8>> {
-    // The greeter can reach KWin on the session bus without a named Wayland display.
+    // KWin can own the bus without a named Wayland display. Plasma Login runs
+    // as plasmalogin, outside the service's GDM/SDDM check.
     #[cfg(feature = "drm")]
-    if crate::platform::linux::drm_capture_enabled()
-        && crate::platform::linux::is_login_screen_wayland_cached()
-        && !base::platform::linux::wayland_probe::env_names_wayland_endpoint()
+    if super::super::drm_without_wayland_endpoint()
+        && (crate::platform::linux::is_login_screen_wayland_cached()
+            || (crate::username() == "plasmalogin" && crate::platform::linux::is_logon_screen()))
     {
         return super::wayland::read_greeter_keymap();
     }
