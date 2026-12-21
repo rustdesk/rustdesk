@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""r17407 follow-up, reproduction only (throwaway): on an Android device, does `stop_capture` (sent when
+a host-side connection closes and no desktop session or tunnel remains) stop the microphone of a voice
+call that the phone itself makes as a controller of another computer?
+
+  vc.py <apk> <out dir>        (password in RD_PW)
+
+The phone runs the sharing service as in a1.py. Its app then connects, as a controller, to a stand-in
+controlled peer on the runner (10.0.2.2:21200 from the emulator) that logs in any controller, sends a
+VP9 keyframe every second, accepts a voice call and counts the audio frames it receives. With the call
+running, a protocol client opens a file-transfer connection to the phone's service (127.0.0.1:21118
+through adb forward) and closes it. Each step records the app's active AudioRecord sessions and their
+sources, the audio frames that reached the stand-in, and the capture/audio log lines.
+"""
+import base64
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# The setup, UI and observation helpers of a1.py (everything before its run section).
+exec(compile(open(os.path.join(HERE, 'a1.py')).read().split('# --- run ---')[0],
+             os.path.join(HERE, 'a1.py'), 'exec'))
+
+STANDIN_PORT = 21200
+VP9_KEY = base64.b64decode(
+    'gkmDQgAn8B32ADgkHBhcEAAoYPov0AAAAAAifKn//oUjP//+IAg///NSZXE74RvyI8eHHjx48OdzjtDAAHyp//6FIz///'
+    'iAIP//zUmVxO+Eb8iPHhx48ePDnc47QwAA=')  # 640x480 one-colour frame from ffmpeg libvpx-vp9
+
+
+class StandIn(threading.Thread):
+    """A controlled peer that accepts one controller, without encryption (direct IP, no key)."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.srv = socket.socket()
+        self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.srv.bind(('0.0.0.0', STANDIN_PORT))
+        self.srv.listen(4)
+        self.sock, self.buf, self.lock = None, b'', threading.Lock()
+        self.logged, self.call_up = threading.Event(), threading.Event()
+        self.audio = []  # arrival times of AudioFrame messages
+        self.counts, self.events = {}, []
+
+    def send(self, msg):
+        with self.lock:
+            self.sock.sendall(frame(msg.SerializeToString()))
+
+    def recv(self):
+        while True:
+            if self.buf:
+                head = (self.buf[0] & 3) + 1
+                if len(self.buf) >= head:
+                    n = int.from_bytes(self.buf[:head], 'little') >> 2
+                    if len(self.buf) >= head + n:
+                        msg = pb.Message()
+                        msg.ParseFromString(self.buf[head:head + n])
+                        self.buf = self.buf[head + n:]
+                        return msg
+            chunk = self.sock.recv(1 << 20)
+            if not chunk:
+                raise EOFError('controller closed')
+            self.buf += chunk
+
+    def video(self):
+        pts = 0
+        while True:
+            time.sleep(1)
+            pts += 1000
+            try:
+                self.send(pb.Message(video_frame=pb.VideoFrame(
+                    vp9s=pb.EncodedVideoFrames(frames=[pb.EncodedVideoFrame(data=VP9_KEY, key=True, pts=pts)]),
+                    display=0)))
+            except OSError:
+                return
+
+    def run(self):
+        self.sock, _ = self.srv.accept()
+        self.events.append('%.1f accepted' % (time.time() - T0))
+        try:
+            self.recv()  # the controller's empty message after the key-less handshake
+            self.send(pb.Message(hash=pb.Hash(salt='standin-salt', challenge='standin-challenge')))
+            while True:
+                m = self.recv()
+                kind = m.WhichOneof('union')
+                self.counts[kind] = self.counts.get(kind, 0) + 1
+                if kind == 'login_request':
+                    pi = pb.PeerInfo(username='peer', hostname='standin', platform='Linux', version='1.5.5',
+                                     current_display=0, displays=[pb.DisplayInfo(
+                                         x=0, y=0, width=640, height=480, name='0', online=True)])
+                    self.send(pb.Message(login_response=pb.LoginResponse(peer_info=pi)))
+                    self.logged.set()
+                    threading.Thread(target=self.video, daemon=True).start()
+                    self.events.append('%.1f logged in' % (time.time() - T0))
+                elif kind == 'voice_call_request':
+                    r = m.voice_call_request
+                    self.events.append('%.1f voice call request connect=%s' % (time.time() - T0, r.is_connect))
+                    if r.is_connect:
+                        self.send(pb.Message(voice_call_response=pb.VoiceCallResponse(
+                            accepted=True, req_timestamp=r.req_timestamp,
+                            ack_timestamp=int(time.time() * 1000))))
+                        self.call_up.set()
+                elif kind == 'audio_frame':
+                    self.audio.append(time.time())
+                elif kind == 'test_delay' and not m.test_delay.from_client:
+                    self.send(m)
+        except (EOFError, OSError) as e:
+            self.events.append('%.1f %s' % (time.time() - T0, e))
+
+    def frames_in(self, seconds):
+        now = time.time()
+        return sum(1 for t in self.audio if now - t <= seconds)
+
+
+def recording_sources():
+    """Active AudioRecord sessions of the app and the source of each, from `dumpsys audio`."""
+    text = sh('dumpsys audio')
+    save('dumpsys-audio-%02d.txt' % STEP, text)
+    m = re.search(r'RecordActivityMonitor dump time.*?(?=Events log|\Z)', text, re.S)
+    active = re.findall(r'riid (\d+); active\? true', m.group(0)) if m else []
+    srcs = {}
+    for riid, src in re.findall(r'rec update riid:(\d+) uid:%s session:\d+ src:(\w+)' % APP_UID, text):
+        srcs[riid] = src
+    return [srcs.get(r, '?') for r in active]
+
+
+AUDIO_RX = re.compile(r'(?i)voice ?call|audio ?record|AudioRecord|microphone|stop_capture|Stop Capture|'
+                      r'Start Capture|createAudioRecorder|switchToVoiceCall|switchOutVoiceCall|tryRelease')
+
+
+def step(tag, extra=None):
+    global STEP
+    STEP += 1
+    lines = [re.sub(r'^\S+ (\S+)\s+\d+\s+\d+ (\w) ', r'\1 \2 ', l) for l in LC.new()
+             if PKG in l or re.search(r' (LOG_SERVICE|mMainActivity|LOG_AUDIO_RECORD_HANDLE|AudioRecord)\s*:', l)]
+    r = {'step': tag, 'active_recordings': recording_sources(), 'audio_frames_last_5s': SI.frames_in(5),
+         'audio_frames_total': len(SI.audio), 'vd_state': vd_states(),
+         'log': [l[:220] for l in lines if AUDIO_RX.search(l)][-14:]}
+    if extra:
+        r.update(extra)
+    keep(dump(), tag)
+    RESULTS.append(r)
+    log('[%s]' % tag)
+    for k, v in r.items():
+        if k != 'step':
+            log('    %s: %s' % (k, json.dumps(v)))
+    return r
+
+
+def connect_app():
+    """Type the stand-in's address into the Connection tab's ID field and connect."""
+    ns = dump()
+    tab = find(ns, r'^Connection\s+Tab 1 of')
+    if tab:
+        tap(tab)
+        time.sleep(3)
+    ns = dump()
+    edits = [n for n in ns if n['cls'].endswith('EditText')]
+    if not edits:
+        keep(ns, 'connect-no-field')
+        return False
+    tap(center(edits[0]))
+    time.sleep(2)
+    sh('input text 10.0.2.2:%d' % STANDIN_PORT)
+    time.sleep(1)
+    sh('input keyevent 66')
+    return True
+
+
+def start_call():
+    """Open the remote page's chat menu and pick "Voice call"."""
+    for attempt in range(6):
+        ns = dump()
+        if handle_anr(ns):
+            continue
+        hit = find(ns, r'^Voice call$')
+        if hit:
+            keep(ns, 'call-menu')
+            tap(hit)
+            return True
+        h = max(n['b'][3] for n in ns) if ns else 2400
+        bar = sorted([n for n in ns if n['click'] and n['enabled'] and not label(n) and n['b'][1] > 0.8 * h
+                      and n['cls'].endswith('Button')], key=lambda n: n['b'][0])
+        keep(ns, 'call-bar-%d' % attempt)
+        log('  bottom bar buttons: %s' % [n['b'] for n in bar])
+        # Bar: ... keyboard, gestures, chat, more, then the hide button: try chat first.
+        order = [-3, -2, -4, -5]
+        if attempt < len(order) and len(bar) >= -order[attempt]:
+            tap(center(bar[order[attempt]]))
+            time.sleep(2)
+            ns2 = dump()
+            if not find(ns2, r'^Voice call$') and any(label(n) for n in ns2 if n['b'][1] > 0.5 * h
+                                                      and n['click'] and not n['cls'].endswith('Button')):
+                sh('input keyevent 4')  # close whatever menu this button opened
+                time.sleep(1)
+        time.sleep(1)
+    return False
+
+
+# --- run -----------------------------------------------------------------------------------------
+
+adb('wait-for-device')
+log('Android %s, API %s, %s' % (sh('getprop ro.build.version.release').strip(),
+                                sh('getprop ro.build.version.sdk').strip(), sh('wm size').strip()))
+sh('settings put secure immersive_mode_confirmations confirmed')
+sh('settings put global heads_up_notifications_enabled 0')
+adb('root')
+time.sleep(3)
+adb('wait-for-device')
+time.sleep(45)
+log('install: %s' % adb('install', '-r', APK, timeout=300).strip().splitlines()[-1:])
+for grant in ('pm grant %s android.permission.POST_NOTIFICATIONS', 'appops set %s SYSTEM_ALERT_WINDOW allow',
+              'appops set %s PROJECT_MEDIA allow', 'pm grant %s android.permission.RECORD_AUDIO'):
+    sh(grant % PKG)
+sh('monkey -p %s -c android.intent.category.LAUNCHER 1' % PKG)
+time.sleep(20)
+ns = dump()
+keep(ns, 'first-launch')
+handle_anr(ns)
+sh('am force-stop ' + PKG)
+time.sleep(2)
+configure()
+APP_UID = uid()
+log('app uid %s' % APP_UID)
+if not start_service():
+    log('FAIL: the service did not start')
+    sys.exit(1)
+adb('forward', 'tcp:21118', 'tcp:21118')
+SI = StandIn()
+SI.start()
+LC = Logcat()
+time.sleep(3)
+step('0-service-started')
+
+if not connect_app():
+    log('FAIL: no ID field')
+    sys.exit(1)
+SI.logged.wait(60)
+time.sleep(10)
+step('1-app-controls-standin', {'standin': dict(SI.counts), 'events': SI.events[-4:]})
+if not SI.logged.is_set():
+    log('FAIL: the app did not log in to the stand-in')
+    sys.exit(1)
+
+if not start_call():
+    log('FAIL: no Voice call entry')
+    keep(dump(), 'no-call-entry')
+    sys.exit(1)
+SI.call_up.wait(30)
+time.sleep(6)
+step('2-call-started', {'call_accepted_by_standin': SI.call_up.is_set(), 'events': SI.events[-4:]})
+time.sleep(10)
+step('3-call-10s-later (control, nothing else happens)')
+
+ft = Ctl('e2eft', True, False, file_transfer=True)
+ft.start()
+ft.logged.wait(60)
+time.sleep(6)
+step('4-host-file-transfer-open', {'file_transfer_login': dict(ft.result)})
+ft.close()
+time.sleep(4)
+step('5-host-file-transfer-closed')
+time.sleep(10)
+step('6-10s-later')
+
+with open(os.path.join(OUT, 'results.json'), 'w') as f:
+    json.dump(RESULTS, f, indent=1)
+log('--- summary: active recordings (sources) / audio frames at the stand-in in the last 5 s')
+for r in RESULTS:
+    log('%-48s rec=%s frames5s=%d total=%d' % (r['step'], r['active_recordings'], r['audio_frames_last_5s'],
+                                               r['audio_frames_total']))
+LC.p.terminate()
+sys.exit(0)
