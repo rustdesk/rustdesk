@@ -320,6 +320,7 @@ impl Handler {
                                         // Reconnect to avoid the next raw data remaining in the buffer.
                                         self.stream = None;
                                         log::debug!("Failed to get raw clipboard data: {}", e);
+                                        return Err(e.into());
                                     }
                                 }
                             }
@@ -383,6 +384,42 @@ mod windows_tests {
         let request = rt.block_on(cm.next_timeout(2000))?;
         assert!(matches!(request, Some(Data::ClipboardNonFile(None))));
         assert!(matches!(rt.block_on(cm.next_timeout2(2000)), Some(Err(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn clipboard_raw_timeout_returns_error() -> ResultType<()> {
+        let rt = Runtime::new()?;
+        let path = dummy_endpoint();
+        let mut listener = rt.block_on(async { Endpoint::new(path.clone()).incoming() })?;
+        let client = rt.block_on(Endpoint::connect(&path))?;
+        let mut cm = ipc::Connection::new(rt.block_on(listener.next()).unwrap()?);
+        let reply = rt.spawn(async move {
+            let request = cm.next_timeout(2000).await?;
+            assert!(matches!(request, Some(Data::ClipboardNonFile(None))));
+            let entry = ClipboardNonFile {
+                compress: false,
+                content: Bytes::new(),
+                content_len: 4096,
+                next_raw: true,
+                width: 32,
+                height: 32,
+                format: ClipboardFormat::ImageRgba as i32,
+                special_name: String::new(),
+            };
+            let response = Data::ClipboardNonFile(Some((String::new(), vec![entry])));
+            // Keep the pipe open until the handler times out waiting for the raw frame.
+            cm.send(&response).await.map(|_| cm)
+        });
+        let mut handler = Handler {
+            ctx: None,
+            stream: Some(ipc::ConnectionTmpl::new(client)),
+            rt: Some(rt),
+        };
+
+        let err = handler.read_clipboard_from_cm_ipc().unwrap_err();
+        handler.rt.as_ref().unwrap().block_on(reply)??;
+        assert!(err.is::<tokio::time::error::Elapsed>());
         Ok(())
     }
 }
