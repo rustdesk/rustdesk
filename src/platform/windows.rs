@@ -2400,11 +2400,12 @@ oLink.Save
     .to_str()
     .unwrap_or("")
     .to_owned();
-    std::process::Command::new("cscript")
+    let result = std::process::Command::new("cscript")
         .arg(&shortcut)
         .creation_flags(CREATE_NO_WINDOW)
-        .output()?;
+        .output();
     allow_err!(std::fs::remove_file(shortcut));
+    result?;
     Ok(())
 }
 
