@@ -77,7 +77,7 @@ class StandIn(threading.Thread):
         self.sock, _ = self.srv.accept()
         self.events.append('%.1f accepted' % (time.time() - T0))
         try:
-            self.recv()  # the controller's empty message after the key-less handshake
+            # A direct-IP controller does no key exchange and waits for the peer's first message.
             self.send(pb.Message(hash=pb.Hash(salt='standin-salt', challenge='standin-challenge')))
             while True:
                 m = self.recv()
