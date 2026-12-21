@@ -509,8 +509,8 @@ def dialog_title(ns):
     return label(max(above, key=lambda n: n['b'][3])) if above else ''
 
 
-def open_ctl(name, password, tunnel, wait=60):
-    c = Ctl(name, password, tunnel)
+def open_ctl(name, password, tunnel, wait=60, **kw):
+    c = Ctl(name, password, tunnel, **kw)
     c.start()
     if password:
         c.logged.wait(wait)
