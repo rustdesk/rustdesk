@@ -21,7 +21,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [base, flap]
+        include:
+          - {scenario: shim, shim: vendor}
+          - {scenario: shimall, shim: all}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -49,6 +51,7 @@ jobs:
       - name: Scenario
         env:
           SCENARIO: ${{ matrix.scenario }}
+          SHIM: ${{ matrix.shim }}
         run: bash h/e2e/r17407/run.sh "$PWD/dmg" "$RUNNER_TEMP/out"
       - name: Encrypt the outputs
         if: always()

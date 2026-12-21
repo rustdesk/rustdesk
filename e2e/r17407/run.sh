@@ -39,12 +39,24 @@ enable-check-update = 'N'
 enable-lan-discovery = 'N'
 EOT
 
+SERVER_ENV=()
+if [ -n "${SHIM:-}" ]; then
+  # Test double for CGDisplayGammaTableCapacity (nogamma.c). DYLD_INSERT_LIBRARIES needs the app
+  # without the hardened runtime: re-sign the copy ad hoc without it (the code is unchanged).
+  clang -dynamiclib -framework CoreGraphics "$HERE/nogamma.c" -o "$OUT/nogamma.dylib" || exit 1
+  codesign --force --deep -s - "$HOME/rd/RustDesk.app" 2>&1 | tail -2
+  codesign -dv "$HOME/rd/RustDesk.app" 2>&1 | grep -E 'flags='
+  shasum -a 256 "$HOME/rd/RustDesk.app/Contents/Frameworks/liblibrustdesk.dylib"
+  SERVER_ENV=(env R17407_NO_GAMMA="$SHIM" DYLD_INSERT_LIBRARIES="$OUT/nogamma.dylib")
+fi
+
 log stream --style compact --predicate 'process == "RustDesk"' > "$OUT/oslog.txt" 2>&1 &
 LOGSTREAM=$!
-"$HOME/rd/RustDesk.app/Contents/MacOS/RustDesk" --server > "$OUT/server.stderr" 2>&1 &
+${SERVER_ENV[@]+"${SERVER_ENV[@]}"} "$HOME/rd/RustDesk.app/Contents/MacOS/RustDesk" --server > "$OUT/server.stderr" 2>&1 &
 for _ in $(seq 60); do nc -z 127.0.0.1 21118 2>/dev/null && break; sleep 1; done
 nc -z 127.0.0.1 21118 2>/dev/null || { echo "server NOT listening"; exit 1; }
 sleep 5
+grep -m1 "nogamma test double" "$OUT/server.stderr"
 
 python "$HERE/pm.py" "$OUT/pmh" "$OUT" "${SCENARIO:-base}" 2>&1 | tee "$OUT/pm.out"
 sleep 2

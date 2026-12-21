@@ -154,6 +154,87 @@ def flap():
     a.close()
 
 
+def native_lines(tag, req0, exe0):
+    req, exe = nslog("shutdown requested")[req0:], nslog("Executing deferred")[exe0:]
+    log(f"R {tag}: native 'shutdown requested'={len(req)} 'Executing deferred privacy mode shutdown'={len(exe)}")
+    for line in req + exe:
+        log(f"    {line[-150:]}")
+
+
+def shim():
+    """The server runs with R17407_NO_GAMMA=vendor: the harness's virtual displays have no gamma
+    table as RustDesk sees them; the runner display is unchanged."""
+    os.makedirs(os.path.join(OUT, "shots"), exist_ok=True)
+    log("S0 baseline, privacy mode off")
+    measure("S0")
+    a = rdc.Conn("A")
+    log("R login A:", rdc.login(a))
+    a.start_reader()
+    time.sleep(3)
+    log("N1 turn on with the runner display only")
+    toggle(a, True, "N1")
+    time.sleep(1)
+    measure("N1")
+    log("N2 add a display that has no gamma table while privacy mode is on (M1 trigger)")
+    req0, exe0 = len(nslog("shutdown requested")), len(nslog("Executing deferred"))
+    vid = vd_start(17407)
+    log(f"  virtual display id={vid}")
+    watch(a, 12, "N2")
+    native_lines("N2", req0, exe0)
+    measure("N2")
+    log("N3 a second controller logs in")
+    second_login("N3")
+    time.sleep(1)
+    log("N4 the owner turns privacy mode on again")
+    toggle(a, True, "N4")
+    time.sleep(1)
+    measure("N4")
+    watch(a, 5, "N4 +5s")
+    log("N5 the owner turns privacy mode off")
+    toggle(a, False, "N5")
+    time.sleep(1)
+    measure("N5")
+    log("N6 turn on with the runner display + the gamma-less display (M2 'mix')")
+    req0, exe0 = len(nslog("shutdown requested")), len(nslog("Executing deferred"))
+    toggle(a, True, "N6")
+    time.sleep(1)
+    measure("N6")
+    log("N7 a second controller logs in")
+    second_login("N7")
+    log("N8 turn off, remove the display")
+    toggle(a, False, "N8")
+    vd_stop()
+    time.sleep(3)
+    measure("N8")
+    native_lines("N6-N8", req0, exe0)
+    log(f"message counts A: {a.counts}")
+    log(f"closed A: {a.closed}")
+    a.close()
+
+
+def shimall():
+    """The server runs with R17407_NO_GAMMA=all: no display has a gamma table as RustDesk sees it,
+    like a headless Mac whose only displays lack one (M2 'gamma-less only')."""
+    os.makedirs(os.path.join(OUT, "shots"), exist_ok=True)
+    log("S0 baseline, privacy mode off")
+    measure("S0")
+    a = rdc.Conn("A")
+    log("R login A:", rdc.login(a))
+    a.start_reader()
+    time.sleep(3)
+    log("G1 turn on, only gamma-less displays")
+    toggle(a, True, "G1")
+    time.sleep(1)
+    measure("G1")
+    log("G2 a second controller logs in")
+    second_login("G2")
+    toggle(a, False, "G3")
+    time.sleep(1)
+    measure("G3")
+    log(f"message counts A: {a.counts}")
+    a.close()
+
+
 def main():
     os.makedirs(os.path.join(OUT, "shots"), exist_ok=True)
     log("S0 baseline, privacy mode off")
@@ -227,6 +308,6 @@ def main():
 
 if __name__ == "__main__":
     try:
-        flap() if (sys.argv[3:] or ["base"])[0] == "flap" else main()
+        {"flap": flap, "shim": shim, "shimall": shimall}.get((sys.argv[3:] or ["base"])[0], main)()
     finally:
         vd_stop()
