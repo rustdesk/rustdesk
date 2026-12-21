@@ -2415,15 +2415,14 @@ class InputModel {
       _flushMouseMove();
       return false;
     }
-    if (_mouseMoveTimer != null) {
-      _pendingMouseMove = modify(evt);
-      return true;
+    if (_mouseMoveTimer == null) {
+      _mouseMoveTimer = Timer.periodic(
+          _mouseMoveInterval, (_) => _flushMouseMove(endBurst: false));
+      // Keep a waiting hover cancelable on exit. A drag needs its first point.
+      if (_mouseSend == null || _lastButtons != 0) return false;
     }
-    // Send the first point immediately. Continuous motion must not defer
-    // the next sample indefinitely by restarting the timer.
-    _mouseMoveTimer = Timer.periodic(
-        _mouseMoveInterval, (_) => _flushMouseMove(endBurst: false));
-    return false;
+    _pendingMouseMove = modify(evt);
+    return true;
   }
 
   Map<String, dynamic>? handleMouse(

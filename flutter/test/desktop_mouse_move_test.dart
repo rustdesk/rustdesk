@@ -111,6 +111,8 @@ void main() {
     mouse.delayMoves = true;
     mouse.multipleWindows = true;
     hover(797);
+    session.input.onPointerSignalImage(
+        const PointerScrollEvent(scrollDelta: Offset(0, 100)));
     hover(798);
     session.input.tryMoveEdgeOnExit(_point(800));
     final next = _Session();
