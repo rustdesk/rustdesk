@@ -3,6 +3,7 @@ import 'dart:ui' show Rect;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter_hbb/common.dart' show SessionID;
+import 'package:flutter_hbb/consts.dart' show kPeerPlatformAndroid;
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
@@ -13,6 +14,18 @@ import 'package:uuid/uuid.dart';
 class _Mouse extends Fake implements RustdeskImpl {
   final events = <(String, String)>[];
   bool delayMoves = false;
+  bool multipleWindows = false;
+
+  @override
+  bool sessionIsMultiUiSession({required SessionID sessionId, dynamic hint}) =>
+      multipleWindows;
+
+  @override
+  Future<void> sessionSendPointer(
+      {required SessionID sessionId, required String msg, dynamic hint}) async {
+    final event = jsonDecode(msg)['v'];
+    events.add((event['t'], event['v']['x'].toString()));
+  }
 
   @override
   Future<void> sessionSendMouse(
@@ -92,6 +105,32 @@ void main() {
     }
     await tester.pump(const Duration(milliseconds: 20));
     expect(mouse.events.last, ('', '34'));
+  });
+
+  testWidgets('an exit cannot undo a move in another window', (tester) async {
+    mouse.delayMoves = true;
+    mouse.multipleWindows = true;
+    hover(797);
+    hover(798);
+    session.input.tryMoveEdgeOnExit(_point(800));
+    final next = _Session();
+    next.input.onPointHoverImage(
+        PointerHoverEvent(kind: PointerDeviceKind.mouse, position: _point(10)));
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(mouse.events.last, ('', '10'));
+  });
+
+  testWidgets('a prior hover cannot overwrite an Android pan', (tester) async {
+    mouse.delayMoves = true;
+    session.ffiModel.pi.platform = kPeerPlatformAndroid;
+    hover(10);
+    hover(100);
+    session.input
+      ..onPointerPanZoomStart(PointerPanZoomStartEvent(position: _point(100)))
+      ..onPointerPanZoomUpdate(
+          const PointerPanZoomUpdateEvent(panDelta: Offset(5, 0)));
+    await tester.pump(const Duration(milliseconds: 30));
+    expect(mouse.events.last, ('pan_update', '5'));
   });
 
   testWidgets('a buffered hover yields when the peer moves the cursor',

@@ -1690,13 +1690,15 @@ class InputModel {
   }
 
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
-    _flushMouseMove();
     _lastScale = 1.0;
     _stopFling = true;
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
+      _cancelMouseMove();
       handlePointerEvent('touch', kMouseEventTypePanStart, e.position);
+    } else {
+      _flushMouseMove();
     }
   }
 
@@ -2178,7 +2180,8 @@ class InputModel {
     return Offset(x, y);
   }
 
-  void handlePointerEvent(String kind, String type, Offset offset) {
+  Future<void> handlePointerEvent(
+      String kind, String type, Offset offset) async {
     double x = offset.dx;
     double y = offset.dy;
     if (_checkPeerControlProtected(x, y)) {
@@ -2213,8 +2216,10 @@ class InputModel {
 
     final evt = PointerEventToRust(kind, type, evtValue).toJson();
     if (isViewCamera) return;
-    bind.sessionSendPointer(
-        sessionId: sessionId, msg: json.encode(modify(evt)));
+    final msg = json.encode(modify(evt));
+    // Android uses the same coordinates for mouse moves and touch pans.
+    if (_mouseSend != null) await _mouseSend;
+    await bind.sessionSendPointer(sessionId: sessionId, msg: msg);
   }
 
   bool _checkPeerControlProtected(double x, double y) {
@@ -2400,6 +2405,12 @@ class InputModel {
   }
 
   bool _deferMouseMove(Map<String, dynamic> evt, bool onExit) {
+    if (onExit && _lastButtons == 0) {
+      _cancelMouseMove();
+      // A queued edge can overwrite the next window's cursor position.
+      return _mouseSend != null &&
+          bind.sessionIsMultiUiSession(sessionId: sessionId);
+    }
     if (onExit || evt['type'] != kMouseEventTypeDefault) {
       _flushMouseMove();
       return false;
