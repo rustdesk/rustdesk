@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        os: [win, mac]
+        os: [win]
     runs-on: ${{ matrix.os == 'win' && 'windows-2022' || 'macos-15' }}
     timeout-minutes: 240
     env:

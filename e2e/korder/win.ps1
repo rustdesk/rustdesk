@@ -34,6 +34,20 @@ public static class W {
       if (upper) Ev(0xA0, 0x2A, true, gap);
     }
   }
+  // A PowerShell callback for EnumWindows throws on the hosted runner, so match in C#.
+  public static IntPtr FindRd(string part) {
+    IntPtr found = IntPtr.Zero, any = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      var c = new StringBuilder(256); GetClassName(h, c, 256);
+      if (c.ToString() != "FLUTTER_RUNNER_WIN32_WINDOW") return true;
+      var t = new StringBuilder(256); GetWindowText(h, t, 256);
+      if (t.ToString().Contains(part)) { found = h; return false; }
+      if (t.ToString() != "RustDesk" && any == IntPtr.Zero) any = h;
+      return true;
+    }, IntPtr.Zero);
+    return found != IntPtr.Zero ? found : any;
+  }
   public static void Enter() { keybd_event(0x0D, 0x1C, 0, UIntPtr.Zero); Thread.Sleep(40); keybd_event(0x0D, 0x1C, 2, UIntPtr.Zero); }
 }
 "@
@@ -72,8 +86,7 @@ function Session($b, $r) {
   Log "== session $b r$r"
   Start-Process "$Rd\$b\rustdesk.exe" -ArgumentList '--connect', "korder-host.test:$hostPort", '--password', $hostPw | Out-Null
   Start-Sleep 40
-  $rd = FindWin { param($t, $h) (Cls $h) -eq 'FLUTTER_RUNNER_WIN32_WINDOW' -and $t -like '*korder-host*' }
-  if ($rd -eq [IntPtr]::Zero) { $rd = FindWin { param($t, $h) (Cls $h) -eq 'FLUTTER_RUNNER_WIN32_WINDOW' -and $t -ne 'RustDesk' } }
+  $rd = [W]::FindRd('korder-host')
   Log "window found=$($rd -ne [IntPtr]::Zero)"
   [W]::ShowWindow($rd, 3) | Out-Null; [W]::SetForegroundWindow($rd) | Out-Null; Start-Sleep 3
   $w = New-Object W+RECT; [W]::GetWindowRect($rd, [ref]$w) | Out-Null
