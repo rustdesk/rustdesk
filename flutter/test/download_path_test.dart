@@ -20,8 +20,10 @@ class _Binding extends Fake implements RustdeskImpl {
       '${++nextId}';
 
   @override
-  int versionToNumber({required String v, dynamic hint}) =>
-      v == '1.3.3' ? 1 : 2;
+  int versionToNumber({required String v, dynamic hint}) => v
+      .split('.')
+      .map(int.parse)
+      .fold(0, (version, part) => version * 1000 + part);
 
   @override
   Future<void> sessionSendFiles({
@@ -72,13 +74,14 @@ class _Session extends Fake implements FFI {
 class _Fetcher extends FileFetcher {
   _Fetcher() : super(() => _sessionId);
   List<String> emptyDirectories = [];
+  List<String> emptyDirectoriesWithoutHidden = [];
   bool? includeHidden;
 
   @override
   Future<List<FileDirectory>> readEmptyDirs(
       String path, bool isLocal, bool showHidden) async {
     includeHidden = showHidden;
-    return emptyDirectories
+    return (showHidden ? emptyDirectories : emptyDirectoriesWithoutHidden)
         .map((path) => FileDirectory()..path = path)
         .toList();
   }
@@ -124,9 +127,30 @@ void main() {
 
   test('folder downloads include hidden files and empty folders by default',
       () async {
+    session.ffiModel.pi.version = '1.5.6';
+    fetcher.emptyDirectories = ['/remote/proj/.empty'];
+    fetcher.emptyDirectoriesWithoutHidden = ['/remote/proj/legacy'];
     await download('proj', directory: true);
     expect(binding.includeHidden, isTrue);
     expect(fetcher.includeHidden, isTrue);
+    expect(binding.created, ['/downloads/proj/.empty']);
+  });
+
+  test('older peers preserve hidden empty folders and link-only folders',
+      () async {
+    session.ffiModel.pi.version = '1.5.5';
+    fetcher.emptyDirectories = ['/remote/proj/.empty', '/remote/proj/shared'];
+    fetcher.emptyDirectoriesWithoutHidden = [
+      '/remote/proj/shared',
+      '/remote/proj/link-only',
+    ];
+    await download('proj', directory: true);
+    expect(binding.includeHidden, isTrue);
+    expect(binding.created, unorderedEquals([
+      '/downloads/proj/.empty',
+      '/downloads/proj/shared',
+      '/downloads/proj/link-only',
+    ]));
   });
 
   test('downloads refuse peer listing names that escape the local folder',
