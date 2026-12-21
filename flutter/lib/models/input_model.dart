@@ -2441,6 +2441,12 @@ class InputModel {
       if (isDesktop && _deferMouseMove(evtToPeer, onExit)) return evtToPeer;
       _sendMouseMessage(json.encode(modify(evtToPeer)),
           pointer: isDesktop ? evtToPeer : null);
+    } else if (onExit &&
+        _lastButtons == 0 &&
+        _pendingMouseMove != null &&
+        bind.sessionIsMultiUiSession(sessionId: sessionId)) {
+      // A diagonal exit can miss both edges. Don't flush the old hover on leave.
+      _cancelMouseMove();
     }
     return evtToPeer;
   }

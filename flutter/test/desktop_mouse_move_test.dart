@@ -126,20 +126,25 @@ void main() {
     expect(mouse.events.last, ('', '34'));
   });
 
-  testWidgets('an exit cannot undo a move in another window', (tester) async {
-    mouse.delayMoves = true;
-    mouse.multipleWindows = true;
-    hover(797);
-    session.input.onPointerSignalImage(
-        const PointerScrollEvent(scrollDelta: Offset(0, 100)));
-    hover(798);
-    session.input.tryMoveEdgeOnExit(_point(800));
-    final next = _Session();
-    next.input.onPointHoverImage(
-        PointerHoverEvent(kind: PointerDeviceKind.mouse, position: _point(10)));
-    await tester.pump(const Duration(milliseconds: 40));
-    expect(mouse.events.last, ('', '10'));
-  });
+  final corner =
+      Offset(CanvasModel.leftToEdge + 808, CanvasModel.topToEdge + 607);
+  for (final exit in [_point(800), corner]) {
+    testWidgets('an exit at $exit cannot undo a move in another window',
+        (tester) async {
+      mouse.delayMoves = true;
+      mouse.multipleWindows = true;
+      hover(797);
+      session.input.onPointerSignalImage(
+          const PointerScrollEvent(scrollDelta: Offset(0, 100)));
+      hover(798);
+      session.input.tryMoveEdgeOnExit(exit);
+      final next = _Session();
+      next.input.onPointHoverImage(PointerHoverEvent(
+          kind: PointerDeviceKind.mouse, position: _point(10)));
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(mouse.events.last, ('', '10'));
+    });
+  }
 
   testWidgets('a prior hover cannot overwrite an Android pan', (tester) async {
     mouse.delayMoves = true;
