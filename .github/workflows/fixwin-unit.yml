@@ -1,0 +1,86 @@
+# Throwaway: the PR's two Windows unit tests as the PR CI runs them (x64, the Flutter build's features),
+# on the fix and on master with only the test hunks applied (e2e/unit/tests.patch); trigger: e2e/UNITRUN.
+name: fix r17407 win unit
+
+on:
+  push:
+    branches: [e2e/fix-r17407-win]
+    paths: [e2e/UNITRUN]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BASE_SHA: 51e32937abebe71d2c797188e14c411c8791a03b
+  FIX_SHA: 4a569f2a42574f553f5766692cf923054b2e0d24
+  BRIDGE_RUN: "50764163152"
+  LLVM_VERSION: "15.0.6"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+
+jobs:
+  unit:
+    name: unit x64 ${{ matrix.variant }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, fix]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ matrix.variant == 'base' && env.BASE_SHA || env.FIX_SHA }}
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          path: h
+          persist-credentials: false
+      - name: Restore bridge files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh run download "$BRIDGE_RUN" -R rustdesk/rustdesk -n bridge-artifact -D .
+      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: "1.75"
+          targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: x86_64-pc-windows-msvc
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources }}
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        shell: bash
+        run: $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+      - name: Unit tests (as flutter-build.yml's "Run the Rust tests", filtered)
+        shell: bash
+        run: |
+          if [ "${{ matrix.variant }}" = base ]; then git apply h/e2e/unit/tests.patch; fi
+          echo "RustDesk $(git rev-parse HEAD) (${{ matrix.variant }}), runner image: $ImageOS $ImageVersion"
+          git diff --stat -- src libs
+          FEATURES=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features)
+          echo "features: $FEATURES"
+          set +e
+          cargo test --locked --release -p clipboard --lib -- file_format_list_does_not_register_unrelated_names > clip-test.txt 2>&1
+          c1=$?
+          cargo test --locked --release --lib --features "$FEATURES" -- windows_tests > root-test.txt 2>&1
+          c2=$?
+          tail -30 clip-test.txt; tail -40 root-test.txt
+          echo "UNIT-${{ matrix.variant }} clipboard file_format_list_does_not_register_unrelated_names: exit $c1"
+          echo "UNIT-${{ matrix.variant }} root windows_tests (clipboard_timeout_disconnects_cm): exit $c2"
+          grep -h "^test .* \.\.\. \|test result\|panicked\|assertion" clip-test.txt root-test.txt
