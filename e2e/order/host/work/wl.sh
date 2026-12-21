@@ -7,7 +7,7 @@ PEER=$(cat /work/peername); BUILD=$(cat /work/build 2>/dev/null)
 RD=/opt/$BUILD/usr/share/rustdesk/rustdesk
 read -r ID PW < /work/cred-$PEER.txt
 log() { echo "$(date -u +%H:%M:%S.%3N) $*" | tee -a /work/steps.log; }
-vk() { for c in "$@"; do echo "$c"; done > /tmp/vk.fifo; }
+vk() { for c in "$@"; do echo "${c//_/ }"; done > /tmp/vk.fifo; }
 cur() { echo "m $1 $2" > /tmp/vk.fifo; sleep 0.05; }
 rdpos() { swaymsg -t get_tree | python3 -c "import json,sys
 def walk(n):
@@ -58,6 +58,28 @@ pb) log "== WPB Ctrl held, keyboard focus moved to the other window, pointer sta
 fb) log "== WFB $3 held, focus moved to the other window, released there, pointer stays on the image [$4]"; vk "d $2"; sleep 0.3; log "focus other window"; swaymsg -q "[title=\"other\"] focus"; sleep 0.6; log "$3 up (other window focused)"; vk "u $2"; sleep 0.5; log "focus back (pointer never left)"; read -r id cx cy ty < <(rdpos); swaymsg -q "[con_id=$id] focus"; sleep 1; log "type m"; vk "t 50"; sleep 1 ;;
 fh) log "== WFH $3 held through a focus round trip, m while still held [$4]"; vk "d $2"; sleep 0.3; log "focus other window"; swaymsg -q "[title=\"other\"] focus"; sleep 0.6; log "focus back, $3 still held"; read -r id cx cy ty < <(rdpos); swaymsg -q "[con_id=$id] focus"; sleep 1; log "m while $3 held"; vk "t 50"; sleep 0.5; log "$3 up"; vk "u $2"; sleep 1 ;;
 atab) log "== WAT Alt+Tab (focus next) away, back by script, then m [$2]"; vk "d 56"; sleep 0.3; vk "t 15"; sleep 0.4; vk "u 56"; sleep 0.8; log "focus back (pointer never left)"; read -r id cx cy ty < <(rdpos); swaymsg -q "[con_id=$id] focus"; sleep 1; log "type m"; vk "t 50"; sleep 1 ;;
+ht) log "== FT gap$2 [$3]"; vk $(python3 - "$2" <<'PY'
+import sys
+codes = dict(zip('abcdefghijklmnopqrstuvwxyz', [30,48,46,32,18,33,34,35,23,36,37,38,50,49,24,25,16,19,31,20,22,47,17,45,21,44]))
+g = f's_{sys.argv[1]}'; out = []
+for ch in open('/work/ft.txt').read().strip():
+    c = codes[ch.lower()]
+    keys = [f'd_{c}', g, f'u_{c}', g]
+    out += (['d_42', g] + keys + ['u_42', g]) if ch.isupper() else keys
+print(' '.join(out + ['t_28']))
+PY
+) ; sleep $(python3 -c "print(78 * $2 / 1000 + 1.5)") ;;
+ft) log "== FT $2 [$3]"; vk $(python3 - "$2" <<'PY'
+import sys
+codes = dict(zip('abcdefghijklmnopqrstuvwxyz', [30,48,46,32,18,33,34,35,23,36,37,38,50,49,24,25,16,19,31,20,22,47,17,45,21,44]))
+d = int(sys.argv[1]); out = []
+for ch in open('/work/ft.txt').read().strip():
+    c = codes[ch.lower()]
+    out += ['d 42', f't {c}', 'u 42'] if ch.isupper() else [f't {c}']
+    if d: out.append(f's {d}')
+print(' '.join(x.replace(' ', '_') for x in out + ['t_28']))
+PY
+) ; sleep 1 ;;
 tt) log "== WT type hello [$2]"; vk "t 35" "s 80" "t 18" "s 80" "t 38" "s 80" "t 38" "s 80" "t 24" "s 80" "t 57"; sleep 1.5 ;;
 tc) log "== WTC Ctrl+x Alt+x Shift+x [$2]"; vk "d 29" "s 80" "t 45" "s 80" "u 29" "s 150" "d 56" "s 80" "t 45" "s 80" "u 56" "s 150" "d 42" "s 80" "t 45" "s 80" "u 42"; sleep 1.5 ;;
 *) echo "usage"; exit 1 ;;

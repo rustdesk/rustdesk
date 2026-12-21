@@ -71,6 +71,7 @@ s9) log "== S9 Win+D twice [$2]"; "$0" key super+d; sleep 2.5; "$0" shot "$2-s9"
 s10) log "== S10 Super down in view, up outside, then type [$2]"; xdotool keydown super; sleep 0.3; log "pointer out"; xdotool mousemove 5 5; sleep 0.5; log "Super up (outside)"; xdotool keyup super; sleep 0.5; w=$(win); log "pointer in"; xdotool mousemove --window "$w" 700 450; sleep 1.5; "$0" type "s10 "; sleep 1.5; "$0" shot "$2-s10"; "$0" key Escape; sleep 1 ;;
 s11) log "== S11 Shift+Super+Left [$2]"; log "Super down"; xdotool keydown super; sleep 0.2; log "Shift down"; xdotool keydown shift; sleep 0.3; log "Left (S-W-Left -> desktop 2)"; xdotool key Left; sleep 0.6; log "Shift, Super up (to another window)"; xdotool keyup shift; xdotool keyup super; sleep 1; "$0" back; sleep 3; "$0" shot "$2-s11"; "$0" key Escape; sleep 1 ;;
 r) log "== R $2: physical keycode $3 (+1) [$4]"; kc $3:d s:0.4 10:t s:0.6 $3:u; sleep 1; "$0" back; sleep 3; "$0" shot "$4-r-$2"; "$0" key Escape; sleep 1.5; "$0" type "r "; sleep 1.5 ;;
+ft) log "== FT $2 [$3]"; xdotool type --delay $2 "$(cat /work/ft.txt)"; xdotool key Return; sleep 1 ;;
 t1) log "== T1 type text [$2]"; "$0" type "Hello World 123!"; sleep 1; "$0" key Return; sleep 1 ;;
 t2) log "== T2 Ctrl/Alt/Shift combos [$2]"; "$0" key ctrl+x alt+x shift+x; sleep 0.5; "$0" key Return; sleep 1 ;;
 esc) [ "$PEER" != linux ] && "$0" key Escape; true ;;
