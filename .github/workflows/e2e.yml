@@ -1,4 +1,4 @@
-# Throwaway: r17407 follow-up (Android: stop_capture vs the phone's own outgoing voice call), master vs fix 3a48393c.
+# Throwaway: r17407 follow-up (Android: stop_capture vs the phone's own outgoing voice call), master vs fix d7be4b62.
 # Lives only on branch e2e/fix-r17407-vc.
 name: fix-r17407-vc
 on:
@@ -15,8 +15,8 @@ env:
   # provides the Android library and the bridge files.
   MASTER_SHA: "51e32937abebe71d2c797188e14c411c8791a03b"
   MASTER_LIB_RUN: "50764163152"
-  FIX_SHA: "3a48393c5b9666c1ebfd50b30b87a1f9e1d71dd0"
-  FIX_LIB_RUN: "50828621954"
+  FIX_SHA: "d7be4b62bd3a6d46fed4c80b6e5a864ff02e0161"
+  FIX_LIB_RUN: "50831736351"
   # Per variant. Empty: build the APK in this run. Otherwise the run whose "apk-<variant>" to reuse.
   MASTER_APK_RUN: "50786799944"
   FIX_APK_RUN: ""
