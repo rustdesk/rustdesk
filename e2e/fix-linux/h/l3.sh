@@ -1,9 +1,9 @@
 #!/bin/bash
-# L3 driver. Usage: l3.sh <variant: master|pr> [cases...]  (default A B C D E F G H I)
+# L3 driver. Usage: l3.sh <variant: master|pr> [cases...]  (default A B C D E F G H I J)
 set -u
 V=$1; shift
 D=$HOME/fixlinux-e2e; P=$D/p.sh; IMG=fixlinux-rt-$V; OUT=$D/logs/l3-$V.txt
-CASES=${*:-A B C D E F G H I}
+CASES=${*:-A B C D E F G H I J}
 [ -n "${APPEND:-}" ] || : > $OUT
 echo "== variant $V, image $IMG" | tee -a $OUT
 for CASE in $CASES; do

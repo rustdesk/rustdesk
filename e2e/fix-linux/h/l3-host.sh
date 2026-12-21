@@ -3,7 +3,8 @@
 # A/B: no DISPLAY from session, logind or w; C: logind names :0; D: the user owns a display too;
 # E: as A, but bob's X server needs a cookie; F: only bob's X server, on :0;
 # G: the user's own rootless :7 sorted after bob's :5, no root server; H: only a root X server on :0;
-# I: only bob's X server, on :5.
+# I: only bob's X server, on :5; J: the session user is ubuntu2, an alias of uid 1000 that `ls` prints as ubuntu,
+#    with root :0, the session's own :5 and bob's :7.
 CASE=$1
 mkdir -p -m 1777 /tmp/.X11-unix
 case $CASE in
@@ -16,6 +17,7 @@ case $CASE in
   G) ROOT=; BOB=5; OWN=7; DISP= ;;
   H) ROOT=0; BOB=; OWN=; DISP= ;;
   I) ROOT=; BOB=5; OWN=; DISP= ;;
+  J) ROOT=0; BOB=7; OWN=5; DISP= ;;
 esac
 # E: bob's X server requires an MIT cookie, as a real per-user Xorg does.
 if [ "$CASE" = E ]; then
@@ -24,7 +26,12 @@ def f(b): return struct.pack(">H",len(b))+b
 open("/home/bob/.Xauthority","wb").write(struct.pack(">H",256)+f(socket.gethostname().encode())+f(b"5")+f(b"MIT-MAGIC-COOKIE-1")+f(os.urandom(16)))'
   chown bob: /home/bob/.Xauthority; chmod 600 /home/bob/.Xauthority
 fi
-printf 'SID=c1\nUIDN=1000\nUSERN=ubuntu\nTYPE=x11\nDISP=%s\n' "$DISP" > /etc/fakelogin
+USERN=ubuntu
+if [ "$CASE" = J ]; then
+  useradd -o -u 1000 -g 1000 -d /home/ubuntu -M -s /bin/bash ubuntu2
+  USERN=ubuntu2
+fi
+printf 'SID=c1\nUIDN=1000\nUSERN=%s\nTYPE=x11\nDISP=%s\n' "$USERN" "$DISP" > /etc/fakelogin
 [ -n "$ROOT" ] && Xvfb :$ROOT -screen 0 1024x768x24 -nolisten tcp >/tmp/xvfb-root.log 2>&1 &
 [ -n "$BOB" ] && sudo -u bob Xvfb :$BOB -screen 0 1600x900x24 -nolisten tcp ${BOBAUTH:-} >/tmp/xvfb-bob.log 2>&1 &
 [ -n "$OWN" ] && sudo -u ubuntu Xvfb :$OWN -screen 0 1280x720x24 -nolisten tcp >/tmp/xvfb-own.log 2>&1 &
