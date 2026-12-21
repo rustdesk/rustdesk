@@ -229,9 +229,10 @@ class Ctl(threading.Thread):
     """One direct-IP controller: a tunnel to the echo server or a remote-desktop session, logging in
     with the permanent password or without one (the host then asks in its approval dialog)."""
 
-    def __init__(self, name, password, tunnel):
+    def __init__(self, name, password, tunnel, my_id=None):
         super().__init__(daemon=True)
         self.name, self.password, self.tunnel = name, password, tunnel
+        self.my_id = my_id or name
         self.result, self.counts = {}, {}
         self.logged, self.stop = threading.Event(), threading.Event()
         self.sock, self.buf = None, b''
@@ -278,7 +279,7 @@ class Ctl(threading.Thread):
                 m = self.recv(30)
                 if m.WhichOneof('union') == 'hash':
                     break
-            lr = pb.LoginRequest(username='127.0.0.1', my_id=self.name, my_name=self.name,
+            lr = pb.LoginRequest(username='127.0.0.1', my_id=self.my_id, my_name=self.name,
                                  my_platform='Linux', session_id=secrets.randbits(63) + 1, version='1.5.5')
             if self.password:
                 first = hashlib.sha256(PW.encode() + m.hash.salt.encode()).digest()
@@ -777,5 +778,122 @@ log('--- summary (capture log lines per step; VD state)')
 for r in RESULTS:
     log('%-32s vd=%s capture=%s' % (r['step'], r['vd_state'],
                                     [re.sub(r'^.*?(LOG_SERVICE|mMainActivity): ', '', l) for l in r['capture_log']]))
+
+# 8. Screenshots for the PR: a tunnel pending approval (notification shade + in-app dialog) and a
+#    tunnel accepted by password (notification shade). The controller is named "controller" with the
+#    made-up ID 123456789. The host's ID and one-time password are blacked out wherever they show.
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
+
+SHOTS = os.path.join(OUT, 'screens')
+os.makedirs(SHOTS, exist_ok=True)
+VAR = 'branch' if os.environ.get('VARIANT') == 'fix' else 'master'
+
+
+def host_secrets():
+    """The host's ID (with and without the group spaces) and one-time password from the card."""
+    out = []
+    for n in dump():
+        l = label(n)
+        if l.startswith('Your device'):
+            parts = l.split('\n')
+            for i, part in enumerate(parts):
+                if part in ('ID', 'One-time password') and i + 1 < len(parts):
+                    out += [parts[i + 1], parts[i + 1].replace(' ', '')]
+    return [x for x in out if len(x) >= 4]
+
+
+SECRETS = []
+
+
+def shot(name, caption=None):
+    ns = dump()
+    png = os.path.join(SHOTS, name + '.raw.png')
+    with open(png, 'wb') as f:
+        f.write(subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True,
+                               timeout=60).stdout)
+    img = Image.open(png).convert('RGB')
+    os.remove(png)
+    draw = ImageDraw.Draw(img)
+    masked = 0
+    for n in ns:
+        l = label(n)
+        if l.startswith('Your device') or any(x in l or x in l.replace(' ', '') for x in SECRETS):
+            draw.rectangle(n['b'], fill=(0, 0, 0))
+            masked += 1
+    if caption:
+        font = ImageFont.load_default(size=34)
+        band = Image.new('RGB', (img.width, 60 + 46 * len(caption)), (255, 255, 224))
+        d2 = ImageDraw.Draw(band)
+        for i, line in enumerate(caption):
+            d2.text((24, 24 + 46 * i), line, fill=(0, 0, 0), font=font)
+        out = Image.new('RGB', (img.width, img.height + band.height), (255, 255, 255))
+        out.paste(img, (0, 0))
+        out.paste(band, (0, img.height))
+        img = out
+    img.save(os.path.join(SHOTS, '%s-%s.png' % (VAR, name)))
+    labels = [label(n).replace('\n', ' | ') for n in ns if label(n)]
+    leaked = [l for l in labels if any(x in l or x in l.replace(' ', '') for x in SECRETS)]
+    log('  shot %s-%s: %d nodes masked, %d visible labels hold the host ID or password (masked)' % (
+        VAR, name, masked, len(leaked)))
+    with open(os.path.join(SHOTS, '%s-%s.labels.txt' % (VAR, name)), 'w') as f:
+        f.write('\n'.join(labels))
+
+
+def to_app():
+    sh('cmd statusbar collapse')
+    sh('monkey -p %s -c android.intent.category.LAUNCHER 1' % PKG)
+    time.sleep(4)
+    tab = find(dump(), r'^Share screen\s+Tab 3 of')
+    if tab:
+        tap(tab)
+        time.sleep(2)
+
+
+try:
+    to_app()
+    SECRETS = host_secrets()
+    log('[8-screenshots] host secrets found on the card: %d' % len(SECRETS))
+    # Pending manual approval.
+    t = open_ctl('controller', False, True, my_id='123456789')
+    ns = wait_dialog()
+    if ns:
+        time.sleep(2)
+        shot('dialog')
+        sh('input keyevent 3')
+        time.sleep(2)
+        sh('cmd statusbar expand-notifications')
+        time.sleep(3)
+        shot('pending')
+        to_app()
+        d = find(dump(), r'^Dismiss$', lowest=True)
+        if d:
+            tap(d)
+    else:
+        log('  no approval dialog for the screenshot tunnel: %s' % json.dumps(t.result))
+    t.close()
+    time.sleep(6)
+    # Accepted by password.
+    t = open_ctl('controller', True, True, my_id='123456789')
+    log('  screenshot tunnel login: %s' % json.dumps(t.result))
+    time.sleep(5)
+    fwd = t.echo()
+    vd = vd_states()
+    audio(APP_UID)
+    rec = REC[0]
+    sh('input keyevent 3')
+    time.sleep(2)
+    sh('cmd statusbar expand-notifications')
+    time.sleep(3)
+    shot('established', ['Harness measurement at this moment (%s build):' % VAR,
+                         'capture virtual display: %s' % ('ON' if vd.startswith('device state ON') else 'off'),
+                         'active AudioRecord sessions: %d' % rec,
+                         'tunnel forwarding: %s' % fwd])
+    log('  established: vd=%s rec=%d forward=%s' % (vd, rec, fwd))
+    to_app()
+    t.close()
+    time.sleep(4)
+except Exception as e:  # report, do not hide
+    log('screenshots failed: %s: %s' % (type(e).__name__, e))
+
 LC.p.terminate()
 sys.exit(0)

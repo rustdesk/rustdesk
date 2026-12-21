@@ -18,7 +18,7 @@ env:
   FIX_SHA: "fff99f08bf056281d29185f7e31aec2358294c85"
   FIX_LIB_RUN: "50777757488"
   # Empty: build the APKs in this run. Otherwise the run whose "apk-<variant>" artifacts to reuse.
-  APK_RUN: ""
+  APK_RUN: "50786799944"
 jobs:
   apk:
     strategy:
@@ -152,7 +152,7 @@ jobs:
           echo "apk-$VARIANT of run $run, tree $(cat "$RUNNER_TEMP/apk/SHA")"
           sha256sum "$RUNNER_TEMP"/apk/*.apk
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install -q "protobuf==6.32.1" "zstandard==0.23.0"
+          "$RUNNER_TEMP/venv/bin/pip" install -q "protobuf==6.32.1" "zstandard==0.23.0" "pillow==11.0.0"
           pw="p$(openssl rand -hex 10)"
           echo "::add-mask::$pw"
           echo "RD_PW=$pw" >> "$GITHUB_ENV"
