@@ -184,6 +184,9 @@ fn read_dir_recursive(
         for entry in fd.entries.iter() {
             match entry.entry_type.enum_value() {
                 Ok(FileType::File) => {
+                    if is_special_file(&path.join(&entry.name)) {
+                        continue;
+                    }
                     let mut entry = entry.clone();
                     entry.name = get_string(&prefix.join(entry.name));
                     files.push(entry);
@@ -228,6 +231,18 @@ fn read_dir_recursive(
     } else {
         bail!("Not exists");
     }
+}
+
+// Like OpenSSH sftp, copy only regular files: opening a FIFO blocks until a writer
+// appears, and a socket cannot be opened at all.
+#[cfg(unix)]
+fn is_special_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).map_or(false, |meta| !meta.file_type().is_file())
+}
+
+#[cfg(not(unix))]
+fn is_special_file(_path: &Path) -> bool {
+    false
 }
 
 pub fn get_recursive_files(path: &str, include_hidden: bool) -> ResultType<Vec<FileEntry>> {
@@ -1798,6 +1813,21 @@ mod tests {
         assert_eq!(dirs.len(), 1);
         assert_eq!(dirs[0].path, get_string(&folder));
         assert!(dirs[0].entries.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transfer_skips_sockets_and_fifos() {
+        let root = TestTempDir::new("rd_special");
+        std::fs::create_dir_all(&root.path).unwrap();
+        std::fs::write(root.join("file"), b"data").unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(root.join(".socket")).unwrap();
+        let fifo = std::ffi::CString::new(get_string(&root.join(".fifo"))).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+
+        let files = get_recursive_files(&get_string(&root.path), true).unwrap();
+        let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["file"]);
     }
 
     #[test]

@@ -756,6 +756,22 @@ mod sig_test {
     }
 
     #[test]
+    fn folder_copy_skips_sockets_and_fifos() {
+        // Keep the socket path short: macOS limits it to 104 bytes.
+        let folder = TmpDir::new("sp");
+        let file = folder.join("file");
+        fs::write(&file, b"data").unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(folder.join(".s")).unwrap();
+        let fifo = std::ffi::CString::new(folder.join(".f").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+
+        let files = construct_file_list(&[folder.0.clone()]).unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files[0].is_dir);
+        assert_eq!(files[1].path, file);
+    }
+
+    #[test]
     fn the_next_file_is_preloaded_past_a_directory() {
         let tmp = TmpDir::new("next_preloaded");
         let first = tmp.join("first.bin");
