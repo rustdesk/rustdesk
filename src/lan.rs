@@ -94,7 +94,10 @@ fn is_local_ping(ip: IpAddr, interfaces: impl FnOnce() -> Vec<default_net::Inter
     interfaces()
         .into_iter()
         .flat_map(|iface| iface.ipv4)
-        .any(|net| !net.netmask.is_unspecified() && (ip & net.netmask) == (net.addr & net.netmask))
+        .any(|net| {
+            let mask = u32::from(net.netmask);
+            mask != 0 && (u32::from(ip) & mask) == (u32::from(net.addr) & mask)
+        })
 }
 
 #[tokio::main(flavor = "current_thread")]
