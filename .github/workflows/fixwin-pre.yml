@@ -1,5 +1,6 @@
 # Throwaway: reproduces three pre-existing items found in the #17407 follow-up reviews, on the Sciter x86
-# builds of the run named in e2e/PRERUN (line 1 build run, line 2 variants, line 3 items, line 4 trials).
+# builds of the run named in e2e/PRERUN (line 1 build run, line 2 variants: base, fix or a flutter-*
+# artifact name, line 3 items, line 4 trials).
 name: fix r17407 win pre-existing
 
 on:
@@ -58,7 +59,7 @@ jobs:
           sparse-checkout: libs/base/protos
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: rd-win-${{ matrix.variant }}
+          name: ${{ startsWith(matrix.variant, 'flutter') && matrix.variant || format('rd-win-{0}', matrix.variant) }}
           path: Release
           run-id: ${{ needs.plan.outputs.run }}
           github-token: ${{ github.token }}

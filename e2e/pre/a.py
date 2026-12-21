@@ -8,7 +8,7 @@ context's clipboard thread has created its window, uninit_cliprdr waits forever 
 
   python a.py <trials>
 
-Per trial: log in (the service starts a CM), wait up to 6 s for both log lines, log out, end the CM.
+Per trial: log in (the service starts a CM), wait up to 10 s for both log lines, log out, end the CM.
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -38,23 +38,17 @@ def log_files():
     return glob.glob(os.path.join(USER_LOG, "**", "*.log"), recursive=True)
 
 
-def sizes():
-    out = {}
-    for p in log_files():
-        try:
-            out[p] = os.path.getsize(p)
-        except OSError:
-            pass
-    return out
-
-
-def new_lines(start):
+def lines_since(t0):
+    """Log lines stamped at or after t0 (naive UTC). Each CM start renames the previous log file, so
+    lines are picked by time, not by file offset."""
     out = []
     for p in log_files():
         try:
             with open(p, "rb") as f:
-                f.seek(start.get(p, 0))
-                out.extend(f.read().decode("utf-8", "replace").splitlines())
+                for line in f.read().decode("utf-8", "replace").splitlines():
+                    t = stamp(line)
+                    if t and t >= t0:
+                        out.append(line)
         except OSError:
             pass
     return out
@@ -107,7 +101,7 @@ def main():
     gaps, stuck, missing, failed = [], [], [], 0
     end_cms()
     for i in range(1, trials + 1):
-        start = sizes()
+        start = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
         try:
             conn = Conn()
             status = login(conn)
@@ -118,10 +112,10 @@ def main():
             time.sleep(2)
             continue
         created = destroyed = None
-        deadline = time.time() + 6
+        deadline = time.time() + 10
         while time.time() < deadline:
             conn.pump(0.25)
-            lines = new_lines(start)
+            lines = lines_since(start)
             created = next((stamp(l) for l in lines if CREATED in l), None)
             destroyed = next((stamp(l) for l in lines if DESTROYED in l), None)
             if created and destroyed:
@@ -134,9 +128,9 @@ def main():
         elif created:
             windows = sum(cliprdr_windows(pid) for pid in pids)
             conn.pump(10)
-            later = any(DESTROYED in l for l in new_lines(start))
+            later = any(DESTROYED in l for l in lines_since(start))
             stuck.append(i)
-            print(f"A-trial {i}: login={status} created, no destroy after 16 s (destroy later: {later}); "
+            print(f"A-trial {i}: login={status} created, no destroy after 20 s (destroy later: {later}); "
                   f"cm alive={bool(pids)} cliprdr windows={windows}", flush=True)
         else:
             missing.append(i)
