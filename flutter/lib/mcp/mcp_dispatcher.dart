@@ -283,9 +283,10 @@ class McpDispatcher {
       ),
       _Tool(
         'list_sessions',
-        'List the remote desktop sessions you opened or were given control '
-            'of, with their mode. Other sessions of the user are not listed. '
-            '`agent` means you have exclusive control and the human is '
+        'List the remote desktop sessions that MCP agents opened or were '
+            'given control of, with their mode. Other sessions of the user are '
+            'not listed. '
+            '`agent` means MCP agents have control and the human is '
             'blocked. `human` means the human is in control: you cannot use it '
             'until request_control is granted. `state` is `connecting`, '
             '`ready`, `needs_password`, `wrong_password`, `needs_2fa`, '

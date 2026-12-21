@@ -88,6 +88,7 @@ class McpServerManager {
   }
 
   Future<void> _stop() async {
+    if (_dispatcher == null) return;
     final backend = _backend;
     _dispatcher = null;
     _backend = null;

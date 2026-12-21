@@ -5,7 +5,8 @@
 use crate::ipc::{self, Connection, ConnectionTmpl};
 use hbb_common::{
     bail,
-    bytes::BytesMut,
+    bytes::{Bytes, BytesMut},
+    futures::{SinkExt, StreamExt},
     log, throttled_log,
     tokio::{
         self,
@@ -34,7 +35,8 @@ const LOG_INTERVAL: Duration = Duration::from_secs(5);
 const SERVER_ERROR: i32 = -32000;
 const UNAVAILABLE: &str = "RustDesk is not running, or its MCP server is turned off. Start \
     RustDesk, turn on \"Enable MCP server\" in Settings > General, then retry.";
-const CLOSED: &str = "RustDesk closed the MCP connection before answering. Retry the call.";
+const CLOSED: &str = "RustDesk closed the MCP connection before answering. The call may \
+    have run: check the session before you retry it.";
 
 lazy_static::lazy_static! {
     static ref LISTENER: Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>> = Default::default();
@@ -124,22 +126,28 @@ async fn serve(mut stop: oneshot::Receiver<()>, ready: std::sync::mpsc::Sender<R
     CLIENTS.lock().unwrap().clear();
 }
 
-async fn relay(mut stream: Connection) {
+async fn relay(stream: Connection) {
     let client = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     CLIENTS.lock().unwrap().insert(client, tx);
-    loop {
-        tokio::select! {
-            res = stream.next_raw() => match res {
-                Ok(bytes) => forward(client, &bytes),
-                Err(_) => break,
-            },
-            Some(reply) = rx.recv() => {
-                if stream.send_raw(reply.into()).await.is_err() {
-                    break;
-                }
+    // Reading goes on while a reply is written: `rustdesk --mcp` may be blocked
+    // writing a large request at the same time, and neither write would finish.
+    let (mut sink, mut source) = stream.into_framed().split();
+    let read = async {
+        while let Some(Ok(bytes)) = source.next().await {
+            forward(client, &bytes);
+        }
+    };
+    let write = async {
+        while let Some(reply) = rx.recv().await {
+            if sink.send(Bytes::from(reply)).await.is_err() {
+                break;
             }
         }
+    };
+    tokio::select! {
+        _ = read => {}
+        _ = write => {}
     }
     CLIENTS.lock().unwrap().remove(&client);
 }
@@ -151,9 +159,12 @@ fn forward(client: i32, bytes: &[u8]) {
         "body": String::from_utf8_lossy(bytes),
     });
     if crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, event.to_string())
-        .is_none()
+        != Some(true)
     {
         throttled_log!(LOG_INTERVAL, warn, "No main window takes MCP requests");
+        for id in request_ids(bytes) {
+            reply(client, error_reply(id, UNAVAILABLE));
+        }
     }
 }
 
@@ -192,8 +203,9 @@ pub async fn run_stdio() {
                     pending.extend(ids.into_iter().map(|id| (id.to_string(), id)));
                 } else {
                     conn = None;
-                    for id in ids {
-                        if write_line(&mut stdout, &error_reply(id, UNAVAILABLE)).await.is_err() {
+                    let closed = pending.drain().map(|(_, id)| (id, CLOSED));
+                    for (id, message) in closed.chain(ids.into_iter().map(|id| (id, UNAVAILABLE))) {
+                        if write_line(&mut stdout, error_reply(id, message).as_bytes()).await.is_err() {
                             return;
                         }
                     }
@@ -211,7 +223,7 @@ pub async fn run_stdio() {
                 Err(_) => {
                     conn = None;
                     for (_, id) in pending.drain() {
-                        if write_line(&mut stdout, &error_reply(id, CLOSED)).await.is_err() {
+                        if write_line(&mut stdout, error_reply(id, CLOSED).as_bytes()).await.is_err() {
                             return;
                         }
                     }
@@ -272,14 +284,13 @@ fn response_ids(message: &[u8]) -> Vec<Value> {
         .collect()
 }
 
-fn error_reply(id: Value, message: &str) -> Vec<u8> {
+fn error_reply(id: Value, message: &str) -> String {
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "error": {"code": SERVER_ERROR, "message": message},
     })
     .to_string()
-    .into_bytes()
 }
 
 #[cfg(test)]
@@ -297,8 +308,41 @@ mod tests {
             vec![json!("x")]
         );
         assert!(request_ids(b"not json").is_empty());
-        let reply: Value = serde_json::from_slice(&error_reply(json!(7), CLOSED)).unwrap();
+        let reply: Value = serde_json::from_str(&error_reply(json!(7), CLOSED)).unwrap();
         assert_eq!(reply["id"], 7);
         assert_eq!(reply["error"]["code"], SERVER_ERROR);
+    }
+
+    #[test]
+    fn a_large_reply_does_not_stall_a_large_request() {
+        // Without a main window, each request is answered with an error that
+        // carries its id, so a long id makes a long reply.
+        let request = |c: char| {
+            json!({"jsonrpc": "2.0", "id": c.to_string().repeat(4 << 20), "method": "ping"})
+                .to_string()
+        };
+        start().unwrap();
+        let replies: ResultType<Vec<Value>> = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let wait = Duration::from_secs(10);
+                let mut conn = ipc::connect_mcp(CONNECT_TIMEOUT_MS, &postfix()).await?;
+                conn.send_raw(request('x').into()).await?;
+                tokio::time::timeout(wait, conn.send_raw(request('y').into())).await??;
+                let mut replies = vec![];
+                for _ in 0..2 {
+                    let reply = tokio::time::timeout(wait, conn.next_raw()).await??;
+                    replies.push(serde_json::from_slice::<Value>(&reply)?);
+                }
+                Ok(replies)
+            });
+        stop();
+        let replies = replies.unwrap();
+        for (reply, c) in replies.iter().zip(['x', 'y']) {
+            assert_eq!(reply["id"].as_str().and_then(|id| id.chars().next()), Some(c));
+            assert_eq!(reply["error"]["message"], UNAVAILABLE);
+        }
     }
 }

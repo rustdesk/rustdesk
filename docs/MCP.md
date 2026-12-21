@@ -8,13 +8,15 @@ Enable the MCP server in desktop Settings → General. The settings page shows t
 
 The client talks to `rustdesk --mcp` over stdin and stdout, and that process relays each message to the running RustDesk window over local IPC. RustDesk opens no network port for MCP, and there is no token to store or rotate. The server is disabled by default.
 
-The IPC channel accepts the same clients as RustDesk's main IPC channel: processes running the RustDesk executable, as your user on Linux and macOS, or in your session (or as an administrator) on Windows. On Linux and macOS it is a socket in your private RustDesk directory, and `rustdesk --mcp` refuses a socket that another user created. On Windows each session has its own pipe; `rustdesk --mcp` accepts only a pipe owned by you, in your session, served by the same executable and not less privileged than itself, so run the MCP client unelevated when RustDesk runs unelevated. Any program you run can start `rustdesk --mcp`, so the approvals below are what keeps an agent from acting on its own.
+The IPC channel has the protection of RustDesk's main IPC channel and accepts the same clients. On Linux and macOS it is a socket in your private RustDesk directory, and `rustdesk --mcp` refuses a socket that another user created. On Windows each session has its own pipe, which `rustdesk --mcp` checks as it checks the main pipe; it refuses a RustDesk that runs with less privilege, so run the MCP client unelevated when RustDesk runs unelevated. Any program you run can start `rustdesk --mcp`, so the approvals below are what keeps an agent from acting on its own.
 
-If RustDesk is not running or the server is off, each request gets an error that says so. `rustdesk --mcp` connects again on the next request after RustDesk restarts; requests left unanswered when RustDesk closed the connection get an error.
+Start RustDesk and turn the server on before the MCP client starts `rustdesk --mcp`. If RustDesk is not running or the server is off, each request gets an error that says so, and most clients give up on a server whose first request failed until you restart it in the client. Later, `rustdesk --mcp` connects again on the next request after RustDesk restarts; requests left unanswered when RustDesk closed the connection get an error.
+
+Use the command shown in Settings, not the downloadable Windows portable executable, which is a launcher that prints to stdout and exits early. AppImage and Flatpak packages are not supported yet: the command shown points into the package, at a path that changes on every AppImage launch and that a client outside the Flatpak sandbox cannot start.
 
 ## Sessions the agent can see
 
-`list_sessions` returns only the sessions the agent opened or was given control of. The user's other sessions, and the list of recent peers, are not shown. To work on a session the user opened, give the agent its RustDesk ID: `connect` returns that session unchanged, and `request_control` asks the user to hand it over.
+`list_sessions` returns only the sessions an agent opened or was given control of. The user's other sessions, and the list of recent peers, are not shown. All MCP clients you run talk to the same RustDesk, so they share these sessions and the control you give. Control stays with the agents until an agent releases it, you take it back, or you turn the server off; closing the MCP client does not return it. To work on a session the user opened, give the agent its RustDesk ID: `connect` returns that session unchanged, and `request_control` asks the user to hand it over.
 
 ## Connection and takeover approval
 

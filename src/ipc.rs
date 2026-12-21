@@ -1887,6 +1887,12 @@ where
             }
         }
     }
+
+    /// For a relay that reads while it writes; see mcp_stdio.
+    #[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) fn into_framed(self) -> Framed<T, BytesCodec> {
+        self.inner
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
