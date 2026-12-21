@@ -15,9 +15,13 @@ env:
   DMG_NAME: rustdesk-unsigned-macos-aarch64
 jobs:
   mac:
-    name: macos-latest privacy mode
+    name: macos-latest privacy mode ${{ matrix.scenario }}
     runs-on: macos-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [base, flap]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -43,6 +47,8 @@ jobs:
           python -m pip install -q protobuf==5.29.3 grpcio-tools==1.71.0
           python -m grpc_tools.protoc -I rd/libs/base/protos --python_out h/e2e/r17407 rd/libs/base/protos/message.proto
       - name: Scenario
+        env:
+          SCENARIO: ${{ matrix.scenario }}
         run: bash h/e2e/r17407/run.sh "$PWD/dmg" "$RUNNER_TEMP/out"
       - name: Encrypt the outputs
         if: always()
@@ -56,6 +62,6 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: r17407-mac-out
+          name: r17407-mac-out-${{ matrix.scenario }}
           path: ${{ runner.temp }}/enc
           retention-days: 3

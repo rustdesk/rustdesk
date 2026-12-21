@@ -2,7 +2,8 @@
 //   pmh displays                            online displays: bounds, gamma capacity, current transfer table
 //   pmh vd <w> <h> <serial> <id-file>       keeps a CGVirtualDisplay alive until killed
 //   pmh setmode <display-id> <w> <h>        switches a display to another mode of the same size class
-//   pmh input                               local-input probe: HID-state mouse move + key, see if they pass
+//   pmh vdflap <serial> <lifetime-ms>       a CGVirtualDisplay that is removed again after lifetime-ms
+//   pmh input                               local-input probe: HID-state key, click and move, see if they pass
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
@@ -146,31 +147,25 @@ static CGPoint pointer(void) {
   return p;
 }
 
-static int g_keys = 0;
+static int g_keys = 0, g_clicks = 0;
 static CGEventRef tapCb(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
   if ((type == kCGEventKeyDown || type == kCGEventKeyUp) &&
       CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) == 113) {
     g_keys++;
   }
+  if (type == kCGEventRightMouseDown || type == kCGEventRightMouseUp) g_clicks++;
   return event;
 }
 
-// A local keyboard or mouse event as RustDesk's privacy-mode tap sees it: posted at the HID tap
-// from a HIDSystemState source, without enigo's user data. Prints whether it passed.
-static void input(void) {
-  CGWarpMouseCursorPosition(CGPointMake(100, 100));
-  CGAssociateMouseAndMouseCursorPosition(true);
-  usleep(700000);
-  CGPoint before = pointer();
-  CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
-  CGEventRef mv = CGEventCreateMouseEvent(src, kCGEventMouseMoved, CGPointMake(300, 260), kCGMouseButtonLeft);
-  CGEventPost(kCGHIDEventTap, mv);
-  CFRelease(mv);
-  usleep(400000);
-  CGPoint after = pointer();
-  bool moved = fabs(after.x - 300) < 2 && fabs(after.y - 260) < 2;
+static const char *verdict(int n) { return n == 2 ? "PASSES" : n == 0 ? "BLOCKED" : "PARTIAL"; }
 
-  CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
+// A local keyboard or mouse event as RustDesk's privacy-mode tap sees it: posted at the HID tap
+// from a HIDSystemState source, without enigo's user data. A listen-only session tap (after the
+// HID taps) counts what got through. Pointer movement is reported separately: macOS moves the
+// cursor for a posted move even when a HID tap drops the event, so it is no blocking indicator.
+static void input(void) {
+  CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) |
+                     CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventRightMouseUp);
   CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGTailAppendEventTap, kCGEventTapOptionListenOnly,
                                        mask, tapCb, NULL);
   if (tap) {
@@ -178,17 +173,72 @@ static void input(void) {
     CFRunLoopAddSource(CFRunLoopGetCurrent(), s, kCFRunLoopCommonModes);
     CGEventTapEnable(tap, true);
   }
+  CGWarpMouseCursorPosition(CGPointMake(100, 100));
+  CGAssociateMouseAndMouseCursorPosition(true);
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.7, false);
+  CGPoint before = pointer();
+  CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+  CGEventRef mv = CGEventCreateMouseEvent(src, kCGEventMouseMoved, CGPointMake(300, 260), kCGMouseButtonLeft);
+  CGEventPost(kCGHIDEventTap, mv);
+  CFRelease(mv);
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.4, false);
+  CGPoint after = pointer();
+  bool moved = fabs(after.x - 300) < 2 && fabs(after.y - 260) < 2;
   for (int down = 1; down >= 0; down--) {
     CGEventRef k = CGEventCreateKeyboardEvent(src, 113 /* F15 */, down);
     CGEventPost(kCGHIDEventTap, k);
     CFRelease(k);
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.3, false);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
+  }
+  for (int down = 1; down >= 0; down--) {
+    CGEventRef c = CGEventCreateMouseEvent(src, down ? kCGEventRightMouseDown : kCGEventRightMouseUp,
+                                           CGPointMake(300, 260), kCGMouseButtonRight);
+    CGEventPost(kCGHIDEventTap, c);
+    CFRelease(c);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
   }
   CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, false);
+  CGEventRef esc = CGEventCreateKeyboardEvent(NULL, 53 /* Escape closes a context menu */, true);
+  CGEventSetIntegerValueField(esc, kCGEventSourceUserData, 100);
+  CGEventPost(kCGHIDEventTap, esc);
+  CGEventSetType(esc, kCGEventKeyUp);
+  CGEventPost(kCGHIDEventTap, esc);
+  CFRelease(esc);
   CFRelease(src);
-  printf("input mouse=%s (before %.0f,%.0f after %.0f,%.0f) key=%s (%d of 2 F15 events seen%s)\n",
-         moved ? "PASSES" : "BLOCKED", before.x, before.y, after.x, after.y,
-         g_keys == 2 ? "PASSES" : g_keys == 0 ? "BLOCKED" : "PARTIAL", g_keys, tap ? "" : ", tap failed");
+  printf("input key=%s (%d/2 F15) click=%s (%d/2 right button) pointer=%s (%.0f,%.0f -> %.0f,%.0f)%s\n",
+         verdict(g_keys), g_keys, verdict(g_clicks), g_clicks, moved ? "moved" : "stayed", before.x, before.y,
+         after.x, after.y, tap ? "" : " TAP-FAILED");
+}
+
+// A display that appears and disappears again after <lifetime-ms>, like a flapping cable or dock.
+static int vdflap(unsigned int serial, int lifetimeMs) {
+  CGVirtualDisplayDescriptor *d = [[CGVirtualDisplayDescriptor alloc] init];
+  d.queue = dispatch_get_main_queue();
+  d.name = @"r17407 flapping display";
+  d.maxPixelsWide = 1280;
+  d.maxPixelsHigh = 800;
+  d.sizeInMillimeters = CGSizeMake(1280 * 0.2646, 800 * 0.2646);
+  d.serialNum = serial;
+  d.productID = 0x1741;
+  d.vendorID = 0x1740;
+  CGVirtualDisplay *display = [[CGVirtualDisplay alloc] initWithDescriptor:d];
+  if (!display || display.displayID == 0) {
+    fprintf(stderr, "CGVirtualDisplay init failed\n");
+    return 1;
+  }
+  CGVirtualDisplaySettings *s = [[CGVirtualDisplaySettings alloc] init];
+  s.hiDPI = 0;
+  s.modes = @[ [[CGVirtualDisplayMode alloc] initWithWidth:1280 height:800 refreshRate:60] ];
+  if (![display applySettings:s]) {
+    fprintf(stderr, "applySettings failed\n");
+    return 2;
+  }
+  unsigned int vid = display.displayID;
+  if (lifetimeMs > 0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, lifetimeMs / 1000.0, false);
+  display = nil;
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, false);
+  printf("flap display %u lifetime %d ms\n", vid, lifetimeMs);
+  return 0;
 }
 
 int main(int argc, const char *argv[]) {
@@ -200,6 +250,7 @@ int main(int argc, const char *argv[]) {
     if (argc == 6 && strcmp(argv[1], "vd") == 0)
       return vd(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), argv[5]);
     if (argc == 5 && strcmp(argv[1], "setmode") == 0) return set_mode(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
+    if (argc == 4 && strcmp(argv[1], "vdflap") == 0) return vdflap(atoi(argv[2]), atoi(argv[3]));
     if (argc == 2 && strcmp(argv[1], "input") == 0) {
       input();
       return 0;

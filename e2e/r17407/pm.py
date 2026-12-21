@@ -1,6 +1,6 @@
 """r17407 M1/M2 scenario: a protocol controller turns macOS privacy mode on, displays are added,
 removed and resized, and after each step the controller's messages, the gamma tables and local
-input are recorded. Usage: pm.py <pmh helper> <out dir>"""
+input are recorded. Usage: pm.py <pmh helper> <out dir> <base|flap>"""
 import os
 import subprocess
 import sys
@@ -90,6 +90,70 @@ def second_login(tag):
     return res
 
 
+def nslog(pattern):
+    try:
+        return [l.strip() for l in open(os.path.join(OUT, "server.stderr"), errors="replace") if pattern in l]
+    except OSError:
+        return []
+
+
+def main_gamma():
+    for line in helper("displays").splitlines():
+        if " main " in line:
+            return line.rsplit(" ", 1)[-1]
+    return "?"
+
+
+def flap():
+    os.makedirs(os.path.join(OUT, "shots"), exist_ok=True)
+    log("S0 baseline, privacy mode off")
+    measure("S0")
+    a = rdc.Conn("A")
+    log("R login A:", rdc.login(a))
+    a.start_reader()
+    time.sleep(3)
+    log("F1 turn on")
+    toggle(a, True, "F1")
+    time.sleep(1)
+    measure("F1")
+    observed = False
+    for i, life in enumerate([0, 0, 0, 10, 10, 10, 50, 50, 50, 200, 200, 200, 1000, 1000]):
+        req0, exe0 = len(nslog("shutdown requested")), len(nslog("Executing deferred"))
+        m = a.mark()
+        out = helper("vdflap", str(17500 + i), str(life))
+        time.sleep(4)
+        req, exe = nslog("shutdown requested")[req0:], nslog("Executing deferred")[exe0:]
+        got = a.privacy_since(m)
+        log(f"R flap#{i} lifetime={life}ms ({out}): native shutdown requested={len(req)} executed={len(exe)} "
+            f"main gamma={main_gamma()} controller privacy messages={[e[2] for e in got] or 'NONE'}")
+        for line in req:
+            log(f"    {line[-140:]}")
+        if not exe:
+            continue
+        if not observed:
+            observed = True
+            watch(a, 10, f"flap#{i} +10s")
+            measure("FX-after")
+            second_login("FX-login")
+            time.sleep(1)
+            toggle(a, True, "FX-reon")
+            time.sleep(1)
+            measure("FX-reon")
+            toggle(a, False, "FX-off")
+            time.sleep(1)
+            measure("FX-off")
+        else:
+            toggle(a, False, f"flap#{i} rearm-off")
+        toggle(a, True, f"flap#{i} rearm-on")
+        time.sleep(1)
+    toggle(a, False, "F-end")
+    time.sleep(1)
+    measure("F-end")
+    log(f"message counts A: {a.counts}")
+    log(f"closed A: {a.closed}")
+    a.close()
+
+
 def main():
     os.makedirs(os.path.join(OUT, "shots"), exist_ok=True)
     log("S0 baseline, privacy mode off")
@@ -163,6 +227,6 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        flap() if (sys.argv[3:] or ["base"])[0] == "flap" else main()
     finally:
         vd_stop()

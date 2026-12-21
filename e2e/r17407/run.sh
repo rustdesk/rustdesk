@@ -46,7 +46,7 @@ for _ in $(seq 60); do nc -z 127.0.0.1 21118 2>/dev/null && break; sleep 1; done
 nc -z 127.0.0.1 21118 2>/dev/null || { echo "server NOT listening"; exit 1; }
 sleep 5
 
-python "$HERE/pm.py" "$OUT/pmh" "$OUT" 2>&1 | tee "$OUT/pm.out"
+python "$HERE/pm.py" "$OUT/pmh" "$OUT" "${SCENARIO:-base}" 2>&1 | tee "$OUT/pm.out"
 sleep 2
 
 echo "== RustDesk (Rust) log lines about privacy mode"
