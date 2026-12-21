@@ -43,11 +43,8 @@ pub mod flutter;
 pub mod flutter_ffi;
 #[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
 mod flutter_mcp;
-#[cfg(all(
-    any(test, feature = "flutter"),
-    not(any(target_os = "android", target_os = "ios"))
-))]
-mod mcp_config;
+#[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+mod mcp_stdio;
 use common::*;
 mod auth_2fa;
 mod trusted_devices;

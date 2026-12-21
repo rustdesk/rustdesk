@@ -972,15 +972,13 @@ class RustdeskImpl {
     return v;
   }
 
-  Future<String> mainGetLocalOptionFromFile(
-      {required String key, dynamic hint}) async {
-    throw UnsupportedError('Local config files are unavailable on web');
-  }
+  Future<String> mainStartMcpServer({dynamic hint}) async =>
+      'MCP is only available on desktop';
 
-  Future<void> mainWriteMcpConfig(
-      {required String path, required String config, dynamic hint}) async {
-    throw UnsupportedError('MCP config export is only available on desktop');
-  }
+  Future<void> mainStopMcpServer({dynamic hint}) async {}
+
+  Future<void> mainMcpReply(
+      {required int client, required String body, dynamic hint}) async {}
 
   // Do not return the real environment variables.
   // Use the global variable as the environment variable in web.

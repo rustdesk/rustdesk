@@ -841,14 +841,12 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable MCP server", "啟用 MCP 伺服器"),
         ("Running", "執行中"),
         ("Starting...", "正在啟動..."),
-        ("Export MCP client config", "匯出 MCP 用戶端設定"),
-        ("Regenerate token", "重新產生權杖"),
         ("MCP connection request", "MCP 連線請求"),
         ("Agent control request", "Agent 控制請求"),
         ("An AI agent asks to take exclusive control of {}. Your input is blocked until you take over again.", "AI Agent 請求獨占控制 {}。在您重新接管之前，您的輸入將被封鎖。"),
         ("AI agent is in control", "AI Agent 正在控制"),
         ("Take over", "接管"),
-        ("mcp-server-tip", "允許 Claude 等 MCP 用戶端透過 RustDesk 控制遠端電腦。僅監聽 127.0.0.1 並需要存取權杖；每次連線與控制請求都需要您的核准。"),
+        ("mcp-server-tip", "允許 Claude 等 MCP 用戶端透過 RustDesk 控制遠端電腦。用戶端以 --mcp 參數啟動 RustDesk，不開放網路連接埠；每次連線與控制請求都需要您的核准。"),
         ("An MCP client wants to connect to {} and take initial control. Your input is blocked until you take over. Allow?", ""),
     ].iter().cloned().collect();
 }

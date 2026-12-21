@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
@@ -9,57 +9,32 @@ import 'package:window_manager/window_manager.dart';
 
 import 'mcp_backend.dart';
 import 'mcp_dispatcher.dart';
-import 'mcp_http_server.dart';
 import 'mcp_input.dart';
-import 'mcp_token.dart';
+
+/// Requests from `rustdesk --mcp` processes, relayed by the native listener.
+const String _kMcpRequestEvent = 'mcp_request';
 
 class McpServerManager {
   McpServerManager._();
   static final McpServerManager instance = McpServerManager._();
 
-  McpHttpServer? _server;
   RustDeskMcpBackend? _backend;
+  McpDispatcher? _dispatcher;
   final _operations = McpOperationQueue();
   String? lastError;
+  bool _listening = false;
 
-  bool get running => _server?.running ?? false;
-  int get port => _server?.port ?? currentPort;
+  bool get running => _listening;
 
-  int get currentPort {
-    final v = int.tryParse(bind.mainGetLocalOption(key: kOptionMcpServerPort));
-    return v != null && v > 0 && v < 65536 ? v : kMcpDefaultPort;
-  }
-
-  Future<String> _token({bool regenerate = false}) => loadMcpToken(
-        effective: () => bind.mainGetLocalOption(key: kOptionMcpServerToken),
-        persisted: () =>
-            bind.mainGetLocalOptionFromFile(key: kOptionMcpServerToken),
-        save: (token) =>
-            bind.mainSetLocalOption(key: kOptionMcpServerToken, value: token),
-        regenerate: regenerate,
-      );
-
-  Future<void> exportConfig(String path) => _operations.run(() async {
-        final token = await _token();
-        final config = const JsonEncoder.withIndent('  ').convert({
-          'mcpServers': {
-            'rustdesk': {
-              'type': 'http',
-              'url': endpoint(),
-              'headers': {'Authorization': 'Bearer $token'},
-            }
+  /// The entry an MCP client needs to start this RustDesk over stdio.
+  Map<String, dynamic> clientConfig() => {
+        'mcpServers': {
+          'rustdesk': {
+            'command': Platform.resolvedExecutable,
+            'args': ['--mcp'],
           }
-        });
-        await bind.mainWriteMcpConfig(path: path, config: config);
-      });
-
-  Future<String?> regenerateToken() => _run(() async {
-        await _stop();
-        final token = await _token(regenerate: true);
-        await _sync(token: token);
-      });
-
-  String endpoint() => 'http://127.0.0.1:$port$kMcpEndpointPath';
+        }
+      };
 
   Future<void> sync() async {
     await _run(_sync);
@@ -77,21 +52,34 @@ class McpServerManager {
         return lastError;
       });
 
-  Future<void> _sync({String? token}) async {
+  Future<void> _sync() async {
     final enabled = mainGetLocalBoolOptionSync(kOptionEnableMcpServer) &&
         !bind.isIncomingOnly();
     if (!enabled) {
       await _stop();
       return;
     }
-    if (running && _server?.port == currentPort) return;
-    await _stop();
+    if (_dispatcher != null) return;
     final backend = RustDeskMcpBackend(approveConnect: _askUser);
-    final server =
-        McpHttpServer(McpDispatcher(backend), token ?? await _token());
-    await server.start(port: currentPort);
-    _server = server;
     _backend = backend;
+    _dispatcher = McpDispatcher(backend);
+    platformFFI.registerEventHandler(
+        _kMcpRequestEvent, _kMcpRequestEvent, _onRequest);
+    final error = await bind.mainStartMcpServer();
+    if (error.isNotEmpty) {
+      await _stop();
+      throw error;
+    }
+    _listening = true;
+  }
+
+  Future<void> _onRequest(Map<String, dynamic> evt) async {
+    final dispatcher = _dispatcher;
+    final client = evt['client'];
+    final body = evt['body'];
+    if (dispatcher == null || client is! int || body is! String) return;
+    final reply = await dispatcher.handleRaw(body);
+    if (reply != null) await bind.mainMcpReply(client: client, body: reply);
   }
 
   /// The user took a session back from the agent in its window.
@@ -100,15 +88,16 @@ class McpServerManager {
   }
 
   Future<void> _stop() async {
-    final s = _server;
     final backend = _backend;
+    _dispatcher = null;
+    _backend = null;
+    _listening = false;
+    platformFFI.unregisterEventHandler(_kMcpRequestEvent, _kMcpRequestEvent);
     try {
-      await s?.stop();
-      _server = null;
+      await bind.mainStopMcpServer();
     } finally {
       await backend?.stop();
     }
-    _backend = null;
   }
 
   Future<bool?> _askUser(String peerId) async {

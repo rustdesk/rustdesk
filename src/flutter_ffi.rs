@@ -1425,18 +1425,28 @@ pub fn main_get_local_option(key: String) -> SyncReturn<String> {
     SyncReturn(get_local_option(key))
 }
 
-pub fn main_get_local_option_from_file(key: String) -> String {
-    LocalConfig::get_option_from_file(&key)
+/// Lets `rustdesk --mcp` processes of this user reach the main window. Returns
+/// an error message, or an empty string once it listens.
+pub fn main_start_mcp_server() -> String {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return crate::mcp_stdio::start()
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    "Not supported".into()
 }
 
-pub fn main_write_mcp_config(path: String, config: String) -> hbb_common::anyhow::Result<()> {
+pub fn main_stop_mcp_server() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    return crate::mcp_config::write(&path, &config).map_err(Into::into);
+    crate::mcp_stdio::stop();
+}
+
+pub fn main_mcp_reply(client: i32, body: String) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    crate::mcp_stdio::reply(client, body);
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let _ = (path, config);
-        hbb_common::bail!("MCP config export is only available on desktop")
-    }
+    let _ = (client, body);
 }
 
 pub fn main_get_use_texture_render() -> SyncReturn<bool> {

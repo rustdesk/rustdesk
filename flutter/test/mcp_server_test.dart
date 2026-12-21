@@ -1,10 +1,8 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter_hbb/mcp/mcp_utils.dart';
 import 'package:flutter_hbb/mcp/mcp_dispatcher.dart';
-import 'package:flutter_hbb/mcp/mcp_http_server.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 // Signature and IHDR of a 1920x1080 PNG; enough for the size reader.
@@ -40,18 +38,13 @@ class _FakeBackend implements McpBackend {
   List<int>? screenshotBytes;
 
   @override
-  Future<List<Map<String, dynamic>>> listPeers() async => [
-        {'id': '123456789'}
-      ];
-
-  @override
   Future<Map<String, dynamic>> connect(String peerId) async {
     calls.add('connect $peerId');
     return {'session_id': 'abc', 'peer_id': peerId};
   }
 
   @override
-  Future<List<Map<String, dynamic>>> listSessions() async => [
+  Future<List<Map<String, dynamic>>> listAgentSessions() async => [
         {'session_id': 's', 'peer_id': '1', 'mode': 'agent'}
       ];
 
@@ -201,7 +194,6 @@ void main() {
       final names =
           (r['result']['tools'] as List).map((t) => t['name']).toSet();
       expect(names, {
-        'list_peers',
         'connect',
         'list_sessions',
         'request_control',
@@ -680,24 +672,6 @@ void main() {
     });
   });
 
-  group('http hardening', () {
-    test('host header must be loopback', () {
-      expect(isLoopbackHostHeader('127.0.0.1:21119'), true);
-      expect(isLoopbackHostHeader('localhost'), true);
-      expect(isLoopbackHostHeader('[::1]:21119'), true);
-      expect(isLoopbackHostHeader('evil.com'), false);
-      expect(isLoopbackHostHeader('evil.com:21119'), false);
-      expect(isLoopbackHostHeader(null), false);
-    });
-
-    test('origin must be absent or loopback', () {
-      expect(isAllowedOrigin(null), true);
-      expect(isAllowedOrigin('http://localhost:3000'), true);
-      expect(isAllowedOrigin('https://evil.com'), false);
-      expect(isAllowedOrigin('null'), false);
-    });
-  });
-
   group('backend helpers', () {
     test('recognizes connection dialogs from the native session', () {
       String? state(String type, {String? title}) =>
@@ -716,74 +690,6 @@ void main() {
           mcpConnectionDialog({'type': 'input-2fa', 'title': 'Wrong 2FA Code'})
               ?.message,
           'The 2FA code was rejected.');
-    });
-  });
-
-  group('http server', () {
-    late McpHttpServer server;
-    late HttpClient client;
-    const token = 'secret-token';
-
-    setUp(() async {
-      server = McpHttpServer(dispatcher, token);
-      await server.start(port: 0);
-      client = HttpClient();
-    });
-
-    tearDown(() async {
-      client.close(force: true);
-      await server.stop();
-    });
-
-    Future<(int, String)> post(String body,
-        {String? auth = 'Bearer $token',
-        String? origin,
-        String path = '/mcp'}) async {
-      final req = await client
-          .postUrl(Uri.parse('http://127.0.0.1:${server.port}$path'));
-      if (auth != null) req.headers.set('authorization', auth);
-      if (origin != null) req.headers.set('origin', origin);
-      req.write(body);
-      final res = await req.close();
-      return (res.statusCode, await utf8.decoder.bind(res).join());
-    }
-
-    final ping = jsonEncode({'jsonrpc': '2.0', 'id': 1, 'method': 'ping'});
-
-    test('serves authenticated requests', () async {
-      final (status, body) = await post(ping);
-      expect(status, 200);
-      expect(jsonDecode(body)['id'], 1);
-    });
-
-    test('rejects missing or wrong token', () async {
-      expect((await post(ping, auth: null)).$1, 401);
-      expect((await post(ping, auth: 'Bearer nope')).$1, 401);
-      expect((await post(ping, auth: token)).$1, 401);
-    });
-
-    test('rejects foreign origins and unknown paths', () async {
-      expect((await post(ping, origin: 'https://evil.com')).$1, 403);
-      expect((await post(ping, path: '/other')).$1, 404);
-    });
-
-    test('notifications get 202 and GET is not allowed', () async {
-      final note =
-          jsonEncode({'jsonrpc': '2.0', 'method': 'notifications/initialized'});
-      expect((await post(note)).$1, 202);
-      final req =
-          await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}/mcp'));
-      req.headers.set('authorization', 'Bearer $token');
-      expect((await req.close()).statusCode, 405);
-    });
-
-    test('rejects oversized bodies', () async {
-      // The server may drop the connection before the client finishes writing.
-      try {
-        expect((await post('x' * (2 << 20))).$1, 413);
-      } catch (e) {
-        expect(e, anyOf(isA<SocketException>(), isA<HttpException>()));
-      }
     });
   });
 }

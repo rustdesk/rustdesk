@@ -8,6 +8,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/mcp/mcp_backend.dart';
 import 'package:flutter_hbb/mcp/mcp_dispatcher.dart';
+import 'package:flutter_hbb/mcp/mcp_manager.dart';
 import 'package:flutter_hbb/mcp/mcp_remote_window.dart';
 import 'package:flutter_hbb/mcp/mcp_utils.dart';
 import 'package:flutter_hbb/main.dart' show kWindowId;
@@ -68,6 +69,22 @@ class _Binding extends Fake implements RustdeskImpl {
   @override
   String sessionGetAgentControl({required UuidValue sessionId, dynamic hint}) =>
       grant;
+
+  final replies = <(int, String)>[];
+
+  @override
+  bool isIncomingOnly({dynamic hint}) => false;
+
+  @override
+  Future<String> mainStartMcpServer({dynamic hint}) async => '';
+
+  @override
+  Future<void> mainStopMcpServer({dynamic hint}) async {}
+
+  @override
+  Future<void> mainMcpReply(
+          {required int client, required String body, dynamic hint}) async =>
+      replies.add((client, body));
 }
 
 class _Session extends Fake implements FFI {
@@ -154,6 +171,25 @@ void main() {
     }
   });
 
+  test('requests of rustdesk --mcp get their answer back', () async {
+    final manager = McpServerManager.instance;
+    binding.options[kOptionEnableMcpServer] = 'Y';
+    await manager.sync();
+    expect(manager.running, isTrue);
+    final ping = {
+      'name': 'mcp_request',
+      'client': 3,
+      'body': jsonEncode({'jsonrpc': '2.0', 'id': 1, 'method': 'ping'}),
+    };
+    await platformFFI.tryHandle(ping);
+    expect(binding.replies.single.$1, 3);
+    expect(jsonDecode(binding.replies.single.$2)['id'], 1);
+    binding.options[kOptionEnableMcpServer] = 'N';
+    await manager.sync();
+    expect(manager.running, isFalse);
+    expect(await platformFFI.tryHandle(ping), isFalse);
+  });
+
   test('a session under human control returns no screenshot', () async {
     binding.tab = '00000000-0000-4000-8000-000000000001';
     final backend = _HumanSession();
@@ -208,12 +244,16 @@ void main() {
             toolError(
                 'The user opened 123 meanwhile. Call connect again to get that session.'));
         expect(binding.grant, isEmpty);
+        // The user's own session is not listed to the agent.
+        expect(await backend.listAgentSessions(), isEmpty);
         expect((await backend.connect('123'))['mode'], 'human');
       } else {
         final session = await backend.connect('123');
         expect(session['session_id'], binding.tab);
         expect(session['mode'], 'agent');
         expect(binding.grant, isNotEmpty);
+        expect((await backend.listAgentSessions()).single['session_id'],
+            binding.tab);
         // View Mode, or the remote side turned off keyboard and mouse.
         inputAllowed = false;
         await expectLater(backend.pressKey(binding.tab, 'a', const []),

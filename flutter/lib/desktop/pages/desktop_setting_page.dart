@@ -744,9 +744,7 @@ class _GeneralState extends State<_General> {
         ),
       ),
       if (mainGetLocalBoolOptionSync(kOptionEnableMcpServer))
-        _McpConnectionInfo(() {
-          if (mounted) setState(() {});
-        }),
+        const _McpConnectionInfo(),
     ]);
   }
 
@@ -3488,8 +3486,7 @@ void changeSocks5Proxy() async {
 //#endregion
 
 class _McpConnectionInfo extends StatelessWidget {
-  final VoidCallback onTokenChanged;
-  const _McpConnectionInfo(this.onTokenChanged);
+  const _McpConnectionInfo();
 
   @override
   Widget build(BuildContext context) {
@@ -3502,11 +3499,7 @@ class _McpConnectionInfo extends StatelessWidget {
     final status = hasError
         ? m.lastError!
         : (m.running ? translate('Running') : translate('Starting...'));
-    final buttonStyle = OutlinedButton.styleFrom(
-      visualDensity: VisualDensity.compact,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-    );
+    final config = const JsonEncoder.withIndent('  ').convert(m.clientConfig());
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -3528,62 +3521,30 @@ class _McpConnectionInfo extends StatelessWidget {
         Container(
           width: double.infinity,
           margin: const EdgeInsets.only(top: 10, bottom: 12),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          padding: const EdgeInsets.only(left: 12, top: 9, bottom: 9),
           decoration: BoxDecoration(
             color: theme.colorScheme.surface,
             border: Border.all(color: theme.dividerColor),
             borderRadius: BorderRadius.circular(6),
           ),
-          child: SelectableText(
-            m.endpoint(),
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: SelectableText(
+                  config,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.copy_rounded, size: 16),
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: config));
+                  showToast(translate('Copied'));
+                },
+              ),
+            ],
           ),
-        ),
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          children: [
-            ElevatedButton.icon(
-              style: buttonStyle.copyWith(
-                backgroundColor: MaterialStatePropertyAll(MyTheme.accent),
-                foregroundColor: const MaterialStatePropertyAll(Colors.white),
-                elevation: const MaterialStatePropertyAll(0),
-              ),
-              icon: const Icon(Icons.save_alt_rounded, size: 16),
-              label: Text(translate('Export MCP client config')),
-              onPressed: () async {
-                try {
-                  final timestamp = DateTime.now().millisecondsSinceEpoch;
-                  final path = await FilePicker.platform.saveFile(
-                    dialogTitle: translate('Export MCP client config'),
-                    fileName: 'rustdesk-mcp-$timestamp.json',
-                    type: FileType.custom,
-                    allowedExtensions: ['json'],
-                  );
-                  if (path == null) return;
-                  await m.exportConfig(path);
-                  showToast(translate('Successful'));
-                } catch (e) {
-                  showToast('${translate('Failed')}: $e');
-                }
-              },
-            ),
-            OutlinedButton.icon(
-              style: buttonStyle.copyWith(
-                foregroundColor:
-                    MaterialStatePropertyAll(Colors.orange.shade800),
-                side: MaterialStatePropertyAll(
-                    BorderSide(color: Colors.orange.shade800)),
-              ),
-              icon: const Icon(Icons.refresh_rounded, size: 16),
-              label: Text(translate('Regenerate token')),
-              onPressed: () async {
-                final error = await m.regenerateToken();
-                onTokenChanged();
-                showToast(error ?? translate('Successful'));
-              },
-            ),
-          ],
         ),
       ],
     ).marginOnly(left: 35, right: 10, top: 4, bottom: 8);

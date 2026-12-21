@@ -1,12 +1,20 @@
 # Desktop MCP server
 
-Enable the MCP server in desktop Settings → General. Choose **Export MCP client config**, save the JSON to a new file in a private local folder, and import its `mcpServers.rustdesk` entry into a client supporting Streamable HTTP. RustDesk creates the file with restricted permissions and keeps the configuration off the system clipboard. The endpoint defaults to `http://127.0.0.1:21119/mcp` and requires a Bearer token. It accepts loopback Host/Origin values only. The server is disabled by default.
+Enable the MCP server in desktop Settings → General. The settings page shows the entry for your MCP client: it runs the RustDesk executable with `--mcp`, for example
 
-## Token storage and regeneration
+```json
+{"mcpServers": {"rustdesk": {"command": "/Applications/RustDesk.app/Contents/MacOS/RustDesk", "args": ["--mcp"]}}}
+```
 
-The Bearer token is stored as a plain-text local option, `mcp-server-token`, in `RustDesk_local.toml` in RustDesk's configuration directory. It is not stored in the operating system credential store. Keep that file and exported client configurations private because both contain the token. It authenticates access to this controller's MCP service, not to a remote machine.
+The client talks to `rustdesk --mcp` over stdin and stdout, and that process relays each message to the running RustDesk window over local IPC. RustDesk opens no network port for MCP, and there is no token to store or rotate. The server is disabled by default.
 
-**Regenerate token** stops the MCP server and closes existing server connections. RustDesk writes a new token, verifies it against both the saved and effective settings, and restarts the service if enabled. After success, export a fresh configuration for each client that should retain access. If verification fails, the service stays stopped and reports an error. The previous token may still work after you restart RustDesk. Correct the local settings and regenerate again to revoke it. Remote RustDesk passwords are separate.
+The IPC channel accepts the same clients as RustDesk's main IPC channel: processes running the RustDesk executable, as your user on Linux and macOS, or in your session (or as an administrator) on Windows. On Linux and macOS it is a socket in your private RustDesk directory, and `rustdesk --mcp` refuses a socket that another user created. On Windows each session has its own pipe; `rustdesk --mcp` accepts only a pipe owned by you, in your session, served by the same executable and not less privileged than itself, so run the MCP client unelevated when RustDesk runs unelevated. Any program you run can start `rustdesk --mcp`, so the approvals below are what keeps an agent from acting on its own.
+
+If RustDesk is not running or the server is off, each request gets an error that says so. `rustdesk --mcp` connects again on the next request after RustDesk restarts; requests left unanswered when RustDesk closed the connection get an error.
+
+## Sessions the agent can see
+
+`list_sessions` returns only the sessions the agent opened or was given control of. The user's other sessions, and the list of recent peers, are not shown. To work on a session the user opened, give the agent its RustDesk ID: `connect` returns that session unchanged, and `request_control` asks the user to hand it over.
 
 ## Connection and takeover approval
 

@@ -841,8 +841,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable MCP server", ""),
         ("Running", ""),
         ("Starting...", ""),
-        ("Export MCP client config", ""),
-        ("Regenerate token", ""),
         ("MCP connection request", ""),
         ("Agent control request", ""),
         ("An AI agent asks to take exclusive control of {}. Your input is blocked until you take over again.", ""),

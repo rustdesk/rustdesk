@@ -30,15 +30,14 @@ class McpImage {
 /// Operations an MCP client may perform. The dispatcher is independent of the
 /// RustDesk FFI so that it can be unit tested without the native library.
 abstract class McpBackend {
-  Future<List<Map<String, dynamic>>> listPeers();
-
   /// Opens a remote desktop session and returns its description. While the
   /// user has not answered or the window is still opening, returns a
   /// description with state `opening` and no `session_id`.
   Future<Map<String, dynamic>> connect(String peerId);
 
-  /// Lists every open session with its `mode`: `agent` or `human`.
-  Future<List<Map<String, dynamic>>> listSessions();
+  /// Lists the open sessions the agent opened or was given control of, with
+  /// their `mode`: `agent` or `human`. The user's other sessions stay private.
+  Future<List<Map<String, dynamic>>> listAgentSessions();
 
   Future<String> requestControl(String sessionId);
 
@@ -257,35 +256,6 @@ class McpDispatcher {
 
     return [
       _Tool(
-        'list_peers',
-        'List recently connected RustDesk peers (remote computers).',
-        {},
-        [],
-        _readOnly,
-        (a) async => structured({'peers': await backend.listPeers()}),
-        outputSchema: {
-          'type': 'object',
-          'properties': {
-            'peers': {
-              'type': 'array',
-              'items': {
-                'type': 'object',
-                'properties': {
-                  'id': {'type': 'string'},
-                  'alias': {'type': 'string'},
-                  'hostname': {'type': 'string'},
-                  'username': {'type': 'string'},
-                  'platform': {'type': 'string'},
-                  'online': {'type': 'boolean'},
-                },
-                'required': ['id'],
-              },
-            },
-          },
-          'required': ['peers'],
-        },
-      ),
-      _Tool(
         'connect',
         'Open a remote desktop session to a peer. The user approves the '
             'new connection and its initial agent control. Returns a '
@@ -313,18 +283,20 @@ class McpDispatcher {
       ),
       _Tool(
         'list_sessions',
-        'List all open remote desktop sessions with their mode. `agent` means '
-            'you have exclusive control and the human is blocked. `human` means '
-            'the human is in control: you cannot use it until request_control '
-            'is granted. `state` is `connecting`, `ready`, '
-            '`needs_password`, `wrong_password`, `needs_2fa`, '
+        'List the remote desktop sessions you opened or were given control '
+            'of, with their mode. Other sessions of the user are not listed. '
+            '`agent` means you have exclusive control and the human is '
+            'blocked. `human` means the human is in control: you cannot use it '
+            'until request_control is granted. `state` is `connecting`, '
+            '`ready`, `needs_password`, `wrong_password`, `needs_2fa`, '
             '`waiting_for_remote_accept`, `unverified` or `error`, with a '
             '`next_step` when it is not ready. `displays` gives each '
             'display\'s size and position.',
         {},
         [],
         _readOnly,
-        (a) async => structured({'sessions': await backend.listSessions()}),
+        (a) async =>
+            structured({'sessions': await backend.listAgentSessions()}),
         outputSchema: {
           'type': 'object',
           'properties': {

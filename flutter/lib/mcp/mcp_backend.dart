@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
@@ -44,20 +43,6 @@ class RustDeskMcpBackend implements McpBackend {
     if (_stopped) throw McpToolException('The MCP server has stopped.');
   }
 
-  @override
-  Future<List<Map<String, dynamic>>> listPeers() async {
-    return gFFI.recentPeersModel.peers
-        .map((p) => {
-              'id': p.id,
-              'alias': p.alias,
-              'hostname': p.hostname,
-              'username': p.username,
-              'platform': p.platform,
-              'online': p.online,
-            })
-        .toList();
-  }
-
   final Map<String, int> _windowOf = {};
 
   Future<dynamic> _callWindowId(
@@ -91,6 +76,14 @@ class RustDeskMcpBackend implements McpBackend {
   }
 
   @override
+  Future<List<Map<String, dynamic>>> listAgentSessions() async => [
+        for (final s in await listSessions())
+          if (_input.containsKey(bind.sessionMcpConnectionId(
+              sessionId: UuidValue(s['session_id'] as String))))
+            s
+      ];
+
+  /// Every open session, including those the agent may not see.
   Future<List<Map<String, dynamic>>> listSessions() async {
     final windows = rustDeskWinManager.remoteDesktopWindows;
     final answers = await Future.wait(windows.map((id) async {
