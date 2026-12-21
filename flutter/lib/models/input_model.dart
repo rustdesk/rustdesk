@@ -2035,9 +2035,9 @@ class InputModel {
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (e is PointerScrollEvent) {
-      _flushMouseMove();
       final scrollDelta = windowsWheelDelta(e.scrollDelta);
       if (_sendWheelNotchParts(scrollDelta)) return;
+      _flushMouseMove();
       final rawDx = scrollDelta.dx;
       final rawDy = scrollDelta.dy;
       final dominantDelta = rawDx.abs() > rawDy.abs() ? rawDx.abs() : rawDy.abs();
@@ -2089,6 +2089,9 @@ class InputModel {
     if (notch == null) return false;
     final steps = _wheelNotchParts.add(delta, notch);
     if (steps == null) return false;
+    // A fraction that sends no wheel step needs no target position.
+    if (steps.x == 0 && steps.y == 0) return true;
+    _flushMouseMove();
     // One message per step, as the old path sends: an Android peer swipes once
     // per message, whatever its size.
     for (var i = 0; i < steps.x.abs() + steps.y.abs(); i++) {

@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:ui' show Rect;
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter_hbb/common.dart' show SessionID;
+import 'package:flutter_hbb/common.dart'
+    show SessionID, getWindowsWheelScrollLines, isLinuxGdkX11;
 import 'package:flutter_hbb/consts.dart' show kPeerPlatformAndroid;
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/input_model.dart';
@@ -94,6 +95,24 @@ void main() {
     expect(mouse.events, [('', '10')]);
     await tester.pump(const Duration(milliseconds: 20));
     expect(mouse.events, [('', '10'), ('', '100')]);
+  });
+
+  testWidgets('a small wheel delta commits a hover only if it scrolls',
+      (tester) async {
+    hover(10);
+    hover(20);
+    session.input.onPointerSignalImage(
+        const PointerScrollEvent(scrollDelta: Offset(0, 1)));
+    hover(30);
+    await tester.pump(const Duration(milliseconds: 20));
+    final lines = isWindows ? getWindowsWheelScrollLines() : 0;
+    final partial =
+        (isLinux && isLinuxGdkX11()) || (lines >= 1 && lines <= 100);
+    expect(mouse.events, [
+      ('', '10'),
+      if (!partial) ...[('', '20'), ('wheel', '0')],
+      ('', '30'),
+    ]);
   });
 
   testWidgets('a slow bridge catches up after 125 Hz motion stops',
