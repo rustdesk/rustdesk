@@ -752,8 +752,15 @@ class FileController {
     try {
       final needsLegacyScan = !AndroidDocuments.isPath(entry.path) &&
           versionCmp(rootState.target!.ffiModel.pi.version, '1.5.6') < 0;
-      final emptyDirs =
-          await fileFetcher.readEmptyDirs(entry.path, false, true);
+      List<FileDirectory> emptyDirs = const [];
+      try {
+        emptyDirs = await fileFetcher.readEmptyDirs(entry.path, false, true);
+      } on FormatException {
+        rethrow;
+      } catch (err) {
+        debugPrint('Failed to read empty directories for ${entry.path}: $err');
+        showToast('Some empty directories in ${entry.name} may be missing.');
+      }
       List<FileDirectory> legacyEmptyDirs = const [];
       if (needsLegacyScan) {
         // Older peers count hidden links as contents even though they skip them.
@@ -1610,10 +1617,8 @@ class FileFetcher {
     final c = Completer<List<FileDirectory>>();
     tasks[path] = c;
 
-    final timeout = AndroidDocuments.isPath(path)
-        ? _kRemoteReadDirTimeout
-        : const Duration(seconds: 2);
-    Timer(timeout, () {
+    // The peer walks the whole folder, hidden entries included, before it answers.
+    Timer(_kRemoteReadDirTimeout, () {
       if (!identical(tasks[path], c)) return;
       tasks.remove(path);
       c.completeError("Failed to read empty dirs, timeout");

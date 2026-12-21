@@ -76,12 +76,16 @@ class _Fetcher extends FileFetcher {
   List<String> emptyDirectories = [];
   List<String> emptyDirectoriesWithoutHidden = [];
   String? legacyTimeoutPath;
+  String? timeoutPath;
   bool? includeHidden;
 
   @override
   Future<List<FileDirectory>> readEmptyDirs(
       String path, bool isLocal, bool showHidden) async {
     includeHidden = showHidden;
+    if (showHidden && path == timeoutPath) {
+      throw 'Failed to read empty dirs, timeout';
+    }
     if (!showHidden && path == legacyTimeoutPath) {
       throw 'Failed to read empty dirs, timeout';
     }
@@ -178,6 +182,21 @@ void main() {
       '/downloads/first/.empty',
       '/downloads/second/.empty',
     ]);
+  });
+
+  test('a folder scan timeout keeps the rest of the batch', () async {
+    session.ffiModel.pi.version = '1.5.6';
+    fetcher.timeoutPath = '/remote/first';
+    fetcher.emptyDirectories = ['/remote/second/.empty'];
+    final items = SelectedItems(isLocal: false);
+    for (final name in ['first', 'second']) {
+      items.add(Entry()
+        ..name = name
+        ..path = '/remote/$name'
+        ..entryType = 0);
+    }
+    await controller.sendFiles(items, destination);
+    expect(binding.created, ['/downloads/second/.empty']);
   });
 
   test('downloads refuse peer listing names that escape the local folder',
