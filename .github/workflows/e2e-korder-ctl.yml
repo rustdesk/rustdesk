@@ -11,7 +11,6 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   BR: e2e/korder
-  BUILD_RUN: "0"
 jobs:
   ctl:
     strategy:
@@ -31,6 +30,8 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: e2e/korder
+      - name: Read the build run id
+        run: echo "BUILD_RUN=$(tr -dc 0-9 < e2e/korder/RUN)" >> "$GITHUB_ENV"
       - name: Download the builds
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
