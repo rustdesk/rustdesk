@@ -167,8 +167,9 @@ def connect_app():
 
 
 def start_call():
-    """Open the remote page's chat menu and pick "Voice call"."""
-    for attempt in range(6):
+    """Open the remote page's chat menu (the phone icon, an ImageView in the bottom bar on Android
+    when voice calls are supported) and pick "Voice call"."""
+    for attempt in range(5):
         ns = dump()
         if handle_anr(ns):
             continue
@@ -178,21 +179,13 @@ def start_call():
             tap(hit)
             return True
         h = max(n['b'][3] for n in ns) if ns else 2400
-        bar = sorted([n for n in ns if n['click'] and n['enabled'] and not label(n) and n['b'][1] > 0.8 * h
-                      and n['cls'].endswith('Button')], key=lambda n: n['b'][0])
+        chat = [n for n in ns if n['click'] and n['enabled'] and n['b'][1] > 0.85 * h
+                and n['cls'].endswith('ImageView')]
         keep(ns, 'call-bar-%d' % attempt)
-        log('  bottom bar buttons: %s' % [n['b'] for n in bar])
-        # Bar: ... keyboard, gestures, chat, more, then the hide button: try chat first.
-        order = [-3, -2, -4, -5]
-        if attempt < len(order) and len(bar) >= -order[attempt]:
-            tap(center(bar[order[attempt]]))
-            time.sleep(2)
-            ns2 = dump()
-            if not find(ns2, r'^Voice call$') and any(label(n) for n in ns2 if n['b'][1] > 0.5 * h
-                                                      and n['click'] and not n['cls'].endswith('Button')):
-                sh('input keyevent 4')  # close whatever menu this button opened
-                time.sleep(1)
-        time.sleep(1)
+        log('  chat buttons: %s' % [n['b'] for n in chat])
+        if chat:
+            tap(center(chat[0]))
+        time.sleep(2)
     return False
 
 
