@@ -86,6 +86,21 @@ void main() {
     expect(mouse.events.last, ('', '34'));
   });
 
+  testWidgets('a buffered hover yields when the peer moves the cursor',
+      (tester) async {
+    final cursor = session.cursorModel;
+    await cursor.updateCursorPosition({'x': '10', 'y': '100'}, session.id);
+    // Peer cursor changes during the initial two-second grace period are ignored.
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(seconds: 2)));
+    hover(10);
+    hover(100);
+    final sent = List.of(mouse.events);
+    await cursor.updateCursorPosition({'x': '600', 'y': '300'}, session.id);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(mouse.events, sent);
+  });
+
   testWidgets('switching to relative mode keeps a queued press before release',
       (tester) async {
     mouse.delayMoves = true;

@@ -2377,8 +2377,13 @@ class InputModel {
     if (!endBurst && _mouseSend != null) return;
     _pendingMouseMove = null;
     if (endBurst || move == null) _cancelMouseMove();
-    if (move == null || parent.target?.closed != false) return;
+    final session = parent.target;
+    if (move == null || session == null || session.closed) return;
     if (isViewOnly && !showMyCursor) return;
+    if (!isViewOnly) {
+      final cursor = session.cursorModel;
+      if (!cursor.gotMouseControl || cursor.isPeerControlProtected) return;
+    }
     _sendMouseMessage(json.encode(move), ordered: true);
   }
 
