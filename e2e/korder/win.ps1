@@ -1,0 +1,92 @@
+# win.ps1: Windows controller (Input source 2) types into the Linux peer's terminal; base and pr builds alternate.
+param([string]$Secret, [string]$Rd, [string]$Out)
+$ErrorActionPreference = 'Stop'
+New-Item -ItemType Directory -Force $Out | Out-Null
+$lines = [IO.File]::ReadAllLines($Secret)
+$hostIp, $hostPort = $lines[0].Split(':'); $hostPw = $lines[1]
+Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n$hostIp korder-host.test"
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; using System.Threading;
+public static class W {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  static readonly byte[] SC = {0x1E,0x30,0x2E,0x20,0x12,0x21,0x22,0x23,0x17,0x24,0x25,0x26,0x32,0x31,0x18,0x19,0x10,0x13,0x1F,0x14,0x16,0x2F,0x11,0x2D,0x15,0x2C};
+  static void Wait(double ms) { if (ms <= 0) return; var sw = Stopwatch.StartNew(); while (sw.Elapsed.TotalMilliseconds < ms) { } }
+  static void Ev(byte vk, byte sc, bool up, double gap) { keybd_event(vk, sc, up ? 2u : 0u, UIntPtr.Zero); Wait(gap); }
+  // Same event order as xdotool type: Shift down, letter down, letter up, Shift up; gap ms after every event.
+  public static void Type(string s, double gap) {
+    foreach (char c in s) {
+      bool upper = char.IsUpper(c); int i = char.ToLower(c) - 'a';
+      byte vk = (byte)(0x41 + i), sc = SC[i];
+      if (upper) Ev(0xA0, 0x2A, false, gap);
+      Ev(vk, sc, false, gap); Ev(vk, sc, true, gap);
+      if (upper) Ev(0xA0, 0x2A, true, gap);
+    }
+  }
+  public static void Enter() { keybd_event(0x0D, 0x1C, 0, UIntPtr.Zero); Thread.Sleep(40); keybd_event(0x0D, 0x1C, 2, UIntPtr.Zero); }
+}
+"@
+function Log($m) { $t = (Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff'); "$t $m" | Tee-Object -Append "$Out\timeline.txt" }
+function Shot($name) {
+  $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
+  $g = [Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
+  $bmp.Save("$Out\$name.png"); $g.Dispose(); $bmp.Dispose()
+}
+function Ms($n) { Start-Sleep -Milliseconds $n }
+function Click($x, $y) { [W]::SetCursorPos($x, $y) | Out-Null; Ms 100; [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Ms 80; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+function FindWin($match) {
+  $script:found = [IntPtr]::Zero
+  [W]::EnumWindows({ param($h, $l)
+    if ([W]::IsWindowVisible($h)) {
+      $t = New-Object Text.StringBuilder 256; [W]::GetWindowText($h, $t, 256) | Out-Null
+      if (& $match $t.ToString() $h) { $script:found = $h; return $false }
+    }
+    $true }, [IntPtr]::Zero) | Out-Null
+  $script:found
+}
+function Cls($h) { $c = New-Object Text.StringBuilder 256; [W]::GetClassName($h, $c, 256) | Out-Null; $c.ToString() }
+
+$cfg = "$env:APPDATA\RustDesk\config"
+New-Item -ItemType Directory -Force $cfg | Out-Null
+[IO.File]::WriteAllText("$cfg\RustDesk2.toml", "[options]`ncustom-rendezvous-server = '127.0.0.1:1'`nenable-lan-discovery = 'N'`n")
+[IO.File]::WriteAllText("$cfg\RustDesk_local.toml", "[options]`ninput-source = 'Input source 2'`nenable-check-update = 'N'`n")
+$text = 'AbCdEfGhIjKlMnOpQrStUvWxYz'
+
+function Pass($s, $gap, $b, $r, $i) {
+  Log "== FT $s [$s-map-$b-$r-$i]"; Ms 1000
+  [W]::Type($text, $gap); Ms 300; [W]::Enter(); Ms 1500
+}
+function Session($b, $r) {
+  Log "== session $b r$r"
+  Start-Process "$Rd\$b\rustdesk.exe" -ArgumentList '--connect', "korder-host.test:$hostPort", '--password', $hostPw | Out-Null
+  Start-Sleep 40
+  $rd = FindWin { param($t, $h) (Cls $h) -eq 'FLUTTER_RUNNER_WIN32_WINDOW' -and $t -like '*korder-host*' }
+  if ($rd -eq [IntPtr]::Zero) { $rd = FindWin { param($t, $h) (Cls $h) -eq 'FLUTTER_RUNNER_WIN32_WINDOW' -and $t -ne 'RustDesk' } }
+  Log "window found=$($rd -ne [IntPtr]::Zero)"
+  [W]::ShowWindow($rd, 3) | Out-Null; [W]::SetForegroundWindow($rd) | Out-Null; Start-Sleep 3
+  $w = New-Object W+RECT; [W]::GetWindowRect($rd, [ref]$w) | Out-Null
+  Click ([int](($w.Left + $w.Right) / 2)) ([int](($w.Top + $w.Bottom) / 2 + 20)); Ms 1500
+  [W]::Enter(); Ms 1500
+  Shot "$b-r$r-start"
+  foreach ($i in 1..12) { Pass 'win0' 0 $b $r $i }
+  foreach ($i in 1..6) { Pass 'wing15' 15 $b $r $i }
+  foreach ($i in 1..6) { Pass 'wing30' 30 $b $r $i }
+  Shot "$b-r$r-end"
+  Get-Process rustdesk -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep 6
+}
+Log "== start screen $([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width)x$([Windows.Forms.Screen]::PrimaryScreen.Bounds.Height)"
+foreach ($r in 1, 2) { foreach ($b in 'base', 'pr') { Session $b $r } }
+Log '== end'
