@@ -116,7 +116,8 @@ def login(conn, file_transfer=False, platform="Windows"):
 
 
 def content(c):
-    return zstandard.ZstdDecompressor().decompress(c.content, max_output_size=1 << 30) if c.compress else c.content
+    # Streaming: some frames do not carry their content size in the header.
+    return zstandard.ZstdDecompressor().decompressobj().decompress(c.content) if c.compress else c.content
 
 
 def format_list(pairs):
