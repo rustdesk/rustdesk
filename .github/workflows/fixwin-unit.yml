@@ -1,10 +1,10 @@
-# Throwaway: the PR's two Windows unit tests as the PR CI runs them (x64, the Flutter build's features),
-# on the fix and on master with only the test hunks applied (e2e/unit/tests.patch); trigger: e2e/UNITRUN.
+# Throwaway: the PR's Windows clipboard_service tests as the PR CI runs them (x64, the Flutter build's
+# features), on the fix and on its parent with only the new test applied (e2e/unit/tests-pre.patch).
 name: fix r17407 win unit
 
 on:
   push:
-    branches: [e2e/fix-r17407-win]
+    branches: [e2e/fix-r17407-winpre]
     paths: [e2e/UNITRUN]
 
 permissions:
@@ -12,8 +12,8 @@ permissions:
   actions: read
 
 env:
-  BASE_SHA: 51e32937abebe71d2c797188e14c411c8791a03b
-  FIX_SHA: 335387a78ff6088b2e2cc8816a73580d0ddbd8ef
+  BASE_SHA: 335387a78ff6088b2e2cc8816a73580d0ddbd8ef
+  FIX_SHA: e7abfd133d6cb6e209978321afbc75b2214b057a
   BRIDGE_RUN: "50764163152"
   LLVM_VERSION: "15.0.6"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
@@ -70,20 +70,16 @@ jobs:
       - name: Unit tests (as flutter-build.yml's "Run the Rust tests", filtered)
         shell: bash
         run: |
-          if [ "${{ matrix.variant }}" = base ]; then git apply h/e2e/unit/tests.patch; fi
+          if [ "${{ matrix.variant }}" = base ]; then git apply h/e2e/unit/tests-pre.patch; fi
           echo "RustDesk $(git rev-parse HEAD) (${{ matrix.variant }}), runner image: $ImageOS $ImageVersion"
           git diff --stat -- src libs
           FEATURES=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features)
           echo "features: $FEATURES"
-          cargo test --locked --release -p clipboard --lib --no-run
           cargo test --locked --release --lib --features "$FEATURES" --no-run
           set +e
-          timeout 600 cargo test --locked --release -p clipboard --lib -- file_format_list_does_not_register_unrelated_names > clip-test.txt 2>&1
-          c1=$?
           timeout 600 cargo test --locked --release --lib --features "$FEATURES" -- windows_tests > root-test.txt 2>&1
           c2=$?
-          tail -30 clip-test.txt; tail -40 root-test.txt
+          tail -40 root-test.txt
           echo "(exit 124 = still running after 600 s)"
-          echo "UNIT-${{ matrix.variant }} clipboard file_format_list_does_not_register_unrelated_names: exit $c1"
-          echo "UNIT-${{ matrix.variant }} root windows_tests (clipboard_timeout_disconnects_cm): exit $c2"
-          grep -h "^test .* \.\.\. \|test result\|panicked\|assertion" clip-test.txt root-test.txt
+          echo "UNIT-${{ matrix.variant }} root windows_tests: exit $c2"
+          grep -h "^test .* \.\.\. \|test result\|panicked\|assertion" root-test.txt
