@@ -247,8 +247,15 @@ fn read_empty_dirs_recursive(
     if path.is_dir() {
         // to-do: symbol link handling, cp the link rather than the content
         // to-do: file mode, for unix
-        let fd = read_dir(path, include_hidden)?;
-        if fd.entries.is_empty() {
+        let mut fd = read_dir(path, include_hidden)?;
+        // Links are skipped by the file transfer, so they cannot populate a folder.
+        if fd.entries.iter().all(|entry| {
+            matches!(
+                entry.entry_type.enum_value(),
+                Ok(FileType::FileLink | FileType::DirLink)
+            )
+        }) {
+            fd.entries.clear();
             dirs.push(fd);
         } else {
             for entry in fd.entries.iter() {
@@ -1777,6 +1784,20 @@ mod tests {
             expected,
             err
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transfer_preserves_folder_containing_only_a_hidden_link() {
+        let root = TestTempDir::new("rustdesk_hidden_link");
+        let folder = root.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink("missing", folder.join(".link")).unwrap();
+
+        let dirs = get_empty_dirs_recursive(&get_string(&root.path), true).unwrap();
+        assert_eq!(dirs.len(), 1);
+        assert_eq!(dirs[0].path, get_string(&folder));
+        assert!(dirs[0].entries.is_empty());
     }
 
     #[test]
