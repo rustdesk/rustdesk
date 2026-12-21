@@ -22,6 +22,11 @@ final List<RegExp> _kMcpDirectAddress = [
 bool mcpIsDirectAddress(String id) =>
     _kMcpDirectAddress.any((r) => r.hasMatch(id));
 
+const String mcpInputDisabledMessage =
+    'Input does not reach this peer: the session is in View Mode, or the '
+    'remote side has turned off keyboard and mouse control. Ask the user to '
+    'change that in the RustDesk window.';
+
 const String mcpNotReadyMessage =
     'The session is not ready yet: it is still connecting or waiting for '
     'authentication. Check the RustDesk window, then call list_sessions and '

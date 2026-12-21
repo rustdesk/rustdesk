@@ -119,6 +119,10 @@ Map<String, dynamic> _describe(String peerId, FFI ffi) {
     else if (pending?.message != null)
       'message': pending!.message,
     if (ready) ...{
+      // The condition the native remote_action check uses.
+      'input_allowed': ffi.ffiModel.keyboard &&
+          !bind.sessionGetToggleOptionSync(
+              sessionId: ffi.sessionId, arg: kOptionToggleViewOnly),
       'screenshot_supported': screenshots,
       'screenshot_displays': [
         if (screenshots)

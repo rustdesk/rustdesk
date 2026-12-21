@@ -27,6 +27,12 @@ class _Model extends FfiModel {
 class _Binding extends Fake implements RustdeskImpl {
   bool ready = false;
   bool lastTab = true;
+  bool viewOnly = false;
+
+  @override
+  bool sessionGetToggleOptionSync(
+          {required UuidValue sessionId, required String arg, dynamic hint}) =>
+      arg == kOptionToggleViewOnly && viewOnly;
 
   @override
   String? sessionGetCommonSync(
@@ -102,6 +108,9 @@ void main() {
     expect(await describe(), containsPair('ready', false));
     session.ffiModel.waitForFirstImage.value = false;
     expect(await describe(), containsPair('ready', true));
+    expect(await describe(), containsPair('input_allowed', true));
+    binding.viewOnly = true;
+    expect(await describe(), containsPair('input_allowed', false));
   });
 
   test('a connection without a verified peer identity is never ready',

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -175,6 +176,7 @@ void main() {
         return call.method == 'createWindow' ? 1 : null;
       });
       final humanTab = Uuid().v4();
+      var inputAllowed = true;
       messenger.setMockMethodCallHandler(events, (call) async {
         if (call.method == kWindowEventNewRemoteDesktop) {
           final args = jsonDecode(call.arguments['arguments']);
@@ -186,7 +188,8 @@ void main() {
               'peer_id': '123',
               'session_id': binding.tab,
               'ready': true,
-              'state': 'ready'
+              'state': 'ready',
+              'input_allowed': inputAllowed,
             }
           ]);
         }
@@ -211,6 +214,10 @@ void main() {
         expect(session['session_id'], binding.tab);
         expect(session['mode'], 'agent');
         expect(binding.grant, isNotEmpty);
+        // View Mode, or the remote side turned off keyboard and mouse.
+        inputAllowed = false;
+        await expectLater(backend.pressKey(binding.tab, 'a', const []),
+            toolError(mcpInputDisabledMessage));
         // RustDesk ended the grant, e.g. after an unverified reconnect.
         binding.grant = '';
         expect((await backend.connect('123'))['mode'], 'human');
@@ -254,6 +261,28 @@ void main() {
     expect(await expired, isNull);
     await tester.pump();
     expect(find.text('Agent control request'), findsNothing);
+  });
+
+  testWidgets('a denial between two connect calls reaches the next call',
+      (tester) async {
+    var asked = 0;
+    final answer = Completer<bool?>();
+    final backend = _Backend((_) {
+      asked++;
+      return answer.future;
+    });
+    final first = backend.connect('123');
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 25));
+    expect((await first)['state'], 'opening');
+    answer.complete(false);
+    await tester.pump();
+    const denied = 'The user denied the connection to 123.';
+    await expectLater(backend.connect('123'), toolError(denied));
+    expect(asked, 1);
+    // Once reported, the next call asks the user again.
+    await expectLater(backend.connect('123'), toolError(denied));
+    expect(asked, 2);
   });
 
   testWidgets('a repeated connect reports approval expiry as a tool error',

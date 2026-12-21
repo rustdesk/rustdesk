@@ -166,12 +166,19 @@ class RustDeskMcpBackend implements McpBackend {
     if (s['mode'] != 'agent') {
       throw McpToolException(mcpHumanControlMessage);
     }
+    if (s['input_allowed'] == false) {
+      throw McpToolException(mcpInputDisabledMessage);
+    }
     return s;
   }
 
   /// Connections still waiting for approval or for their window, by peer id.
   /// They outlive the call that started them, so a late answer is kept.
   final _opening = McpSingleFlight<({String sessionId, McpInputState input})>();
+
+  /// Why an opening failed while no connect call was waiting for it, by peer
+  /// id. The next connect call reports it instead of asking the user again.
+  final Map<String, McpToolException> _openFailures = {};
 
   /// Pending control requests, by native connection id.
   final Map<String, ({String id, Future<McpInputState?> result})>
@@ -268,6 +275,7 @@ class RustDeskMcpBackend implements McpBackend {
     _stopped = true;
     final cancelled = _controlRequests.values.map((r) => r.id).toList();
     _controlRequests.clear();
+    _openFailures.clear();
     // Start every release before awaiting so all session queues are cancelled.
     try {
       await Future.wait(_input.keys.toList().map(_releaseConnection));
@@ -284,6 +292,8 @@ class RustDeskMcpBackend implements McpBackend {
     final deadline = DateTime.now().add(_kCallBudget);
     var opening = _opening.pending(peerId);
     if (opening == null) {
+      final failure = _openFailures.remove(peerId);
+      if (failure != null) throw failure;
       for (final s in await listSessions()) {
         if (s['peer_id'] == peerId) return s;
       }
@@ -292,11 +302,14 @@ class RustDeskMcpBackend implements McpBackend {
       // approval flow. Nothing can interleave between this check and the
       // registration it guards, and only the operation that registered an
       // entry can remove it.
-      opening = _opening.start(peerId, () => _open(peerId));
+      opening = _opening.start(peerId, () => _openRecordingFailure(peerId));
     }
     final ({String sessionId, McpInputState input}) opened;
     try {
       opened = await opening.timeout(deadline.difference(DateTime.now()));
+    } on McpToolException {
+      _openFailures.remove(peerId);
+      rethrow;
     } on TimeoutException {
       return {
         'peer_id': peerId,
@@ -315,6 +328,18 @@ class RustDeskMcpBackend implements McpBackend {
         input: input);
     _checkGrant(sessionId, input);
     return settled;
+  }
+
+  // Records the failure before any caller sees it, so a caller that receives
+  // it directly can clear it again.
+  Future<({String sessionId, McpInputState input})> _openRecordingFailure(
+      String peerId) async {
+    try {
+      return await _open(peerId);
+    } on McpToolException catch (e) {
+      _openFailures[peerId] = e;
+      rethrow;
+    }
   }
 
   Future<({String sessionId, McpInputState input})> _open(String peerId) async {
