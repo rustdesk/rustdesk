@@ -1864,18 +1864,10 @@ fn need_to_uppercase(en: &mut Enigo) -> bool {
     get_modifier_state(Key::Shift, en) || get_modifier_state(Key::CapsLock, en)
 }
 
-#[cfg(target_os = "linux")]
-fn input_legacy_text_char(en: &mut Enigo, c: char) {
-    // Greeters without a clipboard display need a complete keystroke on press.
-    #[cfg(feature = "drm")]
-    if super::uinput::greeter_maps_character(c) {
-        en.key_click(Key::Layout(c));
-        return;
-    }
-    input_char_via_clipboard_server(en, c);
-}
-
 fn process_chr(en: &mut Enigo, chr: u32, down: bool, _hotkey: bool) {
+    // On Wayland with uinput mode:
+    // - ASCII printable: input via key events (custom keyboard path, e.g. portal keysym)
+    // - Non-ASCII uses clipboard paste unless the greeter needs a full keystroke on press.
     #[cfg(target_os = "linux")]
     if !crate::platform::linux::is_x11() && wayland_use_uinput() {
         // Skip clipboard for hotkeys (Ctrl/Alt/Meta pressed)
@@ -1888,7 +1880,12 @@ fn process_chr(en: &mut Enigo, chr: u32, down: bool, _hotkey: bool) {
                         en.key_up(Key::Layout(c));
                     }
                 } else if down {
-                    input_legacy_text_char(en, c);
+                    #[cfg(feature = "drm")]
+                    if super::uinput::greeter_maps_character(c) {
+                        en.key_click(Key::Layout(c));
+                        return;
+                    }
+                    input_char_via_clipboard_server(en, c);
                 }
             } else {
                 log::warn!(
