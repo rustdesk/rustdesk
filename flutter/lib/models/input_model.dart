@@ -981,14 +981,14 @@ class InputModel {
     _localFlutterShortcuts.recordForwardedKey(physical,
         down: down,
         release: () => mapMode
-            ? bind.sessionHandleFlutterKeyEvent(
+            ? _sessionHandleFlutterKeyEvent(
                 sessionId: sessionId,
                 character: '',
                 usbHid: physical.usbHidUsage & 0xFFFF,
                 lockModes: _buildLockModes(false),
                 downOrUp: false,
               )
-            : bind.sessionInputKey(
+            : _sessionInputKey(
                 sessionId: sessionId,
                 name: physicalKeyMap[physical.usbHidUsage] ??
                     logicalKeyMap[logical.keyId] ??
@@ -1078,7 +1078,7 @@ class InputModel {
         _localFlutterShortcuts.recordReleasedModifiers([entry.value]);
       }
       if (isWebDesktop && keyboardMode == kKeyMapMode) {
-        releases.add(bind.sessionHandleFlutterKeyEvent(
+        releases.add(_sessionHandleFlutterKeyEvent(
           sessionId: sessionId,
           character: '',
           usbHid: entry.value.usbHidUsage & 0xFFFF,
@@ -1087,7 +1087,7 @@ class InputModel {
         ));
       } else {
         final label = physicalKeyMap[entry.value.usbHidUsage] ?? entry.key.keyLabel;
-        releases.add(bind.sessionInputKey(
+        releases.add(_sessionInputKey(
           sessionId: sessionId,
           name: label,
           down: false,
@@ -1136,7 +1136,7 @@ class InputModel {
       bool down, Set<LogicalKeyboardKey> pressed, bool swapCtrlCmd) {
     // Choose the pre-swap key that reaches Windows as Ctrl.
     if (isWebDesktop) {
-      return bind.sessionHandleFlutterKeyEvent(
+      return _sessionHandleFlutterKeyEvent(
         sessionId: sessionId,
         character: '',
         usbHid: (swapCtrlCmd
@@ -1148,7 +1148,7 @@ class InputModel {
         downOrUp: down,
       );
     }
-    return bind.sessionInputKey(
+    return _sessionInputKey(
       sessionId: sessionId,
       name: swapCtrlCmd ? 'Meta' : 'VK_CONTROL',
       down: down,
@@ -1208,7 +1208,7 @@ class InputModel {
     }
     // A single press message, so Ctrl cannot stay down on the peer. Meta keeps
     // the legacy modifier sync from releasing Win before Ctrl.
-    bind.sessionInputKey(
+    _sessionInputKey(
       sessionId: sessionId,
       name: 'VK_CONTROL',
       down: false,
@@ -1291,11 +1291,70 @@ class InputModel {
     return null;
   }
 
+  // Each bridge call runs on one of several Rust workers, so a key event sent
+  // while the previous one is still running can reach the peer first.
+  Future<void> _keySent = Future.value();
+
+  Future<void> _sendKeyInOrder(Future<void> Function() send) {
+    final sent = _keySent.then((_) => send());
+    _keySent = sent.catchError((Object e) {
+      debugPrint('[InputModel] failed to send a key event: $e');
+    });
+    return sent;
+  }
+
+  Future<void> _sessionInputKey(
+          {required SessionID sessionId,
+          required String name,
+          required bool down,
+          required bool press,
+          required bool alt,
+          required bool ctrl,
+          required bool shift,
+          required bool command}) =>
+      _sendKeyInOrder(() => bind.sessionInputKey(
+          sessionId: sessionId,
+          name: name,
+          down: down,
+          press: press,
+          alt: alt,
+          ctrl: ctrl,
+          shift: shift,
+          command: command));
+
+  Future<void> _sessionHandleFlutterKeyEvent(
+          {required SessionID sessionId,
+          required String character,
+          required int usbHid,
+          required int lockModes,
+          required bool downOrUp}) =>
+      _sendKeyInOrder(() => bind.sessionHandleFlutterKeyEvent(
+          sessionId: sessionId,
+          character: character,
+          usbHid: usbHid,
+          lockModes: lockModes,
+          downOrUp: downOrUp));
+
+  Future<void> _sessionHandleFlutterRawKeyEvent(
+          {required SessionID sessionId,
+          required String name,
+          required int platformCode,
+          required int positionCode,
+          required int lockModes,
+          required bool downOrUp}) =>
+      _sendKeyInOrder(() => bind.sessionHandleFlutterRawKeyEvent(
+          sessionId: sessionId,
+          name: name,
+          platformCode: platformCode,
+          positionCode: positionCode,
+          lockModes: lockModes,
+          downOrUp: downOrUp));
+
   /// Send Key Event
   void newKeyboardMode(
       String character, int usbHid, bool down, bool iosCapsLock) {
     final lockModes = _buildLockModes(iosCapsLock);
-    bind.sessionHandleFlutterKeyEvent(
+    _sessionHandleFlutterKeyEvent(
         sessionId: sessionId,
         character: character,
         usbHid: usbHid,
@@ -1342,7 +1401,7 @@ class InputModel {
   void inputRawKey(String name, int platformCode, int positionCode, bool down,
       bool iosCapsLock) {
     final lockModes = _buildLockModes(iosCapsLock);
-    bind.sessionHandleFlutterRawKeyEvent(
+    _sessionHandleFlutterRawKeyEvent(
         sessionId: sessionId,
         name: name,
         platformCode: platformCode,
@@ -1396,7 +1455,7 @@ class InputModel {
   void inputKey(String name, {bool? down, bool? press}) {
     if (!keyboardPerm) return;
     if (isViewCamera) return;
-    bind.sessionInputKey(
+    _sessionInputKey(
         sessionId: sessionId,
         name: name,
         down: down ?? false,
@@ -1618,7 +1677,7 @@ class InputModel {
     ];
 
     for (final key in modifiersToRelease) {
-      bind.sessionInputKey(
+      _sessionInputKey(
         sessionId: sessionId,
         name: key,
         down: false,

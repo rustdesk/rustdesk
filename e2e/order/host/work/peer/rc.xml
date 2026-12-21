@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <keyboard>
+    <keybind key="W-a"><action name="Execute"><command>sh -c "echo $(date -u +%H:%M:%S.%3N) W-a >> /work/peer-hotkeys.log"</command></action></keybind>
+    <keybind key="W-b"><action name="Execute"><command>sh -c "echo $(date -u +%H:%M:%S.%3N) W-b >> /work/peer-hotkeys.log"</command></action></keybind>
+    <keybind key="A-a"><action name="Execute"><command>sh -c "echo $(date -u +%H:%M:%S.%3N) A-a >> /work/peer-hotkeys.log"</command></action></keybind>
+    <keybind key="A-b"><action name="Execute"><command>sh -c "echo $(date -u +%H:%M:%S.%3N) A-b >> /work/peer-hotkeys.log"</command></action></keybind>
+    <keybind key="C-m"><action name="Execute"><command>sh -c "echo $(date -u +%H:%M:%S.%3N) C-m >> /work/peer-hotkeys.log"</command></action></keybind>
+  </keyboard>
+</openbox_config>
