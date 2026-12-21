@@ -1,0 +1,5 @@
+# Locked, hash-checked CMake for vcpkg on Linux ARM64.
+# Install with: python3 -m pip install --user --only-binary=:all: --require-hashes -r .github/requirements/vcpkg-cmake.txt
+# Wheel for Python 3.8+ on manylinux2014_aarch64 (glibc, ubuntu-22.04-arm).
+cmake==4.3.0 \
+    --hash=sha256:3a1733fdaefa397f8ff721dcc6bf2e86f0397391841a5cfd6f77162694046b05
