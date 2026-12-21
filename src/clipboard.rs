@@ -350,38 +350,52 @@ fn decode_clipboards(
     available: &AtomicUsize,
 ) -> ResultType<(Vec<Clipboard>, ClipboardReservation<'_>)> {
     const MAX_DECOMPRESSED_ENTRY: usize = 256 * 1024 * 1024;
-    let mut reservation = ClipboardReservation {
-        available,
-        bytes: 0,
-    };
-    let mut decoded = clipboards;
-    for cb in &mut decoded {
-        let mut limit = message_limit - reservation.bytes;
+    let mut sizes = Vec::new();
+    sizes.try_reserve_exact(clipboards.len())?;
+    let mut total = 0;
+    for cb in &clipboards {
+        let limit = message_limit - total;
         let size = if cb.compress {
-            limit = limit
-                .min(MAX_DECOMPRESSED_ENTRY)
-                .min(available.load(Ordering::Relaxed));
-            decompressed_size(&cb.content, limit)?
+            match decompressed_size(&cb.content, MAX_DECOMPRESSED_ENTRY) {
+                Ok(size) if size <= MAX_DECOMPRESSED_ENTRY => size,
+                // Keep other formats, such as the PNG fallback for oversized RGBA.
+                _ => 0,
+            }
         } else {
             cb.content.len()
         };
         if size > limit {
             bail!("clipboard entry exceeds the remaining {limit} bytes");
         }
-        if available
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                n.checked_sub(size)
-            })
-            .is_err()
-        {
-            bail!("too much clipboard data in flight");
-        }
-        reservation.bytes += size;
+        total += size;
+        sizes.push(size);
+    }
+    if available
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            n.checked_sub(total)
+        })
+        .is_err()
+    {
+        bail!("too much clipboard data in flight");
+    }
+    let reservation = ClipboardReservation {
+        available,
+        bytes: total,
+    };
+    let mut decoded = clipboards;
+    for (cb, size) in decoded.iter_mut().zip(sizes) {
         if cb.compress {
             let mut data = Vec::new();
             data.try_reserve_exact(size)?;
-            zstd::bulk::Decompressor::new()?.decompress_to_buffer(&cb.content, &mut data)?;
-            cb.content = data.into();
+            cb.content = if size > 0
+                && zstd::bulk::Decompressor::new()
+                    .and_then(|mut d| d.decompress_to_buffer(&cb.content, &mut data))
+                    .is_ok_and(|n| n == size)
+            {
+                data.into()
+            } else {
+                Default::default()
+            };
             cb.compress = false;
         }
     }
