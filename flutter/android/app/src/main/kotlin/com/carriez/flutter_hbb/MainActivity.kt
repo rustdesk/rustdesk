@@ -113,13 +113,17 @@ class MainActivity : FlutterActivity() {
     private fun localPosition(ev: MotionEvent): Pair<Float, Float> {
         val view = findViewById<View>(FlutterActivity.FLUTTER_VIEW_ID)
         if (view != null) {
-            view.getLocationOnScreen(flutterViewLocation)
+            // Use window-local event coordinates: synthetic events dispatched
+            // to the activity are window-relative, while rawX/rawY are screen
+            // coordinates. Mixing raw coordinates with the on-screen location
+            // double-counts the window offset (e.g. the status bar inset).
+            view.getLocationInWindow(flutterViewLocation)
             return Pair(
-                ev.rawX - flutterViewLocation[0],
-                ev.rawY - flutterViewLocation[1]
+                ev.x - flutterViewLocation[0],
+                ev.y - flutterViewLocation[1]
             )
         }
-        return Pair(ev.rawX, ev.rawY)
+        return Pair(ev.x, ev.y)
     }
 
     private fun clearTrackpadGesture() {
