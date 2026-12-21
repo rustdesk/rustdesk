@@ -395,6 +395,35 @@ pub mod service {
 
     const RAW_KEY_STATE_ERROR_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
+    // The kernel creates /dev/input/eventN with root-only permissions, and udev
+    // applies the input group's ones a moment later. Opening the new node right
+    // away fails with EACCES under that window (more than 600 ms under load), and
+    // a dropped VirtualDevice is destroyed, so the keyboard would never exist.
+    // Retry while the error is a permission one, and give up on anything else.
+    const UINPUT_OPEN_RETRIES: u32 = 20;
+    const UINPUT_OPEN_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+    /// Opens something that udev may still be setting up, retrying only while the
+    /// error is `EACCES`. Any other error, or the last attempt, is returned as is.
+    pub(crate) fn open_retrying_permission_denied<T>(
+        retries: u32,
+        interval: std::time::Duration,
+        mut open: impl FnMut() -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        for attempt in 1..=retries {
+            match open() {
+                Ok(value) => return Ok(value),
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::PermissionDenied && attempt < retries =>
+                {
+                    std::thread::sleep(interval);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        unreachable!()
+    }
+
     lazy_static::lazy_static! {
     static ref KEY_MAP: HashMap<enigo::Key, evdev::Key> = HashMap::from(
         [
@@ -746,12 +775,19 @@ pub mod service {
         leds.insert(evdev::LedType::LED_SCROLLL);
         let mut miscs = AttributeSet::<evdev::MiscType>::new();
         miscs.insert(evdev::MiscType::MSC_SCAN);
-        let keyboard = VirtualDeviceBuilder::new()?
-            .name("RustDesk UInput Keyboard")
-            .with_keys(&keys)?
-            .with_leds(&leds)?
-            .with_miscs(&miscs)?
-            .build()?;
+        // Each failed attempt drops its builder, so retry the whole build.
+        let keyboard = open_retrying_permission_denied(
+            UINPUT_OPEN_RETRIES,
+            UINPUT_OPEN_RETRY_INTERVAL,
+            || {
+                VirtualDeviceBuilder::new()?
+                    .name("RustDesk UInput Keyboard")
+                    .with_keys(&keys)?
+                    .with_leds(&leds)?
+                    .with_miscs(&miscs)?
+                    .build()
+            },
+        )?;
         Ok(keyboard)
     }
 
@@ -1320,6 +1356,8 @@ pub mod service {
 
 // https://github.com/emrebicer/mouce
 mod mouce {
+    use crate::server::uinput::service::open_retrying_permission_denied;
+    use std::thread;
     use std::{
         fs::File,
         io::{Error, ErrorKind, Result},
@@ -1328,11 +1366,25 @@ mod mouce {
             raw::{c_char, c_int, c_long, c_uint, c_ulong, c_ushort},
             unix::{fs::OpenOptionsExt, io::AsRawFd},
         },
-        thread,
         time::Duration,
     };
 
     pub const O_NONBLOCK: c_int = 2048;
+
+    /// /dev/uinput is created by the module and handed to the input group by udev
+    /// asynchronously, so a start that races that window gets EACCES. Same retry as
+    /// `create_uinput_keyboard`, which opens the event node the kernel creates.
+    const OPEN_RETRIES: u32 = 20;
+    const OPEN_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+
+    fn open_uinput_with_retry() -> Result<File> {
+        open_retrying_permission_denied(OPEN_RETRIES, OPEN_RETRY_INTERVAL, || {
+            File::options()
+                .write(true)
+                .custom_flags(O_NONBLOCK)
+                .open("/dev/uinput")
+        })
+    }
 
     /// ioctl and uinput definitions
     const UI_ABS_SETUP: c_ulong = 1075598596;
@@ -1451,10 +1503,7 @@ mod mouce {
     impl UInputMouseManager {
         pub fn new(rng_x: (i32, i32), rng_y: (i32, i32)) -> Result<Self> {
             let manager = UInputMouseManager {
-                uinput_file: File::options()
-                    .write(true)
-                    .custom_flags(O_NONBLOCK)
-                    .open("/dev/uinput")?,
+                uinput_file: open_uinput_with_retry()?,
             };
             let fd = manager.uinput_file.as_raw_fd();
             unsafe {
@@ -1682,6 +1731,11 @@ mod mouce {
     #[cfg(test)]
     mod tests {
         use super::half_away_from_zero;
+        use crate::server::uinput::service::open_retrying_permission_denied;
+        use std::{
+            io::{Error, ErrorKind},
+            time::Duration,
+        };
 
         #[test]
         fn relative_moves_are_symmetric() {
@@ -1700,6 +1754,32 @@ mod mouce {
                     "v = {v}"
                 );
             }
+        }
+
+        #[test]
+        fn a_permission_denied_open_is_retried() {
+            let mut attempts = 0;
+            let result = open_retrying_permission_denied(3, Duration::ZERO, || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(Error::from(ErrorKind::PermissionDenied))
+                } else {
+                    Ok("opened")
+                }
+            });
+            assert_eq!(result.unwrap(), "opened");
+            assert_eq!(attempts, 3);
+        }
+
+        #[test]
+        fn any_other_open_error_is_returned_at_once() {
+            let mut attempts = 0;
+            let result = open_retrying_permission_denied(3, Duration::ZERO, || {
+                attempts += 1;
+                Err::<(), _>(Error::from(ErrorKind::NotFound))
+            });
+            assert_eq!(result.unwrap_err().kind(), ErrorKind::NotFound);
+            assert_eq!(attempts, 1);
         }
     }
 }
