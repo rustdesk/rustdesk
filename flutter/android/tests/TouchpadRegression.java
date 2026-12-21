@@ -23,6 +23,10 @@ public final class TouchpadRegression {
         verifyMouseEvent(touchpad, MotionEvent.ACTION_CANCEL, 0);
         System.out.println("PASS canceled touchpad input stays canceled");
 
+        verifyMouseEvent(touchpad, MotionEvent.ACTION_UP, MotionEvent.BUTTON_BACK);
+        verifyMouseEvent(touchpad, MotionEvent.ACTION_UP, MotionEvent.BUTTON_SECONDARY);
+        System.out.println("PASS primary release preserves other held buttons");
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             int swipe = MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE;
             verifyMouseEvent(touchpad, MotionEvent.ACTION_DOWN, 0, swipe, 31, 73);

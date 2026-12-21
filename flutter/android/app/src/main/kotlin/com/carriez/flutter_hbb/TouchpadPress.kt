@@ -23,7 +23,8 @@ internal fun normalizeTouchpadPress(event: MotionEvent): MotionEvent? {
             // Flutter treats a buttonless mouse sequence as a trackpad pan.
             if (event.buttonState != 0 || twoFingerPan) event.actionMasked else return null
         MotionEvent.ACTION_UP ->
-            if (event.buttonState == 0) event.actionMasked else return null
+            if ((event.buttonState and MotionEvent.BUTTON_PRIMARY) == 0)
+                event.actionMasked else return null
         MotionEvent.ACTION_CANCEL -> event.actionMasked
         else -> return null
     }
@@ -39,7 +40,7 @@ internal fun normalizeTouchpadPress(event: MotionEvent): MotionEvent? {
     return MotionEvent.obtain(
         event.downTime, event.eventTime, action, 1,
         arrayOf(pointer), arrayOf(coordinates), event.metaState,
-        if (action == MotionEvent.ACTION_UP) 0 else event.buttonState,
+        event.buttonState,
         event.xPrecision, event.yPrecision, event.deviceId, event.edgeFlags,
         event.source, event.flags
     )
