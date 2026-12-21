@@ -558,11 +558,12 @@ class MainService : Service() {
         }
         return startMicrophoneCapture {
             audioRecordHandle.onVoiceCallStarted(mediaProjection)
-        }
+        }.also { _isAudioStart = it }
     }
 
     @Synchronized
     fun onVoiceCallClosed(): Boolean {
+        _isAudioStart = false
         captureRestartInVoiceCall = false
         return stopMicrophoneCapture {
             audioRecordHandle.onVoiceCallClosed(mediaProjection)
@@ -601,7 +602,7 @@ class MainService : Service() {
             return false
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !isAudioStart) {
             val audioStarted = if (inVoiceCall) {
                 switchToVoiceCall()
             } else {
@@ -665,6 +666,10 @@ class MainService : Service() {
         // https://github.com/rustdesk/rustdesk/issues/4118#issuecomment-1515666629
         surface?.release()
 
+        // A host-side hangup can switch the shared recorder back to playback during an outgoing call.
+        if (isAudioStart && audioRecordHandle.isVoiceCallActive()) {
+            return
+        }
         // release audio
         stopMicrophoneCapture {
             _isAudioStart = false
