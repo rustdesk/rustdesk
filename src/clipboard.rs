@@ -5,7 +5,11 @@ use arboard::{LinuxClipboardKind, SetExtLinux};
 use hbb_common::{bail, log, ResultType};
 use base::message_proto::*;
 use std::{
-    sync::{Arc, Mutex},
+    io::{self, Read},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -312,8 +316,104 @@ pub fn check_clipboard_cm() -> ResultType<MultiClipboards> {
     }
 }
 
+struct ClipboardReservation<'a> {
+    available: &'a AtomicUsize,
+    bytes: usize,
+}
+
+impl Drop for ClipboardReservation<'_> {
+    fn drop(&mut self) {
+        self.available.fetch_add(self.bytes, Ordering::Relaxed);
+    }
+}
+
+fn decompressed_size(content: &[u8], limit: usize) -> ResultType<usize> {
+    use zstd::zstd_safe::{find_frame_compressed_size, get_frame_content_size};
+
+    // RustDesk sends one sized frame. A header only describes the first frame.
+    let size = match get_frame_content_size(content) {
+        Ok(Some(size)) if find_frame_compressed_size(content) == Ok(content.len()) => size,
+        _ => {
+            // Count unsized or concatenated frames without growing an output buffer.
+            // Cap the decoder's own history at 8 MiB (RustDesk level 3 uses up to 2 MiB).
+            let mut decoder = zstd::Decoder::with_buffer(content)?;
+            decoder.window_log_max(23)?;
+            io::copy(&mut decoder.take(limit as u64 + 1), &mut io::sink())?
+        }
+    };
+    Ok(usize::try_from(size)?)
+}
+
+fn decode_clipboards(
+    clipboards: Vec<Clipboard>,
+    message_limit: usize,
+    available: &AtomicUsize,
+) -> ResultType<(Vec<Clipboard>, ClipboardReservation<'_>)> {
+    const MAX_DECOMPRESSED_ENTRY: usize = 256 * 1024 * 1024;
+    let mut reservation = ClipboardReservation {
+        available,
+        bytes: 0,
+    };
+    let mut decoded = clipboards;
+    for cb in &mut decoded {
+        let mut limit = message_limit - reservation.bytes;
+        let size = if cb.compress {
+            limit = limit
+                .min(MAX_DECOMPRESSED_ENTRY)
+                .min(available.load(Ordering::Relaxed));
+            decompressed_size(&cb.content, limit)?
+        } else {
+            cb.content.len()
+        };
+        if size > limit {
+            bail!("clipboard entry exceeds the remaining {limit} bytes");
+        }
+        if available
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                n.checked_sub(size)
+            })
+            .is_err()
+        {
+            bail!("too much clipboard data in flight");
+        }
+        reservation.bytes += size;
+        if cb.compress {
+            let mut data = Vec::new();
+            data.try_reserve_exact(size)?;
+            zstd::bulk::Decompressor::new()?.decompress_to_buffer(&cb.content, &mut data)?;
+            cb.content = data.into();
+            cb.compress = false;
+        }
+    }
+    Ok((decoded, reservation))
+}
+
+fn decode_received_clipboards(
+    clipboards: Vec<Clipboard>,
+) -> Option<(Vec<Clipboard>, ClipboardReservation<'static>)> {
+    // A copy can carry 256 MiB of RGBA and a similarly sized PNG, plus other formats.
+    const MESSAGE_LIMIT: usize = 544 * 1024 * 1024;
+    // Leave room for two concurrent 8K copies with both image formats.
+    static AVAILABLE: AtomicUsize = AtomicUsize::new(576 * 1024 * 1024);
+    match decode_clipboards(clipboards, MESSAGE_LIMIT, &AVAILABLE) {
+        Ok(decoded) => Some(decoded),
+        Err(err) => {
+            hbb_common::throttled_log!(
+                Duration::from_secs(60),
+                warn,
+                "Dropping clipboard message: {err}"
+            );
+            None
+        }
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 fn update_clipboard_(multi_clipboards: Vec<Clipboard>, side: ClipboardSide) {
+    let Some((multi_clipboards, _reservation)) = decode_received_clipboards(multi_clipboards)
+    else {
+        return;
+    };
     let to_update_data = proto::from_multi_clipboards(multi_clipboards);
     if to_update_data.is_empty() {
         return;
@@ -922,6 +1022,57 @@ mod proto {
     }
 }
 
+#[cfg(test)]
+mod decode_tests {
+    use super::{decode_clipboards, AtomicUsize, Clipboard};
+
+    fn compressed(text: &[u8]) -> Clipboard {
+        Clipboard {
+            compress: true,
+            content: hbb_common::compress::compress(text).into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn counts_compressed_and_plain_entries_together() {
+        let available = AtomicUsize::new(68);
+        let clips = vec![
+            compressed(&[b'x'; 64]),
+            Clipboard {
+                content: b"text".as_slice().into(),
+                ..Default::default()
+            },
+        ];
+        assert!(decode_clipboards(clips.clone(), 67, &available).is_err());
+        let (decoded, _reservation) = decode_clipboards(clips, 68, &available).unwrap();
+        assert_eq!(&decoded[0].content[..], &[b'x'; 64]);
+        assert_eq!(&decoded[1].content[..], b"text");
+    }
+
+    #[test]
+    fn rejects_overlapping_messages_until_the_first_is_dropped() {
+        let available = AtomicUsize::new(100);
+        let decode = || decode_clipboards(vec![compressed(&[b'x'; 64])], 64, &available);
+        let first = decode().unwrap();
+        assert!(decode().is_err());
+        drop(first);
+        assert!(decode().is_ok());
+    }
+
+    #[test]
+    fn counts_all_frames_in_a_stream() {
+        let available = AtomicUsize::new(6);
+        let mut clip = compressed(b"abc");
+        let mut frames = clip.content.to_vec();
+        frames.extend(zstd::encode_all(&b"def"[..], 0).unwrap());
+        clip.content = frames.into();
+        assert!(decode_clipboards(vec![clip.clone()], 5, &available).is_err());
+        let (decoded, _reservation) = decode_clipboards(vec![clip], 6, &available).unwrap();
+        assert_eq!(&decoded[0].content[..], b"abcdef");
+    }
+}
+
 #[cfg(all(test, not(target_os = "android")))]
 mod rgba_tests {
     use super::valid_rgba_dimensions;
@@ -993,11 +1144,10 @@ pub fn handle_msg_clipboard(mut cb: Clipboard) {
 pub fn handle_msg_multi_clipboards(mut mcb: MultiClipboards) {
     use hbb_common::protobuf::Message;
 
-    for cb in mcb.clipboards.iter_mut() {
-        if cb.compress {
-            cb.content = bytes::Bytes::from(hbb_common::compress::decompress(&cb.content));
-        }
-    }
+    let Some((clipboards, _reservation)) = decode_received_clipboards(mcb.clipboards) else {
+        return;
+    };
+    mcb.clipboards = clipboards;
     if let Ok(bytes) = mcb.write_to_bytes() {
         let _ = scrap::android::ffi::call_clipboard_manager_update_clipboard(&bytes);
     }
