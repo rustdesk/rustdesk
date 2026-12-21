@@ -974,7 +974,7 @@ mod proto {
                 Some(ClipboardData::Image(arboard::ImageData::png(data.into())))
             }
             Ok(ClipboardFormat::ImageSvg) => Some(ClipboardData::Image(arboard::ImageData::svg(
-                std::str::from_utf8(&data).unwrap_or_default(),
+                String::from_utf8(data).unwrap_or_default(),
             ))),
             Ok(ClipboardFormat::Special) => {
                 Some(ClipboardData::Special((clipboard.special_name, data)))
