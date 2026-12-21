@@ -895,7 +895,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   // The cached key bar bounds can lag behind a tap that collapses the bar.
   Widget _resetImeOnPointerDown(Widget child) => Listener(
-        onPointerDown: (_) => _textController.resetContext(),
+        onPointerDown: (_) => _textController.resetSentContext(),
         child: child,
       );
 
