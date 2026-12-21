@@ -157,6 +157,23 @@ class _SuperBinding extends _LegacyBinding {
   }
 }
 
+class _SlowBinding extends _SuperBinding {
+  final pending = <Completer<void>>[];
+
+  @override
+  Future<void> sessionHandleFlutterRawKeyEvent(
+      {required SessionID sessionId,
+      required String name,
+      required int platformCode,
+      required int positionCode,
+      required int lockModes,
+      required bool downOrUp,
+      dynamic hint}) {
+    keyLog.add('$positionCode ${downOrUp ? 'down' : 'up'}');
+    return (pending..add(Completer())).last.future;
+  }
+}
+
 Future<void> _rawKey(InputModel input,
     {required int scan,
     required int key,
@@ -302,9 +319,34 @@ void main() {
       }
       binding.keyLog.clear();
       input.enterOrLeave(false);
+      await pumpEventQueue();
       expect(binding.keyLog, ['VK_CONTROL tap', winUp]);
     });
   }
+
+  // The bridge runs calls on several Rust workers, so a key sent while the
+  // previous one is still running could reach the peer first.
+  test('a key event is sent after the previous one finishes', () async {
+    final binding = _SlowBinding();
+    platformFFI.setBindingForTesting(binding);
+    session.ffiModel.pi.platform = kPeerPlatformLinux;
+    final input = InputModel(WeakReference(session))
+      ..keyboardMode = kKeyMapMode;
+    addTearDown(() {
+      session.closed = true;
+      input.resetModifiers();
+      input.disposeRelativeMouseMode();
+      RawKeyboard.instance.clearKeysPressed();
+      session.ffiModel.dispose();
+    });
+    await _rawKey(input, scan: 38, key: 0x61, alt: false);
+    await _rawKey(input, scan: 56, key: 0x62, alt: false);
+    await pumpEventQueue();
+    expect(binding.keyLog, ['38 down']);
+    binding.pending.single.complete();
+    await pumpEventQueue();
+    expect(binding.keyLog, ['38 down', '56 down']);
+  });
 
   for (final (option, label) in [
     (kOptionHideToolbarOsPassword, 'OS Password'),
