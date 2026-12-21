@@ -7,6 +7,7 @@
     <keybind key="C-W-1"><action name="GoToDesktop"><to>2</to></action></keybind>
     <keybind key="S-W-Left"><action name="GoToDesktop"><to>2</to></action></keybind>
     <keybind key="A-Tab"><action name="NextWindow"><finalactions><action name="Focus"/><action name="Raise"/></finalactions></action></keybind>
+    <keybind key="S-A-Tab"><action name="PreviousWindow"><finalactions><action name="Focus"/><action name="Raise"/></finalactions></action></keybind>
     <keybind key="W-2"><action name="GoToDesktop"><to>1</to></action></keybind>
   </keyboard>
 </openbox_config>

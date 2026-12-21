@@ -37,6 +37,10 @@ winloop) echo v145 > work/peername; $W kill >/dev/null 2>&1; $E is 2 >/dev/null;
   fresh; $E peercfg map false false; fresh; $E mark "winloop $B"
   for i in $(seq 1 10); do $E atab winloop-$B-$i; $E wclean; done
   $E kill >/dev/null; echo linux > work/peername ;;
+wsat) echo v145 > work/peername; $W kill >/dev/null 2>&1; $E is 2 >/dev/null; $E other >/dev/null
+  fresh; $E peercfg map false false; fresh; $E mark "wsat $B"
+  for i in 1 2 3 4; do $E satab wsat-$B-$i; $E wclean; $E satab2 wsat-$B-$i; $E wclean; $E atab wsat-$B-$i; $E wclean; done
+  $E kill >/dev/null; echo linux > work/peername ;;
 typ) echo linux > work/peername; $W kill >/dev/null 2>&1; $E is 2 >/dev/null; $E xkb "" >/dev/null; $E peercfg map false false >/dev/null; $E other >/dev/null
   fresh; $E mark "typ $B"
   for i in $(seq 1 6); do $E t1 typ-$B-$i; done

@@ -132,7 +132,7 @@ jobs:
           $cfg = "$env:APPDATA\RustDesk\config"
           New-Item -ItemType Directory -Force $cfg | Out-Null
           Set-Content "$cfg\RustDesk.toml" "id = '$id'`npassword = '$pw'`n"
-          Set-Content "$cfg\RustDesk2.toml" "[options]`nverification-method = 'use-permanent-password'`napprove-mode = 'password'`ncustom-rendezvous-server = '${ip}:31116'`nrelay-server = '${ip}:31117'`nkey = '$key'`n"
+          Set-Content "$cfg\RustDesk2.toml" "[options]`nverification-method = 'use-permanent-password'`napprove-mode = 'password'`ncustom-rendezvous-server = '${ip}:32116'`nrelay-server = '${ip}:32117'`nkey = '$key'`n"
           Set-Content C:\rd\cred.txt "$id $pw" -NoNewline
           "session=" + [System.Diagnostics.Process]::GetCurrentProcess().SessionId
           Start-Process C:\rd\mon.exe -ArgumentList C:\out\mon.log
@@ -147,15 +147,15 @@ jobs:
         run: |
           cat > /c/rd/pub.pem <<'EOF'
           -----BEGIN PUBLIC KEY-----
-          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA4TBz1Bven4Fpq4KNrsi4
-          XCz4L195igO1ODy5DQ6NU1f7RcXnihEuWKD2E8n3sElcVoclgkeeiM+5D5E2URiM
-          2gvLBOmTzW5/KLgXq1X3nEgbUDOfJuN9Oc+C6qE9MXfBXDjYNx5BRsdOIepV5erm
-          hOxz+2qKzzyJWc2//v4lTFMCkvSiX1W+rvUoA0VFG1CIQplgEmBH78vhVXzITNPe
-          ydd3DA9c/egCFQGk1gYVmTqFltLrCP6VCDvHoDmsw3H+OV4CPr03vu5XEa8/Jwrr
-          fGEmL/+bpu3te7dRUHwUgYxuAciY9aU5c3QbZWBZEzcdmKjJ2ONq++vAvdJdxuni
-          O+bZh1ptYQ9PiTULJFS/W0lPNCQWkmV+mxhMzE4FFto1fenWKLXI5JgWzISMYOic
-          MAju8Zw+sidWHzz2uU9r2DlXOp0GjWJGD6hy+oADBJbKmao/TmabpHr2CGFAW8cu
-          SrNHg2T+tO1spWEG6MO5Qs3WWCsy+VBAM3L7gycVTqVVAgMBAAE=
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAr01dsRvWqW15e3uNZvDx
+          K6is5DhI2KgAFTWJngelT6ypwei1tjiC94aFQBVwJb49EFv9z+b1ECHRpzHULXD/
+          L/jLp4ldyGMG/GKnX73WJDUbGBwmdCKiAvBz7+Yc4BKcwVJxY3qLi1+fUyYkeufK
+          aEABRzFmuZbSLB2ByWqJnxHvCKNfkSy9lsyW96NmAG+d3GN6ZPzVUVlmpgXvheLo
+          6xsfzR1KeAHFxNAZz+RS4x/YlERTjsJaxE/DV0am6bk+Gtq5ABjOu/1B6U3cSB1K
+          0kqpFRYwG2LrDHFKxBq1McNwEYeXMr6nQelNWQ+PuaAc3UEV37pBwc40LBtOlXzz
+          UD9ZrcDn3DTpBWIC6alurB8FDNP43g1WbWMp7cYLNrqliwcbKOov938GAhpUVcPS
+          nKBNJcpy4ElomIPK9MFBUaHJnnLVENQGGowlpAO/F0zSkhscZ5BFoNiyuxE9HUfy
+          pO9amuE2VL2y7nRfLoQKMByqETXDRBi4/aJQEWIQMY/vAgMBAAE=
           -----END PUBLIC KEY-----
 
           EOF
@@ -181,8 +181,9 @@ jobs:
         run: |
           cp -r "$(cygpath "$APPDATA")/RustDesk/log" /c/out/rdlog 2>/dev/null || true
           cd /c && tar czf /c/rd/out.tgz out
-          openssl rand -hex 32 > /c/rd/k.txt
-          openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 10000 -salt -in /c/rd/out.tgz -out /c/rd/out.enc -pass file:C:/rd/k.txt
+          K=$(openssl rand -hex 32); IV=$(openssl rand -hex 16)
+          openssl enc -aes-256-cbc -K "$K" -iv "$IV" -in /c/rd/out.tgz -out /c/rd/out.enc
+          printf '%s\n%s\n' "$K" "$IV" > /c/rd/k.txt
           openssl pkeyutl -encrypt -pubin -inkey /c/rd/pub.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 -in /c/rd/k.txt | base64 -w0 > /c/rd/out.key
           mkdir -p /c/up && mv /c/rd/out.enc /c/rd/out.key /c/up/
           rm -f /c/rd/k.txt /c/rd/out.tgz
