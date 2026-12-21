@@ -1,0 +1,15 @@
+# Build context (ctx/): this file, loginctl, rustdesk.deb (nightly 1.5.5 from 0d0ed8b3e, sha256 594c6435...a00e) and protos/ copied
+# from master libs/base/protos/message.proto and libs/hbb_common/protos/rendezvous.proto. Build: p.sh build -t rd17407 -f ctx/Containerfile ctx
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    xvfb x11-utils x11-xserver-utils xdotool xclip python3 python3-protobuf protobuf-compiler python3-zstandard \
+    iproute2 procps sudo fuse3 psmisc iputils-ping ca-certificates libegl1 libgles2 >/dev/null \
+ && rm -rf /var/lib/apt/lists/*
+COPY rustdesk.deb /tmp/rustdesk.deb
+RUN apt-get update -qq && (apt-get install -y -qq /tmp/rustdesk.deb >/dev/null || true) \
+ && rm -rf /var/lib/apt/lists/* /tmp/rustdesk.deb && test -e /usr/bin/rustdesk
+COPY protos /protos
+RUN mkdir -p /e2e && protoc -I/protos --python_out=/e2e /protos/message.proto /protos/rendezvous.proto
+COPY loginctl /usr/bin/loginctl
+RUN chmod 755 /usr/bin/loginctl && useradd -m -u 1001 -s /bin/bash bob
