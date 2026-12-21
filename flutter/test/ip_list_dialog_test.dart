@@ -59,13 +59,15 @@ void main() {
 
   setUp(() {
     binding.fixed = false;
+    binding.options[kOptionWhitelist] = '192.0.2.1';
     binding.options[kOptionIpBlacklist] = '';
   });
 
-  Future<void> open(WidgetTester tester) async {
+  Future<void> open(WidgetTester tester,
+      [String option = kOptionIpBlacklist]) async {
     await tester.pumpWidget(
         MaterialApp(navigatorKey: globalKey, home: const Scaffold()));
-    changeIpList(kOptionIpBlacklist);
+    changeIpList(option);
     await tester.pumpAndSettle();
   }
 
@@ -91,6 +93,33 @@ void main() {
     expect(binding.options[kOptionIpBlacklist], isEmpty);
     expect(binding.options[kOptionWhitelist], '192.0.2.1');
   });
+
+  for (final option in [kOptionIpBlacklist, kOptionWhitelist]) {
+    testWidgets('$option validates addresses and CIDR lengths', (tester) async {
+      final original = binding.options[option];
+      await open(tester, option);
+      for (final rule in [
+        '2001:db8:::1',
+        '2001:db8:1:2:3:4:5:6::/64',
+        '192.0.2.7/33',
+        '192.0.02.7',
+        '::ffff:192.0.02.7',
+        '::/129',
+        '::/01',
+      ]) {
+        await tester.enterText(find.byType(TextField), rule);
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+        expect(find.text('Invalid IP $rule'), findsOneWidget);
+        expect(binding.options[option], original);
+      }
+      const rules = '0.0.0.0/0,::/0,::ffff:c000:207,::ffff:192.0.2.0/120';
+      await tester.enterText(find.byType(TextField), rules);
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      expect(binding.options[option], rules);
+    });
+  }
 
   testWidgets('policy-fixed IP blacklist can only be viewed', (tester) async {
     binding.fixed = true;
