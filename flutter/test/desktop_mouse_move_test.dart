@@ -18,10 +18,12 @@ class _Mouse extends Fake implements RustdeskImpl {
   Future<void> sessionSendMouse(
       {required SessionID sessionId, required String msg, dynamic hint}) async {
     final event = jsonDecode(msg);
-    if (delayMoves && event['type'] == '') {
-      await Future<void>.delayed(Duration.zero);
+    if (event.containsKey('relative_mouse_mode')) return;
+    final type = event['type'] ?? '';
+    if (delayMoves && type == '') {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
     }
-    events.add((event['type'], event['x']));
+    events.add((type, event['x'] ?? '0'));
   }
 }
 
@@ -32,6 +34,8 @@ class _Display extends FfiModel {
 }
 
 class _Session extends Fake implements FFI {
+  @override
+  final id = '';
   @override
   final closed = false;
   @override
@@ -58,23 +62,61 @@ void main() {
     platformFFI.setBindingForTesting(mouse);
   });
 
+  void hover(double x) => session.input.onPointHoverImage(
+      PointerHoverEvent(kind: PointerDeviceKind.mouse, position: _point(x)));
+
   testWidgets('a burst of hover events sends the first and last positions',
       (tester) async {
     for (final x in [10.0, 20.0, 30.0, 100.0]) {
-      session.input.onPointHoverImage(PointerHoverEvent(
-          kind: PointerDeviceKind.mouse, position: _point(x)));
+      hover(x);
     }
     expect(mouse.events, [('', '10')]);
     await tester.pump(const Duration(milliseconds: 20));
     expect(mouse.events, [('', '10'), ('', '100')]);
   });
 
+  testWidgets('a slow bridge catches up after 125 Hz motion stops',
+      (tester) async {
+    mouse.delayMoves = true;
+    for (var x = 10; x <= 34; x++) {
+      hover(x.toDouble());
+      await tester.pump(const Duration(milliseconds: 8));
+    }
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(mouse.events.last, ('', '34'));
+  });
+
+  testWidgets('switching to relative mode keeps a queued press before release',
+      (tester) async {
+    mouse.delayMoves = true;
+    final input = session.input;
+    hover(10);
+    input.onPointDownImage(PointerDownEvent(
+        kind: PointerDeviceKind.mouse,
+        buttons: kPrimaryMouseButton,
+        position: _point(10)));
+    input.relativeMouseMode.value = true;
+    input.onPointUpImage(
+        PointerUpEvent(kind: PointerDeviceKind.mouse, position: _point(10)));
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(mouse.events, [('', '10'), ('down', '0'), ('up', '0')]);
+  });
+
+  testWidgets('a touch tap uses its own position after mouse hover',
+      (tester) async {
+    hover(10);
+    hover(20);
+    await session.input.moveMouse(100, 100);
+    await session.input.tap(MouseButtons.left);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(mouse.events, [('', '10'), ('', '100'), ('down', '0'), ('up', '0')]);
+  });
+
   testWidgets('a drag waits for the last move before releasing the button',
       (tester) async {
     mouse.delayMoves = true;
     final input = session.input;
-    input.onPointHoverImage(
-        PointerHoverEvent(kind: PointerDeviceKind.mouse, position: _point(10)));
+    hover(10);
     for (final x in [10.0, 20.0, 30.0, 40.0]) {
       input.onPointMoveImage(PointerMoveEvent(
           kind: PointerDeviceKind.mouse,
@@ -83,7 +125,7 @@ void main() {
     }
     input.onPointUpImage(
         PointerUpEvent(kind: PointerDeviceKind.mouse, position: _point(40)));
-    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pump(const Duration(milliseconds: 40));
     expect(mouse.events,
         [('', '10'), ('down', '0'), ('', '20'), ('', '40'), ('up', '0')]);
   });

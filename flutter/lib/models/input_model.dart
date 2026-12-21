@@ -504,13 +504,12 @@ class InputModel {
     initSideButtonChannel();
     sessionId = parent.target!.sessionId;
     _relativeMouse = RelativeMouseModel(
-      sessionId: sessionId,
       enabled: relativeMouseMode,
       keyboardPerm: () => keyboardPerm,
       isViewCamera: () => isViewCamera,
       peerVersion: () => peerVersion,
       peerPlatform: () => peerPlatform,
-      modify: (msg) => modify(msg),
+      sendMouse: _sendRelativeMouseMessage,
       getPointerInsideImage: () => _pointerInsideImage,
       setPointerInsideImage: (inside) => _pointerInsideImage = inside,
     );
@@ -1549,9 +1548,9 @@ class InputModel {
     if (isViewCamera) return;
     var x2 = x.toInt();
     var y2 = y.toInt();
-    await bind.sessionSendMouse(
-        sessionId: sessionId,
-        msg: json.encode(modify({'x': '$x2', 'y': '$y2'})));
+    // A touch or display change supersedes the last buffered hover.
+    if (isDesktop) _cancelMouseMove();
+    await _sendMouseMessage(json.encode(modify({'x': '$x2', 'y': '$y2'})));
   }
 
   /// Send relative mouse movement for mobile clients (virtual joystick).
@@ -2336,6 +2335,16 @@ class InputModel {
     return evt;
   }
 
+  Future<void> _sendRelativeMouseMessage(Map<String, dynamic> event) {
+    final msg = json.encode(modify(event));
+    // A press and its release can straddle a mode switch. Keep raw deltas
+    // on their existing path so they never build up behind button events.
+    if (isDesktop && event.containsKey('buttons')) {
+      return _sendMouseMessage(msg, ordered: true);
+    }
+    return bind.sessionSendMouse(sessionId: sessionId, msg: msg);
+  }
+
   // The native bridge can run calls on different workers. A release must
   // wait until the preceding position has entered the session's send queue.
   Future<void> _sendMouseMessage(String msg, {bool ordered = false}) async {
@@ -2364,7 +2373,8 @@ class InputModel {
   // or release, even when it falls inside the current sampling interval.
   void _flushMouseMove({bool endBurst = true}) {
     final move = _pendingMouseMove;
-    if (!endBurst && move != null && _mouseSend != null) return;
+    // Keep sampling while the bridge is busy even between sparse reports.
+    if (!endBurst && _mouseSend != null) return;
     _pendingMouseMove = null;
     if (endBurst || move == null) _cancelMouseMove();
     if (move == null || parent.target?.closed != false) return;
