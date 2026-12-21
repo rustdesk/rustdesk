@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -14,6 +15,7 @@ import '../consts.dart';
 import 'platform_model.dart';
 
 class RelativeMouseModel {
+  final SessionID sessionId;
   final RxBool enabled;
 
   final bool Function() keyboardPerm;
@@ -21,18 +23,19 @@ class RelativeMouseModel {
   final String Function() peerVersion;
   final String? Function() peerPlatform;
 
-  final Future<void> Function(Map<String, dynamic> msg) sendMouse;
+  final Map<String, dynamic> Function(Map<String, dynamic> msg) modify;
 
   final bool Function() getPointerInsideImage;
   final void Function(bool inside) setPointerInsideImage;
 
   RelativeMouseModel({
+    required this.sessionId,
     required this.enabled,
     required this.keyboardPerm,
     required this.isViewCamera,
     required this.peerVersion,
     required this.peerPlatform,
-    required this.sendMouse,
+    required this.modify,
     required this.getPointerInsideImage,
     required this.setPointerInsideImage,
   });
@@ -697,7 +700,10 @@ class RelativeMouseModel {
     if (isViewCamera()) return false;
 
     try {
-      await sendMouse(msg);
+      await bind.sessionSendMouse(
+        sessionId: sessionId,
+        msg: json.encode(modify(msg)),
+      );
       return true;
     } catch (e) {
       debugPrint('[RelMouse] Error sending mouse message: $e');

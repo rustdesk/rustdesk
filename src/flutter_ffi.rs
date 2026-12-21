@@ -36,6 +36,15 @@ use std::{
 
 pub type SessionID = uuid::Uuid;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod input_dispatch;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) use input_dispatch::FLUTTER_RUST_BRIDGE_HANDLER;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+lazy_static::lazy_static! {
+    pub(crate) static ref FLUTTER_RUST_BRIDGE_HANDLER: flutter_rust_bridge::support::DefaultHandler = Default::default();
+}
+
 lazy_static::lazy_static! {
     static ref TEXTURE_RENDER_KEY: Arc<AtomicI32> = Arc::new(AtomicI32::new(0));
 }

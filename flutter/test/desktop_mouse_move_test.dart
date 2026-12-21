@@ -14,7 +14,6 @@ import 'package:uuid/uuid.dart';
 
 class _Mouse extends Fake implements RustdeskImpl {
   final events = <(String, String)>[];
-  bool delayMoves = false;
   bool multipleWindows = false;
 
   @override
@@ -33,11 +32,7 @@ class _Mouse extends Fake implements RustdeskImpl {
       {required SessionID sessionId, required String msg, dynamic hint}) async {
     final event = jsonDecode(msg);
     if (event.containsKey('relative_mouse_mode')) return;
-    final type = event['type'] ?? '';
-    if (delayMoves && type == '') {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
-    events.add((type, event['x'] ?? '0'));
+    events.add((event['type'] ?? '', event['x'] ?? '0'));
   }
 }
 
@@ -115,27 +110,16 @@ void main() {
     ]);
   });
 
-  testWidgets('a slow bridge catches up after 125 Hz motion stops',
-      (tester) async {
-    mouse.delayMoves = true;
-    for (var x = 10; x <= 34; x++) {
-      hover(x.toDouble());
-      await tester.pump(const Duration(milliseconds: 8));
-    }
-    await tester.pump(const Duration(milliseconds: 20));
-    expect(mouse.events.last, ('', '34'));
-  });
-
   final corner =
       Offset(CanvasModel.leftToEdge + 808, CanvasModel.topToEdge + 607);
   for (final exit in [_point(800), corner]) {
     testWidgets('an exit at $exit cannot undo a move in another window',
         (tester) async {
-      mouse.delayMoves = true;
       mouse.multipleWindows = true;
-      hover(797);
+      hover(796);
       session.input.onPointerSignalImage(
           const PointerScrollEvent(scrollDelta: Offset(0, 100)));
+      hover(797);
       hover(798);
       session.input.tryMoveEdgeOnExit(exit);
       final next = _Session();
@@ -147,7 +131,6 @@ void main() {
   }
 
   testWidgets('a prior hover cannot overwrite an Android pan', (tester) async {
-    mouse.delayMoves = true;
     session.ffiModel.pi.platform = kPeerPlatformAndroid;
     hover(10);
     hover(100);
@@ -159,7 +142,7 @@ void main() {
     expect(mouse.events.last, ('pan_update', '5'));
   });
 
-  testWidgets('a buffered hover yields when the peer moves the cursor',
+  testWidgets('a buffered hover and click yield to peer takeover',
       (tester) async {
     final cursor = session.cursorModel;
     await cursor.updateCursorPosition({'x': '10', 'y': '100'}, session.id);
@@ -170,79 +153,51 @@ void main() {
     hover(100);
     final sent = List.of(mouse.events);
     await cursor.updateCursorPosition({'x': '600', 'y': '300'}, session.id);
+    drag(100);
+    release(100);
     await tester.pump(const Duration(milliseconds: 20));
     expect(mouse.events, sent);
   });
 
-  testWidgets('peer takeover cancels a click still waiting behind a move',
-      (tester) async {
-    mouse.delayMoves = true;
-    hover(10);
-    drag(10);
-    release(10);
-    session.cursorModel.gotMouseControl = false;
-    await tester.pump(const Duration(milliseconds: 20));
-    expect(mouse.events, [('', '10')]);
-  });
-
-  testWidgets(
-      'peer takeover drops the queued drag point but releases the press',
+  testWidgets('peer takeover drops the buffered point but releases the press',
       (tester) async {
     hover(10);
     drag(10);
     await tester.pump();
-    mouse.delayMoves = true;
     drag(20);
     drag(40);
-    release(40);
     session.cursorModel.gotMouseControl = false;
+    release(40);
     await tester.pump(const Duration(milliseconds: 30));
     expect(mouse.events, [('', '10'), ('down', '0'), ('', '20'), ('up', '0')]);
   });
 
   testWidgets('three-finger scroll uses the latest hover position',
       (tester) async {
-    mouse.delayMoves = true;
     hover(10);
     hover(20);
-    final scroll = session.input.scroll(1);
-    await tester.pump(const Duration(milliseconds: 30));
-    await scroll;
+    await session.input.scroll(1);
+    session.cursorModel.gotMouseControl = false;
+    await tester.pump(const Duration(milliseconds: 20));
     expect(mouse.events, [('', '10'), ('', '20'), ('wheel', '0')]);
   });
 
-  testWidgets('peer takeover cancels scrolling queued behind a hover',
-      (tester) async {
-    mouse.delayMoves = true;
-    hover(10);
-    hover(100);
-    final input = session.input;
-    input.onPointerSignalImage(
-        const PointerScrollEvent(scrollDelta: Offset(0, 100)));
-    input.onPointerPanZoomStart(const PointerPanZoomStartEvent());
-    input.onPointerPanZoomUpdate(
-        const PointerPanZoomUpdateEvent(panDelta: Offset(0, 10)));
-    final scroll = input.scroll(1);
-    session.cursorModel.gotMouseControl = false;
-    await tester.pump(const Duration(milliseconds: 30));
-    await scroll;
-    expect(mouse.events, [('', '10')]);
-  });
-
-  testWidgets('switching to relative mode keeps a queued press before release',
-      (tester) async {
-    mouse.delayMoves = true;
-    final input = session.input;
-    hover(10);
-    input.onPointDownImage(PointerDownEvent(
-        kind: PointerDeviceKind.mouse,
-        buttons: kPrimaryMouseButton,
-        position: _point(10)));
-    input.relativeMouseMode.value = true;
-    release(10);
-    await tester.pump(const Duration(milliseconds: 20));
-    expect(mouse.events, [('', '10'), ('down', '0'), ('up', '0')]);
-  });
+  for (final relative in [false, true]) {
+    testWidgets('releasing after a mode switch, initial relative=$relative',
+        (tester) async {
+      final input = session.input;
+      hover(10);
+      input.relativeMouseMode.value = relative;
+      input.onPointDownImage(PointerDownEvent(
+          kind: PointerDeviceKind.mouse,
+          buttons: kPrimaryMouseButton,
+          position: _point(10)));
+      input.relativeMouseMode.value = !relative;
+      release(10);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(mouse.events, [('', '10'), ('down', '0'), ('up', '0')]);
+    });
+  }
 
   testWidgets('a touch tap uses its own position after mouse hover',
       (tester) async {
@@ -250,20 +205,22 @@ void main() {
     hover(20);
     await session.input.moveMouse(100, 100);
     await session.input.tap(MouseButtons.left);
-    await tester.pump(const Duration(milliseconds: 20));
     expect(mouse.events, [('', '10'), ('', '100'), ('down', '0'), ('up', '0')]);
   });
 
-  testWidgets('a drag waits for the last move before releasing the button',
+  testWidgets('a drag ends at its last point before the next window moves',
       (tester) async {
-    mouse.delayMoves = true;
-    hover(10);
-    for (final x in [10.0, 20.0, 30.0, 40.0]) {
+    hover(760);
+    for (final x in [760.0, 796.0, 797.0, 798.0]) {
       drag(x);
     }
-    release(40);
-    await tester.pump(const Duration(milliseconds: 40));
+    release(798);
     expect(mouse.events,
-        [('', '10'), ('down', '0'), ('', '20'), ('', '40'), ('up', '0')]);
+        [('', '760'), ('down', '0'), ('', '796'), ('', '798'), ('up', '0')]);
+    final next = _Session();
+    next.input.onPointHoverImage(
+        PointerHoverEvent(kind: PointerDeviceKind.mouse, position: _point(10)));
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(mouse.events.last, ('', '10'));
   });
 }
