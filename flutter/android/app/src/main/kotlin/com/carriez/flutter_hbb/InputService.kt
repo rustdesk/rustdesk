@@ -35,6 +35,7 @@ import kotlin.math.max
 import hbb.MessageOuterClass.KeyEvent
 import hbb.MessageOuterClass.KeyboardMode
 import hbb.KeyEventConverter
+import ffi.FFI
 
 // const val BUTTON_UP = 2
 // const val BUTTON_BACK = 0x08
@@ -49,6 +50,15 @@ const val WHEEL_BUTTON_DOWN = 33
 const val WHEEL_BUTTON_UP = 34
 const val WHEEL_DOWN = 523331
 const val WHEEL_UP = 963
+
+// src/common.rs MOUSE_TYPE_WHEEL: the controller sends a wheel tick as a
+// MouseEvent with these type bits and the scroll delta in y (y < 0 = down).
+const val MOUSE_TYPE_WHEEL = 3
+
+// Wheel-tick travel for MOUSE_TYPE_WHEEL events. Three quarters of the legacy
+// WHEEL_STEP; tuned on real devices during review (the full 120px felt too
+// far per tick).
+const val MOUSE_WHEEL_STEP = 90
 
 const val TOUCH_SCALE_START = 1
 const val TOUCH_SCALE = 2
@@ -70,6 +80,8 @@ class InputService : AccessibilityService() {
     }
 
     private fun notifyInputState() {
+        // The Flutter UI may not be running to forward this, e.g. when enabled from system settings.
+        FFI.setInputServiceOpen(isOpen)
         val inputState = isOpen.toString()
         Handler(Looper.getMainLooper()).post {
             MainActivity.flutterMethodChannel?.invokeMethod(
@@ -102,6 +114,12 @@ class InputService : AccessibilityService() {
 
     private val volumeController: VolumeController by lazy { VolumeController(applicationContext.getSystemService(AUDIO_SERVICE) as AudioManager) }
 
+    /**
+     * Handles a remote mouse event on the gesture path. [mask] is the
+     * button/phase mask of the mouse protocol ([MOUSE_TYPE_WHEEL] ticks carry
+     * the scroll delta in [_y] instead of a position), x/y the screen-space
+     * position. Requires API 24 for the gesture APIs.
+     */
     @RequiresApi(Build.VERSION_CODES.N)
     fun onMouseInput(mask: Int, _x: Int, _y: Int) {
         val x = max(0, _x)
@@ -181,6 +199,38 @@ class InputService : AccessibilityService() {
                 recentActionTask!!.cancel()
                 performGlobalAction(GLOBAL_ACTION_HOME)
             }
+            return
+        }
+
+        // The controller sends a wheel tick as a MouseEvent with the type bits
+        // MOUSE_TYPE_WHEEL (src/common.rs) and the scroll delta in _y
+        // (y < 0 = wheel down); the WHEEL_DOWN/WHEEL_UP masks below are legacy
+        // values that current controllers never send. Gated to API 24+ like
+        // the rest of the gesture path - below that, legacy devices take the
+        // Shizuku backend or a no-op, not this class.
+        if (mask == MOUSE_TYPE_WHEEL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            // A horizontal tick (the controller sends y = 0 when the
+            // horizontal delta dominates) or a delta truncated to zero is not
+            // a vertical swipe.
+            if (_y == 0) {
+                return
+            }
+            if (mouseY < MOUSE_WHEEL_STEP) {
+                return
+            }
+            val path = Path()
+            path.moveTo(mouseX.toFloat(), mouseY.toFloat())
+            val deltaY = if (_y < 0) -MOUSE_WHEEL_STEP else MOUSE_WHEEL_STEP
+            path.lineTo(mouseX.toFloat(), (mouseY + deltaY).toFloat())
+            val stroke = GestureDescription.StrokeDescription(
+                path,
+                0,
+                WHEEL_DURATION
+            )
+            val builder = GestureDescription.Builder()
+            builder.addStroke(stroke)
+            wheelActionsQueue.offer(builder.build())
+            consumeWheelActions()
             return
         }
 
@@ -416,8 +466,6 @@ class InputService : AccessibilityService() {
         } else {
         }
 
-        Log.d(logTag, "onKeyEvent $keyEvent textToCommit:$textToCommit")
-
         var ke: KeyEventAndroid? = null
         if (Build.VERSION.SDK_INT < 33 || textToCommit == null) {
             ke = KeyEventConverter.toAndroidKeyEvent(keyEvent)
@@ -453,7 +501,6 @@ class InputService : AccessibilityService() {
             handler.post {
                 ke?.let { event ->
                     val possibleNodes = possibleAccessibiltyNodes()
-                    Log.d(logTag, "possibleNodes:$possibleNodes")
                     for (item in possibleNodes) {
                         val success = trySendKeyEvent(event, item, textToCommit)
                         if (success) {
@@ -561,8 +608,6 @@ class InputService : AccessibilityService() {
 
         val rootInActiveWindow = getRootInActiveWindow()
 
-        Log.d(logTag, "focusInput:$focusInput focusAccessibilityInput:$focusAccessibilityInput rootInActiveWindow:$rootInActiveWindow")
-
         if (focusInput != null) {
             if (focusInput.isFocusable() && focusInput.isEditable()) {
                 insertAccessibilityNode(linkedList, focusInput)
@@ -580,7 +625,6 @@ class InputService : AccessibilityService() {
         }
 
         val childFromFocusInput = findChildNode(focusInput)
-        Log.d(logTag, "childFromFocusInput:$childFromFocusInput")
 
         if (childFromFocusInput != null) {
             insertAccessibilityNode(linkedList, childFromFocusInput)
@@ -590,7 +634,6 @@ class InputService : AccessibilityService() {
         if (childFromFocusAccessibilityInput != null) {
             insertAccessibilityNode(linkedList, childFromFocusAccessibilityInput)
         }
-        Log.d(logTag, "childFromFocusAccessibilityInput:$childFromFocusAccessibilityInput")
 
         if (rootInActiveWindow != null) {
             insertAccessibilityNode(linkedList, rootInActiveWindow)
@@ -631,8 +674,6 @@ class InputService : AccessibilityService() {
 
         var success = false
 
-        Log.d(logTag, "existing text:$text textToCommit:$textToCommit textSelectionStart:$textSelectionStart textSelectionEnd:$textSelectionEnd")
-
         if (textToCommit != null) {
             if ((textSelectionStart == -1) || (textSelectionEnd == -1)) {
                 val newText = textToCommit
@@ -662,7 +703,7 @@ class InputService : AccessibilityService() {
             }
 
             this.fakeEditTextForTextStateCalculation?.let {
-                // This is essiential to make sure layout object is created. OnKeyDown may not work if layout is not created.
+                // This is essential to make sure layout object is created. OnKeyDown may not work if layout is not created.
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
 

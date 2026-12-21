@@ -1,5 +1,5 @@
 use clipboard::ClipboardFile;
-use hbb_common::message_proto::*;
+use base::message_proto::*;
 
 pub fn clip_2_msg(clip: ClipboardFile) -> Message {
     match clip {
@@ -224,6 +224,45 @@ pub fn msg_2_clip(msg: Cliprdr) -> Option<ClipboardFile> {
     }
 }
 
+/// Windows receivers before 1.3.8 never read the size of a descriptor that has FD_FILESIZE set
+/// and paste it as an empty file. Without the flag they ask for each size, as they did before
+/// the sender started setting it.
+#[cfg(any(target_os = "windows", test))]
+pub fn clear_file_size_flags_for_old_peer(clip: ClipboardFile, peer_version: i64) -> ClipboardFile {
+    const FD_FILESIZE: u32 = 0x40;
+    // sizeof(FILEDESCRIPTORW); a FILEGROUPDESCRIPTORW is a u32 count followed by them.
+    const FILE_DESCRIPTOR_SIZE: usize = 592;
+    match clip {
+        ClipboardFile::FormatDataResponse {
+            msg_flags,
+            mut format_data,
+        } if peer_version < hbb_common::get_version_number("1.3.8") => {
+            let n = format_data.len().saturating_sub(4);
+            if n > 0
+                && n % FILE_DESCRIPTOR_SIZE == 0
+                && format_data[..4] == ((n / FILE_DESCRIPTOR_SIZE) as u32).to_le_bytes()
+            {
+                for fd in format_data[4..].chunks_exact_mut(FILE_DESCRIPTOR_SIZE) {
+                    let flags = u32::from_le_bytes([fd[0], fd[1], fd[2], fd[3]]) & !FD_FILESIZE;
+                    fd[..4].copy_from_slice(&flags.to_le_bytes());
+                }
+            }
+            ClipboardFile::FormatDataResponse {
+                msg_flags,
+                format_data,
+            }
+        }
+        clip => clip,
+    }
+}
+
+pub fn is_file_data_request(msg: &Cliprdr) -> bool {
+    matches!(
+        msg.union,
+        Some(cliprdr::Union::FormatDataRequest(_)) | Some(cliprdr::Union::FileContentsRequest(_))
+    )
+}
+
 #[cfg(feature = "unix-file-copy-paste")]
 pub mod unix_file_clip {
     use super::*;
@@ -314,7 +353,7 @@ pub mod unix_file_clip {
                 requested_format_id: _requested_format_id,
             } => {
                 log::debug!("requested format id: {}", _requested_format_id);
-                let format_data = serv_files::get_file_list_pdu();
+                let format_data = serv_files::get_file_list_pdu(conn_id);
                 if !format_data.is_empty() {
                     return vec![clip_2_msg(ClipboardFile::FormatDataResponse {
                         msg_flags: 1,
@@ -365,7 +404,8 @@ pub mod unix_file_clip {
                 n_position_low,
                 n_position_high,
                 cb_requested,
-                ..
+                have_clip_data_id,
+                clip_data_id,
             } => {
                 log::debug!("file contents request: stream_id: {}, list_index: {}, dw_flags: {}, n_position_low: {}, n_position_high: {}, cb_requested: {}", stream_id, list_index, dw_flags, n_position_low, n_position_high, cb_requested);
                 return serv_files::read_file_contents(
@@ -376,12 +416,18 @@ pub mod unix_file_clip {
                     n_position_low,
                     n_position_high,
                     cb_requested,
+                    have_clip_data_id.then_some(clip_data_id),
                 )
                 .into_iter()
                 .map(|res| match res {
                     Ok(data) => clip_2_msg(data),
                     Err(e) => {
-                        log::error!("failed to read file contents: {:?}", e);
+                        hbb_common::throttled_log!(
+                            std::time::Duration::from_secs(5),
+                            error,
+                            "failed to read file contents: {:?}",
+                            e
+                        );
                         resp_file_contents_fail(stream_id)
                     }
                 })
@@ -431,5 +477,90 @@ pub mod unix_file_clip {
             }
         }
         vec![]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_request(clip: ClipboardFile) -> bool {
+        match clip_2_msg(clip).union {
+            Some(message::Union::Cliprdr(msg)) => is_file_data_request(&msg),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn test_is_file_data_request() {
+        assert!(is_request(ClipboardFile::FormatDataRequest {
+            requested_format_id: 0,
+        }));
+        assert!(is_request(ClipboardFile::FileContentsRequest {
+            stream_id: 0,
+            list_index: 0,
+            dw_flags: 0,
+            n_position_low: 0,
+            n_position_high: 0,
+            cb_requested: 0,
+            have_clip_data_id: false,
+            clip_data_id: 0,
+        }));
+
+        // Messages that carry the peer's own clipboard files must stay allowed.
+        assert!(!is_request(ClipboardFile::MonitorReady));
+        assert!(!is_request(ClipboardFile::FormatList {
+            format_list: vec![],
+        }));
+        assert!(!is_request(ClipboardFile::FormatListResponse {
+            msg_flags: 0
+        }));
+        assert!(!is_request(ClipboardFile::FormatDataResponse {
+            msg_flags: 0,
+            format_data: vec![],
+        }));
+        assert!(!is_request(ClipboardFile::FileContentsResponse {
+            msg_flags: 0,
+            stream_id: 0,
+            requested_data: vec![],
+        }));
+        assert!(!is_request(ClipboardFile::TryEmpty));
+        assert!(!is_request(ClipboardFile::Files { files: vec![] }));
+    }
+
+    #[test]
+    fn test_file_size_flag_cleared_for_old_peer() {
+        // Two 5-byte files as a 1.5.5 Windows sender describes them.
+        const FD_ATTRIBUTES: u32 = 0x04;
+        const FD_FILESIZE: u32 = 0x40;
+        let mut fgd = 2u32.to_le_bytes().to_vec();
+        let mut expected = fgd.clone();
+        for _ in 0..2 {
+            let mut fd = vec![0u8; 592];
+            fd[68..72].copy_from_slice(&5u32.to_le_bytes()); // nFileSizeLow
+            fd[..4].copy_from_slice(&FD_ATTRIBUTES.to_le_bytes());
+            expected.extend(&fd);
+            fd[..4].copy_from_slice(&(FD_ATTRIBUTES | FD_FILESIZE).to_le_bytes());
+            fgd.extend(fd);
+        }
+        let send = |version: &str| {
+            let clip = clear_file_size_flags_for_old_peer(
+                ClipboardFile::FormatDataResponse {
+                    msg_flags: 1,
+                    format_data: fgd.clone(),
+                },
+                hbb_common::get_version_number(version),
+            );
+            match clip_2_msg(clip).union {
+                Some(message::Union::Cliprdr(Cliprdr {
+                    union: Some(cliprdr::Union::FormatDataResponse(r)),
+                    ..
+                })) => r.format_data.to_vec(),
+                _ => panic!("not a format data response"),
+            }
+        };
+
+        assert_eq!(send("1.2.3"), expected);
+        assert_eq!(send("1.3.8"), fgd);
     }
 }

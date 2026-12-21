@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -305,14 +306,14 @@ class ToolbarState {
 
   switchPin() async {
     _pin.value = !_pin.value;
-    // Save everytime changed, as this func will not be called frequently
+    // Save every time changed, as this func will not be called frequently
     await _savePin();
   }
 
   setPin(bool v) async {
     if (_pin.value != v) {
       _pin.value = v;
-      // Save everytime changed, as this func will not be called frequently
+      // Save every time changed, as this func will not be called frequently
       await _savePin();
     }
   }
@@ -835,14 +836,19 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
 
     toolbarItems
         .add(_ControlMenu(id: widget.id, ffi: widget.ffi, state: widget.state));
-    toolbarItems.add(_DisplayMenu(
-      id: widget.id,
-      ffi: widget.ffi,
-      state: widget.state,
-      setFullscreen: _setFullscreen,
-    ));
+    if (bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) !=
+        'Y') {
+      toolbarItems.add(_DisplayMenu(
+        id: widget.id,
+        ffi: widget.ffi,
+        state: widget.state,
+        setFullscreen: _setFullscreen,
+      ));
+    }
     // Do not show keyboard for camera connection type.
-    if (widget.ffi.connType == ConnType.defaultConn) {
+    if (widget.ffi.connType == ConnType.defaultConn &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) !=
+            'Y') {
       toolbarItems.add(_KeyboardMenu(id: widget.id, ffi: widget.ffi));
     }
     toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));
@@ -1318,8 +1324,35 @@ class _ControlMenu extends StatelessWidget {
               if (e.divider) {
                 return Divider();
               } else {
+                final hint = e.actionId == null
+                    ? null
+                    : ShortcutDisplay.formatFor(e.actionId!);
+                final child = hint == null
+                    ? e.child
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(child: e.child),
+                          Flexible(
+                            child: Padding(
+                              padding: const EdgeInsets.only(left: 16),
+                              child: Text(
+                                hint,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      color: Theme.of(context).hintColor,
+                                    ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
                 return MenuButton(
-                    child: e.child,
+                    child: child,
                     onPressed: e.onPressed,
                     ffi: ffi,
                     trailingIcon: e.trailingIcon);
@@ -1620,7 +1653,8 @@ class ScreenAdjustor {
           } catch (_) {
             return;
           }
-          stateGlobal.setMaximized(false);
+          // onWindowUnmaximize updates the look if the compositor restores
+          // the window; Hyprland keeps a tiled window maximized.
           // Wait for the window manager and Flutter view metrics to reflect
           // the restored window before calculating and setting its frame.
           await Future.delayed(Duration(milliseconds: 300));
@@ -1637,7 +1671,7 @@ class ScreenAdjustor {
       } catch (_) {
         return;
       }
-      stateGlobal.setMaximized(false);
+      if (!isLinux) stateGlobal.setMaximized(false);
     }
   }
 
@@ -2808,7 +2842,8 @@ class _ChatMenuState extends State<_ChatMenu> {
 
   @override
   Widget build(BuildContext context) {
-    if (isWeb) {
+    if (isWeb ||
+        bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) == 'Y') {
       return buildTextChatButton();
     } else {
       return _IconSubmenuButton(
@@ -2904,7 +2939,7 @@ class _VoiceCallMenu extends StatelessWidget {
         audioInput,
         Divider(),
         MenuButton(
-          child: Text(translate('End call')),
+          child: Text(translate('Stop voice call')),
           onPressed: () => bind.sessionCloseVoiceCall(sessionId: ffi.sessionId),
           ffi: ffi,
         ),

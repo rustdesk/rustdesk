@@ -2,7 +2,14 @@
 // https://github.com/servo/core-foundation-rs
 // https://github.com/rust-windowing/winit
 
-use super::{CursorData, ResultType};
+mod update_temp;
+mod verified_dmg;
+
+#[cfg(test)]
+#[path = "macos/verified_dmg_tests.rs"]
+mod verified_dmg_tests;
+
+use super::{validate_install_app_name, CursorData, ResultType};
 use cocoa::{
     appkit::{NSApp, NSApplication, NSApplicationActivationPolicy::*},
     base::{id, nil, BOOL, NO, YES},
@@ -20,19 +27,24 @@ use core_graphics::{
 use hbb_common::{
     anyhow::anyhow,
     bail, log,
-    message_proto::{DisplayInfo, Resolution},
     sysinfo::{Pid, Process, ProcessRefreshKind, System},
 };
+use base::message_proto::{DisplayInfo, Resolution};
 use include_dir::{include_dir, Dir};
 use objc::rc::autoreleasepool;
 use objc::{class, msg_send, sel, sel_impl};
 use scrap::{libc::c_void, quartz::ffi::*};
 use std::{
-    collections::HashMap,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
+};
+pub use update_temp::try_remove_temp_update_dir;
+use update_temp::{copy_dmg_to_update_temp_file, get_update_temp_dir_string};
+use verified_dmg::{
+    attach_dmg, copy_and_verify_dmg_file, extract_dmg_inner, verified_dmg_path, verify_stored_dmg,
+    VerifiedDmg,
 };
 
 // macOS boolean_t is defined as `int` in <mach/boolean.h>
@@ -41,17 +53,57 @@ type BooleanT = hbb_common::libc::c_int;
 static PRIVILEGES_SCRIPTS_DIR: Dir =
     include_dir!("$CARGO_MANIFEST_DIR/src/platform/privileges_scripts");
 static mut LATEST_SEED: i32 = 0;
+const UPDATE_CLEANUP_FAILED_AFTER_COMMIT: &str = "UPDATE_CLEANUP_FAILED_AFTER_COMMIT";
+const UPDATE_DMG_FALLBACK: &str = "UPDATE_DMG_FALLBACK";
+// `kill -9` may not work without administrator privileges.
+// App-only update transaction used when launchd jobs are absent or intentionally stopped.
+// Keep its verification, staging, bundle rollback, and cleanup aligned with update.scpt.
+const PRIVILEGED_UPDATE_BODY: &str = r#"
+	on run {app_name, cur_pid, source_path, user_name, restore_owner, expected_sha256, expected_bundle_id}
+	    set app_bundle to "/Applications/" & app_name & ".app"
+	    set app_bundle_q to quoted form of app_bundle
+	    set installed_info_q to quoted form of (app_bundle & "/Contents/Info.plist")
+	    set source_path_q to quoted form of source_path
+	    set user_name_q to quoted form of user_name
+	    set expected_sha256_q to quoted form of expected_sha256
+	    set expected_bundle_id_q to quoted form of expected_bundle_id
 
-#[inline]
-fn get_update_temp_dir() -> PathBuf {
-    let euid = unsafe { hbb_common::libc::geteuid() };
-    Path::new("/tmp").join(format!(".rustdeskupdate-{}", euid))
-}
+	    set detach_dmg to "/usr/bin/hdiutil detach \"$dmg_mount\" -force >/dev/null"
+	    set attach_dmg to "/usr/bin/hdiutil attach -readonly -nobrowse -mountpoint \"$dmg_mount\" \"$verified_dmg\" >/dev/null"
+	    if expected_sha256 is not "" then
+	        -- macOS 27.0 deprecates hdiutil; this is not diskutil's minimum supported version.
+	        -- Source: hdiutil(1), WHAT'S NEW: https://keith.github.io/xcode-man-pages/hdiutil.1.html
+	        set hdiutil_deprecated_macos_version to 27
+	        set macos_major to do shell script "set -e; macos_version=$(/usr/bin/sw_vers -productVersion); printf '%s' \"${macos_version%%.*}\""
+	        if (macos_major as integer) >= hdiutil_deprecated_macos_version then
+	            -- Preserve command-not-found status despite the parent shell's set -e.
+	            set detach_dmg to "( set +e; if /usr/sbin/diskutil eject force \"$dmg_mount\" >/dev/null; then exit 0; else detach_status=$?; fi; command_not_found=127; if [ \"$detach_status\" -eq \"$command_not_found\" ] && [ ! -e /usr/sbin/diskutil ]; then echo 'UPDATE_DMG_FALLBACK'; " & detach_dmg & "; else exit \"$detach_status\"; fi )"
+	            set attach_dmg to "( set +e; if /usr/sbin/diskutil image attach --readOnly --nobrowse --mountPoint \"$dmg_mount\" \"$verified_dmg\" >/dev/null; then exit 0; else attach_status=$?; fi; command_not_found=127; if [ \"$attach_status\" -eq \"$command_not_found\" ] && [ ! -e /usr/sbin/diskutil ]; then echo 'UPDATE_DMG_FALLBACK'; " & attach_dmg & "; else exit \"$attach_status\"; fi )"
+	        end if
+	    end if
 
-#[inline]
-fn get_update_temp_dir_string() -> String {
-    get_update_temp_dir().to_string_lossy().into_owned()
-}
+	    set check_source to "if [ -n " & expected_sha256_q & " ]; then test -f " & source_path_q & "; else test -d " & source_path_q & "; fi;"
+	    set kill_others to "pids=$(pgrep -x '" & app_name & "' | grep -vx " & cur_pid & " || true); if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -9 || true; fi;"
+	    -- Rehash the root-owned copy in a clean environment before staging bytes.
+	    set prepare_verified to "verified_dir=$(/usr/bin/mktemp -d /tmp/.rustdeskupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/" & app_name & ".app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; " & attach_dmg & "; /usr/bin/ditto \"$dmg_mount/" & app_name & ".app\" \"$verified_app\"; " & detach_dmg & "; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else /usr/bin/ditto " & source_path_q & " \"$verified_app\"; fi; /usr/sbin/chown -R root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
+	    set validate_verified_app to "candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$verified_app/Contents/Info.plist\"); if [ -z " & expected_bundle_id_q & " ] || [ \"$candidate_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Update app bundle identifier mismatch' >&2; exit 1; fi; if [ -e " & app_bundle_q & " ]; then installed_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' " & installed_info_q & "); if [ \"$installed_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Installed app bundle identifier mismatch' >&2; exit 1; fi; fi;"
+	    set prepare_swap_paths to "temp_bundle=" & app_bundle_q & ".new.$$; old_bundle=" & app_bundle_q & ".old.$$;"
+	    set cleanup_swap_paths to "rm -rf \"$temp_bundle\" \"$old_bundle\";"
+	    set stage_bundle to "ditto \"$verified_app\" \"$temp_bundle\";"
+	    set protect_staged_bundle to "chown -R root:wheel \"$temp_bundle\"; chmod -R go-w \"$temp_bundle\"; (xattr -r -d com.apple.quarantine \"$temp_bundle\" || true);"
+	    set move_current_bundle to "if [ -e " & app_bundle_q & " ]; then mv " & app_bundle_q & " \"$old_bundle\"; bundle_backed_up=1; fi;"
+	    set install_staged_bundle to "mv \"$temp_bundle\" " & app_bundle_q & "; bundle_swapped=1;"
+	    set restore_installed_owner to "if [ " & quoted form of restore_owner & " = '1' ]; then chown -R " & user_name_q & ":staff " & app_bundle_q & "; fi;"
+	    set rollback_bundle to "if [ \"${bundle_backed_up:-0}\" -eq 1 ]; then if [ ! -e \"$old_bundle\" ]; then rollback_status=1; elif ! rm -rf " & app_bundle_q & "; then rollback_status=1; elif ! mv \"$old_bundle\" " & app_bundle_q & "; then rollback_status=1; fi; elif [ \"${bundle_swapped:-0}\" -eq 1 ]; then rm -rf " & app_bundle_q & " || rollback_status=1; fi;"
+	    set cleanup_verified to "if [ \"${dmg_attached:-0}\" -eq 1 ]; then " & detach_dmg & " || cleanup_status=1; fi; if [ -n \"${temp_bundle:-}\" ]; then rm -rf \"$temp_bundle\" || cleanup_status=1; fi; if [ -n \"${verified_dir:-}\" ]; then rm -rf \"$verified_dir\" || cleanup_status=1; fi;"
+	    set rollback_update to "status=$?; trap - EXIT; set +e; cleanup_status=0; if [ \"${transaction_started:-0}\" -eq 1 ] && [ \"${transaction_committed:-0}\" -ne 1 ]; then rollback_status=0;" & rollback_bundle & "if [ \"$rollback_status\" -ne 0 ]; then status=1; fi; fi; if [ \"${rollback_status:-0}\" -eq 0 ]; then " & cleanup_verified & "fi; if [ \"$cleanup_status\" -ne 0 ] && [ \"${transaction_committed:-0}\" -ne 1 ]; then status=1; elif [ \"$cleanup_status\" -ne 0 ]; then echo 'UPDATE_CLEANUP_FAILED_AFTER_COMMIT'; fi; exit \"$status\";"
+	    set commit_update to "transaction_committed=1; if ! rm -rf \"$old_bundle\"; then echo 'UPDATE_CLEANUP_FAILED_AFTER_COMMIT'; fi;"
+	    set copy_files to prepare_swap_paths & cleanup_swap_paths & stage_bundle & protect_staged_bundle & "transaction_started=1;" & move_current_bundle & install_staged_bundle & restore_installed_owner & commit_update
+	    set sh to "set -e; transaction_started=0; transaction_committed=0; bundle_backed_up=0; bundle_swapped=0; trap " & quoted form of rollback_update & " EXIT;" & check_source & prepare_verified & validate_verified_app & kill_others & copy_files
+
+	    do shell script sh with prompt app_name & " wants to update itself" with administrator privileges
+	end run
+	        "#;
 
 /// Global mutex to serialize CoreGraphics cursor operations.
 /// This prevents race conditions between cursor visibility (hide depth tracking)
@@ -86,6 +138,14 @@ extern "C" {
 
 pub fn major_version() -> u32 {
     unsafe { majorVersion() }
+}
+
+pub(crate) fn is_host_unreachable_error(err: &hbb_common::anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|err| err.raw_os_error() == Some(hbb_common::libc::EHOSTUNREACH))
+    })
 }
 
 pub fn is_process_trusted(prompt: bool) -> bool {
@@ -250,56 +310,95 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
     false
 }
 
-fn update_daemon_agent(agent_plist_file: String, update_source_dir: String, sync: bool) {
+// The `--server` tray is an NSApplication with the app's bundle id, so macOS can terminate it from
+// outside, e.g. System Settings "Quit & Reopen" after a Screen Recording or Accessibility change.
+// AppKit then exits with status 0, which launchd does not restart (`KeepAlive.SuccessfulExit =
+// false`). Exit with -1 instead, like `Data::Close`, while the service is still installed.
+// "Stop service" removes the agent plist before quitting, so an intentional stop still ends with
+// the server stopped.
+pub fn exit_server_on_loop_destroyed() {
+    if crate::is_server() && is_installed_daemon(false) {
+        log::info!("--server terminated while the service is installed, exit(-1)");
+        std::process::exit(-1);
+    }
+}
+
+enum UpdateSource {
+    AppDir(String),
+    VerifiedDmg {
+        path: String,
+        expected_sha256: String,
+    },
+}
+
+fn log_update_cleanup_warning(output: &std::process::Output) {
+    if String::from_utf8_lossy(&output.stdout).contains(UPDATE_CLEANUP_FAILED_AFTER_COMMIT) {
+        log::warn!("Update committed, but temporary update cleanup failed");
+    }
+    if String::from_utf8_lossy(&output.stdout).contains(UPDATE_DMG_FALLBACK) {
+        log::warn!("/usr/sbin/diskutil not found; fell back to hdiutil for DMG operations");
+    }
+}
+
+impl UpdateSource {
+    fn into_script_args(self) -> (String, String) {
+        match self {
+            Self::AppDir(path) => (path, String::new()),
+            Self::VerifiedDmg {
+                path,
+                expected_sha256,
+            } => (path, expected_sha256),
+        }
+    }
+}
+
+fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) -> ResultType<()> {
     let update_script_file = "update.scpt";
     let Some(update_script) = PRIVILEGES_SCRIPTS_DIR.get_file(update_script_file) else {
-        return;
+        bail!("Failed to find {}", update_script_file);
     };
     let Some(update_script_body) = update_script.contents_utf8().map(correct_app_name) else {
-        return;
+        bail!("Failed to read {}", update_script_file);
     };
 
-    let Some(daemon_plist) = PRIVILEGES_SCRIPTS_DIR.get_file("daemon.plist") else {
-        return;
-    };
-    let Some(daemon_plist_body) = daemon_plist.contents_utf8().map(correct_app_name) else {
-        return;
-    };
-    let Some(agent_plist) = PRIVILEGES_SCRIPTS_DIR.get_file("agent.plist") else {
-        return;
-    };
-    let Some(agent_plist_body) = agent_plist.contents_utf8().map(correct_app_name) else {
-        return;
-    };
-
-    let func = move || {
+    let current_pid = std::process::id().to_string();
+    let (update_source_path, expected_sha256) = update_source.into_script_args();
+    let func = move || -> ResultType<()> {
         let mut binding = std::process::Command::new("osascript");
         let cmd = binding
             .arg("-e")
             .arg(update_script_body)
-            .arg(daemon_plist_body)
-            .arg(agent_plist_body)
             .arg(&get_active_username())
-            .arg(std::process::id().to_string())
-            .arg(update_source_dir);
-        match cmd.status() {
+            .arg(&current_pid)
+            .arg(update_source_path)
+            .arg(expected_sha256);
+        match cmd.output() {
             Err(e) => {
                 log::error!("run osascript failed: {}", e);
+                bail!("run osascript failed: {}", e);
             }
-            Ok(status) if !status.success() => {
-                log::warn!("run osascript failed with status: {}", status);
+            Ok(output) if !output.status.success() => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                log::warn!(
+                    "run osascript failed with status: {}, stderr: {}",
+                    output.status,
+                    stderr.trim()
+                );
+                bail!(
+                    "run osascript failed with status: {}, stderr: {}",
+                    output.status,
+                    stderr.trim()
+                );
             }
-            _ => {
+            Ok(output) => {
+                log_update_cleanup_warning(&output);
                 let installed = std::path::Path::new(&agent_plist_file).exists();
                 log::info!("Agent file {} installed: {}", &agent_plist_file, installed);
             }
         }
+        Ok(())
     };
-    if sync {
-        func();
-    } else {
-        std::thread::spawn(func);
-    }
+    func()
 }
 
 fn correct_app_name(s: &str) -> String {
@@ -559,6 +658,9 @@ pub fn get_cursor() -> ResultType<Option<u64>> {
     autoreleasepool(|| unsafe_get_cursor())
 }
 
+// The seed names a change of cursor, not a cursor: the shape is named by its content once
+// captured, as on every platform. A fingerprint of its size, hotspot and two pixels named the open
+// and the closed hand alike, and the arrows with a badge, so a switch between them went unsent.
 fn unsafe_get_cursor() -> ResultType<Option<u64>> {
     unsafe {
         let seed = CGSCurrentCursorSeed();
@@ -566,61 +668,13 @@ fn unsafe_get_cursor() -> ResultType<Option<u64>> {
             return Ok(None);
         }
         LATEST_SEED = seed;
+        Ok(Some(seed as u32 as u64))
     }
-    let c = get_cursor_id()?;
-    Ok(Some(c.1))
 }
 
 pub fn reset_input_cache() {
     unsafe {
         LATEST_SEED = 0;
-    }
-}
-
-fn get_cursor_id() -> ResultType<(id, u64)> {
-    unsafe {
-        let c: id = msg_send![class!(NSCursor), currentSystemCursor];
-        if c == nil {
-            bail!("Failed to call [NSCursor currentSystemCursor]");
-        }
-        let hotspot: NSPoint = msg_send![c, hotSpot];
-        let img: id = msg_send![c, image];
-        if img == nil {
-            bail!("Failed to call [NSCursor image]");
-        }
-        let size: NSSize = msg_send![img, size];
-        let tif: id = msg_send![img, TIFFRepresentation];
-        if tif == nil {
-            bail!("Failed to call [NSImage TIFFRepresentation]");
-        }
-        let rep: id = msg_send![class!(NSBitmapImageRep), imageRepWithData: tif];
-        if rep == nil {
-            bail!("Failed to call [NSBitmapImageRep imageRepWithData]");
-        }
-        let rep_size: NSSize = msg_send![rep, size];
-        let mut hcursor =
-            size.width + size.height + hotspot.x + hotspot.y + rep_size.width + rep_size.height;
-        let x = (rep_size.width * hotspot.x / size.width) as usize;
-        let y = (rep_size.height * hotspot.y / size.height) as usize;
-        for i in 0..2 {
-            let mut x2 = x + i;
-            if x2 >= rep_size.width as usize {
-                x2 = rep_size.width as usize - 1;
-            }
-            let mut y2 = y + i;
-            if y2 >= rep_size.height as usize {
-                y2 = rep_size.height as usize - 1;
-            }
-            let color: id = msg_send![rep, colorAtX:x2 y:y2];
-            if color != nil {
-                let r: f64 = msg_send![color, redComponent];
-                let g: f64 = msg_send![color, greenComponent];
-                let b: f64 = msg_send![color, blueComponent];
-                let a: f64 = msg_send![color, alphaComponent];
-                hcursor += (r + g + b + a) * (255 << i) as f64;
-            }
-        }
-        Ok((c, hcursor as _))
     }
 }
 
@@ -631,9 +685,11 @@ pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
 // https://github.com/stweil/OSXvnc/blob/master/OSXvnc-server/mousecursor.c
 fn unsafe_get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
     unsafe {
-        let (c, hcursor2) = get_cursor_id()?;
-        if hcursor != hcursor2 {
-            bail!("cursor changed");
+        // The cursor shown is captured even if it changed after get_cursor read the seed: the
+        // content names the shape, and that change moved the seed on, so the next poll captures it.
+        let c: id = msg_send![class!(NSCursor), currentSystemCursor];
+        if c == nil {
+            bail!("Failed to call [NSCursor currentSystemCursor]");
         }
         let hotspot: NSPoint = msg_send![c, hotSpot];
         let img: id = msg_send![c, image];
@@ -687,6 +743,9 @@ fn unsafe_get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
 }
 
 fn get_active_user(t: &str) -> String {
+    if let Some((name, uid)) = console_user_behind_root_owner() {
+        return if t == "-n" { uid.to_string() } else { name };
+    }
     if let Ok(output) = std::process::Command::new("ls")
         .args(vec![t, "/dev/console"])
         .output()
@@ -698,6 +757,71 @@ fn get_active_user(t: &str) -> String {
         }
     }
     "".to_owned()
+}
+
+/// `/dev/console` can stay owned by root while a user is back at the console, until a reboot
+/// (#17489). Only in that state, return the user that loginwindow's session record names.
+/// `None` whenever the owner is not root, so every other state keeps the owner.
+pub(crate) fn console_user_behind_root_owner() -> Option<(String, u32)> {
+    use std::{os::unix::fs::MetadataExt, time::Duration};
+    const LOG_INTERVAL: Duration = Duration::from_secs(600);
+    let owner = || match std::fs::metadata("/dev/console") {
+        Ok(metadata) => Some(metadata.uid()),
+        Err(err) => {
+            hbb_common::throttled_log!(
+                LOG_INTERVAL,
+                warn,
+                "Failed to read /dev/console owner: {err}"
+            );
+            None
+        }
+    };
+    let (name, uid) = user_behind_root_owner(owner, console_session_user)?;
+    hbb_common::throttled_log!(
+        LOG_INTERVAL,
+        warn,
+        "/dev/console is owned by root but {name} (uid {uid}) is at the console; using {name}"
+    );
+    Some((name, uid))
+}
+
+/// The owner is read again after the session lookup: if the console was handed to a user in
+/// between, the session record may still name the previous one, and the new owner must win.
+fn user_behind_root_owner(
+    owner: impl Fn() -> Option<u32>,
+    session: impl FnOnce() -> Option<(String, u32)>,
+) -> Option<(String, u32)> {
+    if owner()? != 0 {
+        return None;
+    }
+    let user = session().and_then(|(name, uid)| real_console_user(name, uid))?;
+    (owner()? == 0).then_some(user)
+}
+
+fn console_session_user() -> Option<(String, u32)> {
+    use core_foundation::{base::TCFType, string::CFString};
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    extern "C" {
+        fn SCDynamicStoreCopyConsoleUser(
+            store: *const c_void,
+            uid: *mut u32,
+            gid: *mut u32,
+        ) -> CFStringRef;
+    }
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: a null store makes a one-off configd read; the out-pointers are valid locals.
+    let name = unsafe { SCDynamicStoreCopyConsoleUser(std::ptr::null(), &mut uid, &mut gid) };
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: a Copy function returns a +1 reference, which the wrapper releases on drop.
+    let name = unsafe { CFString::wrap_under_create_rule(name) }.to_string();
+    real_console_user(name, uid)
+}
+
+/// The login window records itself as `loginwindow` with uid 0.
+fn real_console_user(name: String, uid: u32) -> Option<(String, u32)> {
+    (uid != 0 && !name.is_empty() && name != "loginwindow").then_some((name, uid))
 }
 
 pub fn get_active_username() -> String {
@@ -799,7 +923,7 @@ pub fn is_locked() -> bool {
         Ok(output) => {
             let output_str = String::from_utf8_lossy(&output.stdout);
             // Although `"CGSSessionScreenIsLocked"=Yes` was printed on my macOS,
-            // I also check `"CGSSessionScreenIsLocked"=true` for better compability.
+            // I also check `"CGSSessionScreenIsLocked"=true` for better compatibility.
             output_str.contains("\"CGSSessionScreenIsLocked\"=Yes")
                 || output_str.contains("\"CGSSessionScreenIsLocked\"=true")
         }
@@ -808,6 +932,10 @@ pub fn is_locked() -> bool {
             false
         }
     }
+}
+
+pub fn is_logon_screen() -> bool {
+    is_prelogin() || is_locked()
 }
 
 pub fn is_root() -> bool {
@@ -925,23 +1053,7 @@ pub fn quit_gui() {
     };
 }
 
-#[inline]
-pub fn try_remove_temp_update_dir(dir: Option<&str>) {
-    let target_path_buf = dir.map(PathBuf::from).unwrap_or_else(get_update_temp_dir);
-    let target_path = target_path_buf.as_path();
-    if target_path.exists() {
-        std::fs::remove_dir_all(target_path).ok();
-    }
-}
-
 pub fn update_me() -> ResultType<()> {
-    let is_installed_daemon = is_installed_daemon(false);
-    let option_stop_service = "stop-service";
-    let is_service_stopped = hbb_common::config::option2bool(
-        option_stop_service,
-        &crate::ui_interface::get_option(option_stop_service),
-    );
-
     let cmd = std::env::current_exe()?;
     // RustDesk.app/Contents/MacOS/RustDesk
     let app_dir = cmd
@@ -952,71 +1064,161 @@ pub fn update_me() -> ResultType<()> {
     let Some(app_dir) = app_dir else {
         bail!("Unknown app directory of current exe file: {:?}", cmd);
     };
+    update_me_from_app_dir(app_dir)
+}
 
+fn update_me_from_app_dir(app_dir: String) -> ResultType<()> {
+    update_me_from_source(UpdateSource::AppDir(app_dir))
+}
+
+fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {
     let app_name = crate::get_app_name();
+    validate_install_app_name(&app_name)?;
+    let is_installed_daemon = is_installed_daemon(false);
+    let option_stop_service = "stop-service";
+    let is_service_stopped = hbb_common::config::option2bool(
+        option_stop_service,
+        &crate::ui_interface::get_option(option_stop_service),
+    );
+
+    // Include launchd jobs in the transaction only while the installed service is enabled.
     if is_installed_daemon && !is_service_stopped {
         let agent = format!("{}_server.plist", crate::get_full_name());
         let agent_plist_file = format!("/Library/LaunchAgents/{}", agent);
-        update_daemon_agent(agent_plist_file, app_dir, true);
+        update_daemon_agent(agent_plist_file, update_source)?;
     } else {
-        // `kill -9` may not work without "administrator privileges"
-        let update_body = r#"
-on run {app_name, cur_pid, app_dir, user_name}
-    set app_bundle to "/Applications/" & app_name & ".app"
-    set app_bundle_q to quoted form of app_bundle
-    set app_dir_q to quoted form of app_dir
-    set user_name_q to quoted form of user_name
-
-    set check_source to "test -d " & app_dir_q & " || exit 1;"
-    set kill_others to "pids=$(pgrep -x '" & app_name & "' | grep -vx " & cur_pid & " || true); if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -9 || true; fi;"
-    set copy_files to "rm -rf " & app_bundle_q & " && ditto " & app_dir_q & " " & app_bundle_q & " && chown -R " & user_name_q & ":staff " & app_bundle_q & " && (xattr -r -d com.apple.quarantine " & app_bundle_q & " || true);"
-    set sh to "set -e;" & check_source & kill_others & copy_files
-
-    do shell script sh with prompt app_name & " wants to update itself" with administrator privileges
-end run
-        "#;
-        let active_user = get_active_username();
-        let status = Command::new("osascript")
+        let (update_source_path, expected_sha256) = update_source.into_script_args();
+        let expected_bundle_id = get_bundle_id()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow!("client bundle identifier is missing"))?;
+        let output = Command::new("osascript")
             .arg("-e")
-            .arg(update_body)
+            .arg(PRIVILEGED_UPDATE_BODY)
             .arg(app_name.to_string())
             .arg(std::process::id().to_string())
-            .arg(app_dir)
-            .arg(active_user)
-            .status();
-        match status {
-            Ok(status) if !status.success() => {
-                log::error!("osascript execution failed with status: {}", status);
+            .arg(update_source_path)
+            .arg(get_active_username())
+            .arg(if is_installed_daemon { "0" } else { "1" })
+            .arg(expected_sha256)
+            .arg(expected_bundle_id)
+            .output();
+        match output {
+            Ok(output) if !output.status.success() => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                log::error!(
+                    "osascript execution failed with status: {}, stderr: {}",
+                    output.status,
+                    stderr.trim()
+                );
+                bail!(
+                    "osascript execution failed with status: {}, stderr: {}",
+                    output.status,
+                    stderr.trim()
+                );
             }
             Err(e) => {
                 log::error!("run osascript failed: {}", e);
+                bail!("run osascript failed: {}", e);
             }
-            _ => {}
+            Ok(output) => log_update_cleanup_warning(&output),
+        }
+        if crate::common::is_server_running() {
+            // This process hosts the backend. A new GUI could reuse our IPC and
+            // skip starting its own backend, leaving it "Not ready" when we exit.
+            return relaunch_after_update_exit(&app_name);
         }
     }
-    std::process::Command::new("open")
+    match Command::new("open")
         .arg("-n")
         .arg(&format!("/Applications/{}.app", app_name))
-        .spawn()
-        .ok();
+        .status()
+    {
+        Ok(status) if !status.success() => {
+            log::warn!("Failed to relaunch updated app: {}", status);
+        }
+        Err(err) => {
+            log::warn!("Failed to relaunch updated app: {}", err);
+        }
+        _ => {}
+    }
     // leave open a little time
     std::thread::sleep(std::time::Duration::from_millis(300));
+    Ok(())
+}
+
+fn relaunch_after_update_exit(app_name: &str) -> ResultType<()> {
+    // The update caller cleans up and quits this GUI after we return. Waiting
+    // in a separate process lets that caller finish instead of blocking its exit.
+    // The shell's kill -0 only checks whether our PID exists; it does not kill us.
+    const RELAUNCH: &str = r#"
+poll_interval=0.1
+while /bin/kill -0 "$1" 2>/dev/null; do
+    /bin/sleep "$poll_interval"
+done
+if ! output=$(/usr/bin/open -n "$2" 2>&1); then
+    /usr/bin/logger -t "$0" "Failed to relaunch updated app: $output"
+    exit 1
+fi
+"#;
+    Command::new("/bin/sh")
+        .args(["-c", RELAUNCH, app_name])
+        .arg(std::process::id().to_string())
+        .arg(format!("/Applications/{}.app", app_name))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // Children normally inherit their parent's process group, allowing a
+        // supervisor to signal the whole group. If launchd cleans up the old
+        // app's group on exit, it could kill this helper before it runs `open`.
+        // Passing 0 creates a new group whose ID is the child's own PID, so
+        // cleanup of the old group does not affect the helper or its children.
+        // It remains our child; ordinary parent exit alone does not kill it.
+        .process_group(0)
+        .spawn()
+        .map_err(|err| {
+            anyhow!(
+                "The new version is installed, but automatic restart failed. Please quit and reopen the application. Error: {}",
+                err
+            )
+        })?;
     Ok(())
 }
 
 pub fn update_from_dmg(dmg_path: &str) -> ResultType<()> {
     let update_temp_dir = get_update_temp_dir_string();
     println!("Starting update from DMG: {}", dmg_path);
-    extract_dmg(dmg_path, &update_temp_dir)?;
-    println!("DMG extracted");
-    update_extracted(&update_temp_dir)?;
+    let update_result = (|| {
+        let copied_dmg = copy_dmg_to_update_temp_file(dmg_path)?;
+        let guard = attach_dmg(&copied_dmg.to_string_lossy())?;
+        update_me_from_app_dir(format!(
+            "{}/{}.app",
+            guard.mount_point(),
+            crate::get_app_name()
+        ))
+    })();
+    try_remove_temp_update_dir(Some(&update_temp_dir));
+    update_result?;
     println!("Update process started");
     Ok(())
 }
 
-pub fn update_to(_file: &str) -> ResultType<()> {
-    let update_temp_dir = get_update_temp_dir_string();
-    update_extracted(&update_temp_dir)?;
+pub fn update_to_verified_dmg(
+    file: &str,
+    expected_sha256: &str,
+    expected_size: Option<u64>,
+) -> ResultType<()> {
+    let verified_dmg = copy_and_verify_dmg_file(file, expected_sha256, expected_size)?;
+    update_from_verified_dmg(&verified_dmg)?;
+    // Remove the private DMG copy before this process exits.
+    drop(verified_dmg);
+    quit_gui();
+    Ok(())
+}
+
+fn update_from_verified_dmg(verified_dmg: &VerifiedDmg) -> ResultType<()> {
+    println!("Starting update from verified DMG");
+    update_me_from_source(verified_dmg_update_source(verified_dmg)?)?;
+    println!("Update process started");
     Ok(())
 }
 
@@ -1064,6 +1266,7 @@ fn validate_update_tree(path: &Path, framework_root: Option<&Path>) -> ResultTyp
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.ends_with(".framework"))
+                && std::fs::symlink_metadata(&child)?.file_type().is_dir()
             {
                 Some(child.as_path())
             } else {
@@ -1072,7 +1275,40 @@ fn validate_update_tree(path: &Path, framework_root: Option<&Path>) -> ResultTyp
             validate_update_tree(&child, child_framework_root)?;
         }
     } else if !metadata.file_type().is_file() {
-        bail!("[root-update] unsupported file in update bundle: {}", path.display());
+        bail!(
+            "[root-update] unsupported file in update bundle: {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn read_bundle_plist_value(app: &Path, key: &str) -> ResultType<String> {
+    let info_plist = app.join("Contents/Info.plist");
+    let plist_command = format!("Print :{key}");
+    let output = Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", plist_command.as_str()])
+        .arg(info_plist)
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "[root-update] failed to read bundle plist value {key}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let value = String::from_utf8(output.stdout)
+        .map_err(|err| anyhow!("[root-update] bundle plist value {key} is not UTF-8: {err}"))?;
+    if value.trim().is_empty() {
+        bail!("[root-update] bundle plist value {key} is empty");
+    }
+    Ok(value.trim().to_owned())
+}
+
+fn verify_update_app_identity(installed: &Path, candidate: &Path) -> ResultType<()> {
+    let installed_id = read_bundle_plist_value(installed, "CFBundleIdentifier")?;
+    let candidate_id = read_bundle_plist_value(candidate, "CFBundleIdentifier")?;
+    if installed_id != candidate_id {
+        bail!("[root-update] candidate bundle identifier mismatch");
     }
     Ok(())
 }
@@ -1081,13 +1317,7 @@ fn validate_update_tree(path: &Path, framework_root: Option<&Path>) -> ResultTyp
 /// Must be called from a process running as root (e.g. the service binary).
 pub fn update_from_dmg_as_root(dmg_path: &str, expected_version: &str) -> ResultType<()> {
     let app_name = crate::get_app_name();
-    if app_name.is_empty()
-        || !app_name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-    {
-        bail!("[root-update] unsafe application name");
-    }
+    validate_install_app_name(&app_name)?;
     let app_bundle = format!("/Applications/{}.app", app_name);
     let tmp_dir_output = std::process::Command::new("/usr/bin/mktemp")
         .args(&["-d", "/tmp/.rustdeskupdate-root-XXXXXX"])
@@ -1116,6 +1346,7 @@ pub fn update_from_dmg_as_root(dmg_path: &str, expected_version: &str) -> Result
     let src_app = format!("{}/{}.app", tmp_dir, app_name);
     log::info!("[root-update] DMG extracted to {}", tmp_dir);
     validate_update_tree(Path::new(&src_app), None)?;
+    verify_update_app_identity(Path::new(&app_bundle), Path::new(&src_app))?;
 
     // Bind the downloaded asset to the version returned by the update
     // service before changing plists or executing anything from the staged
@@ -1774,127 +2005,23 @@ rm -rf {tmp_dir}
     Ok(())
 }
 
-pub fn extract_update_dmg(file: &str) {
-    let update_temp_dir = get_update_temp_dir_string();
-    let mut evt: HashMap<&str, String> =
-        HashMap::from([("name", "extract-update-dmg".to_string())]);
-    match extract_dmg(file, &update_temp_dir) {
-        Ok(_) => {
-            log::info!("Extracted dmg file to {}", update_temp_dir);
-        }
-        Err(e) => {
-            evt.insert("err", e.to_string());
-            log::error!("Failed to extract dmg file {}: {}", file, e);
-        }
-    }
-    let evt = serde_json::ser::to_string(&evt).unwrap_or("".to_owned());
-    #[cfg(feature = "flutter")]
-    crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, evt);
-}
-
-fn extract_dmg(dmg_path: &str, target_dir: &str) -> ResultType<()> {
-    let target_path = Path::new(target_dir);
-    if target_path.exists() {
-        std::fs::remove_dir_all(target_path)?;
-    }
-    std::fs::create_dir_all(target_path)?;
-    extract_dmg_inner(dmg_path, target_dir)
-}
-
 fn extract_dmg_into_existing_dir(dmg_path: &str, target_dir: &str) -> ResultType<()> {
     let target_path = Path::new(target_dir);
     if !target_path.exists() {
-        bail!("[root-update] Temp directory does not exist: {:?}", target_path);
+        bail!(
+            "[root-update] Temp directory does not exist: {:?}",
+            target_path
+        );
     }
     extract_dmg_inner(dmg_path, target_dir)
 }
 
-fn extract_dmg_inner(dmg_path: &str, target_dir: &str) -> ResultType<()> {
-    let mount_output = Command::new("/usr/bin/mktemp")
-        .args(["-d", "/tmp/.rustdeskmount-XXXXXX"])
-        .output()?;
-    if !mount_output.status.success() {
-        bail!("Failed to create a private DMG mount directory");
-    }
-    let mount_point = String::from_utf8(mount_output.stdout)
-        .map_err(|e| anyhow!("Invalid DMG mount directory: {}", e))?
-        .trim()
-        .to_owned();
-    if mount_point.is_empty() {
-        bail!("Failed to create a private DMG mount directory");
-    }
-    let status = Command::new("/usr/bin/hdiutil")
-        .args(["attach", "-nobrowse", "-mountpoint"])
-        .arg(&mount_point)
-        .arg(dmg_path)
-        .status()?;
-
-    if !status.success() {
-        let _ = std::fs::remove_dir(&mount_point);
-        bail!("Failed to attach DMG image at {}: {:?}", dmg_path, status);
-    }
-
-    struct DmgGuard(String);
-    impl Drop for DmgGuard {
-        fn drop(&mut self) {
-            let _ = Command::new("/usr/bin/hdiutil")
-                .args(["detach", self.0.as_str(), "-force"])
-                .status();
-            let _ = std::fs::remove_dir(&self.0);
-        }
-    }
-    let _guard = DmgGuard(mount_point.clone());
-
-    let app_name = format!("{}.app", crate::get_app_name());
-    let src_path = format!("{}/{}", mount_point, app_name);
-    let dest_path = format!("{}/{}", target_dir, app_name);
-
-    let copy_status = Command::new("/usr/bin/ditto")
-        .args(&[&src_path, &dest_path])
-        .status()?;
-
-    if !copy_status.success() {
-        bail!(
-            "Failed to copy application from {} to {}: {:?}",
-            src_path,
-            dest_path,
-            copy_status
-        );
-    }
-
-    if !Path::new(&dest_path).exists() {
-        bail!(
-            "Copy operation failed - destination not found at {}",
-            dest_path
-        );
-    }
-
-    Ok(())
-}
-
-fn update_extracted(target_dir: &str) -> ResultType<()> {
-    let app_name = crate::get_app_name();
-    let exe_path = format!(
-        "{}/{}.app/Contents/MacOS/{}",
-        target_dir, app_name, app_name
-    );
-    let _child = unsafe {
-        if let Err(e) = Command::new(&exe_path)
-            .arg("--update")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .pre_exec(|| {
-                hbb_common::libc::setsid();
-                Ok(())
-            })
-            .spawn()
-        {
-            try_remove_temp_update_dir(Some(target_dir));
-            bail!(e);
-        }
-    };
-    Ok(())
+fn verified_dmg_update_source(verified_dmg: &VerifiedDmg) -> ResultType<UpdateSource> {
+    verify_stored_dmg(verified_dmg)?;
+    Ok(UpdateSource::VerifiedDmg {
+        path: verified_dmg_path(verified_dmg)?.to_owned(),
+        expected_sha256: verified_dmg.expected_sha256.clone(),
+    })
 }
 
 pub fn get_double_click_time() -> u32 {
@@ -2093,7 +2220,7 @@ impl WakeLock {
     }
 }
 
-fn get_bundle_id() -> Option<String> {
+pub(crate) fn get_bundle_id() -> Option<String> {
     unsafe {
         let bundle: id = msg_send![class!(NSBundle), mainBundle];
         if bundle.is_null() {
@@ -2114,5 +2241,139 @@ fn get_bundle_id() -> Option<String> {
             .to_string_lossy()
             .to_string();
         Some(bundle_id_str)
+    }
+}
+
+#[cfg(test)]
+mod network_error_tests {
+    use super::is_host_unreachable_error;
+    use hbb_common::{anyhow, libc, thiserror};
+    use std::io;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("transport error: {0}")]
+    struct TransportError(#[source] io::Error);
+
+    #[test]
+    fn host_unreachable_matches_direct_and_context_errors() {
+        for (code, expected) in [(libc::EHOSTUNREACH, true), (libc::ECONNREFUSED, false)] {
+            let err = anyhow::Error::new(io::Error::from_raw_os_error(code));
+            assert_eq!(is_host_unreachable_error(&err), expected);
+            assert_eq!(is_host_unreachable_error(&err.context("connect")), expected);
+        }
+    }
+
+    #[test]
+    fn host_unreachable_matches_nested_sources() {
+        for (code, expected) in [(libc::EHOSTUNREACH, true), (libc::ECONNREFUSED, false)] {
+            let err = anyhow::Error::new(TransportError(io::Error::from_raw_os_error(code)))
+                .context("connect");
+            assert_eq!(is_host_unreachable_error(&err), expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn update_tree_rejects_framework_root_symlink() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "rustdesk-update-tree-framework-link-test-{}-{}",
+            std::process::id(),
+            hbb_common::rand::random::<u64>()
+        ));
+        let app_dir = test_dir.join("RustDesk.app");
+        let frameworks_dir = app_dir.join("Contents/Frameworks");
+        let external_framework = test_dir.join("External.framework");
+        std::fs::create_dir_all(&frameworks_dir).unwrap();
+        std::fs::create_dir_all(&external_framework).unwrap();
+        std::os::unix::fs::symlink(
+            &external_framework,
+            frameworks_dir.join("External.framework"),
+        )
+        .unwrap();
+
+        let result = validate_update_tree(&app_dir, None);
+
+        std::fs::remove_dir_all(test_dir).unwrap();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn update_tree_allows_internal_framework_symlink() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "rustdesk-update-tree-internal-link-test-{}-{}",
+            std::process::id(),
+            hbb_common::rand::random::<u64>()
+        ));
+        let framework_dir = test_dir.join("RustDesk.app/Contents/Frameworks/Test.framework");
+        let versions_dir = framework_dir.join("Versions");
+        std::fs::create_dir_all(versions_dir.join("A")).unwrap();
+        std::os::unix::fs::symlink("A", versions_dir.join("Current")).unwrap();
+
+        let result = validate_update_tree(&test_dir.join("RustDesk.app"), None);
+
+        std::fs::remove_dir_all(test_dir).unwrap();
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn update_app_identity_requires_matching_bundles() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "rustdesk-update-identity-test-{}-{}",
+            std::process::id(),
+            hbb_common::rand::random::<u64>()
+        ));
+        let installed = test_dir.join("installed.app");
+        let candidate = test_dir.join("candidate.app");
+        let info = |bundle_id| {
+            format!("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{bundle_id}</string></dict></plist>")
+        };
+        for app in [&installed, &candidate] {
+            std::fs::create_dir_all(app.join("Contents")).unwrap();
+        }
+        std::fs::write(
+            installed.join("Contents/Info.plist"),
+            info("com.carriez.rustdesk"),
+        )
+        .unwrap();
+
+        for (bundle_id, accepted) in [("com.carriez.rustdesk", true), ("example.other", false)] {
+            std::fs::write(candidate.join("Contents/Info.plist"), info(bundle_id)).unwrap();
+            assert_eq!(
+                verify_update_app_identity(&installed, &candidate).is_ok(),
+                accepted
+            );
+        }
+
+        std::fs::remove_dir_all(test_dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod console_user_tests {
+    use super::user_behind_root_owner;
+
+    fn alice() -> Option<(String, u32)> {
+        Some(("alice".to_owned(), 501))
+    }
+
+    #[test]
+    fn root_owned_console_uses_the_session_user() {
+        assert_eq!(user_behind_root_owner(|| Some(0), alice), alice());
+    }
+
+    #[test]
+    fn user_owned_console_keeps_the_owner() {
+        assert_eq!(user_behind_root_owner(|| Some(501), alice), None);
+    }
+
+    #[test]
+    fn login_window_stays_root() {
+        let login_window = || Some(("loginwindow".to_owned(), 0));
+        assert_eq!(user_behind_root_owner(|| Some(0), login_window), None);
+        assert_eq!(user_behind_root_owner(|| Some(0), || None), None);
     }
 }

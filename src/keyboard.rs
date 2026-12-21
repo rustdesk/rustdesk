@@ -9,7 +9,8 @@ use crate::ui_session_interface::{InvokeUiSession, Session};
 use crate::{client::get_key_state, common::GrabState};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use hbb_common::log;
-use hbb_common::message_proto::*;
+use base::message_proto::*;
+use hbb_common::SessionID;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use rdev::KeyCode;
 use rdev::{Event, EventType, Key};
@@ -79,6 +80,8 @@ lazy_static::lazy_static! {
     };
 }
 
+pub mod shortcuts;
+
 pub mod client {
     use super::*;
 
@@ -97,6 +100,8 @@ pub mod client {
     #[derive(Default)]
     struct GrabOwnerState {
         owner: Option<u128>,
+        #[cfg(windows)]
+        unicode_packet: UnicodePacket,
         last_grab: Option<std::time::Instant>,
         /// True while a deferred-release thread is in flight. Prevents
         /// spawning redundant threads during the X11 feedback loop.
@@ -203,6 +208,10 @@ pub mod client {
                 #[cfg(target_os = "linux")]
                 let had_owner = gs.owner.is_some();
                 gs.owner = Some(session_id);
+                #[cfg(windows)]
+                {
+                    gs.unicode_packet = Default::default();
+                }
                 gs.last_grab = Some(std::time::Instant::now());
                 // Invalidate any in-flight deferred release from the previous
                 // owner so it cannot suppress a fresh timer for the new owner.
@@ -293,6 +302,10 @@ pub mod client {
                 KEYBOARD_HOOKED.store(false, Ordering::SeqCst);
 
                 gs.owner = None;
+                #[cfg(windows)]
+                {
+                    gs.unicode_packet = Default::default();
+                }
                 gs.last_grab = None;
                 gs.deferred_pending = false;
                 release_after_unlock = Some(take_remote_keys());
@@ -318,7 +331,55 @@ pub mod client {
         }
     }
 
+    #[cfg(windows)]
+    pub(crate) fn set_unicode_input_enabled(enabled: bool) {
+        let mut gs = GRAB_STATE.lock().unwrap();
+        gs.unicode_packet = Default::default();
+        rdev::set_unicode_packet_enabled(enabled);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn handle_unicode_packet(event: &Event) -> bool {
+        let mut gs = GRAB_STATE.lock().unwrap();
+        if gs.owner.is_none() {
+            return false;
+        }
+        crate::platform::windows::keyboard::handle_unicode_packet(event, &mut gs.unicode_packet)
+    }
+
     pub fn process_event(keyboard_mode: &str, event: &Event, lock_modes: Option<i32>) {
+        // Shortcut intercept — must come before any wire encoding.
+        // A press that fires a shortcut is consumed, and so are its auto repeats
+        // and its release; every other event passes through to the
+        // encode/forward path.
+        //
+        // NOTE: Shortcut matching intentionally happens BEFORE any key swapping
+        // (swap_modifier_key) so that shortcuts bind to the physical keys pressed,
+        // not the swapped keys. This makes shortcut setup intuitive: users bind
+        // shortcuts to the actual keys they press, regardless of swap settings.
+        // Key swapping only affects what gets sent to the remote.
+        //
+        // Gated on `feature = "flutter"` because the dispatch target
+        // (`flutter::push_session_event`) is Flutter-only. Sciter builds never
+        // call `reload_from_config`, so the cache stays disabled and the
+        // matcher would no-op anyway — but we still skip the call entirely so
+        // a hand-edited config can't silently swallow keys on a UI that has
+        // no way to surface the action.
+        //
+        // `None` for session_id makes the helper resolve through
+        // `flutter::get_cur_session_id()` — the rdev grab loop is process-wide
+        // and has no per-event session context to thread.
+        #[cfg(feature = "flutter")]
+        if crate::keyboard::shortcuts::try_dispatch(
+            None,
+            event,
+            keyboard_mode,
+            || get_peer_platform().to_lowercase(),
+            send_key_event,
+        ) {
+            return;
+        }
+
         let keyboard_mode = get_keyboard_mode_enum(keyboard_mode);
         if is_long_press(&event) {
             return;
@@ -334,7 +395,26 @@ pub mod client {
         event: &Event,
         lock_modes: Option<i32>,
         session: &Session<T>,
+        session_id: SessionID,
     ) {
+        // Shortcut intercept — see the long comment in `process_event` above
+        // for the consume / feature-gate rationale. The only difference
+        // here is that the Flutter FFI path threads an explicit SessionID
+        // through, so dispatch targets the exact tab the keystroke originated
+        // from — no dependency on the global focus tracker.
+        #[cfg(feature = "flutter")]
+        if crate::keyboard::shortcuts::try_dispatch(
+            Some(&session_id),
+            event,
+            keyboard_mode,
+            || session.peer_platform().to_lowercase(),
+            |key_event| session.send_key_event(key_event),
+        ) {
+            return;
+        }
+        #[cfg(not(feature = "flutter"))]
+        let _ = session_id;
+
         let keyboard_mode = get_keyboard_mode_enum(keyboard_mode);
         if is_long_press(&event) {
             return;
@@ -430,9 +510,9 @@ pub mod client {
         send_key_event(&event_lock_screen());
     }
 
-    pub fn event_ctrl_alt_del() -> KeyEvent {
+    pub fn event_ctrl_alt_del(peer_platform: &str) -> KeyEvent {
         let mut key_event = KeyEvent::new();
-        if get_peer_platform() == "Windows" {
+        if peer_platform == "Windows" {
             key_event.set_control_key(ControlKey::CtrlAltDel);
             key_event.down = true;
         } else {
@@ -447,7 +527,7 @@ pub mod client {
     #[inline]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn ctrl_alt_del() {
-        send_key_event(&event_ctrl_alt_del());
+        send_key_event(&event_ctrl_alt_del(&get_peer_platform()));
     }
 }
 
@@ -610,10 +690,25 @@ fn should_block_relative_mouse_shortcut(key: Key, is_press: bool) -> bool {
 }
 
 fn start_grab_loop() {
+    #[cfg(windows)]
+    client::set_unicode_input_enabled(
+        crate::get_local_option(base::config::keys::OPTION_ALLOW_UNICODE_INPUT) == "Y",
+    );
     std::env::set_var("KEYBOARD_ONLY", "y");
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     std::thread::spawn(move || {
         let try_handle_keyboard = move |event: Event, key: Key, is_press: bool| -> Option<Event> {
+            #[cfg(windows)]
+            if crate::platform::windows::keyboard::is_unicode_packet(&event) {
+                // Source 2 sends physical keys asynchronously through Flutter.
+                // Use Source 1 to preserve packet text ordering with Tab/Enter.
+                #[cfg(feature = "flutter")]
+                if !IS_RDEV_ENABLED.load(Ordering::SeqCst) {
+                    return Some(event);
+                }
+                return (!client::handle_unicode_packet(&event)).then_some(event);
+            }
+
             // fix #2211：CAPS LOCK don't work
             if key == Key::CapsLock || key == Key::NumLock {
                 return Some(event);
@@ -736,6 +831,10 @@ fn take_remote_keys() -> HashMap<Key, Event> {
 
 fn release_remote_keys_for_events(keyboard_mode: &str, to_release: HashMap<Key, Event>) {
     for (key, mut event) in to_release.into_iter() {
+        #[cfg(feature = "flutter")]
+        if get_peer_platform() == "Windows" && shortcuts::release_modifier_on_leave(key) {
+            continue;
+        }
         event.event_type = EventType::KeyRelease(key);
         client::process_event(keyboard_mode, &event, None);
         // If Alt or AltGr is pressed, we need to send another key stoke to release it.
@@ -977,7 +1076,16 @@ pub fn event_to_key_events(
 
     let is_numpad_key = is_numpad_key(&event);
     if keyboard_mode != KeyboardMode::Translate || is_numpad_key {
-        let is_letter_key = is_letter_key_4_lock_modes(&event);
+        // A macOS peer keeps Caps Lock down until a key arrives without the modifier,
+        // so a digit would turn it off for input methods like Zhuyin. The Caps Lock key
+        // itself is left out: the peer replays it raw, behind its lock state's back.
+        let is_letter_key = is_letter_key_4_lock_modes(&event)
+            || (keyboard_mode == KeyboardMode::Map
+                && peer == OS_LOWER_MACOS
+                && !matches!(
+                    event.event_type,
+                    EventType::KeyPress(Key::CapsLock) | EventType::KeyRelease(Key::CapsLock)
+                ));
         for key_event in &mut key_events {
             if let Some(lock_modes) = _lock_modes {
                 parse_add_lock_modes_modifiers(key_event, lock_modes, is_numpad_key, is_letter_key);
@@ -1637,5 +1745,130 @@ pub mod input_source {
                 CONFIG_INPUT_SOURCE_2_TIP.to_string(),
             ),
         ]
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub(crate) struct UnicodePacket {
+    high_surrogate: Option<u16>,
+}
+
+#[cfg(any(windows, test))]
+impl UnicodePacket {
+    pub(crate) fn decode(&mut self, code: u32) -> Result<Option<KeyEvent>, &'static str> {
+        const HIGH_SURROGATES: std::ops::RangeInclusive<u16> = 0xD800..=0xDBFF;
+        const LOW_SURROGATES: std::ops::RangeInclusive<u16> = 0xDC00..=0xDFFF;
+        const ERROR_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+        let previous = self.high_surrogate.take();
+        let code = u16::try_from(code).map_err(|_| "Invalid Unicode keyboard packet")?;
+        if HIGH_SURROGATES.contains(&code) {
+            self.high_surrogate = Some(code);
+            return if previous.is_some() {
+                Err("Unpaired Unicode keyboard surrogate")
+            } else {
+                Ok(None)
+            };
+        }
+
+        let units = match previous {
+            Some(high) if LOW_SURROGATES.contains(&code) => vec![high, code],
+            Some(_) => {
+                hbb_common::throttled_log!(
+                    ERROR_LOG_INTERVAL,
+                    warn,
+                    "Unpaired Unicode keyboard surrogate"
+                );
+                vec![code]
+            }
+            None => vec![code],
+        };
+        let text = String::from_utf16(&units).map_err(|_| "Invalid Unicode keyboard sequence")?;
+        let mut event = KeyEvent::new();
+        // Legacy text input already injects Unicode on the peer, including the sign-in screen.
+        event.set_seq(text);
+        Ok(Some(event))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UnicodePacket;
+
+    #[test]
+    fn unicode_packets_preserve_bmp_and_surrogate_pairs() {
+        let expected = "a8*6 café Ω Ж 日本語 😀🦀END";
+        let mut decoder = UnicodePacket::default();
+        let mut received = String::new();
+        for unit in expected.encode_utf16() {
+            if let Some(event) = decoder.decode(u32::from(unit)).unwrap() {
+                received.push_str(event.seq());
+            }
+        }
+        assert_eq!(received, expected);
+    }
+
+    #[test]
+    fn unicode_packets_keep_text_after_unpaired_high_surrogate() {
+        let mut decoder = UnicodePacket::default();
+        assert!(decoder.decode(0xD83D).unwrap().is_none());
+        assert_eq!(decoder.decode(u32::from(b'A')).unwrap().unwrap().seq(), "A");
+        assert_eq!(decoder.decode(u32::from(b'B')).unwrap().unwrap().seq(), "B");
+    }
+
+    // Key-ups keep the shared held-key table untouched while shortcut tests read it.
+    fn map_mode_key_up(peer: &str, key: rdev::Key, lock_modes: i32) -> Vec<base::message_proto::KeyEvent> {
+        let mut event = rdev::Event {
+            time: std::time::SystemTime::now(),
+            unicode: None,
+            platform_code: 0,
+            position_code: 0,
+            event_type: rdev::EventType::KeyRelease(key),
+            usb_hid: 0,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            extra_data: 0,
+        };
+        #[cfg(target_os = "windows")]
+        {
+            event.platform_code = rdev::win_code_from_key(key).unwrap_or_default();
+            event.position_code = rdev::win_scancode_from_key(key).unwrap_or_default();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            event.platform_code = rdev::macos_keycode_from_key(key).unwrap_or_default() as _;
+            event.position_code = event.platform_code;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            event.position_code = rdev::linux_keycode_from_key(key).unwrap_or_default();
+            event.platform_code = event.position_code;
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            event.usb_hid = rdev::usb_hid_keycode_from_key(key).unwrap_or_default();
+        }
+        super::event_to_key_events(
+            peer.into(),
+            &event,
+            base::message_proto::KeyboardMode::Map,
+            Some(lock_modes),
+        )
+    }
+
+    #[test]
+    fn macos_peer_gets_caps_lock_with_digit_keys() {
+        use base::message_proto::ControlKey;
+
+        const CAPS_LOCK_ON: i32 = 1 << 1;
+        let caps_lock_sent = |peer: &str, key: rdev::Key, lock_modes: i32| {
+            let events = map_mode_key_up(peer, key, lock_modes);
+            assert_eq!(events.len(), 1, "{peer} {key:?}");
+            events[0].modifiers.contains(&ControlKey::CapsLock.into())
+        };
+        assert!(caps_lock_sent("macos", rdev::Key::Num1, CAPS_LOCK_ON));
+        assert!(!caps_lock_sent("macos", rdev::Key::Num1, 0));
+        assert!(!caps_lock_sent("windows", rdev::Key::Num1, CAPS_LOCK_ON));
+        assert!(!caps_lock_sent("macos", rdev::Key::CapsLock, CAPS_LOCK_ON));
     }
 }

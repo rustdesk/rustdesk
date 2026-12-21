@@ -6,6 +6,10 @@
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
+#if defined(__aarch64__) && defined(GDK_WINDOWING_WAYLAND) && defined(GDK_WINDOWING_X11)
+#include <gdk/gdkwayland.h>
+#define HAS_ARM64_XWAYLAND_FALLBACK
+#endif
 #if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
 #include "wayland_shortcuts_inhibit.h"
 #endif
@@ -26,6 +30,12 @@ void host_channel_call_handler(FlMethodChannel* channel, FlMethodCall* method_ca
 
 GtkWidget *find_gl_area(GtkWidget *widget);
 void try_set_transparent(GtkWindow* window, GdkScreen* screen, FlView* view);
+
+// Added in Flutter 3.27. Declared weak so that this builds with Flutter 3.24,
+// where it is NULL.
+extern "C" void fl_view_set_background_color(FlView* view,
+                                             const GdkRGBA* color)
+    __attribute__((weak));
 
 extern bool gIsConnectionManager;
 
@@ -89,7 +99,7 @@ static void side_buttons_init_for_window(GtkWindow* window, FlMethodChannel* cha
 
 static void on_subwindow_created(FlPluginRegistry* registry) {
 #if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)
-  wayland_shortcuts_inhibit_init_for_subwindow(registry);
+  wayland_shortcuts_inhibit_register_channel(FL_VIEW(registry));
 #endif
   // Set up side button forwarding for sub-windows.
   if (registry == NULL || !FL_IS_VIEW(registry)) return;
@@ -104,6 +114,33 @@ static void on_subwindow_created(FlPluginRegistry* registry) {
 }
 
 GtkWidget *find_gl_area(GtkWidget *widget);
+
+#ifdef HAS_ARM64_XWAYLAND_FALLBACK
+// On headless Raspberry Pi 5 desktops GTK can lack an EGL config for the
+// window's visual (#17574). Check before Flutter realizes its GL area, or
+// Dart (including --cm IPC) never starts. GDK caches the paint context.
+static void try_xwayland_for_missing_gl_config(GtkWindow* window) {
+  GtkWidget* widget = GTK_WIDGET(window);
+  const char* display = g_getenv("DISPLAY");
+  if (!display || !*display || g_getenv("GDK_BACKEND") ||
+      !GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(widget))) {
+    return;
+  }
+
+  g_autoptr(GError) error = nullptr;
+  g_autoptr(GdkGLContext) context =
+      gdk_window_create_gl_context(gtk_widget_get_window(widget), &error);
+  if (context || !g_error_matches(error, GDK_GL_ERROR, GDK_GL_ERROR_UNSUPPORTED_FORMAT)) {
+    return;
+  }
+
+  GdkDisplay* x11 = gdk_display_open(display);
+  if (x11 && GDK_IS_X11_DISPLAY(x11)) {
+    gdk_display_manager_set_default_display(gdk_display_manager_get(), x11);
+    gtk_window_set_screen(window, gdk_display_get_default_screen(x11));
+  }
+}
+#endif
 
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
@@ -168,6 +205,9 @@ static void my_application_activate(GApplication* application) {
 
   try_set_transparent(window, gtk_window_get_screen(window), view);
   gtk_widget_show(GTK_WIDGET(window));
+#ifdef HAS_ARM64_XWAYLAND_FALLBACK
+  try_xwayland_for_missing_gl_config(window);
+#endif
   gtk_widget_show(GTK_WIDGET(view));
 
   // Register callback for sub-windows created by desktop_multi_window plugin.
@@ -328,6 +368,14 @@ void try_set_transparent(GtkWindow* window, GdkScreen* screen, FlView* view)
   gl_area = find_gl_area(GTK_WIDGET(view));
   if (gl_area != NULL) {
     gtk_gl_area_set_has_alpha(GTK_GL_AREA(gl_area), TRUE);
+  }
+
+  // Flutter >= 3.27 sets up its GtkGLArea for transparency itself (newer
+  // versions do not use one), but fills the view with an opaque black
+  // background unless a transparent background color is set.
+  if (fl_view_set_background_color != NULL) {
+    const GdkRGBA transparent = {0.0, 0.0, 0.0, 0.0};
+    fl_view_set_background_color(view, &transparent);
   }
 
   if (screen != NULL) {
