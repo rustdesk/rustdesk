@@ -546,7 +546,28 @@ fn fix_cursor_mask(
 
 define_windows_service!(ffi_service_main, service_main);
 
+const SERVICE_MACHINE_UID_ENV: &str = "RUSTDESK_SERVICE_MACHINE_UID";
+
+// LaunchProcessWin inherits the service environment even when the registry is
+// unavailable by the time the replacement server starts.
+fn prepare_service_machine_uid() {
+    std::env::remove_var(SERVICE_MACHINE_UID_ENV);
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Ok(uid) = hbb_common::machine_uid::get() {
+            if uuid::Uuid::try_parse(&uid).is_ok() {
+                std::env::set_var(SERVICE_MACHINE_UID_ENV, uid);
+                return;
+            }
+        }
+    }
+    log::warn!("[MachineGuid] service could not cache MachineGuid");
+}
+
 fn service_main(arguments: Vec<OsString>) {
+    prepare_service_machine_uid();
     if let Err(e) = run_service(arguments) {
         log::error!("run_service failed: {}", e);
     }
@@ -813,6 +834,20 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     })?;
 
     Ok(())
+}
+
+pub(crate) fn prepare_server_start() {
+    let inherited = std::env::var(SERVICE_MACHINE_UID_ENV).ok();
+    std::env::remove_var(SERVICE_MACHINE_UID_ENV);
+
+    if hbb_common::try_cache_machine_uid() {
+        return;
+    }
+    if let Some(uid) = inherited {
+        if is_root() && hbb_common::cache_machine_uid(uid) {
+            log::warn!("[MachineGuid] using service cache after failed local read");
+        }
+    }
 }
 
 async fn launch_server(session_id: DWORD, close_first: bool) -> ResultType<HANDLE> {
