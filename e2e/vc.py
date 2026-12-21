@@ -101,10 +101,13 @@ class StandIn(threading.Thread):
                         self.call_up.set()
                 elif kind == 'audio_frame':
                     self.audio.append(time.time())
+                elif kind == 'misc':
+                    sub = 'misc.%s' % m.misc.WhichOneof('union')
+                    self.counts[sub] = self.counts.get(sub, 0) + 1
                 elif kind == 'test_delay' and not m.test_delay.from_client:
                     self.send(m)
-        except (EOFError, OSError) as e:
-            self.events.append('%.1f %s' % (time.time() - T0, e))
+        except Exception as e:  # noqa: BLE001 - record why the stand-in stopped reading
+            self.events.append('%.1f %s: %s' % (time.time() - T0, type(e).__name__, e))
 
     def frames_in(self, seconds):
         now = time.time()
@@ -118,7 +121,7 @@ def recording_sources():
     m = re.search(r'RecordActivityMonitor dump time.*?(?=Events log|\Z)', text, re.S)
     active = re.findall(r'riid (\d+); active\? true', m.group(0)) if m else []
     srcs = {}
-    for riid, src in re.findall(r'rec update riid:(\d+) uid:%s session:\d+ src:(\w+)' % APP_UID, text):
+    for riid, src in re.findall(r'rec (?:update|start) riid:(\d+) uid:%s session:\d+ src:(\w+)' % APP_UID, text):
         srcs[riid] = src
     return [srcs.get(r, '?') for r in active]
 
@@ -133,7 +136,8 @@ def step(tag, extra=None):
     lines = [re.sub(r'^\S+ (\S+)\s+\d+\s+\d+ (\w) ', r'\1 \2 ', l) for l in LC.new()
              if PKG in l or re.search(r' (LOG_SERVICE|mMainActivity|LOG_AUDIO_RECORD_HANDLE|AudioRecord)\s*:', l)]
     r = {'step': tag, 'active_recordings': recording_sources(), 'audio_frames_last_5s': SI.frames_in(5),
-         'audio_frames_total': len(SI.audio), 'vd_state': vd_states(),
+         'audio_frames_total': len(SI.audio), 'vd_state': vd_states(), 'standin_counts': dict(SI.counts),
+         'standin_events': SI.events[-3:],
          'log': [l[:220] for l in lines if AUDIO_RX.search(l)][-14:]}
     if extra:
         r.update(extra)
@@ -189,6 +193,42 @@ def start_call():
     return False
 
 
+def call_menu():
+    """Which voice-call entry the remote page's chat menu offers now: "End voice call" while the app
+    counts the call as connected. Closes the menu again."""
+    for attempt in range(3):
+        ns = dump()
+        if handle_anr(ns):
+            continue
+        h = max(n['b'][3] for n in ns) if ns else 2400
+        chat = [n for n in ns if n['click'] and n['enabled'] and n['b'][1] > 0.85 * h
+                and n['cls'].endswith('ImageView')]
+        if not chat:
+            time.sleep(2)
+            continue
+        tap(center(chat[0]))
+        time.sleep(2)
+        ns = dump()
+        keep(ns, 'chat-menu')
+        state = 'End voice call' if find(ns, r'^End voice call$') else (
+            'Voice call' if find(ns, r'^Voice call$') else 'no menu')
+        sh('input keyevent 4')
+        time.sleep(2)
+        return state
+    return 'no chat button'
+
+
+def rust_log():
+    """The app's own log file, kept in the encrypted output only."""
+    files = sh('find /data/user/0/%s -path "*Logs*" -type f 2>/dev/null' % PKG).split()
+    text = ''
+    for f in files:
+        text += '==> %s\n' % f + sh('cat %s' % f, timeout=60)
+    save('rust.log', text)
+    keys = re.compile(r'(?i)voice|audio|stop_capture|Connection closed|remove_connection')
+    return [l[:200] for l in text.splitlines() if keys.search(l)][-40:]
+
+
 # --- run -----------------------------------------------------------------------------------------
 
 adb('wait-for-device')
@@ -242,7 +282,7 @@ SI.call_up.wait(30)
 time.sleep(6)
 step('2-call-started', {'call_accepted_by_standin': SI.call_up.is_set(), 'events': SI.events[-4:]})
 time.sleep(10)
-step('3-call-10s-later (control, nothing else happens)')
+step('3-call-10s-later (control, nothing else happens)', {'chat_menu': call_menu()})
 
 ft = Ctl('e2eft', True, False, file_transfer=True)
 ft.start()
@@ -253,7 +293,9 @@ ft.close()
 time.sleep(4)
 step('5-host-file-transfer-closed')
 time.sleep(10)
-step('6-10s-later')
+step('6-10s-later', {'chat_menu': call_menu()})
+time.sleep(4)
+step('7-after-menu-check', {'standin_events_all': SI.events})
 
 with open(os.path.join(OUT, 'results.json'), 'w') as f:
     json.dump(RESULTS, f, indent=1)
@@ -261,5 +303,8 @@ log('--- summary: active recordings (sources) / audio frames at the stand-in in 
 for r in RESULTS:
     log('%-48s rec=%s frames5s=%d total=%d' % (r['step'], r['active_recordings'], r['audio_frames_last_5s'],
                                                r['audio_frames_total']))
+log('--- app log lines (voice/audio/close)')
+for l in rust_log():
+    log('    ' + l)
 LC.p.terminate()
 sys.exit(0)
