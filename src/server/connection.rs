@@ -5018,6 +5018,12 @@ impl Connection<'_> {
             msg_out
         };
 
+        // Released controllers still offer the menu without keyboard permission: tell them.
+        if !self.peer_keyboard_enabled() {
+            self.send(make_msg("Peer denied".to_owned())).await;
+            return;
+        }
+
         if t.on {
             if !virtual_display_manager::is_virtual_display_supported() {
                 self.send(make_msg("idd_not_support_under_win10_2004_tip".to_string()))
