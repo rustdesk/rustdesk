@@ -1471,7 +1471,8 @@ class InputModel {
     if (isViewCamera) return;
     if (isDesktop) _flushMouseMove();
     await _sendMouseMessage(
-        json.encode(modify({'id': id, 'type': 'wheel', 'y': y.toString()})));
+        json.encode(modify({'id': id, 'type': 'wheel', 'y': y.toString()})),
+        scroll: true);
   }
 
   /// Reset key modifiers to false, including [shift], [ctrl], [alt] and [command].
@@ -1747,7 +1748,8 @@ class InputModel {
             Offset(x.toDouble(), y.toDouble()));
       } else {
         if (isViewCamera) return;
-        _sendMouseMessage('{"type": "trackpad", "x": "$x", "y": "$y"}');
+        _sendMouseMessage('{"type": "trackpad", "x": "$x", "y": "$y"}',
+            scroll: true);
       }
     }
   }
@@ -2073,7 +2075,8 @@ class InputModel {
       } else if (dy < 0) {
         dy = accel;
       }
-      _sendMouseMessage('{"type": "wheel", "x": "$dx", "y": "$dy"}');
+      _sendMouseMessage('{"type": "wheel", "x": "$dx", "y": "$dy"}',
+          scroll: true);
     }
   }
 
@@ -2088,7 +2091,8 @@ class InputModel {
     // per message, whatever its size.
     for (var i = 0; i < steps.x.abs() + steps.y.abs(); i++) {
       _sendMouseMessage(
-          '{"type": "wheel", "x": "${-steps.x.sign}", "y": "${-steps.y.sign}"}');
+          '{"type": "wheel", "x": "${-steps.x.sign}", "y": "${-steps.y.sign}"}',
+          scroll: true);
     }
     return true;
   }
@@ -2334,17 +2338,22 @@ class InputModel {
   // The native bridge can run calls on different workers. A release must
   // wait until the preceding position has entered the session's send queue.
   Future<void> _sendMouseMessage(String msg,
-      {Map<String, dynamic>? pointer, bool relative = false}) async {
+      {Map<String, dynamic>? pointer,
+      bool relative = false,
+      bool scroll = false}) async {
     final previous = _mouseSend;
     if (pointer == null && previous == null) {
       return bind.sessionSendMouse(sessionId: sessionId, msg: msg);
     }
+    // A queued scroll belongs to the position it was waiting for.
+    final checkScrollPosition = scroll && !relativeMouseMode.value;
     final String? type = pointer?['type'];
     final String? button = pointer?['buttons'];
     final done = Completer<void>();
     _mouseSend = done.future;
     try {
       if (previous != null) await previous;
+      if (checkScrollPosition && !_canSendMousePosition) return;
       if (type != null && button != null) {
         // A press that reached the bridge still needs its release after takeover.
         final releasing =

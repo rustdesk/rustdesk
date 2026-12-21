@@ -146,6 +146,24 @@ void main() {
     expect(mouse.events, [('', '10'), ('', '20'), ('wheel', '0')]);
   });
 
+  testWidgets('peer takeover cancels scrolling queued behind a hover',
+      (tester) async {
+    mouse.delayMoves = true;
+    hover(10);
+    hover(100);
+    final input = session.input;
+    input.onPointerSignalImage(
+        const PointerScrollEvent(scrollDelta: Offset(0, 100)));
+    input.onPointerPanZoomStart(const PointerPanZoomStartEvent());
+    input.onPointerPanZoomUpdate(
+        const PointerPanZoomUpdateEvent(panDelta: Offset(0, 10)));
+    final scroll = input.scroll(1);
+    session.cursorModel.gotMouseControl = false;
+    await tester.pump(const Duration(milliseconds: 30));
+    await scroll;
+    expect(mouse.events, [('', '10')]);
+  });
+
   testWidgets('switching to relative mode keeps a queued press before release',
       (tester) async {
     mouse.delayMoves = true;
