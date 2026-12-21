@@ -15,7 +15,7 @@ env:
   # Full Flutter CI of master at MASTER_SHA (push run): Android library and bridge files.
   LIB_RUN: "50644754883"
   # Empty: build the APK in this run. Otherwise the run whose "apk" artifact to reuse.
-  APK_RUN: ""
+  APK_RUN: "50718338644"
 jobs:
   apk:
     runs-on: ubuntu-24.04

@@ -369,15 +369,20 @@ class Logcat:
 
 CAPTURE_RX = re.compile(r'Start Capture|Stop Capture|stop_capture|audio recorder|startRawVideoRecorder|'
                         r'createOrSetVirtualDisplay|startCapture fail|MediaProjection stopped|'
-                        r'destroy service|AudioRecord')
+                        r'destroy service|AudioRecord|createAudioRecorder|start recording|pause recording')
 
 
 def vd_states():
     text = sh('dumpsys display')
     save('dumpsys-display-%02d.txt' % STEP, text)
-    lines = [l for l in text.splitlines() if 'RustDeskVD' in l]
-    states = sorted(set(s for l in lines for s in re.findall(r'\bstate (\w+)', l)))
-    return {'lines': len(lines), 'states': states}
+    m = re.search(r'DisplayDeviceInfo\{"RustDeskVD".*?\bstate (\w+).*?\n(.*?)\n\n', text, re.S)
+    if not m:
+        return 'no RustDeskVD'
+    surface = re.search(r'mCurrentSurface=(\S+)', m.group(2))
+    stack = re.search(r'mCurrentLayerStack=(-?\d+)', m.group(2))
+    return 'device state %s, surface %s, layer stack %s' % (
+        m.group(1), ('null' if surface.group(1) == 'null' else 'set') if surface else '?',
+        stack.group(1) if stack else '?')
 
 
 def notifications():
@@ -428,13 +433,31 @@ def cards():
 
 LC = None
 APP_UID = ''
+CPU = {}
+
+
+def cpu():
+    """App CPU ticks (utime + stime) since the previous step, and the seconds between."""
+    pid = sh('pidof %s' % PKG).split()
+    stat = sh('cat /proc/%s/stat' % pid[0]).rsplit(')', 1)[-1].split() if pid else []
+    if len(stat) < 13:
+        return None
+    ticks, now = int(stat[11]) + int(stat[12]), time.time()
+    prev = CPU.get(pid[0])
+    CPU.clear()
+    CPU[pid[0]] = (ticks, now)
+    if not prev:
+        return None
+    return {'ticks': ticks - prev[0], 'seconds': round(now - prev[1], 1)}
 
 
 def observe(tag, extra=None):
+    c = cpu()
     lines = LC.new()
-    cap = [l for l in lines if (' LOG_SERVICE' in l or ' mMainActivity' in l) and CAPTURE_RX.search(l)]
+    cap = [l for l in lines if re.search(r' (LOG_SERVICE|mMainActivity|LOG_AUDIO_RECORD_HANDLE|WindowManager)\s*:', l)
+           and CAPTURE_RX.search(l)]
     keep(dump(), tag)
-    r = {'step': tag, 'capture_log': [re.sub(r'^\S+ (\S+)\s+\d+\s+\d+ (\w) ', r'\1 \2 ', l) for l in cap],
+    r = {'step': tag, 'app_cpu_since_last_step': c, 'capture_log': [re.sub(r'^\S+ (\S+)\s+\d+\s+\d+ (\w) ', r'\1 \2 ', l) for l in cap],
          'vd_state': vd_states(), 'notifications': notifications(), 'audio': audio(APP_UID)}
     if extra:
         r.update(extra)
@@ -452,7 +475,7 @@ def wait_dialog(timeout=60):
         ns = dump()
         if handle_anr(ns):
             continue
-        if find(ns, r'^Dismiss$') and any(re.search(r'^Do you accept\?$', label(n)) for n in ns):
+        if find(ns, r'^Dismiss$') and any(re.search(r'^Do you accept\?', label(n)) for n in ns):
             return ns
         time.sleep(1)
     return None
@@ -460,7 +483,7 @@ def wait_dialog(timeout=60):
 
 def dialog_title(ns):
     # The title row (Text + close IconButton) sits above "Do you accept?".
-    acc = next(n for n in ns if re.search(r'^Do you accept\?$', label(n)))
+    acc = next(n for n in ns if re.search(r'^Do you accept\?', label(n)))
     above = [n for n in ns if label(n) and n['b'][3] <= acc['b'][1]]
     return label(max(above, key=lambda n: n['b'][3])) if above else ''
 
@@ -486,7 +509,7 @@ adb('wait-for-device')
 time.sleep(45)
 log('install: %s' % adb('install', '-r', APK, timeout=300).strip().splitlines()[-1:])
 for grant in ('pm grant %s android.permission.POST_NOTIFICATIONS', 'appops set %s SYSTEM_ALERT_WINDOW allow',
-              'appops set %s PROJECT_MEDIA allow'):
+              'appops set %s PROJECT_MEDIA allow', 'pm grant %s android.permission.RECORD_AUDIO'):
     sh(grant % PKG)
 sh('monkey -p %s -c android.intent.category.LAUNCHER 1' % PKG)
 time.sleep(20)
@@ -582,6 +605,8 @@ observe('5c-tunnel-alone-20s-later', {'forward': fwd})
 t.close()
 time.sleep(6)
 observe('5d-tunnel-closed', {'media_projection': projection()})
+time.sleep(20)
+observe('5e-idle-20s-later')
 
 with open(os.path.join(OUT, 'results.json'), 'w') as f:
     json.dump(RESULTS, f, indent=1)
