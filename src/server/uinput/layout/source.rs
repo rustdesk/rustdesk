@@ -40,6 +40,15 @@ pub(super) struct Names {
 
 impl Source {
     pub fn read() -> ResultType<Self> {
+        // GDM 46 runs Shell on a private bus and reads its keyboard from localed.
+        #[cfg(feature = "drm")]
+        if crate::platform::linux::drm_capture_enabled()
+            && crate::platform::linux::is_login_screen_wayland_cached()
+            && crate::username() == "gdm"
+            && !base::platform::linux::wayland_probe::env_names_wayland_endpoint()
+        {
+            return gdm_layout().map(Self::Gnome);
+        }
         let connection = Connection::new_session()?;
         if name_has_owner(&connection, "org.gnome.Shell")? {
             if let Some(names) = gnome_layout()? {
@@ -111,6 +120,31 @@ fn kde_layout_group(connection: &Connection) -> ResultType<u32> {
     let proxy = connection.with_proxy("org.kde.keyboard", "/Layouts", DBUS_TIMEOUT);
     let (group,): (u32,) = proxy.method_call("org.kde.KeyboardLayouts", "getLayout", ())?;
     Ok(group)
+}
+
+#[cfg(feature = "drm")]
+fn gdm_layout() -> ResultType<Names> {
+    const LOCALE: &str = "org.freedesktop.locale1";
+    let bus = Connection::new_system()?;
+    let proxy = bus.with_proxy(LOCALE, "/org/freedesktop/locale1", DBUS_TIMEOUT);
+    let (properties,): (dbus::arg::PropMap,) =
+        proxy.method_call("org.freedesktop.DBus.Properties", "GetAll", (LOCALE,))?;
+    let property = |key: &str| {
+        dbus::arg::prop_cast::<String>(&properties, key)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow!("Missing {LOCALE} property {key}"))
+    };
+    // Shell appends a layout for UI mnemonics even with a single input source.
+    let layout = property("X11Layout")?;
+    if layout.is_empty() || layout.contains(',') {
+        return Err(UnreliableSource("Cannot identify a single GDM input source").into());
+    }
+    Ok(Names {
+        model: CString::new(property("X11Model")?)?,
+        layout: CString::new(layout)?,
+        variant: CString::new(property("X11Variant")?)?,
+        options: CString::new(property("X11Options")?)?,
+    })
 }
 
 fn gnome_layout() -> ResultType<Option<Names>> {
