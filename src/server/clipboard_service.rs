@@ -394,23 +394,19 @@ mod windows_tests {
         let mut listener = rt.block_on(async { Endpoint::new(path.clone()).incoming() })?;
         let client = rt.block_on(Endpoint::connect(&path))?;
         let mut cm = ipc::Connection::new(rt.block_on(listener.next()).unwrap()?);
-        let reply = rt.spawn(async move {
-            let request = cm.next_timeout(2000).await?;
-            assert!(matches!(request, Some(Data::ClipboardNonFile(None))));
-            let entry = ClipboardNonFile {
-                compress: false,
-                content: Bytes::new(),
-                content_len: 4096,
-                next_raw: true,
-                width: 32,
-                height: 32,
-                format: ClipboardFormat::ImageRgba as i32,
-                special_name: String::new(),
-            };
-            let response = Data::ClipboardNonFile(Some((String::new(), vec![entry])));
-            // Keep the pipe open until the handler times out waiting for the raw frame.
-            cm.send(&response).await.map(|_| cm)
-        });
+        let entry = ClipboardNonFile {
+            compress: false,
+            content: Bytes::new(),
+            content_len: 4096,
+            next_raw: true,
+            width: 32,
+            height: 32,
+            format: ClipboardFormat::ImageRgba as i32,
+            special_name: String::new(),
+        };
+        let response = Data::ClipboardNonFile(Some((String::new(), vec![entry])));
+        // Queue the reply first so only the raw frame can time out.
+        rt.block_on(cm.send(&response))?;
         let mut handler = Handler {
             ctx: None,
             stream: Some(ipc::ConnectionTmpl::new(client)),
@@ -418,8 +414,10 @@ mod windows_tests {
         };
 
         let err = handler.read_clipboard_from_cm_ipc().unwrap_err();
-        handler.rt.as_ref().unwrap().block_on(reply)??;
         assert!(err.is::<tokio::time::error::Elapsed>());
+        let rt = handler.rt.as_ref().unwrap();
+        let request = rt.block_on(cm.next_timeout(2000))?;
+        assert!(matches!(request, Some(Data::ClipboardNonFile(None))));
         Ok(())
     }
 }
