@@ -65,6 +65,14 @@ void main() {
   void hover(double x) => session.input.onPointHoverImage(
       PointerHoverEvent(kind: PointerDeviceKind.mouse, position: _point(x)));
 
+  void drag(double x) => session.input.onPointMoveImage(PointerMoveEvent(
+      kind: PointerDeviceKind.mouse,
+      buttons: kPrimaryMouseButton,
+      position: _point(x)));
+
+  void release(double x) => session.input.onPointUpImage(
+      PointerUpEvent(kind: PointerDeviceKind.mouse, position: _point(x)));
+
   testWidgets('a burst of hover events sends the first and last positions',
       (tester) async {
     for (final x in [10.0, 20.0, 30.0, 100.0]) {
@@ -101,6 +109,43 @@ void main() {
     expect(mouse.events, sent);
   });
 
+  testWidgets('peer takeover cancels a click still waiting behind a move',
+      (tester) async {
+    mouse.delayMoves = true;
+    hover(10);
+    drag(10);
+    release(10);
+    session.cursorModel.gotMouseControl = false;
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(mouse.events, [('', '10')]);
+  });
+
+  testWidgets(
+      'peer takeover drops the queued drag point but releases the press',
+      (tester) async {
+    hover(10);
+    drag(10);
+    await tester.pump();
+    mouse.delayMoves = true;
+    drag(20);
+    drag(40);
+    release(40);
+    session.cursorModel.gotMouseControl = false;
+    await tester.pump(const Duration(milliseconds: 30));
+    expect(mouse.events, [('', '10'), ('down', '0'), ('', '20'), ('up', '0')]);
+  });
+
+  testWidgets('three-finger scroll uses the latest hover position',
+      (tester) async {
+    mouse.delayMoves = true;
+    hover(10);
+    hover(20);
+    final scroll = session.input.scroll(1);
+    await tester.pump(const Duration(milliseconds: 30));
+    await scroll;
+    expect(mouse.events, [('', '10'), ('', '20'), ('wheel', '0')]);
+  });
+
   testWidgets('switching to relative mode keeps a queued press before release',
       (tester) async {
     mouse.delayMoves = true;
@@ -111,8 +156,7 @@ void main() {
         buttons: kPrimaryMouseButton,
         position: _point(10)));
     input.relativeMouseMode.value = true;
-    input.onPointUpImage(
-        PointerUpEvent(kind: PointerDeviceKind.mouse, position: _point(10)));
+    release(10);
     await tester.pump(const Duration(milliseconds: 20));
     expect(mouse.events, [('', '10'), ('down', '0'), ('up', '0')]);
   });
@@ -130,16 +174,11 @@ void main() {
   testWidgets('a drag waits for the last move before releasing the button',
       (tester) async {
     mouse.delayMoves = true;
-    final input = session.input;
     hover(10);
     for (final x in [10.0, 20.0, 30.0, 40.0]) {
-      input.onPointMoveImage(PointerMoveEvent(
-          kind: PointerDeviceKind.mouse,
-          buttons: kPrimaryMouseButton,
-          position: _point(x)));
+      drag(x);
     }
-    input.onPointUpImage(
-        PointerUpEvent(kind: PointerDeviceKind.mouse, position: _point(40)));
+    release(40);
     await tester.pump(const Duration(milliseconds: 40));
     expect(mouse.events,
         [('', '10'), ('down', '0'), ('', '20'), ('', '40'), ('up', '0')]);

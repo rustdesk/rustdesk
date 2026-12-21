@@ -441,7 +441,7 @@ class InputModel {
   // mouse
   final isPhysicalMouse = false.obs;
   int _lastButtons = 0;
-  int _pressedMouseButtons = 0;
+  final _pressedMouseButtons = <String>{};
   static const _mouseMoveInterval = Duration(milliseconds: 4);
   Timer? _mouseMoveTimer;
   Map<String, dynamic>? _pendingMouseMove;
@@ -1447,11 +1447,6 @@ class InputModel {
       }
     }
     _lastButtons = hasStaleButtonsOnMouseUp ? 0 : evt.buttons;
-    if (isDesktop && _relativeMouse.enabled.value && type == _kMouseEventUp) {
-      // A relative up can finish a press sent before the mode switch.
-      _pressedMouseButtons &= ~buttons;
-    }
-
     out['buttons'] = buttons;
     out['type'] = type;
     return out;
@@ -1474,10 +1469,9 @@ class InputModel {
   /// Send scroll event with scroll distance [y].
   Future<void> scroll(int y) async {
     if (isViewCamera) return;
-    await bind.sessionSendMouse(
-        sessionId: sessionId,
-        msg: json
-            .encode(modify({'id': id, 'type': 'wheel', 'y': y.toString()})));
+    if (isDesktop) _flushMouseMove();
+    await _sendMouseMessage(
+        json.encode(modify({'id': id, 'type': 'wheel', 'y': y.toString()})));
   }
 
   /// Reset key modifiers to false, including [shift], [ctrl], [alt] and [command].
@@ -2258,8 +2252,7 @@ class InputModel {
     final isMatchingMouseUp = (isDesktop || isWebDesktop) &&
         evt['type'] == _kMouseEventUp &&
         buttons is int &&
-        mouseButtonsToPeer(buttons).isNotEmpty &&
-        _pressedMouseButtons & buttons != 0;
+        _pressedMouseButtons.contains(mouseButtonsToPeer(buttons));
     double x = offset.dx;
     double y = max(0.0, offset.dy);
     // Cursor ownership may change between a forwarded down and its up.
@@ -2305,9 +2298,6 @@ class InputModel {
     if (pos == null) {
       return null;
     }
-    if (isMatchingMouseUp) {
-      _pressedMouseButtons &= ~buttons;
-    }
     if (type != '') {
       evt['x'] = '0';
       evt['y'] = '0';
@@ -2318,11 +2308,7 @@ class InputModel {
 
     if (buttons is int) {
       evt['buttons'] = mouseButtonsToPeer(buttons);
-      if ((isDesktop || isWebDesktop) &&
-          type == kMouseEventTypeDown &&
-          evt['buttons'] != '') {
-        _pressedMouseButtons |= buttons;
-      }
+      if (isWebDesktop) _trackMouseButton(type, evt['buttons']);
     } else {
       // Log warning if buttons exists but is not an int (unexpected caller).
       // Keep empty string fallback for missing buttons to preserve move/hover behavior.
@@ -2340,27 +2326,51 @@ class InputModel {
     // A press and its release can straddle a mode switch. Keep raw deltas
     // on their existing path so they never build up behind button events.
     if (isDesktop && event.containsKey('buttons')) {
-      return _sendMouseMessage(msg, ordered: true);
+      return _sendMouseMessage(msg, pointer: event, relative: true);
     }
     return bind.sessionSendMouse(sessionId: sessionId, msg: msg);
   }
 
   // The native bridge can run calls on different workers. A release must
   // wait until the preceding position has entered the session's send queue.
-  Future<void> _sendMouseMessage(String msg, {bool ordered = false}) async {
+  Future<void> _sendMouseMessage(String msg,
+      {Map<String, dynamic>? pointer, bool relative = false}) async {
     final previous = _mouseSend;
-    if (!ordered && previous == null) {
+    if (pointer == null && previous == null) {
       return bind.sessionSendMouse(sessionId: sessionId, msg: msg);
     }
+    final String? type = pointer?['type'];
+    final String? button = pointer?['buttons'];
     final done = Completer<void>();
     _mouseSend = done.future;
     try {
       if (previous != null) await previous;
+      if (type != null && button != null) {
+        // A press that reached the bridge still needs its release after takeover.
+        final releasing =
+            type == kMouseEventTypeUp && _pressedMouseButtons.contains(button);
+        if (!relative && !releasing && !_canSendMousePosition) return;
+        _trackMouseButton(type, button);
+      }
       await bind.sessionSendMouse(sessionId: sessionId, msg: msg);
     } finally {
       if (_mouseSend == done.future) _mouseSend = null;
       done.complete();
     }
+  }
+
+  bool get _canSendMousePosition {
+    final session = parent.target;
+    if (session == null || session.closed) return false;
+    if (isViewOnly) return showMyCursor;
+    final cursor = session.cursorModel;
+    return cursor.gotMouseControl && !cursor.isPeerControlProtected;
+  }
+
+  void _trackMouseButton(String type, String button) {
+    if (button.isEmpty) return;
+    if (type == kMouseEventTypeDown) _pressedMouseButtons.add(button);
+    if (type == kMouseEventTypeUp) _pressedMouseButtons.remove(button);
   }
 
   void _cancelMouseMove() {
@@ -2377,14 +2387,7 @@ class InputModel {
     if (!endBurst && _mouseSend != null) return;
     _pendingMouseMove = null;
     if (endBurst || move == null) _cancelMouseMove();
-    final session = parent.target;
-    if (move == null || session == null || session.closed) return;
-    if (isViewOnly && !showMyCursor) return;
-    if (!isViewOnly) {
-      final cursor = session.cursorModel;
-      if (!cursor.gotMouseControl || cursor.isPeerControlProtected) return;
-    }
-    _sendMouseMessage(json.encode(move), ordered: true);
+    if (move != null) _sendMouseMessage(json.encode(move), pointer: move);
   }
 
   bool _deferMouseMove(Map<String, dynamic> evt, bool onExit) {
@@ -2414,7 +2417,8 @@ class InputModel {
         onExit: onExit, moveCanvas: moveCanvas, edgeScroll: edgeScroll);
     if (evtToPeer != null) {
       if (isDesktop && _deferMouseMove(evtToPeer, onExit)) return evtToPeer;
-      _sendMouseMessage(json.encode(modify(evtToPeer)), ordered: isDesktop);
+      _sendMouseMessage(json.encode(modify(evtToPeer)),
+          pointer: isDesktop ? evtToPeer : null);
     }
     return evtToPeer;
   }
