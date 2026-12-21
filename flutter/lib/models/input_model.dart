@@ -1540,8 +1540,10 @@ class InputModel {
 
   void releaseHeldKeys() {
     toReleaseKeys.release(handleKeyEvent);
-    _maskLostRawWinRelease();
-    _maskLostRawAltRelease();
+    if (keyboardPerm) {
+      _maskLostRawWinRelease();
+      _maskLostRawAltRelease();
+    }
     toReleaseRawKeys.release(handleRawKeyEvent);
     resetModifiers();
   }
