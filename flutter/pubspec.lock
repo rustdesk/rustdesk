@@ -530,8 +530,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: 80cfc8b6f14e29ecc0958e7a88d29e24fe6b8475
-      resolved-ref: 80cfc8b6f14e29ecc0958e7a88d29e24fe6b8475
+      ref: 2e5386c8c394c753b03bc93e9f4082d67e7fd61d
+      resolved-ref: 2e5386c8c394c753b03bc93e9f4082d67e7fd61d
       url: "https://github.com/fufesou/flutter_custom_cursor"
     source: git
     version: "0.0.3"
