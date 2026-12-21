@@ -164,11 +164,15 @@ void main() {
       '123/r',
       r'123\r',
       '192.168.1.2/r',
-      '123@host.example'
+      '123@host.example',
+      '12}34',
+      '12{34'
     ]) {
       await expectLater(backend.connect(peer),
           toolError('Use the plain RustDesk ID, without "/r" or "@server".'));
     }
+    await expectLater(backend.connect(' \t'),
+        toolError('Missing or invalid argument: peer_id'));
   });
 
   test('requests of rustdesk --mcp get their answer back', () async {

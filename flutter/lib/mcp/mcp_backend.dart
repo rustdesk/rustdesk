@@ -281,7 +281,10 @@ class RustDeskMcpBackend implements McpBackend {
 
   @override
   Future<Map<String, dynamic>> connect(String peerId) async {
-    peerId = peerId.replaceAll(' ', '');
+    peerId = peerId.replaceAll(RegExp(r'\s'), '');
+    if (peerId.isEmpty) {
+      throw McpToolException('Missing or invalid argument: peer_id');
+    }
     final deadline = DateTime.now().add(_kCallBudget);
     var opening = _opening.pending(peerId);
     if (opening == null) {
@@ -338,8 +341,9 @@ class RustDeskMcpBackend implements McpBackend {
   Future<({String sessionId, McpInputState input})> _open(String peerId) async {
     _checkRunning();
     // RustDesk rewrites `id/r` and `id@server` before it loads the peer's
-    // settings, so the checks below would read another peer's.
-    if (peerId.contains(RegExp(r'[@/\\]'))) {
+    // settings, so the checks below would read another peer's. A brace would
+    // garble the ID that the approval dialog shows.
+    if (peerId.contains(RegExp(r'[@/\\{}]'))) {
       throw McpToolException('Use the plain RustDesk ID, without "/r" or '
           '"@server".');
     }
