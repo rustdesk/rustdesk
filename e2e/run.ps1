@@ -5,7 +5,7 @@ $ProgressPreference = 'SilentlyContinue'
 $env:RD_PW = 'Rd' + [guid]::NewGuid().ToString('N').Substring(0, 12)
 Write-Output "::add-mask::$env:RD_PW"
 $utf8 = New-Object System.Text.UTF8Encoding($false)
-function Write-Config($dir) {
+function Write-Config($dir, $extra = '') {
     New-Item -ItemType Directory -Force $dir | Out-Null
     [IO.File]::WriteAllText("$dir\RustDesk.toml", "password = '$env:RD_PW'`n", $utf8)
     [IO.File]::WriteAllText("$dir\RustDesk2.toml", @"
@@ -14,6 +14,7 @@ direct-server = 'Y'
 custom-rendezvous-server = '127.0.0.1'
 verification-method = 'use-permanent-password'
 approve-mode = 'password'
+$extra
 "@, $utf8)
 }
 function Wait-Listen {
@@ -68,6 +69,20 @@ if ($Only -in 'all', 'w1') {
     Run-Py @('e2e\w1.py', 'fake', $Exe)
     Stop-RustDesk
 }
+
+if ($Only -in 'all', 'w1off') {
+    foreach ($case in @(@('noft', ''), @('hostoff', "enable-file-transfer = 'N'"))) {
+        Write-Output "== W1 $($case[0]): file copy-paste off on one end"
+        Write-Config "$env:APPDATA\RustDesk\config" $case[1]
+        $server = Start-Process $Exe -ArgumentList '--server' -PassThru
+        if (-not (Wait-Listen)) { Write-Output 'RustDesk did not open the direct access port'; exit 1 }
+        Start-Sleep 5
+        Run-Py @('e2e\w1.py', $case[0])
+        Stop-RustDesk
+    }
+    Write-Config "$env:APPDATA\RustDesk\config"
+}
+if ($Only -eq 'w1off') { $all | ForEach-Object { Write-Output $_ }; exit 0 }
 
 Write-Output '== installed host: --service as SYSTEM runs --server in this session'
 Write-Config "$sysroot\config"

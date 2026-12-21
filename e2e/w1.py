@@ -4,6 +4,8 @@
   python w1.py service         the same against the installed service
   python w1.py fake EXE        a fake CM listens on the _cm pipe first, then this starts EXE --server:
                                the format list reaches the CM pipe, but no RustDesk CM process exists
+  python w1.py noft            like real, but the controller does not enable file copy-paste
+  python w1.py hostoff         like real, with the host's file transfer permission off (run.ps1 config)
 
 Every step prints one line "W1-<mode>-<step>: key=value ...".
 """
@@ -224,7 +226,7 @@ def main():
             return 1
         time.sleep(5)
     conn = Conn()
-    status = login(conn, file_transfer=True)
+    status = login(conn, file_transfer=(mode != "noft"))
     print(f"W1-{mode}-login: {status} my_session={wclip.my_session()}", flush=True)
     if status != "ok":
         return 1
@@ -249,7 +251,7 @@ def main():
             return (f"fake_cm_got_format_lists={fl} fake_cm_kinds={sorted(set(k for _, k, _ in FAKE_EVENTS))} "
                     f"rustdesk_processes={[p['arg'] for p in rustdesk_procs()]}")
     step(conn, mode, "list200", pairs, [n for _, n in pairs], extra=fake_extra)
-    if mode != "fake":
+    if mode in ("real", "service"):
         step(conn, mode, "same200-again", pairs, [n for _, n in pairs])
         if mode == "real":
             more = made_up(mode, "next200", 200)
