@@ -295,6 +295,14 @@ pub(super) fn construct_file_list(paths: &[PathBuf]) -> Result<Vec<LocalFile>, C
                     err: e,
                 })?;
                 let path = entry.path();
+                // Only follow links explicitly selected for copying.
+                let file_type = entry.file_type().map_err(|err| CliprdrError::FileError {
+                    path: path.to_string_lossy().into_owned(),
+                    err,
+                })?;
+                if file_type.is_symlink() {
+                    continue;
+                }
                 constr_file_lst(relative_root, &path, file_list, visited)?;
             }
         }

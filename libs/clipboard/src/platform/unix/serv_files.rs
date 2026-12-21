@@ -737,6 +737,25 @@ mod sig_test {
     }
 
     #[test]
+    fn folder_copy_skips_links_but_explicit_selection_reads_the_target() {
+        let tmp = TmpDir::new("copy_links");
+        let folder = tmp.join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(tmp.join("target"), b"data").unwrap();
+        let link = folder.join("link");
+        std::os::unix::fs::symlink("../target", &link).unwrap();
+        std::os::unix::fs::symlink(".", folder.join("loop")).unwrap();
+        std::os::unix::fs::symlink("missing", folder.join(".broken")).unwrap();
+
+        let mut files = construct_file_list(&[folder, link]).unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files[0].is_dir);
+        let mut data = [0; 4];
+        files[1].read_exact_at(&mut data, 0).unwrap();
+        assert_eq!(&data, b"data");
+    }
+
+    #[test]
     fn the_next_file_is_preloaded_past_a_directory() {
         let tmp = TmpDir::new("next_preloaded");
         let first = tmp.join("first.bin");
