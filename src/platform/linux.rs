@@ -2696,6 +2696,12 @@ mod desktop {
                     && !value(ENV_KEY_DBUS_SESSION_BUS_ADDRESS).is_empty()))
     }
 
+    /// Not followed through a symlink: anyone can plant one in the world-writable `/tmp/.X11-unix`.
+    fn is_root_owned(path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).map_or(false, |meta| meta.uid() == 0)
+    }
+
     #[derive(Debug, Clone, Default)]
     pub struct Desktop {
         pub sid: String,
@@ -3116,9 +3122,14 @@ mod desktop {
                     let user_field = iter.nth(2);
                     if let Some(x) = iter.last() {
                         if x.starts_with("X") {
-                            last = x.replace("X", ":").to_owned();
+                            let display = x.replace("X", ":");
                             if user_field == Some(&user) {
-                                return last;
+                                return display;
+                            }
+                            // Only a root X server (display manager, Xorg.wrap) serves another
+                            // user's session; any other owner's display is not this session's.
+                            if is_root_owned(&Path::new("/tmp/.X11-unix").join(x)) {
+                                last = display;
                             }
                         }
                     }
@@ -3214,6 +3225,21 @@ mod desktop {
         use super::*;
         use crate::server::uinput::session::Seat;
         use hbb_common::tokio::sync::watch;
+
+        #[test]
+        fn x11_fallback_requires_root_ownership() {
+            let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            let _socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            let is_root = hbb_common::users::get_effective_uid() == 0;
+            assert_eq!(is_root_owned(&path), is_root);
+            std::fs::remove_file(&path).unwrap();
+            assert!(!is_root_owned(&path));
+
+            assert!(is_root_owned(Path::new("/")));
+            std::os::unix::fs::symlink("/", &path).unwrap();
+            assert_eq!(is_root_owned(&path), is_root);
+            std::fs::remove_file(&path).unwrap();
+        }
 
         #[test]
         fn wayland_server_restarts_once_when_its_input_is_ready_again() {
