@@ -43,6 +43,7 @@ pub(super) fn start_listening() -> ResultType<()> {
                                 "enable-lan-discovery",
                                 &Config::get_option("enable-lan-discovery"),
                             )
+                            && is_local_ping(addr.ip(), default_net::get_interfaces)
                         {
                             let id = Config::get_id();
                             if p.id == id {
@@ -74,6 +75,26 @@ pub(super) fn start_listening() -> ResultType<()> {
             }
         }
     }
+}
+
+#[cfg(any(not(target_os = "ios"), test))]
+fn is_local_ping(ip: IpAddr, interfaces: impl FnOnce() -> Vec<default_net::Interface>) -> bool {
+    let IpAddr::V4(ip) = ip else {
+        return false;
+    };
+    if ip.is_private()
+        || ip.is_link_local()
+        || ip.is_loopback()
+        || matches!(ip.octets(), [100, 64..=127, ..])
+    {
+        return true;
+    }
+
+    // LANs can use public addresses (#4663). A missing netmask would match every sender.
+    interfaces()
+        .into_iter()
+        .flat_map(|iface| iface.ipv4)
+        .any(|net| !net.netmask.is_unspecified() && (ip & net.netmask) == (net.addr & net.netmask))
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -336,4 +357,38 @@ async fn handle_received_peers(
     #[cfg(feature = "flutter")]
     crate::flutter_ffi::main_load_lan_peers();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local_ping;
+    use default_net::{ip::Ipv4Net, Interface};
+
+    #[test]
+    fn rejects_routed_public_ping() {
+        let mut iface = Interface::dummy();
+        iface.ipv4.push(Ipv4Net::new([10, 77, 1, 10].into(), 24));
+        assert!(!is_local_ping([198, 51, 100, 20].into(), || vec![iface]));
+    }
+
+    #[test]
+    fn accepts_public_ping_on_same_subnet() {
+        let mut iface = Interface::dummy();
+        iface.ipv4.push(Ipv4Net::new([203, 0, 113, 10].into(), 24));
+        assert!(is_local_ping([203, 0, 113, 20].into(), || vec![iface]));
+    }
+
+    #[test]
+    fn accepts_local_ranges_without_a_matching_subnet() {
+        for ip in [
+            [10, 77, 2, 20],
+            [172, 16, 0, 1],
+            [192, 168, 0, 1],
+            [169, 254, 1, 2],
+            [100, 64, 0, 1],
+            [127, 0, 0, 1],
+        ] {
+            assert!(is_local_ping(ip.into(), Vec::new), "{ip:?}");
+        }
+    }
 }
