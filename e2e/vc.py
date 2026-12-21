@@ -218,6 +218,47 @@ def call_menu():
     return 'no chat button'
 
 
+def end_call():
+    """Pick "End voice call" in the remote page's chat menu."""
+    for attempt in range(3):
+        ns = dump()
+        if handle_anr(ns):
+            continue
+        hit = find(ns, r'^End voice call$')
+        if hit:
+            tap(hit)
+            return True
+        h = max(n['b'][3] for n in ns) if ns else 2400
+        chat = [n for n in ns if n['click'] and n['enabled'] and n['b'][1] > 0.85 * h
+                and n['cls'].endswith('ImageView')]
+        if chat:
+            tap(center(chat[0]))
+        time.sleep(2)
+    return False
+
+
+def host_call():
+    """A remote controller's voice call to this phone as host (the path stop_capture must keep
+    releasing): a desktop session asks for a call, the phone accepts it in its dialog, then the session
+    closes."""
+    c = open_ctl('e2edesk', True, False)
+    time.sleep(8)
+    step('B1-host-desktop-open', {'login': dict(c.result)})
+    c.send(pb.Message(voice_call_request=pb.VoiceCallRequest(req_timestamp=int(time.time() * 1000),
+                                                             is_connect=True)))
+    ns = wait_dialog(30)
+    title = dialog_title(ns) if ns else 'no dialog'
+    if ns:
+        keep(ns, 'host-call-dialog')
+        tap(find(ns, r'^Accept$', lowest=True))
+    time.sleep(6)
+    step('B2-host-call-accepted', {'dialog': title})
+    c.close()
+    time.sleep(6)
+    step('B3-host-desktop-closed')
+    time.sleep(4)
+
+
 def rust_log():
     """The app's own log file, kept in the encrypted output only."""
     files = sh('find /data/user/0/%s -path "*Logs*" -type f 2>/dev/null' % PKG).split()
@@ -264,6 +305,8 @@ LC = Logcat()
 time.sleep(3)
 step('0-service-started')
 
+host_call()
+
 if not connect_app():
     log('FAIL: no ID field')
     sys.exit(1)
@@ -299,6 +342,28 @@ step('7-after-menu-check', {'standin_events_all': SI.events})
 
 with open(os.path.join(OUT, 'results.json'), 'w') as f:
     json.dump(RESULTS, f, indent=1)
+time.sleep(2)
+step('8-call-ended-in-menu', {'end_tapped': end_call()})
+time.sleep(6)
+step('9-6s-later', {'standin_events_all': SI.events})
+
+FIXED = {'B2-host-call-accepted': True, 'B3-host-desktop-closed': False, '2-call-started': True,
+         '3-call-10s-later (control, nothing else happens)': True, '4-host-file-transfer-open': True,
+         '5-host-file-transfer-closed': True, '6-10s-later': True, '7-after-menu-check': True,
+         '8-call-ended-in-menu': None, '9-6s-later': False}
+log('--- verdicts against the fixed behaviour (voice recorder expected active?) VARIANT=%s'
+    % os.environ.get('VARIANT', '?'))
+ok = n = 0
+for r in RESULTS:
+    if r['step'] not in FIXED or FIXED[r['step']] is None:
+        continue
+    want = FIXED[r['step']]
+    got = 'VOICE_COMMUNICATION' in r['active_recordings']
+    n += 1
+    ok += want == got
+    log('%-48s %s want=%s got=%s rec=%s' % (r['step'], 'PASS' if want == got else 'FAIL', want, got,
+                                             r['active_recordings']))
+log('TOTAL %d/%d steps match the fixed behaviour' % (ok, n))
 log('--- summary: active recordings (sources) / audio frames at the stand-in in the last 5 s')
 for r in RESULTS:
     log('%-48s rec=%s frames5s=%d total=%d' % (r['step'], r['active_recordings'], r['audio_frames_last_5s'],
