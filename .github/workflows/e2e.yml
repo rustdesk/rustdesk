@@ -1,0 +1,159 @@
+# Throwaway: r17407 item A1 (Android host, TCP tunnel starts screen capture), reproduction only.
+# Lives only on branch e2e/r17407-android.
+name: r17407-android
+on:
+  push:
+    branches: [e2e/r17407-android]
+    paths: [.github/workflows/e2e.yml, e2e/**]
+permissions:
+  contents: read
+  actions: read
+env:
+  ANDROID_FLUTTER_VERSION: "3.24.5"
+  NDK_VERSION: "r28c"
+  MASTER_SHA: "0d0ed8b3ebaffb79f996c24dd583f84fc1c8ce37"
+  # Full Flutter CI of master at MASTER_SHA (push run): Android library and bridge files.
+  LIB_RUN: "50644754883"
+  # Empty: build the APK in this run. Otherwise the run whose "apk" artifact to reuse.
+  APK_RUN: ""
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        if: env.APK_RUN == ''
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ env.MASTER_SHA }}
+          persist-credentials: false
+          submodules: recursive
+      - name: Fetch the library and the bridge files
+        if: env.APK_RUN == ''
+        run: |
+          git log --oneline -1
+          fetch() { # artifact dir
+            local id
+            id=$(gh api "repos/$R/actions/runs/$LIB_RUN/artifacts?name=$1" -q '.artifacts[0].id // empty')
+            [ -n "$id" ] || { echo "no artifact $1"; exit 1; }
+            gh api "repos/$R/actions/artifacts/$id/zip" > "$RUNNER_TEMP/a.zip"
+            mkdir -p "$2" && unzip -o -q "$RUNNER_TEMP/a.zip" -d "$2"
+          }
+          gh run view "$LIB_RUN" -R "$R" --json headSha,name,event -q '"lib run: \(.name) \(.event) \(.headSha)"'
+          fetch bridge-artifact .
+          fetch librustdesk.so.x86_64-linux-android lib
+          ls -l lib flutter/lib/generated_bridge.dart
+          sha256sum lib/*
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        if: env.APK_RUN == ''
+        with:
+          toolchain: "1.75"
+      - name: Install Java 17
+        if: env.APK_RUN == ''
+        run: sudo apt-get update && sudo apt-get install -y openjdk-17-jdk-headless
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        if: env.APK_RUN == ''
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.ANDROID_FLUTTER_VERSION }}
+      - name: Patch flutter
+        if: env.APK_RUN == ''
+        run: |
+          cd $(dirname $(dirname $(which flutter)))
+          git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+      - name: Get Flutter packages (lockfile enforced)
+        if: env.APK_RUN == ''
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
+        if: env.APK_RUN == ''
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+      - name: Build the APK (master)
+        if: env.APK_RUN == ''
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
+          sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
+          sed -i "s/signingConfigs.release/signingConfigs.debug/g" ./flutter/android/app/build.gradle
+          mkdir -p ./flutter/android/app/src/main/jniLibs/x86_64
+          cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/x86_64/
+          cp $(find lib -name '*.so' | head -1) ./flutter/android/app/src/main/jniLibs/x86_64/librustdesk.so
+          mkdir -p apk
+          git status --short | head -20
+          (cd flutter && flutter build apk --release --target-platform android-x64 --split-per-abi)
+          mv flutter/build/app/outputs/flutter-apk/app-x86_64-release.apk apk/master.apk
+          echo "$MASTER_SHA" > apk/SHA
+          sha256sum apk/*.apk
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: env.APK_RUN == ''
+        with:
+          name: apk
+          path: apk
+          retention-days: 3
+
+  test:
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: e2e
+      - name: Fetch the APK
+        run: |
+          run=${APK_RUN:-$GITHUB_RUN_ID}
+          id=$(gh api "repos/$R/actions/runs/$run/artifacts?name=apk" -q '.artifacts[0].id // empty')
+          [ -n "$id" ] || { echo "no apk artifact in run $run"; exit 1; }
+          gh api "repos/$R/actions/artifacts/$id/zip" > "$RUNNER_TEMP/a.zip"
+          mkdir -p "$RUNNER_TEMP/apk" && unzip -o -q "$RUNNER_TEMP/a.zip" -d "$RUNNER_TEMP/apk"
+          echo "apk of run $run, master $(cat "$RUNNER_TEMP/apk/SHA")"
+          sha256sum "$RUNNER_TEMP"/apk/*.apk
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q "protobuf==6.32.1"
+          pw="p$(openssl rand -hex 10)"
+          echo "::add-mask::$pw"
+          echo "RD_PW=$pw" >> "$GITHUB_ENV"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "image $ImageOS $ImageVersion"
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: 6000M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
+          script: $RUNNER_TEMP/venv/bin/python -I e2e/a1.py "$RUNNER_TEMP/apk/master.apk" "$RUNNER_TEMP/out"
+      - name: Encrypt outputs
+        if: always()
+        run: |
+          enc="$RUNNER_TEMP/enc"; mkdir -p "$enc"
+          [ -d "$RUNNER_TEMP/out" ] || mkdir -p "$RUNNER_TEMP/out"
+          tar -czf "$RUNNER_TEMP/out.tgz" -C "$RUNNER_TEMP" out
+          k=$(openssl rand -hex 32); iv=$(openssl rand -hex 16)
+          openssl enc -aes-256-cbc -K "$k" -iv "$iv" -in "$RUNNER_TEMP/out.tgz" -out "$enc/out.tgz.enc"
+          printf '%s\n%s\n' "$k" "$iv" | openssl pkeyutl -encrypt -pubin -inkey e2e/pub.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0 > "$enc/key.b64"
+          ls -l "$enc"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-out
+          path: ${{ runner.temp }}/enc
+          retention-days: 5
