@@ -22,18 +22,18 @@ clk) $W kill >/dev/null 2>&1; $E is 2 >/dev/null; $E other >/dev/null; ./p.sh ex
   for m in map legacy translate; do $E peercfg $m false false >/dev/null; fresh; $E mark "clk $B $m"
     for i in 1 2; do $E pbc clk-$B-$m-$i; $E pclean; $E lc clk-$B-$m-$i; $E pclean; done; done
   $E kill >/dev/null; $E peercfg map false false >/dev/null ;;
-win) echo nightly > work/peername; $W kill >/dev/null 2>&1; $E is 2 >/dev/null; $E other >/dev/null
+win) echo v145 > work/peername; $W kill >/dev/null 2>&1; $E is 2 >/dev/null; $E other >/dev/null
   fresh; $E peercfg map false false; fresh; $E mark "win $B"
   for i in 1 2; do $E pb win-$B-$i; $E wclean; $E pbc win-$B-$i; $E wclean; $E fb 50 Shift win-$B-$i; $E wclean; $E fb 64 Alt win-$B-$i; $E wclean; $E atab win-$B-$i; $E wclean; done
   $E t1 win-$B; $E kill >/dev/null; echo linux > work/peername ;;
-winx) echo nightly > work/peername; $W kill >/dev/null 2>&1; $E is 2 >/dev/null; $E other >/dev/null
+winx) echo v145 > work/peername; $W kill >/dev/null 2>&1; $E is 2 >/dev/null; $E other >/dev/null
   for cfg in "map true" "legacy false" "translate false"; do set -- $cfg
     fresh; $E peercfg $1 $2 false; fresh; $E mark "winx $B $1 swap=$2"
     for i in 1 2; do $E atab winx-$B-$1-$2-$i; $E wclean; done
     $E fb 64 Alt winx-$B-$1-$2; $E wclean; $E t1 winx-$B-$1-$2; $E wclean
   done
   $E kill >/dev/null; echo linux > work/peername ;;
-winloop) echo nightly > work/peername; $W kill >/dev/null 2>&1; $E is 2 >/dev/null; $E other >/dev/null
+winloop) echo v145 > work/peername; $W kill >/dev/null 2>&1; $E is 2 >/dev/null; $E other >/dev/null
   fresh; $E peercfg map false false; fresh; $E mark "winloop $B"
   for i in $(seq 1 10); do $E atab winloop-$B-$i; $E wclean; done
   $E kill >/dev/null; echo linux > work/peername ;;

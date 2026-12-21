@@ -1,4 +1,4 @@
-# Throwaway e2e (not for merge): a Windows peer (nightly) for the Linux controller blur-release test.
+# Throwaway e2e (not for merge): a Windows peer (official 1.4.5) for the Linux controller blur-release test.
 name: e2e-blur-winpeer
 on:
   push:
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        peer: [nightly]
+        peer: [v145]
     env:
       GH_TOKEN: ${{ github.token }}
       PEER: ${{ matrix.peer }}
@@ -23,13 +23,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p /c/rd /c/out
-          if [ "$PEER" = v123 ]; then
-            gh release download 1.2.3 -R rustdesk/rustdesk -p 'rustdesk-1.2.3-x86_64.exe' -D /c/rd
-            echo "23b661d7bc171cd500d5096456905283ffe06479582b62d3bd5066633935d43e  /c/rd/rustdesk-1.2.3-x86_64.exe" | sha256sum -c
-          else
-            gh release download nightly -R rustdesk/rustdesk -p 'rustdesk-*-x86_64.exe' -D /c/rd
-            sha256sum /c/rd/rustdesk-*.exe
-          fi
+          gh release download 1.4.5 -R rustdesk/rustdesk -p 'rustdesk-1.4.5-x86_64.exe' -D /c/rd
+          echo "43a9b0cd46afe1944d0010849cf3a90fc474d73b13359acc984b766404fbea37  /c/rd/rustdesk-1.4.5-x86_64.exe" | sha256sum -c
           openssl version
       - name: Build key/foreground monitor
         shell: pwsh
@@ -152,13 +147,15 @@ jobs:
         run: |
           cat > /c/rd/pub.pem <<'EOF'
           -----BEGIN PUBLIC KEY-----
-          MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3FzbJnWw59TUU8XKQb6p
-          qLPdaWu2JslQq1qwoj1ff3yfFgZWRPhkVdt0N9rHYHoEkj4oMoKSik1SOQDld3fy
-          k4JAqcu8ENSU3aBdQbPt2bsIPra0w9bNc7rTW88qXTcK5yOHnfWK5MKmR2uL0mGl
-          Uc0TQaBkZHWawkjT1jmQ2CSPmJpr01j77maKYT8qHJa2yvwX2UXzbr8NuSvCYlMP
-          TBdsoMCtLFE4n03usD5OjPmktw7OBPJNvP40HlpLoo78neqz548LEAhQ5hvjPYou
-          vQ4Gc9yfPvzuPjt4RTUSL8xF0PqkF7RzYorIukq9i0d/pneIUrMDdLqdZzwhCeaD
-          /wIDAQAB
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA4TBz1Bven4Fpq4KNrsi4
+          XCz4L195igO1ODy5DQ6NU1f7RcXnihEuWKD2E8n3sElcVoclgkeeiM+5D5E2URiM
+          2gvLBOmTzW5/KLgXq1X3nEgbUDOfJuN9Oc+C6qE9MXfBXDjYNx5BRsdOIepV5erm
+          hOxz+2qKzzyJWc2//v4lTFMCkvSiX1W+rvUoA0VFG1CIQplgEmBH78vhVXzITNPe
+          ydd3DA9c/egCFQGk1gYVmTqFltLrCP6VCDvHoDmsw3H+OV4CPr03vu5XEa8/Jwrr
+          fGEmL/+bpu3te7dRUHwUgYxuAciY9aU5c3QbZWBZEzcdmKjJ2ONq++vAvdJdxuni
+          O+bZh1ptYQ9PiTULJFS/W0lPNCQWkmV+mxhMzE4FFto1fenWKLXI5JgWzISMYOic
+          MAju8Zw+sidWHzz2uU9r2DlXOp0GjWJGD6hy+oADBJbKmao/TmabpHr2CGFAW8cu
+          SrNHg2T+tO1spWEG6MO5Qs3WWCsy+VBAM3L7gycVTqVVAgMBAAE=
           -----END PUBLIC KEY-----
 
           EOF

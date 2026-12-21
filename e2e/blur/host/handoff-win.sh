@@ -1,7 +1,7 @@
 #!/bin/bash
 # handoff-win.sh <run_id>: send hbbs address+key to the Windows peer runner, fetch its id/password into ovh-da1.
 set -euo pipefail
-RUN=$1; PEER=nightly
+RUN=$1; PEER=${2:-v145}
 S=/private/tmp/claude-501/s/146750661903/scratchpad
 W=$S/blur-h-$RUN; mkdir -p $W; cd $W
 for i in $(seq 1 1080); do
