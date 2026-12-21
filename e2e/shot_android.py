@@ -9,7 +9,8 @@ Scenarios (each restarts the app with its own options):
   half      default options with software encoding (half scale above 1200 px)
   full      half scale off
   odd       half scale on, display width overridden with `wm size` to an odd half width
-For each: home screen, a direct-IP protocol client logs in (remote desktop) and sends a
+For each: a known pattern (left half pure red, right half pure blue, in the WebView shell), a
+direct-IP protocol client logs in (remote desktop) and sends a
 ScreenshotRequest; the PNG in the ScreenshotResponse is compared with `screencap` taken right after,
 as it is and with red and blue exchanged. Pixel numbers go to stdout; images stay in <out dir>.
 """
@@ -303,6 +304,28 @@ def compare(shot_path, ref_path):
     return out
 
 
+PATTERN = ('data:text/html,<body style="margin:0;background:rgb(255,0,0)"><div style="position:fixed;'
+           'right:0;top:0;width:50%;height:100%;background:rgb(0,0,255)"></div></body>')
+SHELL = 'org.chromium.webview_shell'
+
+
+def show_pattern():
+    """Left half pure red, right half pure blue, in the WebView shell; the home screen otherwise."""
+    if SHELL not in sh('pm list packages %s' % SHELL):
+        sh('input keyevent 3')
+        return 'home screen (no WebView shell)'
+    sh("am start -W -n %s/.WebViewBrowserActivity -d '%s'" % (SHELL, PATTERN))
+    time.sleep(6)
+    return 'red | blue page in the WebView shell'
+
+
+def samples(path):
+    im = Image.open(path).convert('RGB')
+    w, h = im.size
+    return {'left(25%,60%)': im.getpixel((w // 4, h * 6 // 10)),
+            'right(75%,60%)': im.getpixel((w * 3 // 4, h * 6 // 10))}
+
+
 def buffers(tag):
     """What the system reports about graphic buffers (for the ImageReader's row pitch)."""
     sf = sh('dumpsys SurfaceFlinger', timeout=60)
@@ -331,9 +354,8 @@ def scenario(name):
         SUMMARY.append({'scenario': name, 'result': 'service did not start'})
         return
     adb('forward', 'tcp:21118', 'tcp:21118')
-    sh('input keyevent 3')
-    time.sleep(5)
-    res = {'scenario': name}
+    res = {'scenario': name, 'screen': show_pattern()}
+    time.sleep(2)
     ctl = Ctl()
     try:
         res['login'] = ctl.login()
@@ -355,11 +377,13 @@ def scenario(name):
                 f.write(resp.data)
             res['png_bytes'] = len(resp.data)
             res.update(compare(shot, ref))
+            res['pixels_screenshot'] = samples(shot)
+            res['pixels_screencap'] = samples(ref)
     except Exception as e:  # report, do not hide
         res['error'] = '%s: %s' % (type(e).__name__, e)
     finally:
         ctl.close()
-    lc = sh("logcat -d | grep -E 'ImageReader.newInstance|updateScreenInfo|screen_size|scale_soft|old_scale' | tail -12")
+    lc = sh("logcat -d | grep -E 'fixshot plane|ImageReader.newInstance|scale_soft|old_scale' | tail -12")
     res['app_log'] = [re.sub(r'^\S+ \S+\s+\d+\s+\d+ ', '', l) for l in lc.splitlines()]
     res['buffers'] = buffers(name)
     SUMMARY.append(res)
@@ -371,6 +395,9 @@ adb('wait-for-device')
 log('Android %s, API %s, %s' % (sh('getprop ro.build.version.release').strip(),
                                 sh('getprop ro.build.version.sdk').strip(), sh('wm size').strip()))
 sh('settings put secure immersive_mode_confirmations confirmed')
+log('gralloc: %s' % ' | '.join(l.strip() for l in sh('getprop').splitlines()
+                               if re.search(r'gralloc|hardware\.egl|hardware\.vulkan|gfxstream|ro\.kernel\.qemu\.gles', l)))
+log('allocator binaries: %s' % [x for x in sh('ls /vendor/bin/hw').split() if 'allocator' in x])
 sh('settings put global heads_up_notifications_enabled 0')
 adb('root')
 time.sleep(3)

@@ -31,9 +31,16 @@ jobs:
           ref: ${{ env.MASTER_SHA }}
           persist-credentials: false
           submodules: recursive
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        if: env.APK_RUN == ''
+        with:
+          persist-credentials: false
+          sparse-checkout: e2e
+          path: h
       - name: Fetch the library and the bridge files
         if: env.APK_RUN == ''
         run: |
+          mv h "$RUNNER_TEMP/h"
           git log --oneline -1
           fetch() { # artifact dir
             local id
@@ -68,13 +75,18 @@ jobs:
         if: env.APK_RUN == ''
         working-directory: flutter
         run: flutter pub get --enforce-lockfile
+      - name: Instrument (probe build; logs the image plane layout)
+        if: env.APK_RUN == ''
+        run: |
+          python3 "$RUNNER_TEMP/h/e2e/instrument.py" flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainService.kt
+          git diff --stat
       - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
         if: env.APK_RUN == ''
         id: setup-ndk
         with:
           ndk-version: ${{ env.NDK_VERSION }}
           add-to-path: true
-      - name: Build the APK (master)
+      - name: Build the APK (master + passive plane-layout log)
         if: env.APK_RUN == ''
         env:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
@@ -89,7 +101,7 @@ jobs:
           mkdir -p apk
           git status --short | head -20
           (cd flutter && flutter build apk --release --target-platform android-x64 --split-per-abi)
-          mv flutter/build/app/outputs/flutter-apk/app-x86_64-release.apk apk/master.apk
+          mv flutter/build/app/outputs/flutter-apk/app-x86_64-release.apk apk/probe.apk
           echo "$MASTER_SHA" > apk/SHA
           sha256sum apk/*.apk
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -102,6 +114,14 @@ jobs:
   test:
     needs: apk
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: api34, api: 34, extra: ""}
+          - {name: api34-minigbm, api: 34, extra: "-feature Minigbm"}
+          - {name: api35, api: 35, extra: ""}
+          - {name: api36, api: 36, extra: ""}
     timeout-minutes: 75
     env:
       GH_TOKEN: ${{ github.token }}
@@ -133,14 +153,14 @@ jobs:
           echo "image $ImageOS $ImageVersion"
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: 34
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_6
           ram-size: 4096M
           disk-size: 6000M
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
-          script: $RUNNER_TEMP/venv/bin/python -I e2e/shot_android.py "$RUNNER_TEMP/apk/master.apk" "$RUNNER_TEMP/out"
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none ${{ matrix.extra }}
+          script: $RUNNER_TEMP/venv/bin/python -I e2e/shot_android.py "$RUNNER_TEMP/apk/probe.apk" "$RUNNER_TEMP/out"
       - name: Encrypt outputs
         if: always()
         run: |
@@ -154,6 +174,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: e2e-out
+          name: e2e-out-${{ matrix.name }}
           path: ${{ runner.temp }}/enc
           retention-days: 5
