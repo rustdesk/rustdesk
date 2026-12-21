@@ -1,0 +1,188 @@
+# Throwaway: e2e of the Windows items of the #17407 follow-up PR (fix/r17407-followups).
+# Builds master (base) and the PR head (fix) unchanged: Sciter x86 as flutter-build.yml (plus an example
+# that calls create_shortcut), and a Flutter x64 build of the fix. Nothing is signed or published.
+name: fix r17407 win build
+
+on:
+  push:
+    branches: [e2e/fix-r17407-win]
+    paths: [e2e/BUILD]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BASE_SHA: 51e32937abebe71d2c797188e14c411c8791a03b
+  FIX_SHA: 4a569f2a42574f553f5766692cf923054b2e0d24
+  # Full Flutter CI run whose src/flutter_ffi.rs matches FIX_SHA's.
+  BRIDGE_RUN: "50764163152"
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  # Only to build faster; no effect on behaviour.
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+jobs:
+  sciter:
+    name: sciter x86 ${{ matrix.variant }}
+    runs-on: windows-2022
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, fix]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ matrix.variant == 'base' && env.BASE_SHA || env.FIX_SHA }}
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          path: h
+          persist-credentials: false
+      - name: Install LLVM and Clang
+        uses: rustdesk-org/install-llvm-action-32bit@6aa7d9ad3df84dff01cd4596dd0fc880a7f47fce
+        with:
+          version: ${{ env.LLVM_VERSION }}
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install nightly-2023-10-13-i686-pc-windows-msvc \
+            --target i686-pc-windows-msvc --component rustfmt \
+            --profile minimal --no-self-update --force-non-host
+          rustup default nightly-2023-10-13-i686-pc-windows-msvc --force-non-host
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: i686-pc-windows-msvc
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources }}
+          VCPKG_DEFAULT_HOST_TRIPLET: x86-windows-static
+        shell: bash
+        run: $VCPKG_ROOT/vcpkg install --triplet x86-windows-static --x-install-root="$VCPKG_ROOT/installed"
+      - name: Build rustdesk and the create_shortcut example (Sciter x86, as flutter-build.yml)
+        shell: bash
+        run: |
+          echo "RustDesk $(git rev-parse HEAD) (${{ matrix.variant }}), runner image: $ImageOS $ImageVersion"
+          python3 res/inline-sciter.py
+          sed -i 's/branch = "dyn"/branch = "dyn_x86"/g' ./Cargo.toml
+          cargo update -p sciter-rs --precise 674e07d3066ca9a92ced3816203ab6b652629d1e
+          git diff --stat -- src libs
+          cp h/e2e/w3/r17407_shortcut.rs examples/
+          cargo build --locked --features inline,vram,hwcodec --release --bins --example r17407_shortcut
+          mkdir -p Release
+          mv target/release/rustdesk.exe target/release/examples/r17407_shortcut.exe Release/
+          curl -LJ -o Release/sciter.dll https://github.com/c-smile/sciter-sdk/raw/f33df075d9eb2f8d252cb88f1b2c8096e56197ed/bin.win/x32/sciter.dll
+          echo "285f3e6a051a7c61845cd7e4d2120781b6bdf411239f70a85c65b38a52d38f28  Release/sciter.dll" | sha256sum -c -
+          git rev-parse HEAD > Release/SHA.txt
+          sha256sum Release/*.exe
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rd-win-${{ matrix.variant }}
+          path: Release
+          retention-days: 3
+      - name: The PR's unit tests (base = master with only the test hunks applied)
+        shell: bash
+        run: |
+          if [ "${{ matrix.variant }}" = base ]; then git apply h/e2e/unit/tests.patch; fi
+          git diff --stat -- src libs
+          set +e
+          cargo test --locked --release -p clipboard --lib -- file_format_list_does_not_register_unrelated_names > clip-test.txt 2>&1
+          c1=$?
+          cargo test --locked --release --lib --features inline,vram,hwcodec -- windows_tests > root-test.txt 2>&1
+          c2=$?
+          tail -25 clip-test.txt; tail -25 root-test.txt
+          echo "UNIT-${{ matrix.variant }} clipboard file_format_list_does_not_register_unrelated_names: exit $c1"
+          echo "UNIT-${{ matrix.variant }} root windows_tests (clipboard_timeout_disconnects_cm): exit $c2"
+          grep -h "^test .* \.\.\. \|test result" clip-test.txt root-test.txt
+
+  flutter:
+    name: flutter x64 fix
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ env.FIX_SHA }}
+          persist-credentials: false
+          submodules: recursive
+      - name: Restore bridge files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh run download "$BRIDGE_RUN" -R rustdesk/rustdesk -n bridge-artifact -D .
+      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+      - name: Ensure unzip is available for Flutter
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            choco install unzip --yes --no-progress
+            echo "C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"
+          fi
+      - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+      - name: Replace engine with rustdesk custom flutter engine
+        run: |
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+      - name: Patch flutter
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+      - name: Get Flutter packages
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: "1.75"
+          targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: x86_64-pc-windows-msvc
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources }}
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        shell: bash
+        run: $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+      - name: Build rustdesk (release features as in flutter-build.yml)
+        run: |
+          git log -1 --format='%H %s'
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          mv ./flutter/build/windows/x64/runner/Release ./Release
+          git rev-parse HEAD > Release/SHA.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flutter-x64-fix
+          path: Release
+          retention-days: 3
