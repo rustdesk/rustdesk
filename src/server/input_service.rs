@@ -1452,8 +1452,9 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
             {
                 // TODO: support track pad on win.
 
-                // fix shift + scroll(down/up)
+                // Shift can arrive with an already horizontal wheel delta.
                 if !is_track_pad
+                    && y != 0
                     && evt
                         .modifiers
                         .contains(&EnumOrUnknown::new(ControlKey::Shift))
