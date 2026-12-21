@@ -1,0 +1,10 @@
+# PR variant: the master nightly image with librustdesk.so replaced by a debug lib built from the PR branch head
+# (cargo build --lib --features flutter,linux-pkg-config). Debug builds log to stderr (podman logs), not to files.
+# Build: p.sh build --build-arg LIB=<file in dl/> -t fixlinux-rt-pr -f e2e/fix-linux/Containerfile.overlay .
+FROM localhost/fixlinux-rt-master
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    libvpx9 libyuv0 libaom3 libopus0 libxdo3 libpulse0 libasound2t64 libva2 libva-drm2 libva-x11-2 libvdpau1 \
+    libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 libpam0g libxtst6 >/dev/null && rm -rf /var/lib/apt/lists/*
+ARG LIB
+COPY dl/${LIB} /usr/share/rustdesk/lib/librustdesk.so
+RUN ldd /usr/share/rustdesk/lib/librustdesk.so | grep "not found" && exit 1 || true
