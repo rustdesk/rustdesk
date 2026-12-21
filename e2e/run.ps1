@@ -455,9 +455,19 @@ function Submenu-Click($label, $what) {
     Shot "submenu-$label"
     $cl = Clusters (Dark-Columns ($dx + 192) ($dx + 424) ($RowY - 8) ($RowY + 8))
     Result "submenu_clusters_$label" (($cl | ForEach-Object { "$($_[0])-$($_[1])" }) -join ' ')
-    if ($cl.Count -lt 3) { return $false }
-    if ($what -eq 'minus') { $x = [int](($cl[0][0] + $cl[0][1]) / 2); $y = $RowY }
-    else { $x = [int](($cl[0][0] + $cl[2][1]) / 2); $y = $RowY + 35 }
+    # With two displays the wider parent menu puts its submenu arrow in the band: take the "- N +" triple,
+    # a narrow digit between two glyphs about 10-18 px wide.
+    $t = $null
+    for ($i = 0; $i + 2 -lt $cl.Count; $i++) {
+        $a = $cl[$i]; $b = $cl[$i + 1]; $c = $cl[$i + 2]
+        $wa = $a[1] - $a[0]; $wb = $b[1] - $b[0]; $wc = $c[1] - $c[0]
+        if ($wa -ge 9 -and $wa -le 18 -and $wb -le 8 -and $wc -ge 9 -and $wc -le 18 -and ($b[0] - $a[1]) -ge 12 -and ($b[0] - $a[1]) -le 40 -and ($c[0] - $b[1]) -ge 12 -and ($c[0] - $b[1]) -le 40) { $t = @($a, $b, $c); break }
+    }
+    Result "submenu_triple_$label" $(if ($null -eq $t) { 'none' } else { ($t | ForEach-Object { "$($_[0])-$($_[1])" }) -join ' ' })
+    if ($null -eq $t) { return $false }
+    if ($what -eq 'minus') { $x = [int](($t[0][0] + $t[0][1]) / 2); $y = $RowY }
+    else { $x = [int](($t[0][0] + $t[2][1]) / 2); $y = $RowY + 35 }
+    Result "click_$label" "$x,$y"
     [In]::Click($x, $y); Start-Sleep 8
     Shot "after-$what-$label"
     $script:afterBox = Dialog-Button "after_$($what)_$label"
