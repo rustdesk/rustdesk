@@ -29,6 +29,9 @@ void main() {
     (kPeerPlatformWindows, '1.4.5', 'ab\ncd', 'a line break'),
     (kPeerPlatformWindows, '1.5.4', '25\t', 'a trailing Tab'),
     (kPeerPlatformWindows, '1.5.4', '25\r', 'a trailing carriage return'),
+    (kPeerPlatformMacOS, '1.5.5', 'ab\ncd', 'a line feed'),
+    (kPeerPlatformMacOS, '1.5.5', 'ab\rcd', 'a carriage return'),
+    (kPeerPlatformMacOS, '1.5.5', 'ab\r\ncd', 'CRLF'),
     (kPeerPlatformLinux, '1.4.5', "it's", 'an apostrophe'),
     (kPeerPlatformLinux, '1.4.5', 'a@example.com', 'an email address'),
     (kPeerPlatformLinux, '1.4.9', "it's", 'an apostrophe'),
@@ -66,6 +69,24 @@ void main() {
         replacement(oldText: '', start: 0, end: 0, text: 'x'),
       ]);
       expect((paste.backspaces, paste.text), (0, 'x'));
+    });
+  }
+
+  for (final platform in [kPeerPlatformWindows, kPeerPlatformMacOS]) {
+    test('$platform preserves single key input before 1.4.6', () async {
+      final peer = mobileLinuxPeer('1.4.5')..platform = platform;
+      final sent = <String>[];
+      final input = MobileInputSession(
+          canSend: () => true, sendText: (text) async => sent.add('seq:$text'));
+      Future<void> submit(String text) => submitMobileText(input, peer, text,
+          resetContext: () => sent.add('reset'),
+          sendKey: (key, shift) async => sent.add('key:$key'));
+      await submit('h');
+      await submit('hello');
+      await submit('😀');
+      peer.version = '1.4.6';
+      await submit('h');
+      expect(sent, ['key:h', 'seq:hello', 'seq:😀', 'seq:h']);
     });
   }
 

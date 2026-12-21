@@ -76,6 +76,7 @@ bool hasMobileTouchCommandModifier(InputModel inputModel) {
       (inputModel.command && !keyboard.isMetaPressed);
 }
 
+const _desktopUnicodeVersion = '1.4.6';
 const _x11OptionalXdoVersion = '1.4.6';
 const _waylandShiftedKeysVersion = '1.2.4';
 const _waylandTextVersion = '1.4.6';
@@ -119,6 +120,15 @@ void _checkUnshiftedText(String text) {
   }
 }
 
+// Older Windows and macOS receivers can supply a layout key code to VM consoles.
+bool _needsLegacyCharacterKey(PeerInfo peer, String text) =>
+    (peer.platform == kPeerPlatformWindows ||
+        peer.platform == kPeerPlatformMacOS) &&
+    text.length == 1 &&
+    text.trim().isNotEmpty &&
+    peer.version.isNotEmpty &&
+    versionCmp(peer.version, _desktopUnicodeVersion) < 0;
+
 Future<void> submitMobileText(
     MobileInputSession input, PeerInfo peer, String text,
     {required VoidCallback resetContext,
@@ -141,6 +151,8 @@ Future<void> submitMobileText(
     if (text.length == 1 && text.trim().isNotEmpty) {
       return input.dispatch(() => sendKey(text, false));
     }
+  } else if (_needsLegacyCharacterKey(peer, text)) {
+    return input.dispatch(() => sendKey(text, false));
   }
   final validate = mobileTextValidator(peer);
   validate?.call(text);
@@ -153,11 +165,14 @@ Future<void> submitMobileText(
           versionCmp(peer.version, _waylandAsciiKeysVersion) >= 0 &&
           !text.contains(_outsidePrintableAscii));
   // Tab can move focus, and numeric fields can trim tabs or line breaks.
+  // Chrome on macOS can drop line breaks while retaining tabs.
   // A later correction could then erase text that preceded the paste.
   if (((peer.platform == kPeerPlatformLinux ||
               peer.platform == kPeerPlatformWindows ||
               peer.platform == kPeerPlatformAndroid) &&
           text.contains(RegExp(r'[\t\r\n]'))) ||
+      (peer.platform == kPeerPlatformMacOS &&
+          text.contains(RegExp(r'[\r\n]'))) ||
       (waylandKeys && text.contains(RegExp(r'''['"`~@^=+\[\]{}\\|]''')))) {
     resetContext();
   }
