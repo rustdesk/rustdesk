@@ -4419,6 +4419,7 @@ class FFI {
     inputModel.disposeRelativeMouseMode();
     inputModel.disposeSideButtonTracking();
     if (closeSession) {
+      await inputModel.keysSent;
       await bind.sessionClose(sessionId: sessionId);
     }
     debugPrint('model $id closed');
