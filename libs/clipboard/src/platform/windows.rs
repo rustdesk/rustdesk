@@ -1417,7 +1417,11 @@ mod tests {
             (49267, "FileContents".into()),
             (49335, name),
         ];
-        assert_eq!(server_format_list(&mut ctx, 0, formats), 0);
+        let ret = server_format_list(&mut ctx, 0, formats);
+        // Dropping a context before its clipboard thread has created its window makes
+        // uninit_cliprdr wait forever; the test process exits soon anyway.
+        std::mem::forget(ctx);
+        assert_eq!(ret, 0);
 
         let mut buf = [0u16; 256];
         for id in 0xC000..=0xFFFF {
