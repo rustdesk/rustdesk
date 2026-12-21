@@ -1873,7 +1873,12 @@ class InputModel {
     }
   }
 
-  void onPointUpImage(PointerUpEvent e) {
+  void onPointCancelImage(PointerCancelEvent e) {
+    if (e.kind != ui.PointerDeviceKind.mouse || _lastButtons == 0) return;
+    onPointUpImage(e.copyWith(buttons: 0));
+  }
+
+  void onPointUpImage(PointerEvent e) {
     if (isDesktop) _queryOtherWindowCoords = false;
     if (isViewOnly && !showMyCursor) return;
     if (isViewCamera) return;

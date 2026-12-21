@@ -24,9 +24,7 @@ internal fun normalizeTouchpadPress(event: MotionEvent): MotionEvent? {
             if (event.buttonState != 0 || twoFingerPan) event.actionMasked else return null
         MotionEvent.ACTION_UP ->
             if (event.buttonState == 0) event.actionMasked else return null
-        // Release the remote button only if Android interrupts a press.
-        MotionEvent.ACTION_CANCEL ->
-            if (twoFingerPan) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+        MotionEvent.ACTION_CANCEL -> event.actionMasked
         else -> return null
     }
 
