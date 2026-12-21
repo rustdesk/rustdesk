@@ -1165,6 +1165,8 @@ pub fn handle_msg_multi_clipboards(mut mcb: MultiClipboards) {
     if let Ok(bytes) = mcb.write_to_bytes() {
         let _ = scrap::android::ffi::call_clipboard_manager_update_clipboard(&bytes);
     }
+    // A parameter outlives the locals, so free the decoded entries before the reservation.
+    drop(mcb);
 }
 
 #[cfg(target_os = "android")]
