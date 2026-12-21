@@ -67,5 +67,8 @@ MouseCursor _shownCursor(CursorModel cursor) {
 
 MouseCursor _registeredCursor(String key) => FlutterCustomMemoryImageCursor(
     key: key,
-    registrationToken:
-        custom_cursor_manager.CursorManager.instance.registrationTokenFor(key));
+    // Let rebuilds restore the cursor if AppKit resets it without a pointer exit.
+    registrationToken: isMacOS
+        ? null
+        : custom_cursor_manager.CursorManager.instance
+            .registrationTokenFor(key));
