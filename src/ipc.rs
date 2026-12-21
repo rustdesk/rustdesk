@@ -246,6 +246,8 @@ pub enum FS {
         /// Older local servers do not return FileBlockConsumed.
         #[serde(default)]
         pipelined: bool,
+        #[serde(default)]
+        skip_unreadable: bool,
     },
     CancelRead {
         id: i32,
@@ -487,6 +489,13 @@ pub enum Data {
     },
     /// File read failed with error
     FileReadError {
+        id: i32,
+        file_num: i32,
+        err: String,
+        conn_id: i32,
+    },
+    /// A file could not be opened; the read job goes on without it
+    FileReadSkipped {
         id: i32,
         file_num: i32,
         err: String,

@@ -1091,6 +1091,11 @@ impl Connection<'_> {
                                 conn.handle_file_read_error(id, file_num, err).await;
                             }
                         }
+                        ipc::Data::FileReadSkipped { id, file_num, err, conn_id } => {
+                            if conn_id == conn.inner.id() && conn.cm_read_job_ids.contains(&id) {
+                                conn.send(fs::new_skip_error(id, err, file_num)).await;
+                            }
+                        }
                         ipc::Data::FileDigestFromCM { id, file_num, last_modified, file_size, is_resume, conn_id } => {
                             if conn_id == conn.inner.id() {
                                 conn.handle_file_digest_from_cm(id, file_num, last_modified, file_size, is_resume).await;
@@ -3893,6 +3898,7 @@ impl Connection<'_> {
                                                 conn_id: self.inner.id(),
                                                 overwrite_detection: od,
                                                 pipelined: true,
+                                                skip_unreadable: s.skip_unreadable,
                                             });
                                         } else {
                                             // Handle file reading in Connection on non-Windows
@@ -3909,6 +3915,10 @@ impl Connection<'_> {
                                                 true, // check file count limit
                                             )
                                             .await;
+                                            if let Some(job) = fs::get_job(id, &mut self.read_jobs)
+                                            {
+                                                job.skip_unreadable = s.skip_unreadable;
+                                            }
                                         }
                                     }
                                     JobType::Printer => {
