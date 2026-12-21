@@ -756,7 +756,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Your ID is blocked by the peer", "Via ID estas blokita de la alia flanko"),
         ("Your ip is blocked by the peer", "Via IP estas blokita de la alia flanko"),
         ("id_whitelist_caveat_tip", "La ID estas raportata de la konektiĝanta kliento. La blanka listo malpliigas la eksponiĝon kaj ne anstataŭas la pasvorton aŭ 2FA"),
-        ("whitelist_cidr_tip", "La notacio CIDR estas subtenata, ekzemple 192.168.1.0/24"),
+        ("whitelist_cidr_tip", "La notacio CIDR estas subtenata, ekzemple 203.0.113.0/24"),
         ("Continue", "Daŭrigi"),
         ("Browser didn't open? Use the url below to sign in.", "Ĉu la retumilo ne malfermiĝis? Uzu la suban ligilon por ensaluti."),
         ("Lock canvas", "Ŝlosi kanvason"),

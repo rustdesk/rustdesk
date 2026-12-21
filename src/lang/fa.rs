@@ -756,7 +756,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Your ID is blocked by the peer", "شناسه شما توسط میزبان مسدود شده است"),
         ("Your ip is blocked by the peer", "آدرس IP شما توسط میزبان مسدود شده است"),
         ("id_whitelist_caveat_tip", "شناسه توسط کلاینت متصل‌شونده گزارش می‌شود. لیست مجاز سطح در معرض بودن را کاهش می‌دهد و جایگزین رمز عبور یا احراز هویت دومرحله‌ای نیست."),
-        ("whitelist_cidr_tip", "نماد CIDR پشتیبانی می‌شود، برای مثال 192.168.1.0/24"),
+        ("whitelist_cidr_tip", "نماد CIDR پشتیبانی می‌شود، برای مثال 203.0.113.0/24"),
         ("Continue", "ادامه"),
         ("Browser didn't open? Use the url below to sign in.", "مرورگر باز نشد؟ برای ورود از آدرس زیر استفاده کنید."),
         ("Lock canvas", "قفل کردن صفحه"),
