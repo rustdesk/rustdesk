@@ -161,8 +161,7 @@ Future<bool?> _askAgentControl(String peerId, FFI ffi, String requestId) async {
                           .paddingOnly(left: 10)),
                 ]),
                 content: Text(translate(
-                        'An AI agent asks to take exclusive control of {}. Your input is blocked until you take over again.')
-                    .replaceAll('{}', peerId)),
+                    'An AI agent asks to take exclusive control of {$peerId}. Your input is blocked until you take over again.')),
                 actions: [
                   dialogButton('Cancel',
                       icon: const Icon(Icons.close_rounded),

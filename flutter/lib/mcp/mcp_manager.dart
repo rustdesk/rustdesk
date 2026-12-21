@@ -115,8 +115,7 @@ class McpServerManager {
       builder: (ctx) => AlertDialog(
         title: Text(translate('MCP connection request')),
         content: Text(translate(
-                'An MCP client wants to connect to {} and take initial control. Your input is blocked until you take over. Allow?')
-            .replaceAll('{}', peerId)),
+            'An MCP client wants to connect to {$peerId} and take initial control. Your input is blocked until you take over. Allow?')),
         actions: [
           TextButton(
               onPressed: () => Navigator.of(ctx).pop(false),
