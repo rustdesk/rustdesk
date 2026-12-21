@@ -754,10 +754,20 @@ class FileController {
           versionCmp(rootState.target!.ffiModel.pi.version, '1.5.6') < 0;
       final emptyDirs =
           await fileFetcher.readEmptyDirs(entry.path, false, true);
-      // Older peers count hidden links as contents even though they skip them.
-      final legacyEmptyDirs = needsLegacyScan
-          ? await fileFetcher.readEmptyDirs(entry.path, false, false)
-          : const <FileDirectory>[];
+      List<FileDirectory> legacyEmptyDirs = const [];
+      if (needsLegacyScan) {
+        // Older peers count hidden links as contents even though they skip them.
+        try {
+          legacyEmptyDirs =
+              await fileFetcher.readEmptyDirs(entry.path, false, false);
+        } on FormatException {
+          rethrow;
+        } catch (err) {
+          debugPrint(
+              'Failed to read legacy empty directories for ${entry.path}: $err');
+          showToast('Some empty directories in ${entry.name} may be missing.');
+        }
+      }
       final localRoot = PathUtil.join(destination.directory.path, entry.name,
           destination.options.isWindows);
       final paths = [...emptyDirs, ...legacyEmptyDirs]

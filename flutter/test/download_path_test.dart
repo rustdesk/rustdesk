@@ -75,13 +75,19 @@ class _Fetcher extends FileFetcher {
   _Fetcher() : super(() => _sessionId);
   List<String> emptyDirectories = [];
   List<String> emptyDirectoriesWithoutHidden = [];
+  String? legacyTimeoutPath;
   bool? includeHidden;
 
   @override
   Future<List<FileDirectory>> readEmptyDirs(
       String path, bool isLocal, bool showHidden) async {
     includeHidden = showHidden;
+    if (!showHidden && path == legacyTimeoutPath) {
+      throw 'Failed to read empty dirs, timeout';
+    }
     return (showHidden ? emptyDirectories : emptyDirectoriesWithoutHidden)
+        .where((directory) => legacyTimeoutPath == null ||
+            directory.startsWith('$path/'))
         .map((path) => FileDirectory()..path = path)
         .toList();
   }
@@ -151,6 +157,27 @@ void main() {
       '/downloads/proj/shared',
       '/downloads/proj/link-only',
     ]));
+  });
+
+  test('a legacy scan timeout keeps empty folders and the rest of the batch',
+      () async {
+    fetcher.legacyTimeoutPath = '/remote/first';
+    fetcher.emptyDirectories = [
+      '/remote/first/.empty',
+      '/remote/second/.empty',
+    ];
+    final items = SelectedItems(isLocal: false);
+    for (final name in ['first', 'second']) {
+      items.add(Entry()
+        ..name = name
+        ..path = '/remote/$name'
+        ..entryType = 0);
+    }
+    await controller.sendFiles(items, destination);
+    expect(binding.created, [
+      '/downloads/first/.empty',
+      '/downloads/second/.empty',
+    ]);
   });
 
   test('downloads refuse peer listing names that escape the local folder',
