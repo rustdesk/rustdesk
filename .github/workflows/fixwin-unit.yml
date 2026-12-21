@@ -13,7 +13,7 @@ permissions:
 
 env:
   BASE_SHA: 51e32937abebe71d2c797188e14c411c8791a03b
-  FIX_SHA: 4a569f2a42574f553f5766692cf923054b2e0d24
+  FIX_SHA: bcb5b9b48c695c3aff99c425c853e7c5628e5253
   BRIDGE_RUN: "50764163152"
   LLVM_VERSION: "15.0.6"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
@@ -75,12 +75,15 @@ jobs:
           git diff --stat -- src libs
           FEATURES=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features)
           echo "features: $FEATURES"
+          cargo test --locked --release -p clipboard --lib --no-run
+          cargo test --locked --release --lib --features "$FEATURES" --no-run
           set +e
-          cargo test --locked --release -p clipboard --lib -- file_format_list_does_not_register_unrelated_names > clip-test.txt 2>&1
+          timeout 600 cargo test --locked --release -p clipboard --lib -- file_format_list_does_not_register_unrelated_names > clip-test.txt 2>&1
           c1=$?
-          cargo test --locked --release --lib --features "$FEATURES" -- windows_tests > root-test.txt 2>&1
+          timeout 600 cargo test --locked --release --lib --features "$FEATURES" -- windows_tests > root-test.txt 2>&1
           c2=$?
           tail -30 clip-test.txt; tail -40 root-test.txt
+          echo "(exit 124 = still running after 600 s)"
           echo "UNIT-${{ matrix.variant }} clipboard file_format_list_does_not_register_unrelated_names: exit $c1"
           echo "UNIT-${{ matrix.variant }} root windows_tests (clipboard_timeout_disconnects_cm): exit $c2"
           grep -h "^test .* \.\.\. \|test result\|panicked\|assertion" clip-test.txt root-test.txt
