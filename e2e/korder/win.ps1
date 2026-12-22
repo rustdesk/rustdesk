@@ -62,6 +62,31 @@ public static class W {
     uint f = ext ? 1u : 0u;
     keybd_event(vk, sc, f, UIntPtr.Zero); Thread.Sleep(40); keybd_event(vk, sc, f | 2u, UIntPtr.Zero); Thread.Sleep(120);
   }
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr CreateDesktop(string n, IntPtr d, IntPtr m, uint f, uint a, IntPtr sa);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr OpenDesktop(string n, uint f, bool i, uint a);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool SwitchDesktop(IntPtr h);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool SetThreadDesktop(IntPtr h);
+  [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  // Ctrl+Alt+Del's desktop switch: the releases happen on another input desktop.
+  public static string Sas() {
+    IntPtr def = OpenDesktop("Default", 0, false, 0x10000000);
+    IntPtr d = CreateDesktop("e2esas", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
+    if (d == IntPtr.Zero) return "create " + Marshal.GetLastWin32Error();
+    string r = "";
+    var t = new Thread(() => {
+      if (!SetThreadDesktop(d)) { r = "setthread " + Marshal.GetLastWin32Error(); return; }
+      if (!SwitchDesktop(d)) { r = "switch " + Marshal.GetLastWin32Error(); return; }
+      Thread.Sleep(1000);
+      keybd_event(0xA4, 0x38, 2, UIntPtr.Zero); Thread.Sleep(60);
+      keybd_event(0xA2, 0x1D, 2, UIntPtr.Zero); Thread.Sleep(1000);
+      r = "ok";
+    });
+    t.Start(); t.Join();
+    bool back = SwitchDesktop(def);
+    CloseDesktop(d);
+    return r + " back=" + back;
+  }
   public static void Enter() { keybd_event(0x0D, 0x1C, 0, UIntPtr.Zero); Thread.Sleep(40); keybd_event(0x0D, 0x1C, 2, UIntPtr.Zero); }
 }
 "@
@@ -163,13 +188,26 @@ function Sweep($b, $r) {
   Log "== KS escape-start [ks-$script:mode-$b-$r]"; [W]::Key(0x1B, 0x01, $false); Ms 1000
   Log "== KS refocus [ks-$script:mode-$b-$r] found=$(Focus)"; Ms 500
 }
-function MapPlan($b, $r) { Ev 'e0' 3 $b $r 0; Ch 'c25' 4 $b $r 25; Ev 'e15' 3 $b $r 15; Ch 'c200' 2 $b $r 200; Sweep $b $r }
+function SasCase($b, $r) {
+  $tag = "[ks-$script:mode-$b-$r]"
+  Log "== KS sas-q $tag"; Ms 250; [W]::Key(0x51, 0x10, $false); Ms 500
+  Log "== KS sas-down $tag fg=$([W]::GetForegroundWindow())"
+  [W]::keybd_event(0xA2, 0x1D, 0, [UIntPtr]::Zero); Ms 60; [W]::keybd_event(0xA4, 0x38, 0, [UIntPtr]::Zero); Ms 800
+  Log "== KS sas-switch $tag"
+  $res = [W]::Sas(); Ms 2000
+  Log "== KS sas-x $tag result=$res fg=$([W]::GetForegroundWindow())"; [W]::Key(0x58, 0x2D, $false); Ms 800
+  Log "== KS sas-y $tag"; [W]::Key(0x59, 0x15, $false); Ms 800
+  Log "== KS sas-end $tag"; Ms 300; [W]::Enter(); Ms 1000
+  # Clear whatever the peer still holds before the next case.
+  [W]::Key(0xA2, 0x1D, $false); [W]::Key(0xA4, 0x38, $false); [W]::Key(0x1B, 0x01, $false); Ms 500
+}
+function MapPlan($b, $r) { Ev 'e0' 3 $b $r 0; Ch 'c25' 4 $b $r 25; Ev 'e15' 3 $b $r 15; Ch 'c200' 2 $b $r 200; Sweep $b $r; SasCase $b $r }
 Log "== start screen $([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width)x$([Windows.Forms.Screen]::PrimaryScreen.Bounds.Height)"
 Session 'base' 'base' 2 'map' 1 { MapPlan 'base' 1 }
 Session 'pr' 'pr' 2 'map' 1 { MapPlan 'pr' 1 }
 Session 'base' 'base' 2 'map' 2 { MapPlan 'base' 2 }
 Session 'pr' 'pr' 2 'map' 2 { MapPlan 'pr' 2 }
-Session 'pr' 'is1' 1 'map' 1 { Ch 'c25' 3 'is1' 1 25; Ev 'e0' 2 'is1' 1 0 }
+Session 'pr' 'is1' 1 'map' 1 { Ch 'c25' 3 'is1' 1 25; Ev 'e0' 2 'is1' 1 0; SasCase 'is1' 1 }
 foreach ($m in 'translate', 'legacy') {
   Session 'base' 'base' 2 $m 1 { Ch 'c25' 3 'base' 1 25; Ev 'e15' 2 'base' 1 15 }
   Session 'pr' 'pr' 2 $m 1 { Ch 'c25' 3 'pr' 1 25; Ev 'e15' 2 'pr' 1 15 }
