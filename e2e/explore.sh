@@ -37,16 +37,17 @@ if [ -n "$NS" ]; then
   a "ls -l /proc/$NS/ns/net"
   a "ip link add rdv0 type veth peer name rdv1 && ip link set rdv1 netns $NS && echo veth-ok"
   a "ip addr add 198.51.100.10/25 dev rdv0 && ip link set rdv0 up && echo rdv0-ok"
-  a "nsenter -t $NS -n sh -c 'ip link set lo up; ip link set rdv1 up; ip addr add 198.51.100.20/24 dev rdv1; ip addr add 198.51.100.200/24 dev rdv1; ip addr add 203.0.113.20/24 dev rdv1; ip addr add 10.88.0.20/24 dev rdv1; ip route add default dev rdv1; ip -4 addr; ip route'"
+  echo "nsenter forms:"; a "nsenter --net=/proc/$NS/ns/net -- readlink /proc/self/ns/net"; a "nsenter -n=/proc/$NS/ns/net readlink /proc/self/ns/net"; a "nsenter -t $NS -n -- readlink /proc/self/ns/net"
+  a "nsenter --net=/proc/$NS/ns/net -- sh -c 'ip link set lo up; ip link set rdv1 up; ip addr add 198.51.100.20/24 dev rdv1; ip addr add 198.51.100.200/24 dev rdv1; ip addr add 203.0.113.20/24 dev rdv1; ip addr add 10.88.0.20/24 dev rdv1; ip route add default dev rdv1; ip -4 addr; ip route'"
   a "ip route add 198.51.100.128/25 dev rdv0; ip route add 203.0.113.0/24 dev rdv0; ip route add 10.88.0.0/24 dev rdv0;
      for n in 198.51.100.0/24 203.0.113.0/24 10.88.0.0/24; do ip rule add to \$n lookup main pref 100; done;
      echo 0 > /proc/sys/net/ipv4/conf/all/rp_filter; echo 0 > /proc/sys/net/ipv4/conf/rdv0/rp_filter; ip rule | head -8"
   a 'setsid /data/local/tmp/udpping listen 21119 40 > /data/local/tmp/listen.txt 2>&1 < /dev/null &'
   sleep 1
   for src in 198.51.100.20 198.51.100.200 203.0.113.20 10.88.0.20; do
-    echo "-- from $src (unicast)"; a "nsenter -t $NS -n /data/local/tmp/udpping send $src 198.51.100.10 21119 b201060a0470696e67 1500"
+    echo "-- from $src (unicast)"; a "nsenter --net=/proc/$NS/ns/net -- /data/local/tmp/udpping send $src 198.51.100.10 21119 b201060a0470696e67 1500"
   done
-  echo "-- from 198.51.100.20 (broadcast)"; a "nsenter -t $NS -n /data/local/tmp/udpping send 198.51.100.20 255.255.255.255 21119 b201060a0470696e67 1500"
+  echo "-- from 198.51.100.20 (broadcast)"; a "nsenter --net=/proc/$NS/ns/net -- /data/local/tmp/udpping send 198.51.100.20 255.255.255.255 21119 b201060a0470696e67 1500"
 fi
 
 echo "== runner -> guest via emulator redir"

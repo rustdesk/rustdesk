@@ -97,7 +97,7 @@ def case(name, expect_fix, out):
 
 
 def ns(cmd, timeout=30):
-    return sh("nsenter -t %s -n sh -c '%s'" % (NS, cmd), timeout=timeout)
+    return sh("nsenter --net=/proc/%s/ns/net -- sh -c '%s'" % (NS, cmd), timeout=timeout)
 
 
 def ns_ping(name, src, dst, expect_fix):
