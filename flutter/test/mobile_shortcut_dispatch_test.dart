@@ -105,6 +105,11 @@ void _key(InputModel input,
   input.handleRawKeyEvent(event);
 }
 
+FFI mobileTestSession([RustdeskImpl? binding]) {
+  platformFFI.setBindingForTesting(binding ?? _Binding(''));
+  return _Session();
+}
+
 PeerInfo mobileLinuxPeer(String version) {
   platformFFI.setBindingForTesting(_Binding(''));
   return PeerInfo()
@@ -196,9 +201,8 @@ void main() {
 }
 
 Future<void> verifyShiftContext(WidgetTester tester) async {
-  final session = _Session();
   final binding = _Binding(kShortcutActionToggleMute);
-  platformFFI.setBindingForTesting(binding);
+  final session = mobileTestSession(binding);
   session.ffiModel.pi.platform = kPeerPlatformLinux;
   final input = InputModel(WeakReference(session));
   final editor = InputFixture();
@@ -284,7 +288,7 @@ Future<void> verifyShortcutOrder(
   expect(firedAt, [binding.keys.length]);
 }
 
-void _disposeInput(_Session session, InputModel input) {
+void _disposeInput(FFI session, InputModel input) {
   session.closed = true;
   input.mobileKeyboardDispatcher = null;
   input.resetModifiers();

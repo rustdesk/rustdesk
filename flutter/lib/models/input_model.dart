@@ -396,6 +396,7 @@ class InputModel {
   // keyboard
   Future<void> Function(Future<void> Function(),
       {bool isKeyRelease, bool preserveContext})? mobileKeyboardDispatcher;
+  VoidCallback? onBeforeMobileNavigation;
   var shift = false;
   var ctrl = false;
   var alt = false;
@@ -2699,6 +2700,7 @@ class InputModel {
   }
 
   void onMobileBack() {
+    onBeforeMobileNavigation?.call();
     final minBackButtonVersion = "1.3.8";
     final peerVersion =
         parent.target?.ffiModel.pi.version ?? minBackButtonVersion;
@@ -2710,8 +2712,13 @@ class InputModel {
     tap(btn);
   }
 
-  void onMobileHome() => tap(MouseButtons.wheel);
+  void onMobileHome() {
+    onBeforeMobileNavigation?.call();
+    tap(MouseButtons.wheel);
+  }
+
   Future<void> onMobileApps() async {
+    onBeforeMobileNavigation?.call();
     sendMouse('down', MouseButtons.wheel);
     await Future.delayed(const Duration(milliseconds: 500));
     sendMouse('up', MouseButtons.wheel);

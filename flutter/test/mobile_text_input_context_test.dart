@@ -3,8 +3,11 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_hbb/consts.dart' show kPeerPlatformAndroid;
+import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'mobile_shortcut_dispatch_test.dart' show mobileTestSession;
 import 'mobile_text_input_test.dart' show InputFixture;
 
 void main() {
@@ -30,6 +33,31 @@ void main() {
     expect(input.sent, [('g', false), ('hello', false)]);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: platforms);
+
+  testWidgets('Android Back cannot apply a dialog correction to the old field',
+      (tester) async {
+    final session = mobileTestSession();
+    session.ffiModel.pi
+      ..platform = kPeerPlatformAndroid
+      ..version = '1.5.5';
+    final input = InputModel(WeakReference(session));
+    addTearDown(input.disposeRelativeMouseMode);
+    addTearDown(session.ffiModel.dispose);
+    final editor = InputFixture();
+    await editor.mount(tester);
+    input.onBeforeMobileNavigation = editor.controller.resetSentContext;
+    await editor.type(tester, 'teh', composing: true);
+    final client = currentClient(tester);
+    input.onMobileBack();
+    editor.remoteText = 'test';
+    await lateEdit(tester, client,
+        insertion: true, replace: 'teh', text: 'the');
+    expect(editor.remoteText, 'test');
+    await editor.type(tester, 'x');
+    expect(editor.remoteText, 'testx');
+    expect(editor.errors, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets(
       'context reset keeps web input active without reopening native IME',
@@ -203,14 +231,17 @@ int currentClient(WidgetTester tester) => tester.testTextInput.log
     .arguments[0] as int;
 
 Future<void> lateEdit(WidgetTester tester, int client,
-    {required bool insertion, String text = 'y'}) async {
+    {required bool insertion, String text = 'y', String? replace}) async {
+  final oldText = ' ${replace ?? 'he'}';
+  final start = replace == null ? oldText.length : 1;
+  final caret = insertion ? start + text.length : oldText.length;
   final delta = {
-    'oldText': ' he',
-    'deltaStart': insertion ? 3 : -1,
-    'deltaEnd': insertion ? 3 : -1,
+    'oldText': oldText,
+    'deltaStart': insertion ? start : -1,
+    'deltaEnd': insertion ? oldText.length : -1,
     'deltaText': insertion ? text : '',
-    'selectionBase': insertion ? 4 : 3,
-    'selectionExtent': insertion ? 4 : 3,
+    'selectionBase': caret,
+    'selectionExtent': caret,
     'composingBase': -1,
     'composingExtent': -1,
   };

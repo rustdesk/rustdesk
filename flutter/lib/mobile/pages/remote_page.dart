@@ -292,6 +292,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     );
     _mobileInput = _createMobileInputSession();
     if (!isWebDesktop) {
+      // Android navigation can change the remote field without a canvas tap.
+      inputModel.onBeforeMobileNavigation = _textController.resetSentContext;
       inputModel.mobileKeyboardDispatcher =
           (send, {isKeyRelease = false, preserveContext = false}) {
         if (!isKeyRelease &&
@@ -367,6 +369,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    inputModel.onBeforeMobileNavigation = null;
     inputModel.mobileKeyboardDispatcher = null;
     _mobileInput.invalidate();
     _mobileInputConnectionWorker?.dispose();
