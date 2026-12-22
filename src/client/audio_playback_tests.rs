@@ -16,6 +16,40 @@ const TRANSITION_FRAMES: usize =
 const MAX_SAMPLE_STEP: f32 = 0.01;
 
 #[test]
+fn playback_catches_up_after_a_stall_without_muting() {
+    use super::super::AudioBuffer;
+
+    const BLOCK_MS: usize = 10;
+    const BLOCK_FRAMES: usize = SAMPLE_RATE as usize * BLOCK_MS / super::MILLISECONDS_PER_SECOND;
+    const STALL_MS: usize = 300;
+    const RESUMED_MS: usize = 2_000;
+    const RECENT_MS: usize = 100;
+    let config = AudioPlaybackConfig {
+        sample_rate: SAMPLE_RATE,
+        channels: CHANNELS,
+    };
+    let pcm = AudioBuffer::default();
+    let mut writer = AudioPlaybackWriter::new(config, pcm.0.clone(), pcm.1.clone()).unwrap();
+    let old = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
+    let recent = OPPOSITE_ACTIVE_FRAME.repeat(BLOCK_FRAMES);
+    let mut output = vec![0.0_f32; old.len()];
+    pcm.append_pcm(&old);
+    writer.write_output(&mut output);
+    for _ in 0..STALL_MS / BLOCK_MS {
+        pcm.append_pcm(&old);
+    }
+    for elapsed in (0..RESUMED_MS).step_by(BLOCK_MS) {
+        pcm.append_pcm(if elapsed < RESUMED_MS - RECENT_MS {
+            &old
+        } else {
+            &recent
+        });
+        writer.write_output(&mut output);
+    }
+    assert_eq!(&output[output.len() - CHANNELS..], &OPPOSITE_ACTIVE_FRAME);
+}
+
+#[test]
 fn writing_audio_observes_discard_and_releases_buffer_lock() {
     const INPUT: [f32; 4] = [0.1, 0.2, 0.3, 0.4];
     const GENERATION: usize = 7;

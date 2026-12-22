@@ -70,12 +70,54 @@ impl AudioPlaybackStatus {
     }
 }
 
+struct PlaybackBacklog {
+    window_frames: usize,
+    threshold_frames: usize,
+    reserve_frames: usize,
+    observed_frames: usize,
+    min_spare: usize,
+}
+
+impl PlaybackBacklog {
+    fn new(sample_rate: u32) -> Self {
+        const THRESHOLD_MS: u64 = 100;
+        const RESERVE_MS: u64 = 50;
+        let frames = |ms| (u64::from(sample_rate) * ms / MILLISECONDS_PER_SECOND as u64) as usize;
+        Self {
+            window_frames: sample_rate as usize,
+            threshold_frames: frames(THRESHOLD_MS),
+            reserve_frames: frames(RESERVE_MS),
+            observed_frames: 0,
+            min_spare: usize::MAX,
+        }
+    }
+
+    // Only skip audio that stayed queued beyond every callback for a full
+    // second of playback. Leave some headroom for normal packet jitter.
+    fn discard_frames(&mut self, queued: usize, requested: usize) -> usize {
+        let spare = queued.saturating_sub(requested);
+        if spare < self.threshold_frames {
+            self.observed_frames = 0;
+            self.min_spare = usize::MAX;
+            return 0;
+        }
+        self.min_spare = self.min_spare.min(spare);
+        self.observed_frames += requested;
+        if self.observed_frames < self.window_frames {
+            return 0;
+        }
+        self.observed_frames = 0;
+        std::mem::replace(&mut self.min_spare, usize::MAX) - self.reserve_frames
+    }
+}
+
 pub(super) struct AudioPlaybackWriter {
     audio_buffer: std::sync::Arc<std::sync::Mutex<ringbuf::HeapRb<f32>>>,
     discontinuity_generation: std::sync::Arc<AtomicUsize>,
     observed_discontinuity_generation: usize,
     buffered_input: Vec<f32>,
     recovery: AudioPlaybackRecovery,
+    backlog: PlaybackBacklog,
     pub(super) status: std::sync::Arc<AudioPlaybackStatus>,
     buffer_failed: bool,
 }
@@ -95,6 +137,7 @@ impl AudioPlaybackWriter {
             observed_discontinuity_generation,
             buffered_input: vec![0.0; buffer_capacity],
             recovery,
+            backlog: PlaybackBacklog::new(config.sample_rate),
             status: Default::default(),
             buffer_failed: false,
         })
@@ -120,10 +163,16 @@ impl AudioPlaybackWriter {
         };
         let generation = self.discontinuity_generation.load(Ordering::Relaxed);
         let channels = self.recovery.channels;
-        let samples = buffer.occupied_len().min(requested_samples) / channels * channels;
+        let queued = buffer.occupied_len() / channels;
+        let requested = requested_samples / channels;
+        let discard = self.backlog.discard_frames(queued, requested);
+        if discard > 0 {
+            buffer.skip(discard * channels);
+        }
+        let samples = queued.min(requested) * channels;
         buffer.pop_slice(&mut self.buffered_input[..samples]);
         drop(buffer);
-        if generation != self.observed_discontinuity_generation {
+        if discard > 0 || generation != self.observed_discontinuity_generation {
             self.recovery.begin_discontinuity();
             self.observed_discontinuity_generation = generation;
         }
