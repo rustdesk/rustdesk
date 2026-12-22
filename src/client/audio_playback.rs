@@ -96,30 +96,30 @@ impl PlaybackBacklog {
         }
     }
 
-    // Give recurring jitter an extra second after a gap. For a large backlog
-    // another brief underrun would push that wait past the recovery target.
+    // Give recurring jitter an extra second after a gap. Count from the end
+    // of the queued audio, keeping the same deadline through a brief restart.
     fn discard_frames(&mut self, queued: usize, requested: usize) -> usize {
         const WINDOWS_AFTER_GAP: usize = 2;
-        const LARGE_BACKLOG_MULTIPLIER: usize = 2;
+        const START_PACKETS: usize = 2;
         let spare = queued.saturating_sub(requested);
+        let remaining = self.remaining_frames.saturating_sub(requested);
         if queued < requested || (self.min_spare != usize::MAX && spare <= self.reserve_frames) {
-            self.remaining_frames = WINDOWS_AFTER_GAP * self.window_frames;
+            let grace = WINDOWS_AFTER_GAP * self.window_frames;
+            let restarting =
+                self.remaining_frames > self.window_frames && self.remaining_frames < grace;
+            self.remaining_frames = if restarting { remaining } else { grace + spare };
             self.min_spare = usize::MAX;
             return 0;
         }
-        let mut remaining = self.remaining_frames.saturating_sub(requested);
-        // Allow dips only after high readings span a full packet interval.
+        // A partly played packet and one early packet can span several callbacks.
         let observed = self.window_frames.saturating_sub(self.remaining_frames);
-        let packet = self.window_frames / Self::PACKETS_PER_SECOND;
-        if spare < self.threshold_frames && observed < packet + requested {
+        let start = START_PACKETS * self.window_frames / Self::PACKETS_PER_SECOND;
+        if spare < self.threshold_frames && observed < start + requested {
             self.remaining_frames = remaining.max(self.window_frames);
             self.min_spare = usize::MAX;
             return 0;
         }
         self.min_spare = self.min_spare.min(spare);
-        if self.min_spare >= self.threshold_frames * LARGE_BACKLOG_MULTIPLIER {
-            remaining = remaining.min(self.window_frames);
-        }
         if remaining > 0 {
             self.remaining_frames = remaining;
             return 0;
