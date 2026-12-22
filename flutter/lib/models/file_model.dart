@@ -54,10 +54,11 @@ typedef ReadRemoteDirectory = Future<void> Function(
 const _kRemoteReadDirTimeout = Duration(seconds: 30);
 
 // A peer before 1.5.6 cannot skip a hidden file it fails to open, nor sockets and
-// FIFOs, so it gets hidden entries only when the pane shows them, as before.
+// FIFOs, and the Web client cannot ask a host to skip one, so they get hidden
+// entries only when the pane shows them, as before.
 bool _copyHidden(WeakReference<FFI> ffi, bool showHidden) =>
     showHidden ||
-    versionCmp(ffi.target?.ffiModel.pi.version ?? '', '1.5.6') >= 0;
+    (!isWeb && versionCmp(ffi.target?.ffiModel.pi.version ?? '', '1.5.6') >= 0);
 const _kRemoteSessionChangedError =
     'Remote directory read cancelled because the session changed';
 
