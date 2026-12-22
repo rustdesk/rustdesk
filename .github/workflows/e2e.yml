@@ -1,9 +1,9 @@
-# Throwaway: PR #17760 retest on an Android emulator (L4 clipboard budget, L1 LAN discovery, A1 tunnel
-# capture) with the final build f4499321, master 51e32937 for A/B. Lives only on branch e2e/rt-android-retest.
-name: rt-android-retest
+# Throwaway: PR #17760 Android JNI fix (clipboard and key event Java arrays) on an Android emulator,
+# master 51e32937 for A/B. Lives only on branch e2e/fix-android-jni.
+name: fix-android-jni
 on:
   push:
-    branches: [e2e/rt-android-retest]
+    branches: [e2e/fix-android-jni]
     paths: [.github/workflows/e2e.yml, e2e/**]
 permissions:
   contents: read
@@ -18,8 +18,8 @@ env:
   FIX_LIB_RUN: "50940100117"
   # Empty: this run provides apk-master and apk-fix. Otherwise the run whose artifacts to reuse.
   APK_RUN: "50975455179"
-  # Test jobs to run: any of explore a1 l4 l4b l4c l1.
-  JOBS: "l4c"
+  # Test jobs to run: any of explore a1 l4 l4b l4c l1 keys.
+  JOBS: "keys"
 jobs:
   apk:
     strategy:
@@ -177,6 +177,8 @@ jobs:
           - {item: l4c, variant: fix}
           - {item: l1, variant: master}
           - {item: l1, variant: fix}
+          - {item: keys, variant: master}
+          - {item: keys, variant: fix}
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     env:
