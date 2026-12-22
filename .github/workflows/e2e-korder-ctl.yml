@@ -1,0 +1,102 @@
+# Throwaway: Windows controller Input source 2 map mode, raw key events (pr) vs master (base), alternating
+# in one job. The Linux peer runs elsewhere; its address and password arrive RSA-encrypted per run.
+name: e2e-korder
+on:
+  push:
+    branches: [e2e/is2raw]
+    paths: [e2e/korder/RUN]
+permissions:
+  contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  BR: e2e/is2raw
+jobs:
+  ctl:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        os: [win]
+    runs-on: ${{ matrix.os == 'win' && 'windows-2022' || 'macos-15' }}
+    timeout-minutes: 240
+    env:
+      JOB: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: e2e/korder
+      - name: Read the build run id
+        run: echo "BUILD_RUN=$(tr -dc 0-9 < e2e/korder/RUN)" >> "$GITHUB_ENV"
+      - name: Download the builds
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ matrix.os == 'win' && 'rustdesk-windows-x86_64' || 'rustdesk-macos-aarch64' }}
+          path: ${{ runner.temp }}/b
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Unpack
+        run: |
+          mkdir -p "$RUNNER_TEMP/rd" "$RUNNER_TEMP/k" "$RUNNER_TEMP/up"
+          cd "$RUNNER_TEMP/rd"
+          for v in base pr; do
+            if [ "$JOB" = win ]; then
+              mv "$RUNNER_TEMP/b/$v" $v; sha256sum $v/data/app.so $v/librustdesk.dll
+            else
+              mkdir $v && ditto -x -k "$RUNNER_TEMP/b/RustDesk-$v.app.zip" $v && xattr -cr $v/RustDesk.app
+              shasum -a 256 $v/RustDesk.app/Contents/Frameworks/App.framework/Versions/A/App
+            fi
+          done
+          if [ "$JOB" = mac ]; then swiftc -O "$GITHUB_WORKSPACE/e2e/korder/kt.swift" -o "$RUNNER_TEMP/kt"; sw_vers; fi
+          openssl version
+      - name: Key for the peer secret
+        run: |
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$RUNNER_TEMP/k/key.pem" 2>/dev/null
+          mkdir -p pub && openssl pkey -in "$RUNNER_TEMP/k/key.pem" -pubout -out pub/pub.pem
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pub-${{ env.JOB }}
+          path: pub/pub.pem
+          retention-days: 2
+      - name: Wait for the peer secret
+        run: |
+          f="e2e/korder/secret-$GITHUB_RUN_ID-$JOB.b64"
+          for i in $(seq 1 1080); do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/$f?ref=$BR" --jq .content 2>/dev/null | tr -d '\n' | base64 -d > "$RUNNER_TEMP/k/s.b64" && test -s "$RUNNER_TEMP/k/s.b64"; then break; fi
+            sleep 10
+          done
+          test -s "$RUNNER_TEMP/k/s.b64"
+          base64 -d < "$RUNNER_TEMP/k/s.b64" | openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/k/key.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 > "$RUNNER_TEMP/k/s.txt"
+          test "$(wc -l < "$RUNNER_TEMP/k/s.txt" | tr -d ' ')" = 2
+          echo "::add-mask::$(sed -n 1p "$RUNNER_TEMP/k/s.txt")"
+          echo "::add-mask::$(sed -n 1p "$RUNNER_TEMP/k/s.txt" | cut -d: -f1)"
+          echo "::add-mask::$(sed -n 2p "$RUNNER_TEMP/k/s.txt")"
+          echo secret ok
+      - name: Run the passes (Windows)
+        if: matrix.os == 'win'
+        shell: pwsh
+        run: |
+          & "$env:GITHUB_WORKSPACE\e2e\korder\win.ps1" -Secret "$env:RUNNER_TEMP\k\s.txt" -Rd "$env:RUNNER_TEMP\rd" -Out "$env:RUNNER_TEMP\out"
+      - name: Run the passes (macOS)
+        if: matrix.os == 'mac'
+        run: bash e2e/korder/mac.sh "$RUNNER_TEMP/k/s.txt" "$RUNNER_TEMP/rd" "$RUNNER_TEMP/out"
+      - name: Encrypt the results
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP"
+          rm -f k/s.txt k/s.b64
+          mkdir -p out && tar czf out.tgz out
+          K=$(openssl rand -hex 32); IV=$(openssl rand -hex 16)
+          openssl enc -aes-256-cbc -K "$K" -iv "$IV" -in out.tgz -out up/out.enc
+          printf '%s\n%s\n' "$K" "$IV" | openssl pkeyutl -encrypt -pubin -inkey "$GITHUB_WORKSPACE/e2e/korder/pub.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 > up/out.key
+          rm -f out.tgz; ls -la up
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: out-${{ env.JOB }}
+          path: ${{ runner.temp }}/up/
+          retention-days: 2
