@@ -1546,13 +1546,17 @@ impl Connection<'_> {
     }
 
     async fn check_whitelist(&mut self, addr: &SocketAddr) -> bool {
-        if is_ip_blacklisted(addr.ip(), &Config::get_option(keys::OPTION_IP_BLACKLIST)) {
+        // One snapshot: a strategy replaces both lists in one write, so reading them apart could
+        // pair the old blacklist with the new whitelist and admit a source both versions refuse.
+        let options = Config::get_options();
+        let option = |k: &str| options.get(k).map(String::as_str).unwrap_or_default();
+        if is_ip_blacklisted(addr.ip(), option(keys::OPTION_IP_BLACKLIST)) {
             self.send_login_error("Your ip is blocked by the peer").await;
             self.post_alarm_audit(AlarmAuditType::IpBlacklist, json!({ "ip": addr.ip() }));
             return false;
         }
 
-        let whitelist = ip_white_black_list_entries(&Config::get_option("whitelist"));
+        let whitelist = ip_white_black_list_entries(option("whitelist"));
         if !whitelist.is_empty()
             && whitelist
                 .iter()
