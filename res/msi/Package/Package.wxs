@@ -37,6 +37,7 @@
 		<InstallExecuteSequence>
 			<Custom Action="Wix4CloseApplications_$(sys.BUILDARCHSHORT)" Before="InstallValidate"
 				Condition="NOT Installed AND WIX_UPGRADE_DETECTED AND UILevel=5 AND REBOOT ~&lt;&lt; &quot;R&quot; AND MSIRESTARTMANAGERCONTROL=&quot;Disable&quot; AND NOT (OutOfDiskSpace=1 OR OutOfNoRbDiskSpace=1)" />
+			<Custom Action="Wix4CheckRebootRequired_$(sys.BUILDARCHSHORT)" After="InstallFinalize" Condition="0" />
 			<Custom Action="BlockSelfInstalledApp" After="AppSearch" Condition="NOT Installed AND (APP_WINDOWS_INSTALLER=&quot;#0&quot; OR APP_WINDOWS_INSTALLER32=&quot;#0&quot;)" />
 			<InstallExecute After="RemoveExistingProducts" />
 
