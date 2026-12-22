@@ -260,5 +260,18 @@ def wait_for(pred, timeout, every=0.5):
     return None
 
 
+def wait_seq(seq0, timeout, tick):
+    """Wait for the clipboard sequence number to move past seq0 without opening the clipboard (opening it
+    while RustDesk writes a large image can make RustDesk's own OpenClipboard attempts fail), then let
+    it settle. tick(seconds) keeps the peer connection serviced."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if wclip.GetClipboardSequenceNumber() != seq0:
+            tick(1.5)
+            return True
+        tick(0.25)
+    return False
+
+
 def emit(tag, obj):
     print(f"{tag}: {json.dumps(obj)}", flush=True)

@@ -121,16 +121,20 @@ def legit():
         base = L.mem(pid)
         s = L.Sampler(pid, 0.02)
         s.start()
+        fails0 = L.log_count(L.SYS_LOG, "Failed to set clipboard")
+        seq0 = wclip.GetClipboardSequenceNumber()
         t0 = time.time()
         conn.sock.sendall(wire)
-        ok = L.wait_for(lambda: (wclip.read_dib_size() == (w, h)) or None, 60)
+        changed = L.wait_seq(seq0, 90, lambda t: conn.pump(t))
+        ok = changed and wclip.read_dib_size() == (w, h)
         conn.pump(8)
         s.stop.set()
         s.join()
         after = L.mem(pid)
         res = {"rgba_B": w * h * 4, "rgba_sent_B": len(clips[0].content), "rgba_compressed": clips[0].compress,
                "png_B": len(png), "png_compressed": clips[1].compress, "decoded_total_MiB": round((w * h * 4 + len(png)) / L.MiB, 1),
-               "seen_on_clipboard": bool(ok), "check": L.check_image(img, png)}
+               "clipboard_changed": changed, "seen_on_clipboard": bool(ok),
+               "set_failures_logged": L.log_count(L.SYS_LOG, "Failed to set clipboard") - fails0, "check": L.check_image(img, png)}
         m = L.summarize(base, after, s.samples, t0)
         res["host_memory"] = {k: m[k] for k in ("sampled_peak_wset_delta", "sampled_peak_private_delta", "private_held_after_15s")}
         L.emit(f"L4-host-legit {label}", res)
