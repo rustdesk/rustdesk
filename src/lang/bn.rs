@@ -296,6 +296,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("wayland-drm-tip", "Wayland-এ উপস্থিতি ছাড়া প্রবেশাধিকারের জন্য DRM স্ক্রিন ক্যাপচার চেষ্টা করুন, অথবা কাজ না করলে X11 ব্যবহার করুন।"),
         ("login-wayland-drm-tip", "Wayland লগইন স্ক্রিনে প্রবেশ করতে DRM স্ক্রিন ক্যাপচার চেষ্টা করুন অথবা এটিকে X11-এ বদলান।"),
         ("unicode-input-tip", "KeePassXC Auto-Type-এর মতো টুলের পাঠানো Unicode লেখা ক্যাপচার করুন। ইনপুট সোর্স 1 দরকার।"),
+        ("IP blacklisting", "IP ব্ল্যাকলিস্টিং"),
         ("ip_blacklist_tip", "ব্লক করা IP ও CIDR সাবনেট হোয়াইটলিস্টে থাকলেও প্রবেশ করতে পারবে না।"),
+        ("Use IP blacklisting", "IP ব্ল্যাকলিস্টিং ব্যবহার করুন"),
     ].iter().cloned().collect();
 }
