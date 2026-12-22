@@ -1410,6 +1410,16 @@ fn on_select_sources_response(
     }
 }
 
+/// A token works once. If `Start` returns no new one, the user did not allow the choice to be
+/// remembered, and the used token is removed.
+fn save_rdp_restore_token(results: &PropMap) {
+    let token = results.get(RESTORE_TOKEN).and_then(|t| t.as_str());
+    config::LocalConfig::set_option(
+        RDP_RESTORE_TOKEN_CONF_KEY.to_owned(),
+        token.unwrap_or_default().to_owned(),
+    );
+}
+
 fn on_start_response(
     fd: Arc<Mutex<Option<OwnedFd>>>,
     streams: Arc<Mutex<Vec<PwStreamInfo>>>,
@@ -1436,14 +1446,7 @@ fn on_start_response(
                 }
             }
         } else if is_support_restore_token {
-            if let Some(restore_token) = r.results.get(RESTORE_TOKEN) {
-                if let Some(restore_token) = restore_token.as_str() {
-                    config::LocalConfig::set_option(
-                        RDP_RESTORE_TOKEN_CONF_KEY.to_owned(),
-                        restore_token.to_owned(),
-                    );
-                }
-            }
+            save_rdp_restore_token(&r.results);
         }
 
         streams

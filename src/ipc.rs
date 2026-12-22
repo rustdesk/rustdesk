@@ -1331,16 +1331,24 @@ async fn handle(data: Data, stream: &mut Connection) {
                 {
                     let clear_options: Vec<String> =
                         std::iter::once(key.clone()).chain(rdp_key).collect();
-                    allow_err!(
-                        hbb_common::tokio::task::spawn_blocking(move || {
-                            scrap::wayland::pipewire::close_session(&clear_options)
-                        })
-                        .await
-                    );
+                    match hbb_common::tokio::task::spawn_blocking(move || {
+                        scrap::wayland::pipewire::close_session(&clear_options)
+                    })
+                    .await
+                    {
+                        Ok(()) => Some("".to_owned()),
+                        Err(e) => {
+                            log::error!("Failed to clear the Wayland restore tokens: {}", e);
+                            // The caller takes anything but an empty value as a failure.
+                            Some("failed".to_owned())
+                        }
+                    }
                 }
                 #[cfg(not(target_os = "linux"))]
-                crate::ui_interface::set_local_option(key.clone(), "".to_owned());
-                Some("".to_owned())
+                {
+                    crate::ui_interface::set_local_option(key.clone(), "".to_owned());
+                    Some("".to_owned())
+                }
             } else {
                 None
             };
