@@ -1748,10 +1748,27 @@ class InputModel {
   }
 
   Future<void> _nativeTrackpadLongPress(Offset position) async {
+    final generation = _panEventGeneration;
     if (parent.target?.ffiModel.touchMode ?? false) {
       final moved =
           await parent.target!.cursorModel.move(position.dx, position.dy);
-      if (!moved) return;
+      if (!moved || generation != _panEventGeneration) return;
+    }
+    if (peerPlatform == kPeerPlatformAndroid &&
+        versionCmp(peerVersion, '1.3.8') < 0) {
+      // Older Android receivers map RIGHT_UP to Back. Preserve their legacy
+      // long-press behavior: hold the left button until their long-press
+      // timer (LONG_TAP_DELAY * 4 = 800 ms) completes the touch.
+      if (!keyboardPerm) return;
+      await sendMouse('down', MouseButtons.left);
+      try {
+        await Future.delayed(const Duration(milliseconds: 850));
+      } finally {
+        if (generation == _panEventGeneration) {
+          await _sendMouseUnchecked('up', MouseButtons.left);
+        }
+      }
+      return;
     }
     await tap(MouseButtons.right);
   }
@@ -2299,7 +2316,9 @@ class InputModel {
     }
 
     if (e.kind != ui.PointerDeviceKind.mouse) return;
-    if (isPhysicalMouse.value) {
+    // Trackpad begin clears isPhysicalMouse to remount the touch gesture
+    // region; an already forwarded mouse press still needs its release.
+    if (isPhysicalMouse.value || (isAndroid && _lastButtons != 0)) {
       // In relative mouse mode, send button events without position.
       // Use _relativeMouse.enabled.value consistently with the guard above.
       if (_relativeMouse.enabled.value) {
