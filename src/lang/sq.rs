@@ -756,7 +756,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Your ID is blocked by the peer", "ID-ja juaj është bllokuar nga pala tjetër"),
         ("Your ip is blocked by the peer", "IP-ja juaj është bllokuar nga pala tjetër"),
         ("id_whitelist_caveat_tip", "ID-ja raportohet nga klienti që lidhet. Lista e bardhë zvogëlon ekspozimin dhe nuk zëvendëson fjalëkalimin ose 2FA"),
-        ("whitelist_cidr_tip", "Mbështetet shënimi CIDR, për shembull 192.168.1.0/24"),
+        ("whitelist_cidr_tip", "Mbështetet shënimi CIDR, për shembull 203.0.113.0/24"),
         ("Continue", "Vazhdo"),
         ("Browser didn't open? Use the url below to sign in.", "Shfletuesi nuk u hap? Përdorni URL-në më poshtë për të hyrë."),
         ("Lock canvas", "Kyç canvas"),
@@ -834,5 +834,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Aktivizo hyrjen Unicode"),
         ("unicode-input-tip", "Kap tekstin Unicode të dërguar nga mjete si KeePassXC Auto-Type. Kërkon burimin e hyrjes 1."),
         ("Remote terminal access requires an active desktop session", "Për të hyrë në terminal nga larg, nevojitet një sesion aktiv i desktopit"),
+        ("IP blacklisting", ""),
+        ("ip_blacklist_tip", ""),
+        ("Use IP blacklisting", "Përdor listën e adresave IP të bllokuara"),
     ].iter().cloned().collect();
 }

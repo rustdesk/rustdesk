@@ -756,7 +756,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Your ID is blocked by the peer", "ID'niz karşı taraf tarafından engellendi"),
         ("Your ip is blocked by the peer", "IP adresiniz karşı taraf tarafından engellendi"),
         ("id_whitelist_caveat_tip", "ID, bağlanan istemci tarafından bildirilir. Bu liste maruziyeti azaltır; parolanın veya 2FA'nın yerini tutmaz"),
-        ("whitelist_cidr_tip", "CIDR gösterimi desteklenir, örneğin 192.168.1.0/24"),
+        ("whitelist_cidr_tip", "CIDR gösterimi desteklenir, örneğin 203.0.113.0/24"),
         ("Continue", "Devam et"),
         ("Browser didn't open? Use the url below to sign in.", "Tarayıcı açılmadı mı? Giriş yapmak için aşağıdaki URL'yi kullanın."),
         ("Lock canvas", "Tuvali kilitle"),
@@ -834,5 +834,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Unicode girişini etkinleştir"),
         ("unicode-input-tip", "KeePassXC Auto-Type gibi araçların gönderdiği Unicode metnini yakalar. Giriş kaynağı 1 gerektirir."),
         ("Remote terminal access requires an active desktop session", "Terminale uzaktan erişim için etkin bir masaüstü oturumu gerekir"),
+        ("IP blacklisting", ""),
+        ("ip_blacklist_tip", ""),
+        ("Use IP blacklisting", "IP engelleme listesini kullan"),
     ].iter().cloned().collect();
 }

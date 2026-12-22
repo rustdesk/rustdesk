@@ -756,7 +756,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Your ID is blocked by the peer", "귀하의 ID가 상대방에 의해 차단되었습니다"),
         ("Your ip is blocked by the peer", "귀하의 IP가 상대방에 의해 차단되었습니다"),
         ("id_whitelist_caveat_tip", "ID는 연결하는 클라이언트가 보고합니다. 화이트리스트는 노출을 줄이는 것으로 비밀번호나 2FA를 대체하지 않습니다"),
-        ("whitelist_cidr_tip", "CIDR 표기를 지원합니다. 예: 192.168.1.0/24"),
+        ("whitelist_cidr_tip", "CIDR 표기를 지원합니다. 예: 203.0.113.0/24"),
         ("Continue", "계속"),
         ("Browser didn't open? Use the url below to sign in.", "브라우저가 열리지 않았나요? 아래 URL을 사용하여 로그인하세요."),
         ("Lock canvas", "캔버스 잠금"),
@@ -834,5 +834,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Unicode 입력 사용함"),
         ("unicode-input-tip", "KeePassXC Auto-Type 같은 도구가 보내는 Unicode 텍스트를 캡처합니다. 입력 소스 1이 필요합니다."),
         ("Remote terminal access requires an active desktop session", "터미널에 원격으로 접속하려면 활성 데스크톱 세션이 필요합니다"),
+        ("IP blacklisting", "IP 차단 목록"),
+        ("ip_blacklist_tip", "차단된 IP와 CIDR 서브넷은 화이트리스트에 있더라도 거부됩니다."),
+        ("Use IP blacklisting", "IP 차단 목록 사용"),
     ].iter().cloned().collect();
 }

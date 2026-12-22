@@ -1546,7 +1546,17 @@ impl Connection<'_> {
     }
 
     async fn check_whitelist(&mut self, addr: &SocketAddr) -> bool {
-        let whitelist = ip_whitelist_entries(&Config::get_option("whitelist"));
+        // One snapshot: a strategy replaces both lists in one write, so reading them apart could
+        // pair the old blacklist with the new whitelist and admit a source both versions refuse.
+        let options = Config::get_options();
+        let option = |k: &str| options.get(k).map(String::as_str).unwrap_or_default();
+        if is_ip_blacklisted(addr.ip(), option(keys::OPTION_IP_BLACKLIST)) {
+            self.send_login_error("Your ip is blocked by the peer").await;
+            self.post_alarm_audit(AlarmAuditType::IpBlacklist, json!({ "ip": addr.ip() }));
+            return false;
+        }
+
+        let whitelist = ip_white_black_list_entries(option("whitelist"));
         if !whitelist.is_empty()
             && whitelist
                 .iter()
@@ -1555,7 +1565,7 @@ impl Connection<'_> {
                 .is_none()
             && whitelist
                 .iter()
-                .filter(|x| IpCidr::from_str(x).map_or(false, |y| y.contains(addr.ip())))
+                .filter(|x| ip_rule_matches(x, addr.ip()))
                 .next()
                 .is_none()
         {
@@ -1767,7 +1777,10 @@ impl Connection<'_> {
         v["info"] = serde_json::Value::String(info.to_string());
         v["conn_id"] = json!(self.inner.id());
         v["nonce"] = json!(uuid::Uuid::new_v4().to_string());
-        if typ == AlarmAuditType::IpWhitelist || typ == AlarmAuditType::IdWhitelist {
+        if matches!(
+            typ,
+            AlarmAuditType::IpWhitelist | AlarmAuditType::IdWhitelist | AlarmAuditType::IpBlacklist
+        ) {
             if let Some(audit_ref) = self.conn_audit_ref() {
                 v["conn_audit_ref"] = json!(audit_ref);
             }
@@ -6864,6 +6877,7 @@ pub enum AlarmAuditType {
     TerminalOsLoginConcurrency = 8,
     SessionScopeViolation = 9,
     IdWhitelist = 10,
+    IpBlacklist = 11,
 }
 
 pub enum FileAuditType {
@@ -7524,10 +7538,26 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
+fn ip_rule_matches(rule: &str, ip: IpAddr) -> bool {
+    IpCidr::from_str(rule).is_ok_and(|net| match (net, ip) {
+        // Incoming mapped addresses are normalized to IPv4. Keep broader IPv6 rules IPv6-only.
+        (IpCidr::V6(net), IpAddr::V4(ip)) => {
+            net.first_as_ipv6_addr().to_ipv4_mapped().is_some() && net.contains(ip.to_ipv6_mapped())
+        }
+        _ => net.contains(ip),
+    })
+}
+
+fn is_ip_blacklisted(ip: IpAddr, blacklist: &str) -> bool {
+    ip_white_black_list_entries(blacklist)
+        .iter()
+        .any(|x| ip_rule_matches(x, ip))
+}
+
 // A space around an entry ("10.0.0.1, 10.0.0.2") is ignored: `IpCidr` rejects " 10.0.0.2", so
 // that address was blocked. Entries that are empty after the trim are dropped, so a
 // whitespace-only value turns the list off, as in `check_id_whitelist` and the dialogs.
-fn ip_whitelist_entries(option: &str) -> Vec<String> {
+fn ip_white_black_list_entries(option: &str) -> Vec<String> {
     option
         .split(',')
         .map(|x| x.trim().to_owned())
@@ -7665,21 +7695,50 @@ mod test {
     }
 
     #[test]
-    fn test_ip_whitelist_entries_ignore_spaces_around_them() {
-        let entries = ip_whitelist_entries("192.168.1.0/24, 10.0.0.1 ");
-        assert_eq!(entries, vec!["192.168.1.0/24", "10.0.0.1"]);
-        let ip: IpAddr = "10.0.0.1".parse().unwrap();
-        assert!(entries
-            .iter()
-            .any(|x| IpCidr::from_str(x).map_or(false, |y| y.contains(ip))));
+    fn ip_blacklist_matches_only_listed_hosts_and_subnets() {
+        let option = "192.0.2.7, 198.51.100.0/24, 2001:db8:1::/48";
+        for (ip, blocked) in [
+            ("192.0.2.7", true),
+            ("198.51.100.255", true),
+            ("::ffff:198.51.100.255", false),
+            ("2001:db8:1::abcd", true),
+            ("192.0.2.8", false),
+            ("198.51.101.0", false),
+            ("2001:db8:2::1", false),
+        ] {
+            let ip = ip.parse::<IpAddr>().unwrap();
+            assert_eq!(is_ip_blacklisted(ip, option), blocked, "{ip}");
+        }
+        assert!(!is_ip_blacklisted("192.0.2.7".parse().unwrap(), ""));
     }
 
     #[test]
-    fn test_ip_whitelist_entries_whitespace_only_is_off() {
+    fn ip_lists_match_mapped_rules_and_keep_zero_prefixes_family_specific() {
+        let ip = "192.0.2.7".parse().unwrap();
+        assert!(is_ip_blacklisted(ip, "::ffff:c000:207"));
+        assert!(is_ip_blacklisted(ip, "::ffff:192.0.2.0/120"));
+        assert!(!is_ip_blacklisted(ip, "::ffff:192.0.3.0/120"));
+        assert!(is_ip_blacklisted(ip, "0.0.0.0/0"));
+        assert!(!is_ip_blacklisted(ip, "::/0"));
+        let v6 = "2001:db8::1".parse().unwrap();
+        assert!(is_ip_blacklisted(v6, "::/0"));
+        assert!(!is_ip_blacklisted(v6, "0.0.0.0/0"));
+    }
+
+    #[test]
+    fn test_ip_white_black_list_entries_ignore_spaces_around_them() {
+        let entries = ip_white_black_list_entries("192.168.1.0/24, 10.0.0.1 ");
+        assert_eq!(entries, vec!["192.168.1.0/24", "10.0.0.1"]);
+        let ip: IpAddr = "10.0.0.1".parse().unwrap();
+        assert!(entries.iter().any(|x| ip_rule_matches(x, ip)));
+    }
+
+    #[test]
+    fn test_ip_white_black_list_entries_whitespace_only_is_off() {
         for option in ["", ",", " ", " , "] {
-            assert!(ip_whitelist_entries(option).is_empty(), "{option:?}");
+            assert!(ip_white_black_list_entries(option).is_empty(), "{option:?}");
         }
-        assert_eq!(ip_whitelist_entries("10.0.0.1, "), vec!["10.0.0.1"]);
+        assert_eq!(ip_white_black_list_entries("10.0.0.1, "), vec!["10.0.0.1"]);
     }
 
     #[test]

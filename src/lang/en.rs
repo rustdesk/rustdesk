@@ -113,6 +113,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Unlock Network Settings", "Unlock network settings"),
         ("Direct IP Access", "Direct IP access"),
         ("Audio Input Device", "Audio input device"),
+        ("IP Whitelisting", "IP whitelisting"),
         ("Use IP Whitelisting", "Use IP whitelisting"),
         ("Pin Toolbar", "Pin toolbar"),
         ("Unpin Toolbar", "Unpin toolbar"),
@@ -272,7 +273,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("id_whitelist_tip", "Only whitelisted IDs can access me"),
         ("id_whitelist_wildcard_tip", "Wildcards are supported: '*' matches any number of characters, '?' matches exactly one character"),
         ("id_whitelist_caveat_tip", "The ID is reported by the connecting client. This whitelist reduces exposure and does not replace the password or 2FA."),
-        ("whitelist_cidr_tip", "CIDR notation is supported, e.g. 192.168.1.0/24"),
+        ("whitelist_cidr_tip", "CIDR notation is supported, e.g. 203.0.113.0/24"),
         ("Your ip is blocked by the peer", "Your IP is blocked by the peer"),
         ("sync-clipboard-between-sessions-tip", "Text or images copied in one remote session are also sent to the clipboard of your other connected sessions."),
         ("terminal-clipboard-write-tip", "An app in the terminal wants to copy text to this device's clipboard. If granted, this permission applies to terminal apps in all connections until you turn it off in Settings. Manual copy and paste are unaffected."),
@@ -296,5 +297,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("wayland-drm-tip", "For unattended access on Wayland, try DRM screen capture, or use X11 if it does not work."),
         ("login-wayland-drm-tip", "To access the Wayland login screen, try DRM screen capture or switch it to X11."),
         ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type. Requires input source 1."),
+        ("ip_blacklist_tip", "Blocked IPs and CIDR subnets are denied even if whitelisted."),
     ].iter().cloned().collect();
 }
