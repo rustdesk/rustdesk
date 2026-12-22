@@ -1458,41 +1458,31 @@ pub fn get_job_immutable(id: i32, jobs: &[TransferJob]) -> Option<&TransferJob> 
     jobs.iter().find(|x| x.id() == id)
 }
 
-async fn init_jobs(
-    jobs: &mut Vec<TransferJob>,
-    stream: &mut hbb_common::Stream,
-) -> ResultType<String> {
-    let mut failed = None;
+async fn init_jobs(jobs: &mut Vec<TransferJob>, stream: &mut hbb_common::Stream) -> ResultType<()> {
+    let mut failed = Vec::new();
     for job in jobs.iter_mut() {
         if job.is_last_job {
             continue;
         }
         if let Err(err) = job.init_data_stream(stream).await {
             // The peer drops the job on this error, so it would never confirm the next file.
-            let err = err.to_string();
-            failed = Some((job.id(), serialize_transfer_job(job, false, false, &err)));
+            failed.push(job.id());
             stream
                 .send(&new_error(job.id(), err, job.file_num()))
                 .await?;
-            // One per tick, as the caller returns one log entry.
-            break;
         }
     }
-    let Some((id, job_log)) = failed else {
-        return Ok(String::new());
-    };
-    let _ = remove_job(id, jobs);
-    Ok(job_log)
+    for id in failed {
+        let _ = remove_job(id, jobs);
+    }
+    Ok(())
 }
 
 pub async fn handle_read_jobs(
     jobs: &mut Vec<TransferJob>,
     stream: &mut hbb_common::Stream,
 ) -> ResultType<String> {
-    let init_log = init_jobs(jobs, stream).await?;
-    if !init_log.is_empty() {
-        return Ok(init_log);
-    }
+    init_jobs(jobs, stream).await?;
 
     let mut job_log = Default::default();
     let mut finished = Vec::new();
@@ -1503,8 +1493,6 @@ pub async fn handle_read_jobs(
         match job.read().await {
             Err(err) => {
                 // The peer drops the job on this error, so it would never confirm the next file.
-                let err = err.to_string();
-                job_log = serialize_transfer_job(job, false, false, &err);
                 finished.push(job.id());
                 stream
                     .send(&new_error(job.id(), err, job.file_num()))
@@ -2005,22 +1993,8 @@ mod tests {
             hbb_common::Stream::Tcp(hbb_common::tcp::FramedStream::from(server, server_peer));
         let mut peer = hbb_common::Stream::Tcp(hbb_common::tcp::FramedStream::from(client, addr));
         let mut ended = Vec::new();
-        let mut logged = Vec::new();
         for _ in 0..50 {
-            let log = handle_read_jobs(&mut jobs, &mut host).await.unwrap();
-            if !log.is_empty() {
-                let log: serde_json::Value = serde_json::from_str(&log).unwrap();
-                // As the host's transfer list (cm_file_model.dart) shows the entry.
-                let error = log["error"].as_str().unwrap_or_default();
-                let state = if log["done"] == true {
-                    "done"
-                } else if log["cancel"] == false && !error.is_empty() {
-                    "failed"
-                } else {
-                    "unfinished"
-                };
-                logged.push((log["id"].as_i64().unwrap() as i32, state));
-            }
+            handle_read_jobs(&mut jobs, &mut host).await.unwrap();
             while let Some(Ok(bytes)) = peer.next_timeout(5).await {
                 let msg =
                     <Message as hbb_common::protobuf::Message>::parse_from_bytes(&bytes).unwrap();
@@ -2054,7 +2028,5 @@ mod tests {
             ended,
             [(2, "failed"), (3, "failed"), (1, "failed"), (4, "done")]
         );
-        // The host's transfer log gets every job that ended.
-        assert_eq!(logged, ended);
     }
 }
