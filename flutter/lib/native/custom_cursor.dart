@@ -60,6 +60,7 @@ MouseCursor buildCursorOfCache(
   }
 }
 
+// The last shape's cursor stays while the one in use is made, rather than the system one.
 MouseCursor _shownCursor(CursorModel cursor) {
   final key = cursor.shownKey;
   return key == null ? MouseCursor.defer : _registeredCursor(key);

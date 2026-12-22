@@ -3499,6 +3499,8 @@ class CursorModel with ChangeNotifier {
     _images.clear();
   }
 
+  /// Its image is kept with the ones used last, see [_imageLimit]; a shape that does not decode
+  /// is marked as one the core cannot give.
   Future<void> updateCursorData(String id, int hotxInt, int hotyInt, int width,
       int height, Uint8List rgba,
       {double pixelRatio = 0}) async {
