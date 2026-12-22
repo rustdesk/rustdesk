@@ -44,7 +44,11 @@ if __name__ == "__main__":
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     s.bind((bind, 0))
-    s.sendto(PING, (target, 21119))
+    try:
+        s.sendto(PING, (target, 21119))
+    except OSError as e:
+        print(json.dumps({"case": label, "to": target, "src": bind, "send_error": str(e)}), flush=True)
+        sys.exit(0)
     s.settimeout(0.3)
     replies = []
     deadline = time.time() + 3

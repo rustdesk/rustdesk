@@ -73,6 +73,7 @@ l1_pings() {  # prefix
   $PY "$HERE/lanping.py" "${p}loopback-unicast" 127.0.0.1 127.0.0.1 | res
   $PY "$HERE/lanping.py" "${p}private-unicast" "$PRIV" "$PRIV" | res
   $PY "$HERE/lanping.py" "${p}private-broadcast" 255.255.255.255 "$PRIV" | res
+  $PY "$HERE/lanping.py" "${p}unbound-broadcast" 255.255.255.255 0.0.0.0 | res
   $PY "$HERE/lanping.py" "${p}private-subnet-broadcast" "$BCAST" "$PRIV" | res
   $PY "$HERE/lanping.py" "${p}lo0-alias-public" 192.0.2.10 192.0.2.10 | res
   sudo NETPROBE="$RUNNER_TEMP/netprobe" $PY "$HERE/utunpeer.py" "$p" "$OUT/utun-$p.txt" | res
