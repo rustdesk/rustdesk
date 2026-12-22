@@ -40,7 +40,8 @@ pub(super) struct Names {
 
 impl Source {
     pub fn read() -> ResultType<Self> {
-        // GDM 46 runs Shell on a private bus and reads its keyboard from localed.
+        // GDM 46 runs GNOME Shell on a private bus. Read the greeter's layout
+        // from localed because Shell can add an extra XKB group for UI mnemonics.
         #[cfg(feature = "drm")]
         if super::super::drm_without_wayland_endpoint()
             && crate::platform::linux::is_login_screen_wayland_cached()
@@ -134,8 +135,8 @@ fn gdm_layout() -> ResultType<Names> {
             .map(String::as_str)
             .ok_or_else(|| anyhow!("Missing {LOCALE} property {key}"))
     };
-    // Shell appends a layout for UI mnemonics even with a single input source.
     let layout = property("X11Layout")?;
+    // X11Layout lists configured layouts but does not identify the active one.
     if layout.is_empty() || layout.contains(',') {
         return Err(UnreliableSource("Cannot identify a single GDM input source").into());
     }
