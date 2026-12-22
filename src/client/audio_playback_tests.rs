@@ -17,6 +17,7 @@ const MAX_SAMPLE_STEP: f32 = 0.01;
 const BLOCK_MS: usize = 10;
 const BLOCK_FRAMES: usize = SAMPLE_RATE as usize * BLOCK_MS / super::MILLISECONDS_PER_SECOND;
 const RESUMED_MS: usize = 2_000;
+const FIRST_BURST: usize = 20 / BLOCK_MS;
 
 fn playback() -> (AudioBuffer, AudioPlaybackWriter) {
     let config = AudioPlaybackConfig {
@@ -69,7 +70,6 @@ fn check_callback_resize_during_restart() {
     const INITIAL_MS: usize = 960;
     const LARGE_FRAMES: usize = 3_072;
     const SMALL_FRAMES: usize = 64;
-    const FIRST_BURST: usize = 20 / BLOCK_MS;
     const BACKLOG: usize = 300 / BLOCK_MS;
     let (pcm, mut writer) = playback();
     let block = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
@@ -91,7 +91,6 @@ fn check_callback_resize_during_restart() {
 }
 
 fn check_staged_restart(stall_ms: usize, callback_ms: usize) {
-    const FIRST_BURST: usize = 20 / BLOCK_MS;
     const RESUMED_BLOCKS: usize = RESUMED_MS / BLOCK_MS;
     const RECENT_BLOCKS: usize = 100 / BLOCK_MS;
     let (pcm, mut writer) = playback();
@@ -123,6 +122,7 @@ fn check_staged_restart(stall_ms: usize, callback_ms: usize) {
 fn playback_stays_continuous_when_packets_arrive_late_again() {
     check_repeated_delay(100, 3_000, None);
     check_repeated_delay(120, 2_000, None);
+    check_repeated_delay(120, 2_030, None);
     check_repeated_delay(300, 2_000, None);
     check_repeated_delay(100, 3_000, Some(1_500));
 }

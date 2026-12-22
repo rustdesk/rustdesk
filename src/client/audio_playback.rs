@@ -102,7 +102,7 @@ impl PlaybackBacklog {
         let remaining = self.remaining_frames.saturating_sub(requested);
         if queued < requested || (self.min_spare != usize::MAX && spare <= self.reserve_frames) {
             // Allow for a partially filled first callback and audio already queued by the device.
-            let grace = WINDOWS_AFTER_GAP * (self.window_frames - self.reserve_frames);
+            let grace = WINDOWS_AFTER_GAP * self.window_frames - self.reserve_frames;
             let restarting =
                 self.remaining_frames > self.window_frames && self.remaining_frames < grace;
             let wait = if restarting { remaining } else { grace + spare };
@@ -118,9 +118,9 @@ impl PlaybackBacklog {
             self.min_spare = usize::MAX;
             return 0;
         }
-        self.min_spare = self.min_spare.min(spare);
-        // A second late delivery may already be draining the queue at the deadline.
-        if remaining > 0 || spare < self.threshold_frames {
+        // A new low at the deadline can be the start of another late delivery.
+        if remaining > 0 || spare < self.min_spare {
+            self.min_spare = self.min_spare.min(spare);
             self.remaining_frames = remaining;
             return 0;
         }
