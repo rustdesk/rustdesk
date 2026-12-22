@@ -64,9 +64,15 @@ void main() {
     input.onPointerPanZoomUpdate(PointerPanZoomUpdateEvent(position: anchor));
     expect(binding.events, isEmpty);
     input.onPointerPanZoomUpdate(PointerPanZoomUpdateEvent(
-        position: anchor + const Offset(0, 12), panDelta: const Offset(0, 12)));
+        position: anchor,
+        pan: const Offset(0, 12),
+        panDelta: const Offset(0, 12)));
     input.onPointerPanZoomUpdate(PointerPanZoomUpdateEvent(
-        position: anchor + const Offset(8, 12), panDelta: const Offset(8, 0)));
+        position: anchor,
+        pan: const Offset(8, 12),
+        panDelta: const Offset(8, 0)));
+    input.onPointerPanZoomUpdate(
+        PointerPanZoomUpdateEvent(position: anchor, pan: const Offset(8, 12)));
     input.onPointerPanZoomEnd(end);
     expect(binding.events, [
       {'t': kMouseEventTypePanStart, 'v': {'x': 200, 'y': 250}},

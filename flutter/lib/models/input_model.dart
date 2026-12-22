@@ -446,8 +446,6 @@ class InputModel {
   int _trackpadSpeed = kDefaultTrackpadSpeed;
   double _trackpadSpeedInner = kDefaultTrackpadSpeed / 100.0;
   var _trackpadScrollUnsent = Offset.zero;
-  Offset? _pendingAndroidPanAnchor;
-  bool _androidPanStarted = false;
 
   // Mobile relative mouse delta accumulators (for slow/fine movements).
   double _mobileDeltaRemainderX = 0.0;
@@ -1635,21 +1633,21 @@ class InputModel {
   }
 
   bool get _deferAndroidPanStart =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      peerPlatform == kPeerPlatformAndroid;
 
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
     _lastScale = 1.0;
     _stopFling = true;
+    if (_deferAndroidPanStart) {
+      _trackpadLastDelta = Offset.zero;
+      return;
+    }
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
-      if (_deferAndroidPanStart) {
-        // A stationary contact used to stop a fling must not start a touch.
-        _pendingAndroidPanAnchor = e.position;
-        _androidPanStarted = false;
-      } else {
-        handlePointerEvent('touch', kMouseEventTypePanStart, e.position);
-      }
+      handlePointerEvent('touch', kMouseEventTypePanStart, e.position);
     }
   }
 
@@ -1676,7 +1674,8 @@ class InputModel {
       delta *= _trackpadAdjustMacToWin;
     }
     delta = _filterTrackpadDeltaAxis(delta);
-    _trackpadLastDelta = delta;
+    final deferAndroidPanStart = _deferAndroidPanStart;
+    if (!deferAndroidPanStart) _trackpadLastDelta = delta;
 
     var x = delta.dx.toInt();
     var y = delta.dy.toInt();
@@ -1697,14 +1696,15 @@ class InputModel {
     }
     if (x != 0 || y != 0) {
       if (peerPlatform == kPeerPlatformAndroid) {
-        if (_deferAndroidPanStart && !_androidPanStarted) {
-          final anchor = _pendingAndroidPanAnchor;
-          if (anchor == null ||
-              !handlePointerEvent('touch', kMouseEventTypePanStart, anchor)) {
+        if (deferAndroidPanStart) {
+          // Android peers do not use this delta for flinging. Keep the last
+          // nonzero delta so a stationary update does not end a started pan.
+          // The Android embedder reports the original anchor in e.position.
+          if (_trackpadLastDelta == Offset.zero &&
+              !handlePointerEvent('touch', kMouseEventTypePanStart, e.position)) {
             return;
           }
-          _pendingAndroidPanAnchor = null;
-          _androidPanStarted = true;
+          _trackpadLastDelta = delta;
         }
         handlePointerEvent('touch', kMouseEventTypePanUpdate,
             Offset(x.toDouble(), y.toDouble()));
@@ -1791,10 +1791,8 @@ class InputModel {
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
       if (_deferAndroidPanStart) {
-        final started = _androidPanStarted;
-        _pendingAndroidPanAnchor = null;
-        _androidPanStarted = false;
-        if (!started) return;
+        if (_trackpadLastDelta == Offset.zero) return;
+        _trackpadLastDelta = Offset.zero;
       }
       handlePointerEvent('touch', kMouseEventTypePanEnd, e.position);
       return;
