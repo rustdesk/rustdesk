@@ -1,12 +1,17 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_custom_cursor/flutter_custom_cursor.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/generated_bridge.dart' show CursorShape;
+import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart' as floating;
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/native/custom_cursor.dart';
+import 'package:flutter_hbb/utils/image.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 /// Stands in for the core, which keeps every shape the peer sent.
@@ -18,6 +23,12 @@ class _Cursor extends CursorModel {
   Future<CursorShape?> fetchCursorShape(String id) {
     fetched.add(id);
     return Future.value(core[id]);
+  }
+
+  Future<void> get nextUpdate {
+    final ready = Completer<void>();
+    addListener(ready.complete);
+    return ready.future.whenComplete(() => removeListener(ready.complete));
   }
 
   @override
@@ -206,7 +217,7 @@ void main() {
     await _settle();
     _select(ffi, '1'); // its native cursor held its pixels, so they went
     expect(_key(buildCursorOfCache(cursor, 0.5, cursor.cache)), shown);
-    await _settle();
+    await ffi.cursor.nextUpdate;
     expect(ffi.cursor.fetched, ['1']);
     expect(cursor.cache!.pixelRatio, 2.0);
     expect(cursor.cache!.width, 32);
@@ -214,17 +225,31 @@ void main() {
         cursor.nativeKey(cursor.cache!, 0.5, devicePixelRatio: 1.0));
   });
 
-  test('a shape painted again is decoded again, the last one shown meanwhile',
-      () async {
-    await _feed(ffi, '1', size: 16);
-    await _feed(ffi, '2');
-    _select(ffi, '1');
-    expect(ffi.cursorModel.image?.width, 8, reason: 'shape 2 until 1 is back');
-    await _settle();
-    expect(ffi.cursor.fetched, ['1']);
-    expect(ffi.cursorModel.image?.width, 16);
-    expect(ffi.cursorModel.shapeIds, ['1']);
-  });
+  testWidgets(
+      'the floating cursor keeps its size while a 2x shape reloads',
+      (tester) => tester.runAsync(() async {
+            await _feed(ffi, '1', size: 64, scale: 2);
+            await _feed(ffi, '2', size: 32, scale: 1);
+            _select(ffi, '1');
+            final restored = ffi.cursor.nextUpdate;
+            await tester.pumpWidget(ChangeNotifierProvider<CursorModel>.value(
+                value: ffi.cursorModel, child: floating.CursorPaint(scale: 1)));
+
+            void expectCursor(int width) {
+              final paint = tester
+                  .widget<CustomPaint>(find.byType(CustomPaint))
+                  .painter as ImagePainter;
+              expect(paint.image!.width, width);
+              expect(width * paint.scale, 32);
+            }
+
+            expectCursor(32);
+            await restored;
+            await tester.pump();
+            expect(ffi.cursor.fetched, ['1']);
+            expectCursor(64);
+            expect(ffi.cursorModel.shapeIds, ['1']);
+          }));
 
   test('a moved tab carries the id in use, and its window asks the core',
       () async {
@@ -244,7 +269,7 @@ void main() {
       final peer = _WindowPeer(moved);
       if (live) peer.cachedPeerData.lastCursorId = {'id': '2'};
       await peer.handleCachedPeerData(snapshot, 'peer');
-      await _settle();
+      if (moved.cursor.image == null) await moved.cursor.nextUpdate;
       expect(moved.cursor.fetched, [live ? '2' : '1']);
       expect(moved.cursorModel.image?.width, live ? 8 : 16);
     }

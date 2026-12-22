@@ -29,7 +29,6 @@ import 'package:flutter_hbb/models/terminal_model.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
-import 'package:tuple/tuple.dart';
 import 'package:image/image.dart' as img2;
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
@@ -3065,8 +3064,8 @@ class PredefinedCursor {
 }
 
 class CursorModel with ChangeNotifier {
-  ui.Image? _image;
-  final _images = <String, Tuple3<ui.Image, double, double>>{};
+  String? _paintedId;
+  final _images = <String, ui.Image>{};
   CursorData? _cache;
   final _cacheMap = <String, CursorData>{};
   final _cacheKeys = <String>{};
@@ -3075,8 +3074,6 @@ class CursorModel with ChangeNotifier {
   // int.parse(evt['id']) may cause FormatException
   // So we use String here.
   String _id = "-1";
-  double _hotx = 0;
-  double _hoty = 0;
   double _displayOriginX = 0;
   double _displayOriginY = 0;
   DateTime? _firstUpdateMouseTime;
@@ -3159,10 +3156,13 @@ class CursorModel with ChangeNotifier {
     if (_images[_id] == null && _cacheMap.containsKey(_id)) {
       restorePixels(_id);
     }
-    return _image;
+    return _images[_paintedId];
   }
 
   CursorData? get cache => _cache;
+
+  // The selected shape may still be loading while we paint its predecessor.
+  CursorData? get paintedCursor => _cacheMap[_paintedId];
 
   double get x => _x - _displayOriginX;
   double get y => _y - _displayOriginY;
@@ -3171,8 +3171,8 @@ class CursorModel with ChangeNotifier {
 
   Offset get offset => Offset(_x, _y);
 
-  double get hotx => _hotx;
-  double get hoty => _hoty;
+  double get hotx => paintedCursor?.hotxOrigin ?? 0;
+  double get hoty => paintedCursor?.hotyOrigin ?? 0;
 
   set id(String id) {
     if (_id != id) _unavailable = null;
@@ -3495,7 +3495,8 @@ class CursorModel with ChangeNotifier {
     for (final cache in _cacheMap.values) {
       cache.releasePixels();
     }
-    _images.forEach((_, v) => v.item1.dispose());
+    _paintedId = null;
+    _images.forEach((_, image) => image.dispose());
     _images.clear();
   }
 
@@ -3538,12 +3539,8 @@ class CursorModel with ChangeNotifier {
       _markUnavailable(generation, id);
       return;
     }
-    final old = _images.remove(id);
-    _images[id] = Tuple3(image, hotx, hoty);
-    if (old != null) {
-      if (identical(old.item1, _image)) _image = image;
-      old.item1.dispose();
-    }
+    _images.remove(id)?.dispose();
+    _images[id] = image;
 
     // Update last cursor data.
     // Do not use the previous `image` and `id`, because `_id` may be changed.
@@ -3711,11 +3708,11 @@ class CursorModel with ChangeNotifier {
   void _evictImages() {
     var excess = _images.length - _imageLimit;
     _images.removeWhere((id, shape) {
-      if (excess <= 0 || id == _id || identical(shape.item1, _image)) {
+      if (excess <= 0 || id == _id || id == _paintedId) {
         return false;
       }
       excess--;
-      shape.item1.dispose();
+      shape.dispose();
       return true;
     });
   }
@@ -3783,11 +3780,9 @@ class CursorModel with ChangeNotifier {
     final tmp = _images.remove(_id);
     if (tmp != null) {
       _images[_id] = tmp;
-      _image = tmp.item1;
-      _hotx = tmp.item2;
-      _hoty = tmp.item3;
+      _paintedId = _id;
     } else if (_unavailable == _id) {
-      _image = null;
+      _paintedId = null;
     }
     _evictImages();
     try {
@@ -3846,7 +3841,6 @@ class CursorModel with ChangeNotifier {
   clear() {
     _x = -10000;
     _x = -10000;
-    _image = null;
     _firstUpdateMouseTime = null;
     gotMouseControl = true;
     disposeImages();

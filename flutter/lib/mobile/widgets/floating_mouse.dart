@@ -1196,7 +1196,8 @@ class CursorPaint extends StatelessWidget {
     double hotx = cursorModel.hotx;
     double hoty = cursorModel.hoty;
     var image = cursorModel.image;
-    final density = image == null ? 0.0 : cursorModel.cache?.pixelRatio ?? 0.0;
+    final density =
+        image == null ? 0.0 : cursorModel.paintedCursor?.pixelRatio ?? 0.0;
     if (image == null) {
       if (preDefaultCursor.image != null) {
         image = preDefaultCursor.image;

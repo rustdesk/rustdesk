@@ -1513,14 +1513,14 @@ class CursorPaint extends StatelessWidget {
   double _overlayScale(BuildContext context, CanvasModel c, CursorModel m) {
     final ffi = c.parent.target!;
     final image = m.image ?? preDefaultCursor.image;
+    final cursor = m.paintedCursor;
     // Match native registration's logical minimum for density-aware scaled views.
-    final logicalMinimum = (m.cache?.pixelRatio ?? 0) > 0 &&
+    final logicalMinimum = (cursor?.pixelRatio ?? 0) > 0 &&
         c.viewStyle.style != kRemoteViewStyleOriginal;
     final nativePixels = isWindows && !logicalMinimum
         ? MediaQuery.devicePixelRatioOf(context)
         : 1.0;
-    final pointScale =
-        _legacyMacDisplayScale(ffi, m.image == null ? null : m.cache);
+    final pointScale = _legacyMacDisplayScale(ffi, cursor);
     final scale = _cursorImageScale(ffi, m) * (pointScale ?? 1.0);
     if (image == null || (!logicalMinimum && scale * nativePixels == 1.0)) {
       return scale;
