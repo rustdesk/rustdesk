@@ -52,6 +52,13 @@ typedef ReadRemoteDirectory = Future<void> Function(
     SessionID sessionId, String path, bool includeHidden);
 
 const _kRemoteReadDirTimeout = Duration(seconds: 30);
+
+// A peer before 1.5.6 cannot skip a hidden file it fails to open, nor sockets and
+// FIFOs, and the Web client cannot ask a host to skip one, so they get hidden
+// entries only when the pane shows them, as before.
+bool _copyHidden(WeakReference<FFI> ffi, bool showHidden) =>
+    showHidden ||
+    (!isWeb && versionCmp(ffi.target?.ffiModel.pi.version ?? '', '1.5.6') >= 0);
 const _kRemoteSessionChangedError =
     'Remote directory read cancelled because the session changed';
 
@@ -311,7 +318,7 @@ class FileModel {
       final otherSideData = remoteController.directoryData();
       final toPath = otherSideData.directory.path;
       final isWindows = otherSideData.options.isWindows;
-      final showHidden = otherSideData.options.showHidden;
+      final showHidden = _copyHidden(parent, otherSideData.options.showHidden);
       final jobID = jobController.addTransferJob(entry, false);
       jobController.registerTransferConflictBatch([jobID],
           batchId: int.tryParse(obj['batchId']?.toString() ?? ''));
@@ -668,7 +675,7 @@ class FileController {
 
     final toPath = otherSideData.directory.path;
     final isWindows = otherSideData.options.isWindows;
-    final showHidden = otherSideData.options.showHidden;
+    final showHidden = _copyHidden(rootState, otherSideData.options.showHidden);
     final transferJobs = <(Entry, int)>[];
     final transferJobIds = <int>[];
     for (var from in items.items) {
@@ -752,8 +759,16 @@ class FileController {
   Future<void> _downloadEmptyDirectories(
       Entry entry, int jobID, DirectoryData destination) async {
     try {
-      final emptyDirs = await fileFetcher.readEmptyDirs(
-          entry.path, false, destination.options.showHidden);
+      List<FileDirectory> emptyDirs = const [];
+      try {
+        emptyDirs = await fileFetcher.readEmptyDirs(entry.path, false,
+            _copyHidden(rootState, destination.options.showHidden));
+      } on FormatException {
+        rethrow;
+      } catch (err) {
+        debugPrint('Failed to read empty directories for ${entry.path}: $err');
+        showToast('Some empty directories in ${entry.name} may be missing.');
+      }
       final localRoot = PathUtil.join(destination.directory.path, entry.name,
           destination.options.isWindows);
       final paths = emptyDirs
@@ -1596,10 +1611,8 @@ class FileFetcher {
     final c = Completer<List<FileDirectory>>();
     tasks[path] = c;
 
-    final timeout = AndroidDocuments.isPath(path)
-        ? _kRemoteReadDirTimeout
-        : const Duration(seconds: 2);
-    Timer(timeout, () {
+    // The peer walks the whole folder, hidden entries included, before it answers.
+    Timer(_kRemoteReadDirTimeout, () {
       if (!identical(tasks[path], c)) return;
       tasks.remove(path);
       c.completeError("Failed to read empty dirs, timeout");

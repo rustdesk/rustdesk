@@ -1292,6 +1292,7 @@ async fn handle_fs(
             include_hidden,
             conn_id,
             overwrite_detection,
+            skip_unreadable,
             ..
         } => {
             start_read_job(
@@ -1305,6 +1306,9 @@ async fn handle_fs(
                 tx,
             )
             .await;
+            if let Some(job) = fs::get_job(id, read_jobs) {
+                job.skip_unreadable = skip_unreadable;
+            }
         }
         // Cancel an ongoing read job (file transfer from server to client).
         // Note: This only cancels jobs in `read_jobs`. It does NOT cancel `ReadAllFiles`
@@ -1499,6 +1503,18 @@ async fn handle_read_jobs_tick(
             continue;
         }
 
+        if job.skip_unreadable {
+            for (file_num, err) in job.skip_unreadable_files().await {
+                if let Err(e) = tx.send(Data::FileReadSkipped {
+                    id: job.id,
+                    file_num,
+                    err,
+                    conn_id,
+                }) {
+                    log::error!("error sending FileReadSkipped via IPC: {}", e);
+                }
+            }
+        }
         // Initialize data stream if needed (opens file, sends digest for overwrite detection)
         if let Err(err) = init_read_job_for_cm(job, tx, conn_id).await {
             // The job leaves the list, so its row would never get a final state.
@@ -1933,6 +1949,7 @@ mod tests {
             conn_id: 0,
             overwrite_detection: false,
             pipelined: true,
+            skip_unreadable: false,
         }))
         .await?;
         assert!(matches!(
@@ -1967,6 +1984,118 @@ mod tests {
         assert_eq!(last["id"], 1);
         assert_eq!(last["finishedSize"], size);
         assert_eq!(last["done"], true);
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[tokio::test]
+    async fn folder_read_goes_on_past_a_file_it_cannot_open() -> ResultType<()> {
+        use hbb_common::timeout;
+        use parity_tokio_ipc::{dummy_endpoint, Endpoint};
+
+        #[derive(Clone)]
+        struct NoUi;
+        impl InvokeUiCM for NoUi {
+            fn add_connection(&self, _: &Client) {}
+            fn remove_connection(&self, _: i32, _: bool) {}
+            fn new_message(&self, _: i32, _: String) {}
+            fn change_theme(&self, _: String) {}
+            fn change_language(&self) {}
+            fn show_elevation(&self, _: bool) {}
+            fn update_voice_call_state(&self, _: &Client) {}
+            fn file_transfer_log(&self, _: &str, _: &str) {}
+        }
+
+        let dir = std::env::temp_dir().join(format!("rd_locked_{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        for name in ["a", "b", "c"] {
+            fs::write(dir.join(name), name)?;
+        }
+        // What a Windows profile's NTUSER.DAT looks like to the reader.
+        #[cfg(windows)]
+        let _held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(dir.join("b"))?
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.join("b"), fs::Permissions::from_mode(0))?;
+            if fs::File::open(dir.join("b")).is_ok() {
+                // Running as root, which opens it anyway.
+                fs::remove_dir_all(&dir)?;
+                return Ok(());
+            }
+        }
+
+        let endpoint = dummy_endpoint();
+        let mut listener = Endpoint::new(endpoint.clone()).incoming()?;
+        let mut peer = ipc::ConnectionTmpl::new(Endpoint::connect(&endpoint).await?);
+        let stream = Connection::new(listener.next().await.unwrap()?);
+        #[cfg(unix)]
+        fs::remove_file(endpoint)?;
+        let task = tokio::spawn(IpcTaskRunner::ipc_task(
+            stream,
+            ConnectionManager { ui_handler: NoUi },
+        ));
+        peer.send(&Data::FS(ipc::FS::ReadFile {
+            path: dir.to_string_lossy().into_owned(),
+            id: 1,
+            file_num: 0,
+            include_hidden: false,
+            conn_id: 0,
+            overwrite_detection: false,
+            pipelined: true,
+            skip_unreadable: true,
+        }))
+        .await?;
+        let Some(Data::ReadJobInitResult {
+            result: Ok(listing),
+            ..
+        }) = peer.next_timeout(5000).await?
+        else {
+            panic!("the folder was not listed");
+        };
+        let names: Vec<_> = FileDirectory::parse_from_bytes(&listing)?
+            .entries
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+
+        let mut skipped = Vec::new();
+        let mut read = Vec::new();
+        loop {
+            match peer.next_timeout(5000).await? {
+                Some(Data::FileBlockFromCM { file_num, .. }) => {
+                    if !timeout(5000, peer.next_raw()).await??.is_empty() {
+                        read.push(names[file_num as usize].clone());
+                    }
+                    peer.send(&Data::FileBlockConsumed).await?;
+                }
+                Some(Data::FileReadSkipped { file_num, .. }) => {
+                    skipped.push(names[file_num as usize].clone());
+                }
+                Some(Data::FileReadDone { id: 1, .. }) => break,
+                other => panic!("the read stopped with {:?}", other),
+            }
+        }
+        peer.send(&Data::Close).await?;
+        timeout(5000, task).await??;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.join("b"), fs::Permissions::from_mode(0o600))?;
+        }
+        #[cfg(windows)]
+        drop(_held);
+        fs::remove_dir_all(&dir)?;
+
+        read.sort();
+        assert_eq!(skipped, ["b"]);
+        assert_eq!(read, ["a", "c"]);
         Ok(())
     }
 

@@ -2948,6 +2948,11 @@ static BOOL wf_cliprdr_traverse_directory(wfClipboard *clipboard, WCHAR *Dir, si
 			continue;
 		}
 
+		// Match File Transfer without skipping cloud placeholders.
+		if ((FindFileData.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+			IsReparseTagNameSurrogate(FindFileData.dwReserved0))
+			continue;
+
 		if ((FindFileData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
 		{
 			WCHAR DirAdd[MAX_PATH];
