@@ -1,4 +1,4 @@
-use super::{AudioPlaybackConfig, AudioPlaybackRecovery, AudioPlaybackWriter};
+use super::{super::AudioBuffer, AudioPlaybackConfig, AudioPlaybackRecovery, AudioPlaybackWriter};
 use ringbuf::{ring_buffer::RbBase, Rb};
 use std::{
     sync::{atomic::Ordering, mpsc, Arc, Mutex},
@@ -14,22 +14,25 @@ const SILENT_FRAMES: usize = 300;
 const TRANSITION_FRAMES: usize =
     SAMPLE_RATE as usize * super::UNDERRUN_DECLICK_MS / super::MILLISECONDS_PER_SECOND;
 const MAX_SAMPLE_STEP: f32 = 0.01;
+const BLOCK_MS: usize = 10;
+const BLOCK_FRAMES: usize = SAMPLE_RATE as usize * BLOCK_MS / super::MILLISECONDS_PER_SECOND;
 
-#[test]
-fn playback_catches_up_after_a_stall_without_muting() {
-    use super::super::AudioBuffer;
-
-    const BLOCK_MS: usize = 10;
-    const BLOCK_FRAMES: usize = SAMPLE_RATE as usize * BLOCK_MS / super::MILLISECONDS_PER_SECOND;
-    const STALL_MS: usize = 300;
-    const RESUMED_MS: usize = 2_000;
-    const RECENT_MS: usize = 100;
+fn playback() -> (AudioBuffer, AudioPlaybackWriter) {
     let config = AudioPlaybackConfig {
         sample_rate: SAMPLE_RATE,
         channels: CHANNELS,
     };
     let pcm = AudioBuffer::default();
-    let mut writer = AudioPlaybackWriter::new(config, pcm.0.clone(), pcm.1.clone()).unwrap();
+    let writer = AudioPlaybackWriter::new(config, pcm.0.clone(), pcm.1.clone()).unwrap();
+    (pcm, writer)
+}
+
+#[test]
+fn playback_catches_up_after_a_stall_without_muting() {
+    const STALL_MS: usize = 300;
+    const RESUMED_MS: usize = 2_000;
+    const RECENT_MS: usize = 100;
+    let (pcm, mut writer) = playback();
     let old = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
     let recent = OPPOSITE_ACTIVE_FRAME.repeat(BLOCK_FRAMES);
     let mut output = vec![0.0_f32; old.len()];
@@ -47,6 +50,31 @@ fn playback_catches_up_after_a_stall_without_muting() {
         writer.write_output(&mut output);
     }
     assert_eq!(&output[output.len() - CHANNELS..], &OPPOSITE_ACTIVE_FRAME);
+}
+
+#[test]
+fn playback_stays_continuous_when_packets_arrive_late_again() {
+    const DELAY_MS: usize = 100;
+    const PERIOD_MS: usize = 2_000;
+    let (pcm, mut writer) = playback();
+    let block = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
+    let mut output = vec![0.0_f32; block.len()];
+    pcm.append_pcm(&block);
+    writer.write_output(&mut output);
+    for _ in 0..DELAY_MS / BLOCK_MS {
+        writer.write_output(&mut output);
+    }
+    for _ in 0..DELAY_MS / BLOCK_MS {
+        pcm.append_pcm(&block);
+    }
+    for _ in (DELAY_MS..PERIOD_MS).step_by(BLOCK_MS) {
+        pcm.append_pcm(&block);
+        writer.write_output(&mut output);
+    }
+    for _ in 0..DELAY_MS / BLOCK_MS {
+        writer.write_output(&mut output);
+        assert_eq!(&output[output.len() - CHANNELS..], &ACTIVE_FRAME);
+    }
 }
 
 #[test]

@@ -74,39 +74,46 @@ struct PlaybackBacklog {
     window_frames: usize,
     threshold_frames: usize,
     reserve_frames: usize,
-    observed_frames: usize,
+    remaining_frames: usize,
     min_spare: usize,
 }
 
 impl PlaybackBacklog {
     fn new(sample_rate: u32) -> Self {
         const THRESHOLD_MS: u64 = 100;
-        const RESERVE_MS: u64 = 50;
+        const RESERVE_MS: u64 = 40;
         let frames = |ms| (u64::from(sample_rate) * ms / MILLISECONDS_PER_SECOND as u64) as usize;
         Self {
             window_frames: sample_rate as usize,
             threshold_frames: frames(THRESHOLD_MS),
             reserve_frames: frames(RESERVE_MS),
-            observed_frames: 0,
+            remaining_frames: sample_rate as usize,
             min_spare: usize::MAX,
         }
     }
 
-    // Only skip audio that stayed queued beyond every callback for a full
-    // second of playback. Leave some headroom for normal packet jitter.
+    // After a gap, observe an extra second of playback so a recurring delay
+    // can use the queued audio before we decide how much is safe to skip.
     fn discard_frames(&mut self, queued: usize, requested: usize) -> usize {
+        const WINDOWS_AFTER_GAP: usize = 2;
         let spare = queued.saturating_sub(requested);
-        if spare < self.threshold_frames {
-            self.observed_frames = 0;
+        let observing = self.min_spare != usize::MAX;
+        if queued < requested || (observing && spare <= self.reserve_frames) {
+            self.remaining_frames = WINDOWS_AFTER_GAP * self.window_frames;
             self.min_spare = usize::MAX;
             return 0;
         }
-        self.min_spare = self.min_spare.min(spare);
-        self.observed_frames += requested;
-        if self.observed_frames < self.window_frames {
+        let remaining = self.remaining_frames.saturating_sub(requested);
+        if !observing && spare < self.threshold_frames {
+            self.remaining_frames = remaining.max(self.window_frames);
             return 0;
         }
-        self.observed_frames = 0;
+        self.min_spare = self.min_spare.min(spare);
+        if remaining > 0 {
+            self.remaining_frames = remaining;
+            return 0;
+        }
+        self.remaining_frames = self.window_frames;
         std::mem::replace(&mut self.min_spare, usize::MAX) - self.reserve_frames
     }
 }
