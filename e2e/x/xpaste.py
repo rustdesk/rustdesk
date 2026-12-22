@@ -73,6 +73,7 @@ print(f"X-{v}-start: registered_names={len(start)} FileGroupDescriptorW_register
 deadline = time.time() + wait_min * 60
 seen_cm = False
 t_fl = None
+pre_copy, t_pre = start, time.time()
 while time.time() < deadline:
     if cms() and not seen_cm:
         seen_cm = True
@@ -80,7 +81,9 @@ while time.time() < deadline:
     if IsClipboardFormatAvailable(FGD):
         t_fl = time.time()
         break
-    time.sleep(1)
+    if seen_cm and time.time() - t_pre > 2:
+        pre_copy, t_pre = names(wclip.snapshot()), time.time()
+    time.sleep(0.5)
 if not t_fl:
     print(f"X-{v}: FAIL no file copy reached the clipboard within {wait_min} min (CM seen: {seen_cm})", flush=True)
     sys.exit(0)
@@ -89,6 +92,10 @@ after_fl = names(wclip.snapshot())
 fmts = wclip.formats()
 print(f"X-{v}-format-list: on the clipboard at {time.strftime('%H:%M:%S')}; formats={fmts}; "
       f"names_registered_since_start={sorted(after_fl - start)} (count {len(after_fl - start)})", flush=True)
+print(f"X-{v}-format-list-registrations: names registered between the last snapshot before the copy "
+      f"({t_fl - t_pre:.1f} s before the data object appeared) and 3 s after: {sorted(after_fl - pre_copy)} "
+      f"(count {len(after_fl - pre_copy)}); the sender's file format names already registered before the session: "
+      f"FileGroupDescriptorW={'FileGroupDescriptorW' in start} FileContents={'FileContents' in start}", flush=True)
 results = {}
 for mode in ("ole", "explorer"):
     dst = f"C:\\x-{mode}"
@@ -101,5 +108,6 @@ for mode in ("ole", "explorer"):
     print(f"X-{v}-paste-{mode}-tool: {(r.stdout + r.stderr).strip()[:1200]}", flush=True)
 end = names(wclip.snapshot())
 print(f"X-{v}-names: registered_since_start={sorted(end - start)} (count {len(end - start)}); in_use={len(end)}", flush=True)
-print(f"X-{v}-cm-log: {log_lines(USER_LOG, r'server_format_list|format_list|file_contents|clipboard context', 14)}", flush=True)
+print(f"X-{v}-cm-log-format-list: {log_lines(USER_LOG, r'server_format_list|format_data_request|clipboard context', 10)}", flush=True)
+print(f"X-{v}-cm-log-contents: {log_lines(USER_LOG, r'file_contents', 4)}", flush=True)
 print(f"X-{v}: {'PASS' if all(results.values()) else 'FAIL'} {results}", flush=True)
