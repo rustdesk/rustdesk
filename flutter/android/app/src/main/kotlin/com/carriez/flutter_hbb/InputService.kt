@@ -96,6 +96,7 @@ class InputService : AccessibilityService() {
     private var touchPath = Path()
     private var stroke: GestureDescription.StrokeDescription? = null
     private var lastTouchGestureStartTime = 0L
+    private var panGestureOpen = false
     private var mouseX = 0
     private var mouseY = 0
     private var timer = Timer()
@@ -276,6 +277,9 @@ class InputService : AccessibilityService() {
     fun onTouchInput(mask: Int, _x: Int, _y: Int) {
         when (mask) {
             TOUCH_PAN_UPDATE -> {
+                if (!panGestureOpen) {
+                    return
+                }
                 mouseX -= _x * SCREEN_INFO.scale
                 mouseY -= _y * SCREEN_INFO.scale
                 mouseX = max(0, mouseX);
@@ -283,11 +287,16 @@ class InputService : AccessibilityService() {
                 continueGesture(mouseX, mouseY)
             }
             TOUCH_PAN_START -> {
+                panGestureOpen = true
                 mouseX = max(0, _x) * SCREEN_INFO.scale
                 mouseY = max(0, _y) * SCREEN_INFO.scale
                 startGesture(mouseX, mouseY)
             }
             TOUCH_PAN_END -> {
+                if (!panGestureOpen) {
+                    return
+                }
+                panGestureOpen = false
                 endGesture(mouseX, mouseY)
                 mouseX = max(0, _x) * SCREEN_INFO.scale
                 mouseY = max(0, _y) * SCREEN_INFO.scale
