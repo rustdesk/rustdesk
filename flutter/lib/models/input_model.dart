@@ -1864,8 +1864,14 @@ class InputModel {
       // In relative mouse mode, send button events without position.
       // Use _relativeMouse.enabled.value consistently with the guard above.
       if (_relativeMouse.enabled.value) {
-        _relativeMouse
-            .sendRelativeMouseButton(_getMouseEvent(e, _kMouseEventDown));
+        final event = _getMouseEvent(e, _kMouseEventDown);
+        final buttons = event['buttons'] as int;
+        if (isAndroid &&
+            keyboardPerm &&
+            mouseButtonsToPeer(buttons).isNotEmpty) {
+          _pressedMouseButtons |= buttons;
+        }
+        _relativeMouse.sendRelativeMouseButton(event);
       } else {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
         handleMouse(_getMouseEvent(e, _kMouseEventDown), canvasPosition);
