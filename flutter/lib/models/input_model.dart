@@ -1507,6 +1507,47 @@ class InputModel {
     await _sendMouseUnchecked(type, button);
   }
 
+  // Alt+Tab takes focus before Alt is released. The release replayed then is
+  // a lone Alt tap that activates the menu bar on Windows, which swallows the
+  // next key, so tap Ctrl on the peer while Alt is still down.
+  void _maskLostRawAltRelease() {
+    if (isViewOnly || !isInputSourceFlutter) return;
+    // A key remapped to Alt reaches the peer as itself.
+    if (peerPlatform != kPeerPlatformWindows ||
+        ![
+          toReleaseRawKeys.lastLAltKeyEvent,
+          toReleaseRawKeys.lastRAltKeyEvent,
+        ].any((e) =>
+            e?.physicalKey == PhysicalKeyboardKey.altLeft ||
+            e?.physicalKey == PhysicalKeyboardKey.altRight)) {
+      return;
+    }
+    // Swapped, Meta reaches Windows as Ctrl.
+    final swapped = bind.sessionGetToggleOptionSync(
+        sessionId: sessionId, arg: 'allow_swap_key');
+    // Alt keeps the legacy modifier sync from releasing Alt before Ctrl.
+    bind.sessionInputKey(
+      sessionId: sessionId,
+      name: swapped ? 'Meta' : 'VK_CONTROL',
+      down: false,
+      press: true,
+      alt: true,
+      ctrl: false,
+      shift: false,
+      command: false,
+    );
+  }
+
+  void releaseHeldKeys() {
+    toReleaseKeys.release(handleKeyEvent);
+    if (keyboardPerm) {
+      _maskLostRawWinRelease();
+      _maskLostRawAltRelease();
+    }
+    toReleaseRawKeys.release(handleRawKeyEvent);
+    resetModifiers();
+  }
+
   void enterOrLeave(bool enter) {
     toReleaseKeys.release(handleKeyEvent);
     _maskLostRawWinRelease();
