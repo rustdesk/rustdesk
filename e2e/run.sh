@@ -8,6 +8,7 @@ case "$ITEM" in
   l4) exec "$PY" -I e2e/l4.py "$APK" "$RUNNER_TEMP/out" ;;
   l4b) exec "$PY" -I e2e/l4b.py "$APK" "$RUNNER_TEMP/out" ;;
   l4c) exec "$PY" -I e2e/l4c.py "$APK" "$RUNNER_TEMP/out" ;;
+  badkey) exec "$PY" -I e2e/badkey.py "$APK" "$RUNNER_TEMP/out" ;;
   jni) exec "$PY" -I e2e/jni.py "$APK" "$RUNNER_TEMP/out" ;;
   keys) exec "$PY" -I e2e/keys.py "$APK" "$RUNNER_TEMP/out" ;;
   l1) exec "$PY" -I e2e/l1.py "$APK" "$RUNNER_TEMP/udpping" "$RUNNER_TEMP/out" ;;
