@@ -26,8 +26,8 @@ while ((Get-Date) -lt $deadline -and -not (Get-NetTCPConnection -LocalPort 21118
 Get-CimInstance Win32_Process -Filter "Name='rustdesk.exe'" | ForEach-Object { "rustdesk.exe pid $($_.ProcessId) session $($_.SessionId): $(($_.CommandLine -split ' ')[1])" }
 "job session: $((Get-Process -Id $PID).SessionId)"
 Set-Location $PSScriptRoot
-python -u hostl4.py flood
-python -u hostl4.py legit
+$modes = if (Test-Path "$PSScriptRoot\MODES") { (Get-Content "$PSScriptRoot\MODES" -Raw).Trim() -split '\s+' } else { 'flood', 'legit' }
+foreach ($m in $modes) { python -u hostl4.py $m }
 '-- SYSTEM log: clipboard / Dropping lines (last 20, IDs redacted)'
 Get-ChildItem -Recurse -LiteralPath "$sysRoot\log" -Filter *.log -Force -ErrorAction SilentlyContinue |
     Select-String -Pattern 'Dropping|clipboard' | Select-Object -Last 20 |

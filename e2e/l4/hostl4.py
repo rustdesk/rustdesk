@@ -8,6 +8,7 @@ clipboard messages from a protocol-level controller. The --server process decode
 import os
 import socket
 import subprocess
+import re
 import sys
 import time
 
@@ -143,5 +144,34 @@ def legit():
     print("L4-host-legit-server-log:", L.log_tail(L.SYS_LOG, ["Dropping", "clipboard"], 10), flush=True)
 
 
+def diag():
+    """4 messages x 1 text entry (200 MiB each), twice: what is on the host clipboard afterwards, and the
+    server's clipboard log lines for the case."""
+    for rep in (1, 2):
+        pid = fresh_server()
+        wire, _comp = L.flood_wire(4, 1, "text")
+        conn = Conn()
+        login(conn, platform="Linux")
+        conn.pump(3)
+        marker = f"rt17760-diag-{rep}"
+        wclip.place_text(marker)
+        conn.pump(2)
+        n0 = len(L.log_tail(L.SYS_LOG, ["clipboard", "Clipboard", "Dropping"], 100000))
+        seq0 = wclip.GetClipboardSequenceNumber()
+        conn.sock.sendall(wire)
+        conn.pump(15)
+        seq1 = wclip.GetClipboardSequenceNumber()
+        open_fmts = wclip.formats()
+        open_text = L.text_size()
+        conn.close()
+        time.sleep(3)
+        lines = L.log_tail(L.SYS_LOG, ["clipboard", "Clipboard", "Dropping"], 100000)[n0:]
+        L.emit(f"L4-host-diag 4x1 text #{rep}", {
+            "sequence_changes": seq1 - seq0, "formats_before_close": open_fmts, "text_bytes_before_close": open_text,
+            "formats_after_close": wclip.formats(), "text_bytes_after_close": L.text_size(),
+            "server_log": [re.sub(r"^\[[0-9-]+ ([0-9:.]+)[0-9]{3} \+00:00\]", r"\1", l)[:200] for l in lines][-30:]})
+        del wire
+
+
 if __name__ == "__main__":
-    {"flood": flood, "legit": legit}[sys.argv[1]]()
+    {"flood": flood, "legit": legit, "diag": diag}[sys.argv[1]]()
