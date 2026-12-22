@@ -177,7 +177,7 @@ def big_case(tag, clips, settle=15):
     drops = app.app_logs('Dropping clipboard message')
     return record(tag, wire_bytes=len(data), entries=len(clips),
                   base_rss=base.get('VmRSS'), hwm_after=after.get('VmHWM'), rss_after=after.get('VmRSS'),
-                  hwm_delta=round(after['VmHWM'] - base['VmRSS'], 1) if after else None,
+                  hwm_delta=round(after['VmHWM'] - base['VmRSS'], 1) if after.get('VmHWM') else None,
                   sampled_peak_rss=round(peak, 1), sampled_peak_delta=round(peak - base['VmRSS'], 1) if peak else None,
                   samples=len(rss), process_gone=gone is not None, alive_after=app.pid() == p,
                   meminfo_before=mi0, meminfo_after=mi1, kotlin_too_large=kotlin_too_large(lines),
@@ -272,8 +272,8 @@ time.sleep(3)
 record('5-sequence', messages=N, entry_mib=SIZE >> 20, total_mib=N * SIZE >> 20, wire_bytes_each=len(one),
        reached_kotlin=admitted, seconds=round(time.time() - t0, 1), base_rss=base.get('VmRSS'),
        hwm_after=after.get('VmHWM'), rss_after=after.get('VmRSS'),
-       hwm_delta=round(after['VmHWM'] - base['VmRSS'], 1) if after else None,
-       rss_growth=round(after['VmRSS'] - base['VmRSS'], 1) if after else None, process_gone=gone is not None,
+       hwm_delta=round(after['VmHWM'] - base['VmRSS'], 1) if after.get('VmHWM') else None,
+       rss_growth=round(after['VmRSS'] - base['VmRSS'], 1) if after.get('VmRSS') else None, process_gone=gone is not None,
        rust_drop_lines=[l[-160:] for l in drops][-3:], small_copy_after=readback('5-after', m))
 
 # --- 6 over budget, 7 fits (information) ---------------------------------------------------------
