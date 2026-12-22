@@ -3239,10 +3239,14 @@ mod desktop {
             std::fs::remove_file(&path).unwrap();
             assert!(!is_owned_by_root_or(&path, &uid.to_string()));
 
-            assert!(is_owned_by_root_or(Path::new("/"), &other));
-            std::os::unix::fs::symlink("/", &path).unwrap();
-            assert_eq!(is_owned_by_root_or(&path, &other), uid == 0);
-            std::fs::remove_file(&path).unwrap();
+            use std::os::unix::fs::MetadataExt;
+            // Some build sandboxes map `/` to a non-root owner.
+            if std::fs::metadata("/").map_or(false, |meta| meta.uid() == 0) {
+                assert!(is_owned_by_root_or(Path::new("/"), &other));
+                std::os::unix::fs::symlink("/", &path).unwrap();
+                assert_eq!(is_owned_by_root_or(&path, &other), uid == 0);
+                std::fs::remove_file(&path).unwrap();
+            }
         }
 
         #[test]
