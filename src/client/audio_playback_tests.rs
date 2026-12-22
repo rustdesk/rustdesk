@@ -60,8 +60,8 @@ fn playback_catches_up_after_a_stall_without_muting() {
 
 #[test]
 fn playback_catches_up_when_delivery_resumes_in_stages() {
-    check_staged_restart(120);
-    check_staged_restart(300);
+    check_staged_restart(120, BLOCK_MS);
+    check_staged_restart(300, 30);
     check_callback_resize_during_restart();
 }
 
@@ -90,7 +90,7 @@ fn check_callback_resize_during_restart() {
     }
 }
 
-fn check_staged_restart(stall_ms: usize) {
+fn check_staged_restart(stall_ms: usize, callback_ms: usize) {
     const FIRST_BURST: usize = 20 / BLOCK_MS;
     const RESUMED_BLOCKS: usize = RESUMED_MS / BLOCK_MS;
     const RECENT_BLOCKS: usize = 100 / BLOCK_MS;
@@ -101,12 +101,12 @@ fn check_staged_restart(stall_ms: usize) {
     for _ in 0..stall_ms / BLOCK_MS {
         writer.write_output(&mut output);
     }
-    for _ in 0..FIRST_BURST {
-        pcm.append_pcm(&old);
-        writer.write_output(&mut output);
+    // The first 20 ms of sound and 10 ms of silence can share one device callback.
+    pcm.append_pcm(&old.repeat(FIRST_BURST));
+    let mut initial = vec![0.0; old.len() * callback_ms / BLOCK_MS];
+    for _ in 0..(FIRST_BURST + 1) * BLOCK_MS / callback_ms {
+        writer.write_output(&mut initial);
     }
-    // One more empty callback before the rest of the delayed packets arrive.
-    writer.write_output(&mut output);
     pcm.append_pcm(&old.repeat(stall_ms / BLOCK_MS + 1));
     for block in FIRST_BURST + 1..RESUMED_BLOCKS {
         pcm.append_pcm(if block < RESUMED_BLOCKS - RECENT_BLOCKS {

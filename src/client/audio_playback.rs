@@ -9,6 +9,7 @@ pub(super) const UNDERRUN_DECLICK_MS: usize = 5;
 pub(super) const AUDIO_PLAYBACK_LOG_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(5);
 const MILLISECONDS_PER_SECOND: usize = 1_000;
+const PACKETS_PER_SECOND: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AudioPlaybackConfig {
@@ -79,13 +80,11 @@ struct PlaybackBacklog {
 }
 
 impl PlaybackBacklog {
-    const PACKETS_PER_SECOND: usize = 100;
-
     fn new(sample_rate: u32) -> Self {
         const LAG_BUDGET_MS: u64 = 100;
         const RESERVE_MS: u64 = 40;
         let frames = |ms| (u64::from(sample_rate) * ms / MILLISECONDS_PER_SECOND as u64) as usize;
-        let packet = sample_rate as usize / Self::PACKETS_PER_SECOND;
+        let packet = sample_rate as usize / PACKETS_PER_SECOND;
         Self {
             window_frames: sample_rate as usize,
             // A short callback can leave part of the current packet in the queue.
@@ -96,14 +95,14 @@ impl PlaybackBacklog {
         }
     }
 
-    // A brief restart can use the remaining grace period but needs a full observation window.
     fn discard_frames(&mut self, queued: usize, requested: usize) -> usize {
         const WINDOWS_AFTER_GAP: usize = 2;
         const START_PACKETS: usize = 2;
         let spare = queued.saturating_sub(requested);
         let remaining = self.remaining_frames.saturating_sub(requested);
         if queued < requested || (self.min_spare != usize::MAX && spare <= self.reserve_frames) {
-            let grace = WINDOWS_AFTER_GAP * self.window_frames;
+            // Allow for a partially filled first callback and audio already queued by the device.
+            let grace = WINDOWS_AFTER_GAP * (self.window_frames - self.reserve_frames);
             let restarting =
                 self.remaining_frames > self.window_frames && self.remaining_frames < grace;
             let wait = if restarting { remaining } else { grace + spare };
@@ -113,14 +112,15 @@ impl PlaybackBacklog {
         }
         // A partly played packet and one early packet can span several callbacks.
         let observed = self.window_frames.saturating_sub(self.remaining_frames);
-        let start = START_PACKETS * self.window_frames / Self::PACKETS_PER_SECOND;
+        let start = START_PACKETS * self.window_frames / PACKETS_PER_SECOND;
         if spare < self.threshold_frames && observed < start + requested {
             self.remaining_frames = remaining.max(self.window_frames);
             self.min_spare = usize::MAX;
             return 0;
         }
         self.min_spare = self.min_spare.min(spare);
-        if remaining > 0 {
+        // A second late delivery may already be draining the queue at the deadline.
+        if remaining > 0 || spare < self.threshold_frames {
             self.remaining_frames = remaining;
             return 0;
         }
