@@ -28,6 +28,18 @@ class _Mouse extends Fake implements RustdeskImpl {
   }
 
   @override
+  Future<void> sessionHandleFlutterRawKeyEvent(
+      {required SessionID sessionId,
+      required String name,
+      required int platformCode,
+      required int positionCode,
+      required int lockModes,
+      required bool downOrUp,
+      dynamic hint}) async {
+    events.add((downOrUp ? 'keyDown' : 'keyUp', name));
+  }
+
+  @override
   Future<void> sessionSendMouse(
       {required SessionID sessionId, required String msg, dynamic hint}) async {
     final event = jsonDecode(msg);
@@ -206,6 +218,24 @@ void main() {
     await session.input.moveMouse(100, 100);
     await session.input.tap(MouseButtons.left);
     expect(mouse.events, [('', '10'), ('', '100'), ('down', '0'), ('up', '0')]);
+  });
+
+  testWidgets('typing during a selection drag uses the last position',
+      (tester) async {
+    const key = 'a';
+    const gtkScanCodeA = 38;
+    hover(4);
+    drag(4);
+    drag(54);
+    mouse.events.clear();
+
+    drag(55);
+    drag(56);
+    session.input
+        .inputRawKey(key, key.codeUnitAt(0), gtkScanCodeA, true, false);
+    release(56);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(mouse.events, [('', '56'), ('keyDown', 'a'), ('up', '0')]);
   });
 
   testWidgets('a drag ends at its last point before the next window moves',

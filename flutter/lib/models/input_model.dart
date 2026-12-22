@@ -1298,6 +1298,7 @@ class InputModel {
   /// Send Key Event
   void newKeyboardMode(
       String character, int usbHid, bool down, bool iosCapsLock) {
+    if (_pendingMouseMove != null) _flushMouseMove(endBurst: false);
     final lockModes = _buildLockModes(iosCapsLock);
     bind.sessionHandleFlutterKeyEvent(
         sessionId: sessionId,
@@ -1345,6 +1346,7 @@ class InputModel {
   /// Send raw Key Event
   void inputRawKey(String name, int platformCode, int positionCode, bool down,
       bool iosCapsLock) {
+    if (_pendingMouseMove != null) _flushMouseMove(endBurst: false);
     final lockModes = _buildLockModes(iosCapsLock);
     bind.sessionHandleFlutterRawKeyEvent(
         sessionId: sessionId,
@@ -1400,6 +1402,7 @@ class InputModel {
   void inputKey(String name, {bool? down, bool? press}) {
     if (!keyboardPerm) return;
     if (isViewCamera) return;
+    if (_pendingMouseMove != null) _flushMouseMove(endBurst: false);
     bind.sessionInputKey(
         sessionId: sessionId,
         name: name,
