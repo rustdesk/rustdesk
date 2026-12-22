@@ -1279,7 +1279,6 @@ dependencies = [
  "cacao",
  "cc",
  "dashmap 5.5.3",
- "dirs 5.0.1",
  "fsevent",
  "fuser",
  "hbb_common",
@@ -2951,8 +2950,7 @@ dependencies = [
 [[package]]
 name = "fsevent"
 version = "2.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8836d1f147a0a195bf517a5fd211ea7023d19ced903135faf6c4504f2cf8775f"
+source = "git+https://github.com/rustdesk-org/fsevent-rust?rev=c491027a537da2b968aaaebf670ae533a4230c40#c491027a537da2b968aaaebf670ae533a4230c40"
 dependencies = [
  "bitflags 1.3.2",
  "fsevent-sys",
