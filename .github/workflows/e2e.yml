@@ -17,12 +17,12 @@ env:
   MASTER_APK_FROM: "50975455179"
   # Set: copy apk-fix of FIX_SHA from this run instead of building it.
   FIX_APK_FROM: ""
-  FIX_SHA: "30f097d5f195d26cdbda72e395a9d79db8c39593"
-  FIX_LIB_RUN: "51029047725"
+  FIX_SHA: "3ee7a1a0dde75cbb03cc1e5adb9e79b642e2e04f"
+  FIX_LIB_RUN: "51037542162"
   # Empty: this run provides apk-master and apk-fix. Otherwise the run whose artifacts to reuse.
-  APK_RUN: "50975455179"
+  APK_RUN: ""
   # Test jobs to run: any of explore a1 l4 l4b l4c l1 keys jni.
-  JOBS: "keys"
+  JOBS: "a1 l4 jni"
 jobs:
   apk:
     strategy:

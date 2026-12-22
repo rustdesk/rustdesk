@@ -8,8 +8,9 @@
        the 192 MiB limit), Java OutOfMemoryErrors counted; then three small copies read back.
   E    a fresh process: one 200 MiB text entry, which the budget admits but the Java heap limit cannot
        hold (OutOfMemoryError in the JNI call); then three small copies read back, and the app's log.
-  K    3 x 20,000 key events (Map mode, down and up; the accessibility input service is off, so nothing
-       is typed), Java heap after each batch.
+  K    with the app's accessibility input service on (needed for keyboard permission): a probe key event
+       carrying text into the focused ID field, then from the home screen (nothing focused, nothing typed)
+       5 x 20,000 key events (Map mode, down and up), Java heap after each batch, then the probe again.
 """
 import json
 import os
@@ -152,12 +153,63 @@ def one_too_big(tag):
                   aborts=[l[-200:] for l in LC.new() if 'No pending exception expected' in l][:2])
 
 
+def probe(tag):
+    """Focus the Connection tab's ID field, send a key event carrying text, and look for it in the field."""
+    sh('am start -n %s/.MainActivity' % app.PKG)
+    time.sleep(4)
+    ns = app.dump()
+    tab = app.find(ns, r'^Connection\s+Tab 1 of')
+    if not tab:
+        app.keep(ns, 'probe-no-tab')
+        return 'no Connection tab'
+    app.tap(tab)
+    time.sleep(3)
+    edits = [n for n in app.dump() if n['cls'].endswith('EditText')]
+    if not edits:
+        return 'no text field'
+    app.tap(app.center(edits[0]))
+    time.sleep(2)
+    m = marker('k')
+    send(app.frame(pb.Message(key_event=pb.KeyEvent(seq=m, mode=pb.KeyboardMode.Map)).SerializeToString()))
+    time.sleep(3)
+    ns = app.dump()
+    app.keep(ns, 'probe-' + tag)
+    got = any(m in app.label(n) for n in ns)
+    sh('input keycombination 113 29')
+    sh('input keyevent 67')
+    sh('input keyevent 4')
+    time.sleep(1)
+    tab = app.find(app.dump(), r'^Share screen\s+Tab 3 of')
+    if tab:
+        app.tap(tab)
+    return 'delivered (typed into the field)' if got else 'not seen in the field'
+
+
+
+def enable_input():
+    """Switch the app's accessibility input service on and wait until the system lists it."""
+    for _ in range(6):
+        sh('settings put secure enabled_accessibility_services %s/%s.InputService' % (app.PKG, app.PKG))
+        sh('settings put secure accessibility_enabled 1')
+        time.sleep(4)
+        on = [l.strip() for l in sh('dumpsys accessibility').splitlines() if 'Enabled services' in l and 'InputService' in l]
+        if on:
+            time.sleep(4)
+            return on[0][:120]
+    return 'not enabled'
+
+
 def keys(tag):
     def wire_key(down):
         return app.frame(pb.Message(key_event=pb.KeyEvent(down=down, chr=30, mode=pb.KeyboardMode.Map)).SerializeToString())
     blob = b''.join(wire_key(i % 2 == 0) for i in range(500))
+    acc = enable_input()
+    log('  input service: %s' % acc)
+    p1 = probe(tag + '-before')
+    sh('input keyevent 3')
+    time.sleep(3)
     heap, total = [java_heap()], 0
-    for _ in range(3):
+    for _ in range(5):
         for _ in range(40):
             if not send(blob):
                 break
@@ -165,8 +217,9 @@ def keys(tag):
             time.sleep(0.05)
         time.sleep(5)
         heap.append(java_heap())
+    p2 = probe(tag + '-after')
     growth = round(heap[-1] - heap[0], 2) if None not in (heap[0], heap[-1]) else None
-    return record(tag, key_events=total, java_heap_mib_after_gc=heap, growth_mib=growth,
+    return record(tag, input_service=acc, probe_before=p1, probe_after=p2, key_events=total, java_heap_mib_after_gc=heap, growth_mib=growth,
                   bytes_per_event=round(growth * 1048576 / total, 1) if growth is not None and total else None,
                   alive=app.pid() == PID)
 
@@ -174,6 +227,8 @@ def keys(tag):
 app.boot_and_install(APK)
 app.configure('N')
 LC = app.Logcat()
+sh('settings put secure enabled_accessibility_services %s/%s.InputService' % (app.PKG, app.PKG))
+sh('settings put secure accessibility_enabled 1')
 if not start('process-1', False):
     log('FAIL: the service or the controller did not start')
     sys.exit(1)
