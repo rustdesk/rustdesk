@@ -1,0 +1,244 @@
+# Throwaway: PR #17760 retest on an Android emulator (L4 clipboard budget, L1 LAN discovery, A1 tunnel
+# capture) with the final build f4499321, master 51e32937 for A/B. Lives only on branch e2e/rt-android-retest.
+name: rt-android-retest
+on:
+  push:
+    branches: [e2e/rt-android-retest]
+    paths: [.github/workflows/e2e.yml, e2e/**]
+permissions:
+  contents: read
+  actions: read
+env:
+  ANDROID_FLUTTER_VERSION: "3.24.5"
+  NDK_VERSION: "r28c"
+  MASTER_SHA: "51e32937abebe71d2c797188e14c411c8791a03b"
+  # The earlier A1 harness's master APK (built from MASTER_SHA with the library of run 50764163152).
+  MASTER_APK_FROM: "50786799944"
+  FIX_SHA: "f449932167359f11626dcbac6e171bb8980c0e42"
+  FIX_LIB_RUN: "50940100117"
+  # Empty: this run provides apk-master and apk-fix. Otherwise the run whose artifacts to reuse.
+  APK_RUN: ""
+  # Test jobs to run: any of explore a1 l4 l1.
+  JOBS: "explore"
+jobs:
+  apk:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [master, fix]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - name: Pick the variant
+        run: |
+          b=0; [ -z "$APK_RUN" ] && [ "$VARIANT" = fix ] && b=1
+          echo "BUILD=$b" >> "$GITHUB_ENV"
+          c=0; [ -z "$APK_RUN" ] && [ "$VARIANT" = master ] && c=1
+          echo "COPY=$c" >> "$GITHUB_ENV"
+      - name: Copy the master APK of the earlier harness
+        if: env.COPY == '1'
+        run: |
+          id=$(gh api "repos/$R/actions/runs/$MASTER_APK_FROM/artifacts?name=apk-master" -q '.artifacts[0].id // empty')
+          [ -n "$id" ] || { echo "no apk-master in run $MASTER_APK_FROM"; exit 1; }
+          gh api "repos/$R/actions/artifacts/$id/zip" > "$RUNNER_TEMP/a.zip"
+          mkdir -p apk && unzip -o -q "$RUNNER_TEMP/a.zip" -d apk
+          [ "$(cat apk/SHA)" = "$MASTER_SHA" ] || { echo "apk-master is of $(cat apk/SHA)"; exit 1; }
+          sha256sum apk/*.apk
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        if: env.BUILD == '1'
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ env.FIX_SHA }}
+          persist-credentials: false
+          submodules: recursive
+      - name: Fetch the library and the bridge files
+        if: env.BUILD == '1'
+        run: |
+          git log --oneline -1
+          fetch() { # artifact dir
+            local id
+            id=$(gh api "repos/$R/actions/runs/$FIX_LIB_RUN/artifacts?name=$1" -q '.artifacts[0].id // empty')
+            [ -n "$id" ] || { echo "no artifact $1"; exit 1; }
+            gh api "repos/$R/actions/artifacts/$id/zip" > "$RUNNER_TEMP/a.zip"
+            mkdir -p "$2" && unzip -o -q "$RUNNER_TEMP/a.zip" -d "$2"
+          }
+          head=$(gh run view "$FIX_LIB_RUN" -R "$R" --json headSha -q .headSha)
+          gh run view "$FIX_LIB_RUN" -R "$R" --json headSha,name,event -q '"lib run: \(.name) \(.event) \(.headSha)"'
+          [ "$head" = "$FIX_SHA" ] || { echo "lib run is of $head, not $FIX_SHA"; exit 1; }
+          fetch bridge-artifact .
+          fetch librustdesk.so.x86_64-linux-android lib
+          ls -l lib flutter/lib/generated_bridge.dart
+          sha256sum lib/*
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        if: env.BUILD == '1'
+        with:
+          toolchain: "1.75"
+      - name: Install Java 17
+        if: env.BUILD == '1'
+        run: sudo apt-get update && sudo apt-get install -y openjdk-17-jdk-headless
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        if: env.BUILD == '1'
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.ANDROID_FLUTTER_VERSION }}
+      - name: Patch flutter
+        if: env.BUILD == '1'
+        run: |
+          cd $(dirname $(dirname $(which flutter)))
+          git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+      - name: Get Flutter packages (lockfile enforced)
+        if: env.BUILD == '1'
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
+        if: env.BUILD == '1'
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+      - name: Build the APK
+        if: env.BUILD == '1'
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
+          sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
+          sed -i "s/signingConfigs.release/signingConfigs.debug/g" ./flutter/android/app/build.gradle
+          mkdir -p ./flutter/android/app/src/main/jniLibs/x86_64
+          cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/x86_64/
+          cp $(find lib -name '*.so' | head -1) ./flutter/android/app/src/main/jniLibs/x86_64/librustdesk.so
+          mkdir -p apk
+          git status --short | head -20
+          (cd flutter && flutter build apk --release --target-platform android-x64 --split-per-abi)
+          mv flutter/build/app/outputs/flutter-apk/app-x86_64-release.apk apk/fix.apk
+          echo "$FIX_SHA" > apk/SHA
+          sha256sum apk/*.apk
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: env.BUILD == '1' || env.COPY == '1'
+        with:
+          name: apk-${{ matrix.variant }}
+          path: apk
+          retention-days: 3
+
+  explore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Pick
+        run: case " $JOBS " in *" explore "*) echo "RUN=1" >> "$GITHUB_ENV";; *) echo "RUN=0" >> "$GITHUB_ENV";; esac
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        if: env.RUN == '1'
+        with:
+          persist-credentials: false
+          sparse-checkout: e2e
+      - name: Build the UDP helper
+        if: env.RUN == '1'
+        run: |
+          ndk=${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}
+          echo "ndk: $ndk"
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang" -O2 -Wall -o "$RUNNER_TEMP/udpping" e2e/udpping.c
+          file "$RUNNER_TEMP/udpping"
+      - name: Enable KVM
+        if: env.RUN == '1'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "image $ImageOS $ImageVersion"
+      - if: env.RUN == '1'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: 6000M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
+          script: bash e2e/explore.sh "$RUNNER_TEMP/udpping" "$RUNNER_TEMP/out"
+
+  test:
+    needs: apk
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {item: a1, variant: fix}
+          - {item: l4, variant: master}
+          - {item: l4, variant: fix}
+          - {item: l1, variant: master}
+          - {item: l1, variant: fix}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+      VARIANT: ${{ matrix.variant }}
+      ITEM: ${{ matrix.item }}
+    steps:
+      - name: Pick
+        run: case " $JOBS " in *" $ITEM "*) echo "RUN=1" >> "$GITHUB_ENV";; *) echo "RUN=0" >> "$GITHUB_ENV";; esac
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        if: env.RUN == '1'
+        with:
+          persist-credentials: false
+          sparse-checkout: e2e
+      - name: Fetch the APK
+        if: env.RUN == '1'
+        run: |
+          run=${APK_RUN:-$GITHUB_RUN_ID}
+          id=$(gh api "repos/$R/actions/runs/$run/artifacts?name=apk-$VARIANT" -q '.artifacts[0].id // empty')
+          [ -n "$id" ] || { echo "no apk-$VARIANT artifact in run $run"; exit 1; }
+          gh api "repos/$R/actions/artifacts/$id/zip" > "$RUNNER_TEMP/a.zip"
+          mkdir -p "$RUNNER_TEMP/apk" && unzip -o -q "$RUNNER_TEMP/a.zip" -d "$RUNNER_TEMP/apk"
+          echo "apk-$VARIANT of run $run, tree $(cat "$RUNNER_TEMP/apk/SHA")"
+          sha256sum "$RUNNER_TEMP"/apk/*.apk
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q "protobuf==6.32.1" "zstandard==0.23.0" "pillow==11.0.0"
+          pw="p$(openssl rand -hex 10)"
+          echo "::add-mask::$pw"
+          echo "RD_PW=$pw" >> "$GITHUB_ENV"
+      - name: Build the UDP helper
+        if: env.RUN == '1' && matrix.item == 'l1'
+        run: |
+          ndk=${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang" -O2 -Wall -o "$RUNNER_TEMP/udpping" e2e/udpping.c
+      - name: Enable KVM
+        if: env.RUN == '1'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "image $ImageOS $ImageVersion"
+      - if: env.RUN == '1'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: 6000M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
+          script: bash e2e/run.sh
+      - name: Encrypt outputs
+        if: always() && env.RUN == '1'
+        run: |
+          enc="$RUNNER_TEMP/enc"; mkdir -p "$enc"
+          [ -d "$RUNNER_TEMP/out" ] || mkdir -p "$RUNNER_TEMP/out"
+          tar -czf "$RUNNER_TEMP/out.tgz" -C "$RUNNER_TEMP" out
+          k=$(openssl rand -hex 32); iv=$(openssl rand -hex 16)
+          openssl enc -aes-256-cbc -K "$k" -iv "$iv" -in "$RUNNER_TEMP/out.tgz" -out "$enc/out.tgz.enc"
+          printf '%s\n%s\n' "$k" "$iv" | openssl pkeyutl -encrypt -pubin -inkey e2e/pub.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 | base64 -w0 > "$enc/key.b64"
+          ls -l "$enc"
+      - if: always() && env.RUN == '1'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-out-${{ matrix.item }}-${{ matrix.variant }}
+          path: ${{ runner.temp }}/enc
+          retention-days: 5

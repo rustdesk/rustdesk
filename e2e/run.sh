@@ -1,0 +1,11 @@
+#!/bin/bash
+# One test per job: ITEM (a1, l4, l1) on the VARIANT APK. Runs inside the emulator step.
+set -u
+PY="$RUNNER_TEMP/venv/bin/python"
+APK="$RUNNER_TEMP/apk/$VARIANT.apk"
+case "$ITEM" in
+  a1) exec "$PY" -I e2e/a1.py "$APK" "$RUNNER_TEMP/out" ;;
+  l4) exec "$PY" -I e2e/l4.py "$APK" "$RUNNER_TEMP/out" ;;
+  l1) exec "$PY" -I e2e/l1.py "$APK" "$RUNNER_TEMP/udpping" "$RUNNER_TEMP/out" ;;
+  *) echo "unknown item $ITEM"; exit 1 ;;
+esac
