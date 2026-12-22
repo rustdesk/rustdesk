@@ -18,9 +18,9 @@ env:
   FIX_SHA: "30f097d5f195d26cdbda72e395a9d79db8c39593"
   FIX_LIB_RUN: "51029047725"
   # Empty: this run provides apk-master and apk-fix. Otherwise the run whose artifacts to reuse.
-  APK_RUN: ""
+  APK_RUN: "51025652435"
   # Test jobs to run: any of explore a1 l4 l4b l4c l1 keys jni.
-  JOBS: "a1 l4 jni"
+  JOBS: "keys"
 jobs:
   apk:
     strategy:
