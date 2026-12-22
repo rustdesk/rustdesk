@@ -118,9 +118,9 @@ impl PlaybackBacklog {
             self.min_spare = usize::MAX;
             return 0;
         }
-        // A new low at the deadline can be the start of another late delivery.
-        if remaining > 0 || spare < self.min_spare {
-            self.min_spare = self.min_spare.min(spare);
+        let no_refill = queued <= self.min_spare;
+        self.min_spare = self.min_spare.min(spare);
+        if remaining > 0 || no_refill || spare < self.threshold_frames {
             self.remaining_frames = remaining;
             return 0;
         }
