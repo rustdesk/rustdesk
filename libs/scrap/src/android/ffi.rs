@@ -310,7 +310,7 @@ pub fn call_main_service_key_event(data: &[u8]) -> JniResult<()> {
         MAIN_SERVICE_CTX.read().unwrap().as_ref(),
     ) {
         let mut env = jvm.attach_current_thread_as_daemon()?;
-        // A daemon thread is never detached, so free the array with a frame.
+        // The thread stays attached between key events, so free the array with a frame.
         env.with_local_frame(2, |env| -> JniResult<()> {
             let data = env.byte_array_from_slice(data)?;
 
