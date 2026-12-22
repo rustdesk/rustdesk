@@ -1,0 +1,9 @@
+# x11s-<b|n>: the PR CI deb image (x11s-f) with librustdesk.so replaced by a debug build of a branch head
+# (flutter,unix-file-copy-paste,linux-pkg-config), which links the system libvpx/libyuv/libaom/libopus.
+# Build: p.sh build --build-arg LIB=lib-<label>.so -t x11s-<b|n> -f x11s/Containerfile.lib .
+FROM localhost/x11s-f
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+    libvpx9 libyuv0 libaom3 libopus0 >/dev/null && rm -rf /var/lib/apt/lists/*
+ARG LIB
+COPY dl/${LIB} /usr/share/rustdesk/lib/librustdesk.so
+RUN ldd /usr/share/rustdesk/lib/librustdesk.so | grep "not found" && exit 1 || true
