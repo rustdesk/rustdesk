@@ -1144,7 +1144,9 @@ class _ImagePaintState extends State<ImagePaint> {
                   useLocalPointer: true, unzoomed: true);
               return isWindows ? scale : scale / dpr;
             }
-            final points = _legacyMacDisplayScale(widget.ffi, cache);
+            // On Web, only the overlay needs the Mac point conversion.
+            final points =
+                isWeb ? null : _legacyMacDisplayScale(widget.ffi, cache);
             if (points != null) {
               if (isViewOriginal()) return isWindows ? points : points / dpr;
               return zoom ? c.scale * points * nativeScale : nativeScale;
@@ -1533,8 +1535,7 @@ class CursorPaint extends StatelessWidget {
 
 double? _legacyMacDisplayScale(FFI ffi, CursorData? cache) {
   final pi = ffi.ffiModel.pi;
-  if (isWeb ||
-      cache == null ||
+  if (cache == null ||
       cache.pixelRatio > 0 ||
       const {kPreDefaultCursorId, kPreForbiddenCursorId}.contains(cache.id) ||
       pi.platform != kPeerPlatformMacOS) {
