@@ -27,6 +27,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run of its previous commit; master runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # ensure_cargo_fmt:
   #   name: Ensure 'cargo fmt' has been run
