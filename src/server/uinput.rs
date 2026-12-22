@@ -811,6 +811,10 @@ pub mod service {
             DataKeyboard::KeyDown(Key::Layout(_))
             | DataKeyboard::KeyUp(Key::Layout(_))
             | DataKeyboard::KeyClick(Key::Layout(_)) => "Layout(<redacted>)".to_string(),
+            DataKeyboard::KeyDown(Key::Raw(_))
+            | DataKeyboard::KeyUp(Key::Raw(_))
+            | DataKeyboard::KeyClick(Key::Raw(_))
+            | DataKeyboard::GetKeyState(Key::Raw(_)) => "Raw(<redacted>)".to_string(),
             _ => format!("{:?}", data),
         };
         log::trace!("handle_keyboard received: {}", data_desc);
