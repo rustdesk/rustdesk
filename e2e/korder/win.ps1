@@ -182,6 +182,22 @@ $keys = @(
 )
 function Sweep($b, $r) {
   foreach ($k in $keys) { Log "== KS $($k[0]) [ks-$script:mode-$b-$r]"; Ms 250; [W]::Key([byte]$k[1], [byte]$k[2], [bool]$k[3]) }
+  # Combos: press in order, release in reverse.
+  $combos = @(
+    @('Ctrl+A', @(0xA2,0x1D,0), @(0x41,0x1E,0)),
+    @('Ctrl+Shift+Left', @(0xA2,0x1D,0), @(0xA0,0x2A,0), @(0x25,0x4B,1)),
+    @('Shift+End', @(0xA0,0x2A,0), @(0x23,0x4F,1)),
+    @('RCtrl+A', @(0xA3,0x1D,1), @(0x41,0x1E,0)),
+    @('Alt+Shift', @(0xA4,0x38,0), @(0xA0,0x2A,0))
+  )
+  foreach ($c in $combos) {
+    Log "== KS $($c[0]) [ks-$script:mode-$b-$r]"; Ms 250
+    $ks = $c[1..($c.Count - 1)]
+    foreach ($k in $ks) { [W]::keybd_event([byte]$k[0], [byte]$k[1], [uint32]$k[2], [UIntPtr]::Zero); Ms 60 }
+    [array]::Reverse($ks)
+    foreach ($k in $ks) { [W]::keybd_event([byte]$k[0], [byte]$k[1], [uint32]$k[2] -bor 2, [UIntPtr]::Zero); Ms 60 }
+    Ms 150
+  }
   Log "== KS end [ks-$script:mode-$b-$r]"; Ms 400; [W]::Enter(); Ms 1000
   # Last: the Win key opens Start locally; the peer must not see it.
   Log "== KS MetaLeft [ks-$script:mode-$b-$r]"; Ms 250; [W]::Key(0x5B, 0x5B, $true); Ms 1500
