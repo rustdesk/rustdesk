@@ -11,6 +11,7 @@
 		<!--<PropertyRef Id="UpgradesFile" />-->
 
 		<PropertyRef Id="AddRemovePropertiesFile" />
+		<Property Id="MSIRESTARTMANAGERCONTROL" Secure="yes" />
 
 		<Media Id="1" Cabinet="cab1.cab" EmbedCab="yes" CompressionLevel="high" />
 		<!--$Media2Start$-->
@@ -21,7 +22,7 @@
 		<!--$Media2End$-->
 		<Icon Id="AppIcon" SourceFile="Resources\icon.ico" />
 		<CustomAction Id="BlockSelfInstalledApp" Error="!(loc.AnotherAppDialogDescription)" />
-		<util:CloseApplication Id="CloseAppForUpgrade" Target="$(var.Product).exe" CloseMessage="yes" RebootPrompt="no" />
+		<util:CloseApplication Id="CloseAppForUpgrade" Target="[ProductName].exe" CloseMessage="yes" RebootPrompt="no" />
 
 		<!-- User Interface -->
 		<WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
