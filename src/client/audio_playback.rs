@@ -79,15 +79,17 @@ struct PlaybackBacklog {
 }
 
 impl PlaybackBacklog {
+    const PACKETS_PER_SECOND: usize = 100;
+
     fn new(sample_rate: u32) -> Self {
         const LAG_BUDGET_MS: u64 = 100;
-        const PACKET_MS: u64 = 10;
         const RESERVE_MS: u64 = 40;
         let frames = |ms| (u64::from(sample_rate) * ms / MILLISECONDS_PER_SECOND as u64) as usize;
+        let packet = sample_rate as usize / Self::PACKETS_PER_SECOND;
         Self {
             window_frames: sample_rate as usize,
             // A short callback can leave part of the current packet in the queue.
-            threshold_frames: frames(LAG_BUDGET_MS + PACKET_MS),
+            threshold_frames: frames(LAG_BUDGET_MS) + packet,
             reserve_frames: frames(RESERVE_MS),
             remaining_frames: sample_rate as usize,
             min_spare: usize::MAX,
@@ -106,8 +108,13 @@ impl PlaybackBacklog {
             return 0;
         }
         let remaining = self.remaining_frames.saturating_sub(requested);
-        if !observing && spare < self.threshold_frames {
+        // One early packet can cross the threshold for a packet interval.
+        // Only tolerate dips once the high readings span a full packet interval.
+        let observed = self.window_frames.saturating_sub(self.remaining_frames);
+        let packet = self.window_frames / Self::PACKETS_PER_SECOND;
+        if spare < self.threshold_frames && observed < packet + requested {
             self.remaining_frames = remaining.max(self.window_frames);
+            self.min_spare = usize::MAX;
             return 0;
         }
         self.min_spare = self.min_spare.min(spare);

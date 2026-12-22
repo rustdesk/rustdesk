@@ -48,19 +48,24 @@ fn playback_catches_up_after_a_stall_without_muting() {
             &recent
         });
         writer.write_output(&mut output);
+        if elapsed < RESUMED_MS - RECENT_MS {
+            assert!(output
+                .iter()
+                .zip(&old)
+                .all(|(actual, expected)| (actual - expected).abs() <= f32::EPSILON));
+        }
     }
     assert_eq!(&output[output.len() - CHANNELS..], &OPPOSITE_ACTIVE_FRAME);
 }
 
 #[test]
 fn playback_stays_continuous_when_packets_arrive_late_again() {
-    const DELAY_AND_PERIOD_MS: [(usize, usize); 2] = [(100, 3_000), (120, 2_000)];
-    for (delay, period) in DELAY_AND_PERIOD_MS {
-        check_repeated_delay(delay, period);
-    }
+    check_repeated_delay(100, 3_000, None);
+    check_repeated_delay(120, 2_000, None);
+    check_repeated_delay(100, 3_000, Some(1_500));
 }
 
-fn check_repeated_delay(delay_ms: usize, period_ms: usize) {
+fn check_repeated_delay(delay_ms: usize, period_ms: usize, early_packet_ms: Option<usize>) {
     let (pcm, mut writer) = playback();
     let block = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
     let mut output = vec![0.0_f32; block.len()];
@@ -72,8 +77,13 @@ fn check_repeated_delay(delay_ms: usize, period_ms: usize) {
     for _ in 0..delay_ms / BLOCK_MS {
         pcm.append_pcm(&block);
     }
-    for _ in (delay_ms..period_ms).step_by(BLOCK_MS) {
-        pcm.append_pcm(&block);
+    for elapsed in (delay_ms..period_ms).step_by(BLOCK_MS) {
+        if early_packet_ms == Some(elapsed + BLOCK_MS) {
+            pcm.append_pcm(&block);
+        }
+        if early_packet_ms != Some(elapsed) {
+            pcm.append_pcm(&block);
+        }
         writer.write_output(&mut output);
     }
     for _ in 0..delay_ms / BLOCK_MS {
