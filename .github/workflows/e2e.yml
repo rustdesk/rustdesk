@@ -19,7 +19,7 @@ env:
   # Empty: this run provides apk-master and apk-fix. Otherwise the run whose artifacts to reuse.
   APK_RUN: "50975455179"
   # Test jobs to run: any of explore a1 l4 l1.
-  JOBS: "a1 l4 l1"
+  JOBS: "l4 l1"
 jobs:
   apk:
     strategy:

@@ -94,8 +94,9 @@ def tap(xy):
 
 def handle_anr(ns):
     labels = [label(n) for n in ns]
-    if any("isn't responding" in l for l in labels) and find(ns, r'^Close app$'):
-        log('  closing an app that is not responding')
+    if any(("isn't responding" in l) or ('keeps stopping' in l) or ('has stopped' in l) for l in labels) \
+            and find(ns, r'^Close app$'):
+        log('  closing a "not responding" / "keeps stopping" dialog')
         tap(find(ns, r'^Close app$'))
         time.sleep(6)
         return True
@@ -197,11 +198,15 @@ def pid():
 
 
 def app_logs(pattern):
-    """Lines of the app's own (Rust) log files that match an extended regex."""
-    files = sh("find /data/user/0/%s /data/media/0 -name '*.log' 2>/dev/null" % PKG).split()
-    if not files:
-        return []
-    return sh("grep -h -E '%s' %s 2>/dev/null" % (pattern, ' '.join(files))).splitlines()
+    """Lines of the app's own (Rust) log files that match an extended regex. Release builds write them
+    through Kotlin into the log folder picked at the first start (shared storage), or the app's dir."""
+    return sh("grep -r -h -I -E '%s' /data/media/0 /data/user/0/%s 2>/dev/null" % (pattern, PKG),
+              timeout=60).splitlines()
+
+
+def app_log_files():
+    return sh("grep -r -l -I -E 'rendezvous|lan discovery|Dropping clipboard' /data/media/0 /data/user/0/%s "
+              "2>/dev/null | head -5" % PKG, timeout=60).split()
 
 
 class Logcat:

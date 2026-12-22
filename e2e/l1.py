@@ -79,7 +79,7 @@ def pong(data, frm):
         s = {k: pd.get(k, b'').decode(errors='replace') for k in range(1, 8)}
     except Exception as e:
         return {'from': frm, 'unparsed': '%s' % e, 'bytes': len(data)}
-    return {'from': frm, 'cmd': s[1], 'id': mask(s[3]), 'mac': mask_mac(s[2]), 'hostname': mask(s[5]),
+    return {'from': frm, 'cmd': s[1], 'id': '<%d digits>' % len(s[3]), 'mac': mask_mac(s[2]), 'hostname': mask(s[5]),
             'username': mask(s[4]), 'platform': s[6], 'bytes': len(data)}
 
 
@@ -130,7 +130,7 @@ for _ in range(30):
         break
     time.sleep(2)
 log('UDP 21119 bound: %s' % [l.split()[1] for l in sh('cat /proc/net/udp').splitlines() if ':527F ' in l.upper()])
-log('listener log: %s' % [l[-60:] for l in app.app_logs('lan discovery listener')][-2:])
+log('listener log: %s in %s' % ([l[-60:] for l in app.app_logs('lan discovery listener')][-2:], app.app_log_files()))
 net = sh('ip -4 addr; echo; ip rule; echo; ip route show table all | grep -v -E "^(local|broadcast|unreachable|multicast) |fe80|ff00"')
 save('net-before.txt', net)
 for l in sh('ip -4 -br addr').splitlines():

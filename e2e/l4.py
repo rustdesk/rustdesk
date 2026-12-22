@@ -5,17 +5,18 @@
 
 The app runs as the controlled side with a permanent password; one protocol controller holds a
 remote-desktop session over 127.0.0.1:21118 (adb forward) and sends MultiClipboards messages.
-Checks, in one app process:
+Checks (the app is restarted if a case crashes it):
   1-4  ordinary copies (text, text+HTML, image+text, image only) still reach the phone; text is read
        back by pasting into the app's Connection tab ID field. Kotlin applies text and HTML only and
        ignores image formats (RdClipboardManager.rustUpdateClipboard), on master too.
-  5    26 messages in a row, each one 24 MiB text entry (624 MiB in all, over the 576 MiB budget):
-       Android decodes them one at a time on the connection task, so all 26 must be admitted; a
-       reservation that was never returned would refuse the 25th, 26th and the small copy after.
-  6    one message with four 200 MiB text entries (the L4 repro size): dropped before decoding on the
+  5    one message with four 200 MiB text entries (the L4 repro size): dropped before decoding on the
        fix, memory flat; master decodes it. Then a small copy must still be applied.
-  7    (information) one message with one 200 MiB text entry, which fits the budget on both builds.
-Memory: VmHWM reset with clear_refs before each of 5-7, VmRSS sampled on the device every ~0.1 s.
+  6    (information) one message with one 200 MiB text entry, which fits the budget on both builds.
+  7    10 messages in a row, each one 8 MiB text entry, then a small copy: all must reach Kotlin and the
+       small copy must be applied. After each message a GC is forced (SIGUSR1) and the Java heap is read:
+       run 50977020694 showed every received message staying in the Java heap (master too), which
+       caps how much clipboard data one app process can receive in total.
+Memory: VmHWM reset with clear_refs before 5 and 6, VmRSS sampled on the device every ~0.1 s.
 """
 import io
 import json
@@ -71,6 +72,17 @@ def meminfo(tag):
         if m:
             out[key] = round(int(m.group(1)) / 1024, 1)
     return out
+
+
+def java_heap():
+    """Java heap allocated (MiB) after a forced GC: SIGUSR1 makes ART collect garbage."""
+    p = app.pid()
+    if not p:
+        return None
+    sh('kill -10 %s' % p)
+    time.sleep(2)
+    m = re.search(r'^\s*Dalvik Heap(?:\s+\d+){5}\s+(\d+)\s+(\d+)\s+(\d+)', sh('dumpsys meminfo %s' % p), re.M)
+    return round(int(m.group(2)) / 1024, 1) if m else None
 
 
 SAMPLER = r'''p=$1; n=$2; i=0
@@ -137,6 +149,19 @@ def ensure_app():
     return CTL.result.get('login') == 'ok'
 
 
+def send(data):
+    try:
+        CTL.send_raw(data)
+        return True
+    except OSError as e:
+        log('  send failed: %s: %s' % (type(e).__name__, e))
+        return False
+
+
+def small_copy(m):
+    return send(wire([text_clip(m)]))
+
+
 def readback(tag, want):
     if not ensure_app():
         return 'app not running'
@@ -167,7 +192,7 @@ def big_case(tag, clips, settle=15):
     s = Sampler(p, tag)
     time.sleep(1)
     t0 = time.time()
-    CTL.send_raw(data)
+    sent = send(data)
     time.sleep(settle)
     after = mem(p) if app.pid() == p else {}
     rss, gone = s.stop()
@@ -175,7 +200,7 @@ def big_case(tag, clips, settle=15):
     lines = LC.new()
     peak = max((x[1] for x in rss), default=0)
     drops = app.app_logs('Dropping clipboard message')
-    return record(tag, wire_bytes=len(data), entries=len(clips),
+    return record(tag, sent=sent, wire_bytes=len(data), entries=len(clips),
                   base_rss=base.get('VmRSS'), hwm_after=after.get('VmHWM'), rss_after=after.get('VmRSS'),
                   hwm_delta=round(after['VmHWM'] - base['VmRSS'], 1) if after.get('VmHWM') else None,
                   sampled_peak_rss=round(peak, 1), sampled_peak_delta=round(peak - base['VmRSS'], 1) if peak else None,
@@ -207,6 +232,7 @@ PID = app.pid()
 CTL = app.open_ctl('e2eclip')
 log('controller login: %s; app pid found: %s; base %s' % (json.dumps(CTL.result), bool(PID), json.dumps(mem(PID))))
 time.sleep(8)
+log('Java heap after GC at the start: %s MiB; app log files: %s' % (java_heap(), app.app_log_files()))
 
 # --- 1-4 ordinary copies -------------------------------------------------------------------------
 m = marker('t')
@@ -242,59 +268,48 @@ time.sleep(4)
 ev = app_events(LC.new())
 record('4-image-only', kotlin_no_text=sum('No text content in clipboard' in l for l in ev), events=ev[-6:])
 
-# --- 5 many messages in a row --------------------------------------------------------------------
-N, SIZE = 26, 24 << 20
+# --- 5 over budget, 6 fits (information) ---------------------------------------------------------
+BIG = 200 << 20
+big = text_clip('A' * BIG)
+log('200 MiB text entry: zstd %d bytes' % len(big.content))
+for tag, clips in (('5-over-budget-4x200MiB', [big] * 4), ('6-fits-1x200MiB', [big])):
+    r = big_case(tag, clips)
+    m = marker(tag[0])
+    if ensure_app():
+        small_copy(m)
+        time.sleep(3)
+    r['small_copy_after'] = readback(tag + '-after', m)
+    r['java_heap_after_small_copy'] = java_heap()
+    log('  %s: small copy after: %s' % (tag, r['small_copy_after']))
+
+# --- 7 several messages in a row -----------------------------------------------------------------
+N, SIZE = 10, 8 << 20
 one = wire([text_clip('B' * SIZE)])
+ensure_app()
 LC.new()
-sh('echo 5 > /proc/%s/clear_refs' % PID)
-time.sleep(1)
-base = mem(PID)
-s = Sampler(PID, '5-sequence')
-admitted, t0 = 0, time.time()
+heap = [java_heap()]
+reached, t0 = 0, time.time()
 for i in range(N):
-    CTL.send_raw(one)
+    if not send(one):
+        break
     end = time.time() + 30
     got = 0
     while time.time() < end and not got:
         time.sleep(0.3)
         got = kotlin_too_large(LC.new())
-    admitted += got
+    reached += got
     if not got:
         log('  message %d: no Kotlin warning within 30 s' % (i + 1))
-time.sleep(3)
-admitted += kotlin_too_large(LC.new())
-after = mem(PID) if app.pid() == PID else {}
-rss, gone = s.stop()
-drops = app.app_logs('Dropping clipboard message')
+    heap.append(java_heap())
+time.sleep(2)
+reached += kotlin_too_large(LC.new())
 m = marker('s')
-CTL.send(pb.Message(multi_clipboards=pb.MultiClipboards(clipboards=[text_clip(m)])))
+small_copy(m)
 time.sleep(3)
-record('5-sequence', messages=N, entry_mib=SIZE >> 20, total_mib=N * SIZE >> 20, wire_bytes_each=len(one),
-       reached_kotlin=admitted, seconds=round(time.time() - t0, 1), base_rss=base.get('VmRSS'),
-       hwm_after=after.get('VmHWM'), rss_after=after.get('VmRSS'),
-       hwm_delta=round(after['VmHWM'] - base['VmRSS'], 1) if after.get('VmHWM') else None,
-       rss_growth=round(after['VmRSS'] - base['VmRSS'], 1) if after.get('VmRSS') else None, process_gone=gone is not None,
-       rust_drop_lines=[l[-160:] for l in drops][-3:], small_copy_after=readback('5-after', m))
-
-# --- 6 over budget, 7 fits (information) ---------------------------------------------------------
-BIG = 200 << 20
-big = text_clip('A' * BIG)
-log('200 MiB text entry: zstd %d bytes' % len(big.content))
-r6 = big_case('6-over-budget-4x200MiB', [big] * 4)
-m = marker('o')
-if ensure_app():
-    CTL.send(pb.Message(multi_clipboards=pb.MultiClipboards(clipboards=[text_clip(m)])))
-    time.sleep(3)
-r6['small_copy_after'] = readback('6-after', m)
-log('  6: small copy after: %s' % r6['small_copy_after'])
-
-r7 = big_case('7-fits-1x200MiB', [big])
-m = marker('f')
-if ensure_app():
-    CTL.send(pb.Message(multi_clipboards=pb.MultiClipboards(clipboards=[text_clip(m)])))
-    time.sleep(3)
-r7['small_copy_after'] = readback('7-after', m)
-log('  7: small copy after: %s' % r7['small_copy_after'])
+record('7-sequence-10x8MiB', messages=N, entry_mib=SIZE >> 20, wire_bytes_each=len(one), reached_kotlin=reached,
+       java_heap_alloc_mib_after_gc=heap, seconds=round(time.time() - t0, 1), alive=app.pid() == PID,
+       rust_drop_lines=[l[-160:] for l in app.app_logs('Dropping clipboard message')][-3:],
+       small_copy_after=readback('7-after', m), events=app_events(LC.new())[-8:])
 
 keep(app.dump(), 'end')
 save('app-clipboard-log.txt', '\n'.join(app.app_logs('[Cc]lipboard')))
@@ -303,7 +318,8 @@ with open(os.path.join(OUT, 'results.json'), 'w') as f:
 log('--- summary (VARIANT=%s)' % os.environ.get('VARIANT', '?'))
 for r in RESULTS:
     keys = ('readback', 'kotlin_no_text', 'reached_kotlin', 'small_copy_after', 'hwm_delta', 'rss_after', 'base_rss',
-            'sampled_peak_delta', 'alive_after', 'process_gone', 'rust_drop_lines', 'kotlin_too_large')
+            'sampled_peak_delta', 'alive_after', 'process_gone', 'rust_drop_lines', 'kotlin_too_large',
+            'java_heap_alloc_mib_after_gc', 'java_heap_after_small_copy', 'alive')
     log('%-26s %s' % (r['step'], json.dumps({k: r[k] for k in keys if k in r})))
 CTL.close()
 LC.p.terminate()
