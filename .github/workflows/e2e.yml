@@ -13,12 +13,14 @@ env:
   NDK_VERSION: "r28c"
   MASTER_SHA: "51e32937abebe71d2c797188e14c411c8791a03b"
   # The earlier A1 harness's master APK (built from MASTER_SHA with the library of run 50764163152),
-  # as copied by run 51025652435.
-  MASTER_APK_FROM: "51025652435"
+  # as copied by run 50975455179.
+  MASTER_APK_FROM: "50975455179"
+  # Set: copy apk-fix of FIX_SHA from this run instead of building it.
+  FIX_APK_FROM: ""
   FIX_SHA: "30f097d5f195d26cdbda72e395a9d79db8c39593"
   FIX_LIB_RUN: "51029047725"
   # Empty: this run provides apk-master and apk-fix. Otherwise the run whose artifacts to reuse.
-  APK_RUN: "51025652435"
+  APK_RUN: "50975455179"
   # Test jobs to run: any of explore a1 l4 l4b l4c l1 keys jni.
   JOBS: "keys"
 jobs:
@@ -39,15 +41,18 @@ jobs:
           b=0; [ -z "$APK_RUN" ] && [ "$VARIANT" = fix ] && b=1
           echo "BUILD=$b" >> "$GITHUB_ENV"
           c=0; [ -z "$APK_RUN" ] && [ "$VARIANT" = master ] && c=1
+          [ -z "$APK_RUN" ] && [ "$VARIANT" = fix ] && [ -n "$FIX_APK_FROM" ] && { b=0; c=1; echo "BUILD=0" >> "$GITHUB_ENV"; }
           echo "COPY=$c" >> "$GITHUB_ENV"
       - name: Copy the master APK of the earlier harness
         if: env.COPY == '1'
         run: |
-          id=$(gh api "repos/$R/actions/runs/$MASTER_APK_FROM/artifacts?name=apk-master" -q '.artifacts[0].id // empty')
-          [ -n "$id" ] || { echo "no apk-master in run $MASTER_APK_FROM"; exit 1; }
+          from=$MASTER_APK_FROM; want=$MASTER_SHA
+          [ "$VARIANT" = fix ] && { from=$FIX_APK_FROM; want=$FIX_SHA; }
+          id=$(gh api "repos/$R/actions/runs/$from/artifacts?name=apk-$VARIANT" -q '.artifacts[0].id // empty')
+          [ -n "$id" ] || { echo "no apk-$VARIANT in run $from"; exit 1; }
           gh api "repos/$R/actions/artifacts/$id/zip" > "$RUNNER_TEMP/a.zip"
           mkdir -p apk && unzip -o -q "$RUNNER_TEMP/a.zip" -d apk
-          [ "$(cat apk/SHA)" = "$MASTER_SHA" ] || { echo "apk-master is of $(cat apk/SHA)"; exit 1; }
+          [ "$(cat apk/SHA)" = "$want" ] || { echo "apk-$VARIANT is of $(cat apk/SHA)"; exit 1; }
           sha256sum apk/*.apk
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         if: env.BUILD == '1'
