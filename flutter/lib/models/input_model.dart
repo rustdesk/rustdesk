@@ -753,7 +753,18 @@ class InputModel {
     }
   }
 
+  // The Windows KeyEvent stream loses Shift when its press, a letter and its
+  // release arrive together, as auto-type and scripted input send them: the
+  // engine synthesizes a Shift release before the letter and then drops the
+  // real one. Raw events carry each message as sent, and map mode needs only
+  // their scan codes.
+  bool get windowsRawKeys =>
+      !isWeb && defaultTargetPlatform == TargetPlatform.windows;
+  bool get _windowsRawMapMode =>
+      windowsRawKeys && isInputSourceFlutter && keyboardMode == kKeyMapMode;
+
   KeyEventResult handleRawKeyEvent(RawKeyEvent e) {
+    if (windowsRawKeys && !_windowsRawMapMode) return KeyEventResult.ignored;
     if (_localFlutterShortcuts.tryDispatchRaw(e)) return KeyEventResult.handled;
     if (isViewOnly) {
       if (isWeb && !isInputSourceFlutter) return KeyEventResult.ignored;
@@ -769,6 +780,14 @@ class InputModel {
       }
     }
     _syncFlutterShortcutModifiersAfterViewOnly(e.physicalKey, raw: true);
+    // Same as handleKeyEvent: the local Win key would take focus from Flutter.
+    if (windowsRawKeys &&
+        (e.physicalKey == PhysicalKeyboardKey.metaLeft ||
+            e.physicalKey == PhysicalKeyboardKey.metaRight)) {
+      // A key pressed with it has recorded Meta.
+      if (e is RawKeyUpEvent) command = false;
+      return KeyEventResult.handled;
+    }
 
     if (_relativeMouse.handleRawKeyEvent(e)) {
       return KeyEventResult.handled;
@@ -850,6 +869,7 @@ class InputModel {
   }
 
   KeyEventResult handleKeyEvent(KeyEvent e) {
+    if (_windowsRawMapMode) return KeyEventResult.handled;
     if (_localFlutterShortcuts.tryDispatch(e)) return KeyEventResult.handled;
     if (isViewOnly) {
       if (isWeb && !isInputSourceFlutter) return KeyEventResult.ignored;
@@ -1316,6 +1336,10 @@ class InputModel {
       RawKeyEventDataWindows newData = e.data as RawKeyEventDataWindows;
       positionCode = newData.scanCode;
       platformCode = newData.keyCode;
+      // Windows marks NumLock extended and gives Pause NumLock's scan code.
+      // Send the codes rdev and the KeyEvent path use: 0x45 and none.
+      if (platformCode == 0x90) positionCode = 0x45;
+      if (platformCode == 0x13) positionCode = 0;
     } else if (e.data is RawKeyEventDataLinux) {
       RawKeyEventDataLinux newData = e.data as RawKeyEventDataLinux;
       // scanCode and keyCode of RawKeyEventDataLinux are incorrect.
