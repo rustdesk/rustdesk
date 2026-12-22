@@ -184,9 +184,6 @@ fn read_dir_recursive(
         for entry in fd.entries.iter() {
             match entry.entry_type.enum_value() {
                 Ok(FileType::File) => {
-                    if is_special_file(&path.join(&entry.name)) {
-                        continue;
-                    }
                     let mut entry = entry.clone();
                     entry.name = get_string(&prefix.join(entry.name));
                     files.push(entry);
@@ -686,7 +683,10 @@ impl TransferJob {
         let (files, total_size) = match &data_source {
             DataSource::FilePath(p) => {
                 let p = p.to_str().ok_or(anyhow!("Invalid path"))?;
-                let files = get_recursive_files(p, show_hidden)?;
+                let mut files = get_recursive_files(p, show_hidden)?;
+                // Not in the listing itself: a folder delete lists with it and must remove these.
+                let dir = Path::new(p);
+                files.retain(|f| f.name.is_empty() || !is_special_file(&dir.join(&f.name)));
                 let total_size = files.iter().map(|x| x.size).sum();
                 (files, total_size)
             }
@@ -1886,9 +1886,39 @@ mod tests {
         let fifo = std::ffi::CString::new(get_string(&root.join(".fifo"))).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
 
-        let files = get_recursive_files(&get_string(&root.path), true).unwrap();
-        let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
+        let source = DataSource::FilePath(root.path.clone());
+        let job = TransferJob::new_read(
+            1,
+            JobType::Generic,
+            String::new(),
+            source,
+            0,
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+        let names: Vec<_> = job.files().iter().map(|file| file.name.as_str()).collect();
         assert_eq!(names, ["file"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_folder_removes_its_sockets_and_fifos() {
+        let root = TestTempDir::new("rd_sdel");
+        let dir = root.join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("file"), b"data").unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(dir.join(".socket")).unwrap();
+        let fifo = std::ffi::CString::new(get_string(&dir.join(".fifo"))).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+
+        // The controller's folder delete: list every file, remove each, then the folders.
+        for file in get_recursive_files(&get_string(&dir), true).unwrap() {
+            remove_file(&get_string(&dir.join(&file.name))).unwrap();
+        }
+        remove_all_empty_dir(&dir).unwrap();
+        assert!(!dir.exists());
     }
 
     #[tokio::test]
