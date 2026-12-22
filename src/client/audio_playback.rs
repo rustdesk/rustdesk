@@ -96,8 +96,7 @@ impl PlaybackBacklog {
         }
     }
 
-    // Give recurring jitter an extra second after a gap. Count from the end
-    // of the queued audio, keeping the same deadline through a brief restart.
+    // A brief restart can use the remaining grace period but needs a full observation window.
     fn discard_frames(&mut self, queued: usize, requested: usize) -> usize {
         const WINDOWS_AFTER_GAP: usize = 2;
         const START_PACKETS: usize = 2;
@@ -107,7 +106,8 @@ impl PlaybackBacklog {
             let grace = WINDOWS_AFTER_GAP * self.window_frames;
             let restarting =
                 self.remaining_frames > self.window_frames && self.remaining_frames < grace;
-            self.remaining_frames = if restarting { remaining } else { grace + spare };
+            let wait = if restarting { remaining } else { grace + spare };
+            self.remaining_frames = wait.max(self.window_frames);
             self.min_spare = usize::MAX;
             return 0;
         }

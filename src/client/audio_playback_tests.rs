@@ -16,6 +16,7 @@ const TRANSITION_FRAMES: usize =
 const MAX_SAMPLE_STEP: f32 = 0.01;
 const BLOCK_MS: usize = 10;
 const BLOCK_FRAMES: usize = SAMPLE_RATE as usize * BLOCK_MS / super::MILLISECONDS_PER_SECOND;
+const RESUMED_MS: usize = 2_000;
 
 fn playback() -> (AudioBuffer, AudioPlaybackWriter) {
     let config = AudioPlaybackConfig {
@@ -30,7 +31,6 @@ fn playback() -> (AudioBuffer, AudioPlaybackWriter) {
 #[test]
 fn playback_catches_up_after_a_stall_without_muting() {
     const STALL_MS: usize = 300;
-    const RESUMED_MS: usize = 2_000;
     const RECENT_MS: usize = 100;
     let (pcm, mut writer) = playback();
     let old = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
@@ -62,11 +62,37 @@ fn playback_catches_up_after_a_stall_without_muting() {
 fn playback_catches_up_when_delivery_resumes_in_stages() {
     check_staged_restart(120);
     check_staged_restart(300);
+    check_callback_resize_during_restart();
+}
+
+fn check_callback_resize_during_restart() {
+    const INITIAL_MS: usize = 960;
+    const LARGE_FRAMES: usize = 3_072;
+    const SMALL_FRAMES: usize = 64;
+    const FIRST_BURST: usize = 20 / BLOCK_MS;
+    const BACKLOG: usize = 300 / BLOCK_MS;
+    let (pcm, mut writer) = playback();
+    let block = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
+    let mut output = vec![0.0_f32; block.len()];
+    writer.write_output(&mut output);
+    for _ in 0..INITIAL_MS / BLOCK_MS {
+        pcm.append_pcm(&block);
+        writer.write_output(&mut output);
+    }
+    writer.write_output(&mut vec![0.0_f32; LARGE_FRAMES * CHANNELS]);
+    pcm.append_pcm(&block.repeat(FIRST_BURST));
+    writer.write_output(&mut [0.0_f32; SMALL_FRAMES * CHANNELS]);
+    pcm.append_pcm(&block.repeat(BACKLOG));
+    for _ in 0..RESUMED_MS / BLOCK_MS {
+        pcm.append_pcm(&block);
+        writer.write_output(&mut output);
+        assert_eq!(&output[output.len() - CHANNELS..], &ACTIVE_FRAME);
+    }
 }
 
 fn check_staged_restart(stall_ms: usize) {
     const FIRST_BURST: usize = 20 / BLOCK_MS;
-    const RESUMED_BLOCKS: usize = 2_000 / BLOCK_MS;
+    const RESUMED_BLOCKS: usize = RESUMED_MS / BLOCK_MS;
     const RECENT_BLOCKS: usize = 100 / BLOCK_MS;
     let (pcm, mut writer) = playback();
     let old = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
