@@ -750,8 +750,6 @@ class FileController {
   Future<void> _downloadEmptyDirectories(
       Entry entry, int jobID, DirectoryData destination) async {
     try {
-      final needsLegacyScan = !AndroidDocuments.isPath(entry.path) &&
-          versionCmp(rootState.target!.ffiModel.pi.version, '1.5.6') < 0;
       List<FileDirectory> emptyDirs = const [];
       try {
         emptyDirs = await fileFetcher.readEmptyDirs(entry.path, false, true);
@@ -761,28 +759,14 @@ class FileController {
         debugPrint('Failed to read empty directories for ${entry.path}: $err');
         showToast('Some empty directories in ${entry.name} may be missing.');
       }
-      List<FileDirectory> legacyEmptyDirs = const [];
-      if (needsLegacyScan) {
-        // Older peers count hidden links as contents even though they skip them.
-        try {
-          legacyEmptyDirs =
-              await fileFetcher.readEmptyDirs(entry.path, false, false);
-        } on FormatException {
-          rethrow;
-        } catch (err) {
-          debugPrint(
-              'Failed to read legacy empty directories for ${entry.path}: $err');
-          showToast('Some empty directories in ${entry.name} may be missing.');
-        }
-      }
       final localRoot = PathUtil.join(destination.directory.path, entry.name,
           destination.options.isWindows);
-      final paths = [...emptyDirs, ...legacyEmptyDirs]
+      final paths = emptyDirs
           .map((dir) => DownloadPaths.mapDirectory(
               entry.path, dir.path, localRoot,
               remoteWindows: options.value.isWindows,
               localWindows: destination.options.isWindows))
-          .toSet();
+          .toList();
       for (final path in paths) {
         await DownloadPaths.ensureNoLinks(destination.directory.path, path);
       }

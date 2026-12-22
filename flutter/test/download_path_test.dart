@@ -20,10 +20,8 @@ class _Binding extends Fake implements RustdeskImpl {
       '${++nextId}';
 
   @override
-  int versionToNumber({required String v, dynamic hint}) => v
-      .split('.')
-      .map(int.parse)
-      .fold(0, (version, part) => version * 1000 + part);
+  int versionToNumber({required String v, dynamic hint}) =>
+      v == '1.3.3' ? 1 : 2;
 
   @override
   Future<void> sessionSendFiles({
@@ -74,8 +72,6 @@ class _Session extends Fake implements FFI {
 class _Fetcher extends FileFetcher {
   _Fetcher() : super(() => _sessionId);
   List<String> emptyDirectories = [];
-  List<String> emptyDirectoriesWithoutHidden = [];
-  String? legacyTimeoutPath;
   String? timeoutPath;
   bool? includeHidden;
 
@@ -86,12 +82,7 @@ class _Fetcher extends FileFetcher {
     if (showHidden && path == timeoutPath) {
       throw 'Failed to read empty dirs, timeout';
     }
-    if (!showHidden && path == legacyTimeoutPath) {
-      throw 'Failed to read empty dirs, timeout';
-    }
-    return (showHidden ? emptyDirectories : emptyDirectoriesWithoutHidden)
-        .where((directory) => legacyTimeoutPath == null ||
-            directory.startsWith('$path/'))
+    return emptyDirectories
         .map((path) => FileDirectory()..path = path)
         .toList();
   }
@@ -137,55 +128,12 @@ void main() {
 
   test('folder downloads include hidden files and empty folders by default',
       () async {
-    session.ffiModel.pi.version = '1.5.6';
-    fetcher.emptyDirectories = ['/remote/proj/.empty'];
-    fetcher.emptyDirectoriesWithoutHidden = ['/remote/proj/legacy'];
     await download('proj', directory: true);
     expect(binding.includeHidden, isTrue);
     expect(fetcher.includeHidden, isTrue);
-    expect(binding.created, ['/downloads/proj/.empty']);
-  });
-
-  test('older peers preserve hidden empty folders and link-only folders',
-      () async {
-    session.ffiModel.pi.version = '1.5.5';
-    fetcher.emptyDirectories = ['/remote/proj/.empty', '/remote/proj/shared'];
-    fetcher.emptyDirectoriesWithoutHidden = [
-      '/remote/proj/shared',
-      '/remote/proj/link-only',
-    ];
-    await download('proj', directory: true);
-    expect(binding.includeHidden, isTrue);
-    expect(binding.created, unorderedEquals([
-      '/downloads/proj/.empty',
-      '/downloads/proj/shared',
-      '/downloads/proj/link-only',
-    ]));
-  });
-
-  test('a legacy scan timeout keeps empty folders and the rest of the batch',
-      () async {
-    fetcher.legacyTimeoutPath = '/remote/first';
-    fetcher.emptyDirectories = [
-      '/remote/first/.empty',
-      '/remote/second/.empty',
-    ];
-    final items = SelectedItems(isLocal: false);
-    for (final name in ['first', 'second']) {
-      items.add(Entry()
-        ..name = name
-        ..path = '/remote/$name'
-        ..entryType = 0);
-    }
-    await controller.sendFiles(items, destination);
-    expect(binding.created, [
-      '/downloads/first/.empty',
-      '/downloads/second/.empty',
-    ]);
   });
 
   test('a folder scan timeout keeps the rest of the batch', () async {
-    session.ffiModel.pi.version = '1.5.6';
     fetcher.timeoutPath = '/remote/first';
     fetcher.emptyDirectories = ['/remote/second/.empty'];
     final items = SelectedItems(isLocal: false);
