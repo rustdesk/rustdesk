@@ -1,0 +1,8 @@
+[package]
+name = "netprobe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# The crate and revision RustDesk's src/lan.rs uses (Cargo.lock of f4499321 and 51e32937).
+default-net = { git = "https://github.com/rustdesk-org/netdev", rev = "cda9ab9d65b7c9e5d455d4300187d3fb96a542ab" }
