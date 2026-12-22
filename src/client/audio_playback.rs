@@ -96,20 +96,19 @@ impl PlaybackBacklog {
         }
     }
 
-    // After a gap, observe an extra second of playback so a recurring delay
-    // can use the queued audio before we decide how much is safe to skip.
+    // Give recurring jitter an extra second after a gap. For a large backlog
+    // another brief underrun would push that wait past the recovery target.
     fn discard_frames(&mut self, queued: usize, requested: usize) -> usize {
         const WINDOWS_AFTER_GAP: usize = 2;
+        const LARGE_BACKLOG_MULTIPLIER: usize = 2;
         let spare = queued.saturating_sub(requested);
-        let observing = self.min_spare != usize::MAX;
-        if queued < requested || (observing && spare <= self.reserve_frames) {
+        if queued < requested || (self.min_spare != usize::MAX && spare <= self.reserve_frames) {
             self.remaining_frames = WINDOWS_AFTER_GAP * self.window_frames;
             self.min_spare = usize::MAX;
             return 0;
         }
-        let remaining = self.remaining_frames.saturating_sub(requested);
-        // One early packet can cross the threshold for a packet interval.
-        // Only tolerate dips once the high readings span a full packet interval.
+        let mut remaining = self.remaining_frames.saturating_sub(requested);
+        // Allow dips only after high readings span a full packet interval.
         let observed = self.window_frames.saturating_sub(self.remaining_frames);
         let packet = self.window_frames / Self::PACKETS_PER_SECOND;
         if spare < self.threshold_frames && observed < packet + requested {
@@ -118,6 +117,9 @@ impl PlaybackBacklog {
             return 0;
         }
         self.min_spare = self.min_spare.min(spare);
+        if self.min_spare >= self.threshold_frames * LARGE_BACKLOG_MULTIPLIER {
+            remaining = remaining.min(self.window_frames);
+        }
         if remaining > 0 {
             self.remaining_frames = remaining;
             return 0;

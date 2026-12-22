@@ -59,6 +59,37 @@ fn playback_catches_up_after_a_stall_without_muting() {
 }
 
 #[test]
+fn playback_catches_up_when_delivery_resumes_in_stages() {
+    const STALL_BLOCKS: usize = 300 / BLOCK_MS;
+    const FIRST_BURST: usize = 20 / BLOCK_MS;
+    const RESUMED_BLOCKS: usize = 2_000 / BLOCK_MS;
+    const RECENT_BLOCKS: usize = 100 / BLOCK_MS;
+    let (pcm, mut writer) = playback();
+    let old = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
+    let recent = OPPOSITE_ACTIVE_FRAME.repeat(BLOCK_FRAMES);
+    let mut output = vec![0.0_f32; old.len()];
+    for _ in 0..STALL_BLOCKS {
+        writer.write_output(&mut output);
+    }
+    for _ in 0..FIRST_BURST {
+        pcm.append_pcm(&old);
+        writer.write_output(&mut output);
+    }
+    // One more empty callback before the rest of the delayed packets arrive.
+    writer.write_output(&mut output);
+    pcm.append_pcm(&old.repeat(STALL_BLOCKS + 1));
+    for block in FIRST_BURST + 1..RESUMED_BLOCKS {
+        pcm.append_pcm(if block < RESUMED_BLOCKS - RECENT_BLOCKS {
+            &old
+        } else {
+            &recent
+        });
+        writer.write_output(&mut output);
+    }
+    assert_eq!(&output[output.len() - CHANNELS..], &OPPOSITE_ACTIVE_FRAME);
+}
+
+#[test]
 fn playback_stays_continuous_when_packets_arrive_late_again() {
     check_repeated_delay(100, 3_000, None);
     check_repeated_delay(120, 2_000, None);
