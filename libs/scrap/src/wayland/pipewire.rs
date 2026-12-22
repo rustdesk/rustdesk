@@ -77,7 +77,7 @@ pub fn close_session(clear_options: &[String]) {
     for key in clear_options {
         config::LocalConfig::set_option(key.clone(), "".to_owned());
     }
-    drop(rdp_info);
+    // Still under the slot: a new request sets these up again.
     clear_wayland_displays_cache();
     HAS_POSITION_ATTR.store(false, Ordering::SeqCst);
 }
@@ -976,7 +976,7 @@ pub fn get_portal(conn: &SyncConnection) -> Proxy<&SyncConnection> {
     )
 }
 
-fn streams_from_response(response: OrgFreedesktopPortalRequestResponse) -> Vec<PwStreamInfo> {
+fn streams_from_response(response: &OrgFreedesktopPortalRequestResponse) -> Vec<PwStreamInfo> {
     (move || {
         Some(
             response
@@ -1411,9 +1411,13 @@ fn on_select_sources_response(
 }
 
 /// A token works once. If `Start` returns no new one, the user did not allow the choice to be
-/// remembered, and the used token is removed.
-fn save_rdp_restore_token(results: &PropMap) {
-    let token = results.get(RESTORE_TOKEN).and_then(|t| t.as_str());
+/// remembered, and the used token is removed. A choice without a screen is not remembered either:
+/// the portal may bring it back without asking, and then every capture fails.
+fn save_rdp_restore_token(results: &PropMap, streams: &[PwStreamInfo]) {
+    let token = results
+        .get(RESTORE_TOKEN)
+        .and_then(|t| t.as_str())
+        .filter(|_| !streams.is_empty());
     config::LocalConfig::set_option(
         RDP_RESTORE_TOKEN_CONF_KEY.to_owned(),
         token.unwrap_or_default().to_owned(),
@@ -1433,6 +1437,7 @@ fn on_start_response(
 ) -> Result<(), Box<dyn Error>> {
     move |r: OrgFreedesktopPortalRequestResponse, c, _| {
         let portal = get_portal(c);
+        let mut new_streams = streams_from_response(&r);
         // See `is_server_running()` to understand the following code.
         if is_server_running() {
             if is_support_restore_token {
@@ -1446,14 +1451,10 @@ fn on_start_response(
                 }
             }
         } else if is_support_restore_token {
-            save_rdp_restore_token(&r.results);
+            save_rdp_restore_token(&r.results, &new_streams);
         }
 
-        streams
-            .clone()
-            .lock()
-            .unwrap()
-            .append(&mut streams_from_response(r));
+        streams.clone().lock().unwrap().append(&mut new_streams);
         // Past this point the user has granted the request; anything that fails now is the
         // hand-over of the PipeWire fd, which is a different thing to go looking at.
         trace.waiting(PortalStage::OpenPipeWireRemote);
