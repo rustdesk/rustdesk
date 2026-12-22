@@ -18,8 +18,8 @@ env:
   FIX_LIB_RUN: "50940100117"
   # Empty: this run provides apk-master and apk-fix. Otherwise the run whose artifacts to reuse.
   APK_RUN: "50975455179"
-  # Test jobs to run: any of explore a1 l4 l4b l1.
-  JOBS: "l4b"
+  # Test jobs to run: any of explore a1 l4 l4b l4c l1.
+  JOBS: "l4c"
 jobs:
   apk:
     strategy:
@@ -173,6 +173,8 @@ jobs:
           - {item: l4, variant: fix}
           - {item: l4b, variant: master}
           - {item: l4b, variant: fix}
+          - {item: l4c, variant: master}
+          - {item: l4c, variant: fix}
           - {item: l1, variant: master}
           - {item: l1, variant: fix}
     runs-on: ubuntu-24.04

@@ -7,6 +7,7 @@ case "$ITEM" in
   a1) exec "$PY" -I e2e/a1.py "$APK" "$RUNNER_TEMP/out" ;;
   l4) exec "$PY" -I e2e/l4.py "$APK" "$RUNNER_TEMP/out" ;;
   l4b) exec "$PY" -I e2e/l4b.py "$APK" "$RUNNER_TEMP/out" ;;
+  l4c) exec "$PY" -I e2e/l4c.py "$APK" "$RUNNER_TEMP/out" ;;
   l1) exec "$PY" -I e2e/l1.py "$APK" "$RUNNER_TEMP/udpping" "$RUNNER_TEMP/out" ;;
   *) echo "unknown item $ITEM"; exit 1 ;;
 esac
