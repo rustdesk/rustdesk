@@ -1,0 +1,16 @@
+# Runtime image for the r17407 Linux follow-up e2e (L1 LAN discovery, L3 X11 fallback).
+# Build: p.sh build --build-arg DEB=<file in dl/> -t fixlinux-rt-<variant> -f e2e/fix-linux/Containerfile .
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    xvfb x11-utils x11-xserver-utils xdotool python3 python3-protobuf protobuf-compiler \
+    iproute2 procps sudo psmisc ca-certificates libegl1 libgles2 dbus-x11 openbox >/dev/null \
+ && rm -rf /var/lib/apt/lists/*
+ARG DEB
+COPY dl/${DEB} /tmp/rustdesk.deb
+RUN apt-get update -qq && (apt-get install -y -qq /tmp/rustdesk.deb >/dev/null || true) \
+ && rm -rf /var/lib/apt/lists/* /tmp/rustdesk.deb && test -e /usr/bin/rustdesk
+COPY e2e/fix-linux/protos /protos
+RUN mkdir -p /e2e && protoc -I/protos --python_out=/e2e /protos/message.proto /protos/rendezvous.proto
+COPY e2e/fix-linux/loginctl /usr/bin/loginctl
+RUN chmod 755 /usr/bin/loginctl && useradd -m -u 1001 -s /bin/bash bob

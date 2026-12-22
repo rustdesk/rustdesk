@@ -1,0 +1,9 @@
+#!/bin/sh
+if [ "$1" = "show-session" ]; then
+  shift; props=""
+  while [ $# -gt 0 ]; do case "$1" in -p) props="$props $2"; shift 2;; --property=*) props="$props ${1#--property=}"; shift;; *) shift;; esac; done
+  [ -z "$props" ] && props="Id Name User State Seat Type Display Remote Class LockedHint VTNr"
+  for p in $props; do case $p in Id) echo Id=c1;; Name) echo Name=ubuntu;; User) echo User=1000;; State) echo State=active;; Seat) echo Seat=seat0;; Type) echo Type=x11;; Display) echo Display=:99;; Remote) echo Remote=no;; Class) echo Class=user;; LockedHint) echo LockedHint=no;; VTNr) echo VTNr=2;; esac; done
+  exit 0
+fi
+echo "c1 1000 ubuntu seat0 tty2"

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Fake logind: one active seat0 session described by /etc/fakelogin (SID UIDN USERN TYPE DISP).
+[ -f /etc/fakelogin ] && . /etc/fakelogin
+if [ -z "$SID" ]; then [ "$1" = "show-session" ] && exit 1; exit 0; fi
+case "$1" in
+show-session)
+  shift; props=""
+  while [ $# -gt 0 ]; do case "$1" in -p) props="$props $2"; shift 2;; --property=*) props="$props ${1#--property=}"; shift;; *) shift;; esac; done
+  [ -z "$props" ] && props="Id Name User State Active Seat Type Display Remote Class LockedHint VTNr TTY"
+  for p in $props; do case $p in
+    Id) echo "Id=$SID";; Name) echo "Name=$USERN";; User) echo "User=$UIDN";; State) echo State=active;;
+    Active) echo Active=yes;; Seat) echo Seat=seat0;; Type) echo "Type=$TYPE";; Display) echo "Display=$DISP";;
+    Remote) echo Remote=no;; Class) echo Class=user;; LockedHint) echo LockedHint=no;; VTNr) echo VTNr=2;;
+    TTY) echo TTY=tty2;; esac; done;;
+list-sessions|"") echo "$SID $UIDN $USERN seat0 tty2";;
+*) exit 1;;
+esac

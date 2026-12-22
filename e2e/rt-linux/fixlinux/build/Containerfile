@@ -1,0 +1,8 @@
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential clang libclang-dev cmake nasm pkg-config git curl ca-certificates \
+ libgtk-3-dev libxdo-dev libpulse-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libva-dev libvdpau-dev \
+ libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxfixes-dev libxrandr-dev libxtst-dev \
+ libvpx-dev libyuv-dev libopus-dev libaom-dev libpam0g-dev libdbus-1-dev libssl-dev \
+ python3 procps xvfb xclip x11-utils xdotool openbox dbus-x11 imagemagick libgl1-mesa-dri sudo \
+ && rm -rf /var/lib/apt/lists/*
