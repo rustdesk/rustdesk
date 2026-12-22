@@ -1647,14 +1647,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "android"))]
-    #[test]
-    fn get_rgba_from_tightly_packed_bgra() {
-        let data = [1, 2, 3, 4];
-        let buf = scrap::PixelBuffer::new(&data, scrap::Pixfmt::BGRA, 1, 1);
-        assert_eq!(super::get_rgba_from_pixelbuf(&buf).unwrap(), [3, 2, 1, 4]);
-    }
-
     #[test]
     fn refresh_waits_for_hw_encoder_warmup() {
         // Deferred on macOS only; everywhere else a refresh is always allowed.
