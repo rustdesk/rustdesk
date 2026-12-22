@@ -39,7 +39,7 @@ class RawKeyFocusScope extends StatelessWidget {
             canRequestFocus: true,
             focusNode: focusNode,
             onFocusChange: onFocusChange,
-            onKey: useRawKeyEvents
+            onKey: useRawKeyEvents || inputModel.windowsRawKeys
                 ? (FocusNode data, RawKeyEvent event) =>
                     inputModel.handleRawKeyEvent(event)
                 : null,

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dash_chat_2/dash_chat_2.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -138,6 +140,17 @@ class _SuperBinding extends _LegacyBinding {
       required bool downOrUp,
       dynamic hint}) async {
     keyLog.add('$positionCode ${downOrUp ? 'down' : 'up'}');
+  }
+
+  @override
+  Future<void> sessionHandleFlutterKeyEvent(
+      {required SessionID sessionId,
+      required String character,
+      required int usbHid,
+      required int lockModes,
+      required bool downOrUp,
+      dynamic hint}) async {
+    keyLog.add('hid $usbHid ${downOrUp ? 'down' : 'up'}');
   }
 
   @override
@@ -366,6 +379,60 @@ void main() {
       expect(binding.keyLog, sent);
     });
   }
+
+  // Auto-type sends a capital as Shift down, the letter and Shift up in one
+  // batch. The Windows engine then puts a synthesized Shift up before the
+  // letter in its KeyEvent stream and drops the real one; its raw stream keeps
+  // all four messages.
+  test('Windows map mode keeps Shift down for a capital typed in one batch',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final binding = _SuperBinding();
+    platformFFI.setBindingForTesting(binding);
+    final input = InputModel(WeakReference(session))
+      ..keyboardMode = kKeyMapMode;
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      session.closed = true;
+      input.resetModifiers();
+      input.disposeRelativeMouseMode();
+      RawKeyboard.instance.clearKeysPressed();
+      session.ffiModel.dispose();
+    });
+    // One engine message: its key events, then its raw event.
+    void message(bool shift, bool down, {bool raw = true, bool key = true}) {
+      final (p, l) = shift
+          ? (PhysicalKeyboardKey.shiftLeft, LogicalKeyboardKey.shiftLeft)
+          : (PhysicalKeyboardKey.keyA, LogicalKeyboardKey.keyA);
+      if (key) {
+        input.handleKeyEvent(down
+            ? KeyDownEvent(
+                physicalKey: p, logicalKey: l, timeStamp: Duration.zero)
+            : KeyUpEvent(
+                physicalKey: p,
+                logicalKey: l,
+                timeStamp: Duration.zero,
+                synthesized: !raw));
+      }
+      if (!raw) return;
+      final data = RawKeyEventDataWindows(
+          keyCode: shift ? 0xA0 : 0x41,
+          scanCode: shift ? 0x2A : 0x1E,
+          modifiers: shift && down ? RawKeyEventDataWindows.modifierShift : 0);
+      final event =
+          down ? RawKeyDownEvent(data: data) : RawKeyUpEvent(data: data);
+      RawKeyboard.instance.handleRawKeyEvent(event);
+      input.handleRawKeyEvent(event);
+    }
+
+    message(true, true);
+    message(true, false, raw: false);
+    message(false, true);
+    message(false, false);
+    message(true, false, key: false);
+    await pumpEventQueue();
+    expect(binding.keyLog, ['42 down', '30 down', '30 up', '42 up']);
+  });
 
   for (final (option, label) in [
     (kOptionHideToolbarOsPassword, 'OS Password'),
