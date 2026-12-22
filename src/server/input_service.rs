@@ -1452,7 +1452,7 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
             {
                 // TODO: support track pad on win.
 
-                // Shift can arrive with an already horizontal wheel delta.
+                // Shift converts vertical scrolling to horizontal. Preserve horizontal-only input.
                 if !is_track_pad
                     && y != 0
                     && evt
