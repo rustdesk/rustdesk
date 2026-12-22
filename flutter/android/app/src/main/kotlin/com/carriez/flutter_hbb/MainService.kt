@@ -171,7 +171,7 @@ class MainService : Service() {
             }
             "stop_capture" -> {
                 Log.d(logTag, "from rust:stop_capture")
-                stopCapture(keepOutgoingCall = true)
+                stopCapture()
             }
             "half_scale" -> {
                 val halfScale = arg1.toBoolean()
@@ -275,9 +275,6 @@ class MainService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         Log.d(logTag, "onTaskRemoved, closing outgoing sessions")
         FFI.closeAllSessions()
-        if (isAudioStart) {
-            onVoiceCallClosed()
-        }
         super.onTaskRemoved(rootIntent)
     }
 
@@ -561,12 +558,11 @@ class MainService : Service() {
         }
         return startMicrophoneCapture {
             audioRecordHandle.onVoiceCallStarted(mediaProjection)
-        }.also { _isAudioStart = it }
+        }
     }
 
     @Synchronized
     fun onVoiceCallClosed(): Boolean {
-        _isAudioStart = false
         captureRestartInVoiceCall = false
         return stopMicrophoneCapture {
             audioRecordHandle.onVoiceCallClosed(mediaProjection)
@@ -636,7 +632,7 @@ class MainService : Service() {
     }
 
     @Synchronized
-    fun stopCapture(keepOutgoingCall: Boolean = false) {
+    fun stopCapture() {
         Log.d(logTag, "Stop Capture")
         captureRestartPending = false
         captureRestartInVoiceCall = false
@@ -669,10 +665,6 @@ class MainService : Service() {
         // https://github.com/rustdesk/rustdesk/issues/4118#issuecomment-1515666629
         surface?.release()
 
-        // A host-side hangup can switch the shared recorder back to playback during an outgoing call.
-        if (keepOutgoingCall && isAudioStart && audioRecordHandle.isVoiceCallActive()) {
-            return
-        }
         // release audio
         stopMicrophoneCapture {
             _isAudioStart = false
