@@ -771,6 +771,9 @@ fn import_config(path: &str) {
     }
 }
 
+#[cfg(any(feature = "flutter", test))]
+mod connection_uri;
+
 /// invoke a new connection
 ///
 /// [Note]
@@ -791,7 +794,7 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             }
             "--password" => {
                 if let Some(password) = args.next() {
-                    param_array.push(format!("password={password}"));
+                    param_array.push(connection_uri::password_param(&password));
                 }
             }
             "--relay" => {
