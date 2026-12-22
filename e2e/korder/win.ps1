@@ -1,4 +1,4 @@
-# win.ps1: Windows controller (Input source 2) types into the Linux peer's terminal; base and pr builds alternate.
+# win.ps1 (shift0): Windows controller types into the Linux peer's terminal; finds where capitals lose Shift.
 param([string]$Secret, [string]$Rd, [string]$Out)
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -39,14 +39,23 @@ public static class W {
     IntPtr found = IntPtr.Zero, any = IntPtr.Zero;
     EnumWindows((h, l) => {
       if (!IsWindowVisible(h)) return true;
-      var c = new StringBuilder(256); GetClassName(h, c, 256);
-      if (c.ToString() != "FLUTTER_RUNNER_WIN32_WINDOW") return true;
       var t = new StringBuilder(256); GetWindowText(h, t, 256);
       if (t.ToString().Contains(part)) { found = h; return false; }
-      if (t.ToString() != "RustDesk" && any == IntPtr.Zero) any = h;
       return true;
     }, IntPtr.Zero);
     return found != IntPtr.Zero ? found : any;
+  }
+  // Auto-type style: a capital's Shift down, letter down/up and Shift up with `intra` ms between them,
+  // then `inter` ms before the next character (KeePassXC virtual mode: intra 0, inter 25 by default).
+  public static void TypeChars(string s, double intra, double inter) {
+    foreach (char c in s) {
+      bool upper = char.IsUpper(c); int i = char.ToLower(c) - 'a';
+      byte vk = (byte)(0x41 + i), sc = SC[i];
+      if (upper) Ev(0xA0, 0x2A, false, intra);
+      Ev(vk, sc, false, intra); Ev(vk, sc, true, upper ? intra : 0);
+      if (upper) Ev(0xA0, 0x2A, true, 0);
+      Wait(inter);
+    }
   }
   public static void Enter() { keybd_event(0x0D, 0x1C, 0, UIntPtr.Zero); Thread.Sleep(40); keybd_event(0x0D, 0x1C, 2, UIntPtr.Zero); }
 }
@@ -75,31 +84,38 @@ function Cls($h) { $c = New-Object Text.StringBuilder 256; [W]::GetClassName($h,
 $cfg = "$env:APPDATA\RustDesk\config"
 New-Item -ItemType Directory -Force $cfg | Out-Null
 [IO.File]::WriteAllText("$cfg\RustDesk2.toml", "[options]`ncustom-rendezvous-server = '127.0.0.1:1'`nenable-lan-discovery = 'N'`n")
-[IO.File]::WriteAllText("$cfg\RustDesk_local.toml", "[options]`ninput-source = 'Input source 2'`nenable-check-update = 'N'`n")
 $text = 'AbCdEfGhIjKlMnOpQrStUvWxYz'
 
-function Pass($s, $gap, $b, $r, $i) {
+function Pass($s, $b, $r, $i, [scriptblock]$type) {
   Log "== FT $s [$s-map-$b-$r-$i]"; Ms 1000
-  [W]::Type($text, $gap); Ms 300; [W]::Enter(); Ms 1500
+  & $type; Ms 300; [W]::Enter(); Ms 1500
 }
-function Session($b, $r) {
-  Log "== session $b r$r"
-  Start-Process "$Rd\$b\rustdesk.exe" -ArgumentList '--connect', "korder-host.test:$hostPort", '--password', $hostPw | Out-Null
+function Session($b, $src, $r, [scriptblock]$plan) {
+  [IO.File]::WriteAllText("$cfg\RustDesk_local.toml", "[options]`ninput-source = 'Input source $src'`nenable-check-update = 'N'`n")
+  Log "== session $b IS$src r$r"
+  Start-Process "$Rd\base\rustdesk.exe" -ArgumentList '--connect', "korder-host.test:$hostPort", '--password', $hostPw | Out-Null
   Start-Sleep 40
   $rd = [W]::FindRd('korder-host')
   Log "window found=$($rd -ne [IntPtr]::Zero)"
-  [W]::ShowWindow($rd, 3) | Out-Null; [W]::SetForegroundWindow($rd) | Out-Null; Start-Sleep 3
-  $w = New-Object W+RECT; [W]::GetWindowRect($rd, [ref]$w) | Out-Null
-  Click ([int](($w.Left + $w.Right) / 2)) ([int](($w.Top + $w.Bottom) / 2 + 20)); Ms 1500
+  if ($rd -ne [IntPtr]::Zero) {
+    [W]::ShowWindow($rd, 3) | Out-Null; [W]::SetForegroundWindow($rd) | Out-Null; Start-Sleep 3
+    $w = New-Object W+RECT; [W]::GetWindowRect($rd, [ref]$w) | Out-Null
+    Click ([int](($w.Left + $w.Right) / 2)) ([int](($w.Top + $w.Bottom) / 2 + 20)); Ms 1500
+  }
   [W]::Enter(); Ms 1500
-  Shot "$b-r$r-start"
-  foreach ($i in 1..12) { Pass 'win0' 0 $b $r $i }
-  foreach ($i in 1..6) { Pass 'wing15' 15 $b $r $i }
-  foreach ($i in 1..6) { Pass 'wing30' 30 $b $r $i }
-  Shot "$b-r$r-end"
+  Shot "$b-is$src-r$r-start"
+  & $plan
+  Shot "$b-is$src-r$r-end"
   Get-Process rustdesk -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep 6
 }
+function Ev($s, $n, $b, $r, $gap) { foreach ($i in 1..$n) { Pass $s $b $r $i { [W]::Type($text, $gap) } } }
+function Ch($s, $n, $b, $r, $inter) { foreach ($i in 1..$n) { Pass $s $b $r $i { [W]::TypeChars($text, 0, $inter) } } }
 Log "== start screen $([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width)x$([Windows.Forms.Screen]::PrimaryScreen.Bounds.Height)"
-foreach ($r in 1, 2) { foreach ($b in 'base', 'pr') { Session $b $r } }
+Session 'base' 2 1 {
+  Ev 'e0' 4 'base' 1 0; Ev 'e1' 6 'base' 1 1; Ev 'e2' 6 'base' 1 2; Ev 'e5' 6 'base' 1 5; Ev 'e10' 6 'base' 1 10
+  Ch 'c10' 6 'base' 1 10; Ch 'c25' 6 'base' 1 25; Ch 'c50' 6 'base' 1 50; Ch 'c200' 3 'base' 1 200
+}
+Session 'is1' 1 1 { Ev 'e0' 4 'is1' 1 0; Ch 'c25' 6 'is1' 1 25 }
+Session 'base' 2 2 { Ch 'c25' 6 'base' 2 25; Ch 'c200' 3 'base' 2 200; Ev 'e2' 6 'base' 2 2 }
 Log '== end'
