@@ -1150,7 +1150,13 @@ pub fn handle_msg_clipboard(mut cb: Clipboard) {
         ..Default::default()
     };
     if let Ok(bytes) = multi_clips.write_to_bytes() {
-        let _ = scrap::android::ffi::call_clipboard_manager_update_clipboard(&bytes);
+        if let Err(err) = scrap::android::ffi::call_clipboard_manager_update_clipboard(&bytes) {
+            hbb_common::throttled_log!(
+                Duration::from_secs(60),
+                warn,
+                "Failed to update the Android clipboard: {err}"
+            );
+        }
     }
 }
 
@@ -1163,7 +1169,13 @@ pub fn handle_msg_multi_clipboards(mut mcb: MultiClipboards) {
     };
     mcb.clipboards = clipboards;
     if let Ok(bytes) = mcb.write_to_bytes() {
-        let _ = scrap::android::ffi::call_clipboard_manager_update_clipboard(&bytes);
+        if let Err(err) = scrap::android::ffi::call_clipboard_manager_update_clipboard(&bytes) {
+            hbb_common::throttled_log!(
+                Duration::from_secs(60),
+                warn,
+                "Failed to update the Android clipboard: {err}"
+            );
+        }
     }
     // A parameter outlives the locals, so free the decoded entries before the reservation.
     drop(mcb);
