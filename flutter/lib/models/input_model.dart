@@ -446,6 +446,8 @@ class InputModel {
   int _trackpadSpeed = kDefaultTrackpadSpeed;
   double _trackpadSpeedInner = kDefaultTrackpadSpeed / 100.0;
   var _trackpadScrollUnsent = Offset.zero;
+  Offset? _pendingAndroidPanAnchor;
+  bool _androidPanStarted = false;
 
   // Mobile relative mouse delta accumulators (for slow/fine movements).
   double _mobileDeltaRemainderX = 0.0;
@@ -1632,13 +1634,22 @@ class InputModel {
     }
   }
 
+  bool get _deferAndroidPanStart =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
     _lastScale = 1.0;
     _stopFling = true;
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
-      handlePointerEvent('touch', kMouseEventTypePanStart, e.position);
+      if (_deferAndroidPanStart) {
+        // A stationary contact used to stop a fling must not start a touch.
+        _pendingAndroidPanAnchor = e.position;
+        _androidPanStarted = false;
+      } else {
+        handlePointerEvent('touch', kMouseEventTypePanStart, e.position);
+      }
     }
   }
 
@@ -1686,6 +1697,15 @@ class InputModel {
     }
     if (x != 0 || y != 0) {
       if (peerPlatform == kPeerPlatformAndroid) {
+        if (_deferAndroidPanStart && !_androidPanStarted) {
+          final anchor = _pendingAndroidPanAnchor;
+          if (anchor == null ||
+              !handlePointerEvent('touch', kMouseEventTypePanStart, anchor)) {
+            return;
+          }
+          _pendingAndroidPanAnchor = null;
+          _androidPanStarted = true;
+        }
         handlePointerEvent('touch', kMouseEventTypePanUpdate,
             Offset(x.toDouble(), y.toDouble()));
       } else {
@@ -1770,6 +1790,12 @@ class InputModel {
   void onPointerPanZoomEnd(PointerPanZoomEndEvent e) {
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
+      if (_deferAndroidPanStart) {
+        final started = _androidPanStarted;
+        _pendingAndroidPanAnchor = null;
+        _androidPanStarted = false;
+        if (!started) return;
+      }
       handlePointerEvent('touch', kMouseEventTypePanEnd, e.position);
       return;
     }
@@ -2099,11 +2125,11 @@ class InputModel {
     return Offset(x, y);
   }
 
-  void handlePointerEvent(String kind, String type, Offset offset) {
+  bool handlePointerEvent(String kind, String type, Offset offset) {
     double x = offset.dx;
     double y = offset.dy;
     if (_checkPeerControlProtected(x, y)) {
-      return;
+      return false;
     }
     // Only touch events are handled for now. So we can just ignore buttons.
     // to-do: handle mouse events
@@ -2124,7 +2150,7 @@ class InputModel {
         type,
       );
       if (pos == null) {
-        return;
+        return false;
       }
       evtValue = {
         'x': pos.x.toInt(),
@@ -2133,9 +2159,10 @@ class InputModel {
     }
 
     final evt = PointerEventToRust(kind, type, evtValue).toJson();
-    if (isViewCamera) return;
+    if (isViewCamera) return false;
     bind.sessionSendPointer(
         sessionId: sessionId, msg: json.encode(modify(evt)));
+    return true;
   }
 
   bool _checkPeerControlProtected(double x, double y) {

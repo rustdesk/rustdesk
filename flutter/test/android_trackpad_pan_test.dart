@@ -1,9 +1,86 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/common/widgets/gestures.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/models/input_model.dart';
+import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uuid/uuid.dart';
+
+class _PointerBinding extends Fake implements RustdeskImpl {
+  final events = <Object?>[];
+
+  @override
+  Future<void> sessionSendPointer(
+      {required UuidValue sessionId, required String msg, dynamic hint}) async {
+    events.add(jsonDecode(msg)['v']);
+  }
+}
+
+class _AndroidPeer extends Fake implements FFI {
+  @override
+  final sessionId = const Uuid().v4obj();
+  @override
+  final connType = ConnType.defaultConn;
+  @override
+  late final ffiModel = _AndroidPeerModel(WeakReference(this));
+  @override
+  late final cursorModel = CursorModel(WeakReference(this));
+  @override
+  late final canvasModel = CanvasModel(WeakReference(this));
+}
+
+class _AndroidPeerModel extends FfiModel {
+  _AndroidPeerModel(super.parent) {
+    pi.platform = kPeerPlatformAndroid;
+  }
+
+  @override
+  Rect get rect => const Rect.fromLTWH(0, 0, 800, 600);
+}
 
 void main() {
+  testWidgets('Android peer receives only trackpad pans with movement',
+      (_) async {
+    final binding = _PointerBinding();
+    platformFFI.setBindingForTesting(binding);
+    final peer = _AndroidPeer();
+    final input = InputModel(WeakReference<FFI>(peer));
+    final anchor =
+        Offset(200 + CanvasModel.leftToEdge, 250 + CanvasModel.topToEdge);
+    final start = PointerPanZoomStartEvent(position: anchor);
+    final end = PointerPanZoomEndEvent(position: anchor);
+
+    input.onPointerPanZoomStart(start);
+    input.onPointerPanZoomEnd(end);
+    expect(binding.events, isEmpty);
+
+    input.onPointerPanZoomStart(start);
+    input.onPointerPanZoomUpdate(PointerPanZoomUpdateEvent(position: anchor));
+    expect(binding.events, isEmpty);
+    input.onPointerPanZoomUpdate(PointerPanZoomUpdateEvent(
+        position: anchor + const Offset(0, 12), panDelta: const Offset(0, 12)));
+    input.onPointerPanZoomUpdate(PointerPanZoomUpdateEvent(
+        position: anchor + const Offset(8, 12), panDelta: const Offset(8, 0)));
+    input.onPointerPanZoomEnd(end);
+    expect(binding.events, [
+      {'t': kMouseEventTypePanStart, 'v': {'x': 200, 'y': 250}},
+      {'t': kMouseEventTypePanUpdate, 'v': {'x': 0, 'y': 12}},
+      {'t': kMouseEventTypePanUpdate, 'v': {'x': 8, 'y': 0}},
+      {'t': kMouseEventTypePanEnd, 'v': {'x': 200, 'y': 250}},
+    ]);
+
+    binding.events.clear();
+    input.onPointerPanZoomStart(start);
+    input.onPointerPanZoomEnd(end);
+    expect(binding.events, isEmpty);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+
   testWidgets(
       'trackpad pan bypasses touch scaling and leaves mouse drag intact',
       (tester) async {
