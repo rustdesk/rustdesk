@@ -20,8 +20,10 @@ class _Binding extends Fake implements RustdeskImpl {
       '${++nextId}';
 
   @override
-  int versionToNumber({required String v, dynamic hint}) =>
-      v == '1.3.3' ? 1 : 2;
+  int versionToNumber({required String v, dynamic hint}) => v
+      .split('.')
+      .map(int.parse)
+      .fold(0, (version, part) => version * 1000 + part);
 
   @override
   Future<void> sessionSendFiles({
@@ -100,7 +102,7 @@ void main() {
     binding = _Binding();
     platformFFI.setBindingForTesting(binding);
     session = _Session();
-    session.ffiModel.pi.version = '1.5.1';
+    session.ffiModel.pi.version = '1.5.6';
     fetcher = _Fetcher();
     destination =
         DirectoryData(FileDirectory()..path = '/downloads', DirectoryOptions());
@@ -129,6 +131,19 @@ void main() {
   test('folder downloads include hidden files and empty folders by default',
       () async {
     await download('proj', directory: true);
+    expect(binding.includeHidden, isTrue);
+    expect(fetcher.includeHidden, isTrue);
+  });
+
+  test('older peers get hidden entries only when the pane shows them',
+      () async {
+    session.ffiModel.pi.version = '1.5.5';
+    await download('proj', directory: true);
+    expect(binding.includeHidden, isFalse);
+    expect(fetcher.includeHidden, isFalse);
+
+    destination.options.showHidden = true;
+    await download('other', directory: true);
     expect(binding.includeHidden, isTrue);
     expect(fetcher.includeHidden, isTrue);
   });
