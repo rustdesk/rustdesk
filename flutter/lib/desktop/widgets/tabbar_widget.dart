@@ -423,6 +423,7 @@ class _DesktopTabState extends State<DesktopTab>
   // A hidden window composites nothing; pause the Rust-side texture watchdog
   // for its sessions so it cannot record a false failure.
   void _updateSessionsRenderVisible(bool visible) {
+    if (!mounted) return;
     if (tabType != DesktopTabType.remoteScreen &&
         tabType != DesktopTabType.viewCamera) {
       return;
