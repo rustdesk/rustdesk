@@ -80,12 +80,14 @@ struct PlaybackBacklog {
 
 impl PlaybackBacklog {
     fn new(sample_rate: u32) -> Self {
-        const THRESHOLD_MS: u64 = 100;
+        const LAG_BUDGET_MS: u64 = 100;
+        const PACKET_MS: u64 = 10;
         const RESERVE_MS: u64 = 40;
         let frames = |ms| (u64::from(sample_rate) * ms / MILLISECONDS_PER_SECOND as u64) as usize;
         Self {
             window_frames: sample_rate as usize,
-            threshold_frames: frames(THRESHOLD_MS),
+            // A short callback can leave part of the current packet in the queue.
+            threshold_frames: frames(LAG_BUDGET_MS + PACKET_MS),
             reserve_frames: frames(RESERVE_MS),
             remaining_frames: sample_rate as usize,
             min_spare: usize::MAX,

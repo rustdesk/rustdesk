@@ -54,24 +54,29 @@ fn playback_catches_up_after_a_stall_without_muting() {
 
 #[test]
 fn playback_stays_continuous_when_packets_arrive_late_again() {
-    const DELAY_MS: usize = 100;
-    const PERIOD_MS: usize = 2_000;
+    const DELAY_AND_PERIOD_MS: [(usize, usize); 2] = [(100, 3_000), (120, 2_000)];
+    for (delay, period) in DELAY_AND_PERIOD_MS {
+        check_repeated_delay(delay, period);
+    }
+}
+
+fn check_repeated_delay(delay_ms: usize, period_ms: usize) {
     let (pcm, mut writer) = playback();
     let block = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
     let mut output = vec![0.0_f32; block.len()];
     pcm.append_pcm(&block);
     writer.write_output(&mut output);
-    for _ in 0..DELAY_MS / BLOCK_MS {
+    for _ in 0..delay_ms / BLOCK_MS {
         writer.write_output(&mut output);
     }
-    for _ in 0..DELAY_MS / BLOCK_MS {
+    for _ in 0..delay_ms / BLOCK_MS {
         pcm.append_pcm(&block);
     }
-    for _ in (DELAY_MS..PERIOD_MS).step_by(BLOCK_MS) {
+    for _ in (delay_ms..period_ms).step_by(BLOCK_MS) {
         pcm.append_pcm(&block);
         writer.write_output(&mut output);
     }
-    for _ in 0..DELAY_MS / BLOCK_MS {
+    for _ in 0..delay_ms / BLOCK_MS {
         writer.write_output(&mut output);
         assert_eq!(&output[output.len() - CHANNELS..], &ACTIVE_FRAME);
     }
