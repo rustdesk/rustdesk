@@ -802,16 +802,18 @@ impl RendezvousMediator {
         }
         msg_out.set_relay_response(rr);
         socket.send(&msg_out).await?;
-        crate::create_relay_connection(
-            server,
-            relay_server,
-            uuid,
-            peer_addr,
-            secure,
-            is_ipv4(&self.addr),
-            meta,
-        )
-        .await;
+        if !relay_server.is_empty() {
+            crate::create_relay_connection(
+                server,
+                relay_server,
+                uuid,
+                peer_addr,
+                secure,
+                is_ipv4(&self.addr),
+                meta,
+            )
+            .await;
+        }
         Ok(())
     }
 
