@@ -231,7 +231,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   // For client side
-  // When swithing from other app to this app, try to sync clipboard.
+  // When switching from other app to this app, try to sync clipboard.
   void trySyncClipboard() {
     gFFI.invokeMethod("try_sync_clipboard");
   }

@@ -756,7 +756,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Your ID is blocked by the peer", "ID-ul tău este blocat de dispozitivul de la distanță"),
         ("Your ip is blocked by the peer", "Adresa ta IP este blocată de dispozitivul de la distanță"),
         ("id_whitelist_caveat_tip", "ID-ul este raportat de clientul care se conectează. Lista albă reduce expunerea și nu înlocuiește parola sau 2FA"),
-        ("whitelist_cidr_tip", "Notația CIDR este acceptată, de exemplu 192.168.1.0/24"),
+        ("whitelist_cidr_tip", "Notația CIDR este acceptată, de exemplu 203.0.113.0/24"),
         ("Continue", "Continuă"),
         ("Browser didn't open? Use the url below to sign in.", "Browserul nu s-a deschis? Folosește URL-ul de mai jos pentru a te conecta."),
         ("Lock canvas", "Blochează ecranul"),
@@ -834,5 +834,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Activează introducerea Unicode"),
         ("unicode-input-tip", "Capturează textul Unicode trimis de instrumente precum KeePassXC Auto-Type. Necesită sursa de intrare 1."),
         ("Remote terminal access requires an active desktop session", "Accesul de la distanță la terminal necesită o sesiune desktop activă"),
+        ("IP blacklisting", ""),
+        ("ip_blacklist_tip", ""),
+        ("Use IP blacklisting", "Folosește lista de adrese IP blocate"),
     ].iter().cloned().collect();
 }

@@ -26,6 +26,9 @@ pub mod win_topmost_window;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+
 #[cfg(windows)]
 mod win_virtual_display;
 #[cfg(windows)]
@@ -125,7 +128,15 @@ lazy_static::lazy_static! {
             {
                 macos::PRIVACY_MODE_IMPL.to_owned()
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
+            {
+                if linux::is_supported() {
+                    linux::PRIVACY_MODE_IMPL.to_owned()
+                } else {
+                    "".to_owned()
+                }
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
             {
                 "".to_owned()
             }
@@ -155,6 +166,12 @@ lazy_static::lazy_static! {
         {
             map.insert(macos::PRIVACY_MODE_IMPL, |impl_key: &str| {
                 Box::new(macos::PrivacyModeImpl::new(impl_key))
+            });
+        }
+        #[cfg(target_os = "linux")]
+        {
+            map.insert(linux::PRIVACY_MODE_IMPL, |impl_key: &str| {
+                Box::new(linux::PrivacyModeImpl::new(impl_key))
             });
         }
         #[cfg(windows)]
@@ -235,6 +252,7 @@ pub fn prepare_virtual_display(
     {
         return Ok(None);
     }
+    win_virtual_display::record_native_resolution();
     let (tx, rx) = oneshot::channel();
     std::thread::Builder::new()
         .name("privacy-prepare".to_owned())
@@ -468,7 +486,16 @@ pub fn get_supported_privacy_mode_impl() -> Vec<(&'static str, &'static str)> {
         // doesn't provide multiple modes like Windows does.
         vec![(macos::PRIVACY_MODE_IMPL, "privacy_mode_impl_macos_tip")]
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        // The "Mode 1" key lets the controller's privacy mode shortcut find it.
+        if DEFAULT_PRIVACY_MODE_IMPL.is_empty() {
+            Vec::new()
+        } else {
+            vec![(linux::PRIVACY_MODE_IMPL, "privacy_mode_impl_mag_tip")]
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         Vec::new()
     }

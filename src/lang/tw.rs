@@ -756,7 +756,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Your ID is blocked by the peer", "您的 ID 已被對方封鎖"),
         ("Your ip is blocked by the peer", "您的 IP 已被對方封鎖"),
         ("id_whitelist_caveat_tip", "ID 由對端客戶端回報。此白名單用於減少暴露面，不能取代密碼或 2FA。"),
-        ("whitelist_cidr_tip", "支援 CIDR 寫法，例如 192.168.1.0/24"),
+        ("whitelist_cidr_tip", "支援 CIDR 寫法，例如 203.0.113.0/24"),
         ("Continue", "繼續"),
         ("Browser didn't open? Use the url below to sign in.", "瀏覽器未開啟？請使用下方網址登入。"),
         ("Lock canvas", "鎖定畫布"),
@@ -834,5 +834,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "啟用 Unicode 輸入"),
         ("unicode-input-tip", "擷取 KeePassXC 自動輸入等工具傳送的 Unicode 文字。需要使用輸入來源 1。"),
         ("Remote terminal access requires an active desktop session", "若要存取遠端終端機，必須有作用中的桌面工作階段"),
+        ("IP blacklisting", "IP 黑名單"),
+        ("ip_blacklist_tip", "黑名單中的 IP 和 CIDR 網段即使也在白名單中，仍會被拒絕存取。"),
+        ("Use IP blacklisting", "封鎖黑名單上的 IP 連線"),
     ].iter().cloned().collect();
 }

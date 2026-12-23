@@ -3,7 +3,7 @@
 use super::{read_token_user_buffer, wide_string, ResultType};
 use hbb_common::{anyhow::anyhow, bail};
 use std::{
-    fs, io,
+    fs,
     os::windows::{ffi::OsStrExt, fs::MetadataExt},
     path::Path,
 };
@@ -18,10 +18,8 @@ use windows::{
                 SE_FILE_OBJECT, TRUSTEE_IS_GROUP, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
             },
             ACE_FLAGS, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, NO_INHERITANCE,
-            OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-            TOKEN_QUERY, TOKEN_USER,
+            OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY, TOKEN_USER,
         },
-        Storage::FileSystem::{FILE_ALL_ACCESS, FILE_GENERIC_WRITE},
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     },
 };
@@ -236,51 +234,6 @@ pub(crate) fn current_process_user_sid_string() -> ResultType<String> {
     result
 }
 
-/// Hardens ACLs for portable-service shared-memory path (directory or file).
-///
-/// Why:
-/// - Shared memory used by portable service carries runtime control/data and must not inherit
-///   broad/default ACLs.
-/// - We explicitly grant only trusted principals and remove broad groups to reduce local
-///   privilege-boundary bypass risk.
-///
-/// ACL policy applied via Win32 ACL APIs (`SetEntriesInAclW` + `SetNamedSecurityInfoW`):
-/// - common (directory + file):
-///   - `S-1-5-18` (LocalSystem): full control
-///   - `S-1-5-32-544` (Built-in Administrators): full control
-///   - `current_process_user_sid_string()` result: full control
-/// - directory (`portable_service_shmem` parent):
-///   - keep `Authenticated Users` directory-level write so other local accounts can
-///     create their own runtime shmem files after account switching
-///   - `FILE_GENERIC_WRITE + NO_INHERITANCE` means write/create on this directory itself;
-///     it is intentionally not inherited by children.
-///     Reference:
-///     - File access rights:
-///       https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants
-///     - ACE inheritance rules:
-///       https://learn.microsoft.com/en-us/windows/win32/secauthz/ace-inheritance-rules
-///   - remove `Everyone` and `Users` grants
-/// - file (`shared_memory*` flink):
-///   - remove broad grants:
-///     - `S-1-1-0` (Everyone)
-///     - `S-1-5-11` (Authenticated Users)
-///     - `S-1-5-32-545` (Users)
-///
-/// https://learn.microsoft.com/en-us/windows/win32/secauthz/well-known-sids
-pub fn set_path_permission_for_portable_service_shmem_dir(path: &Path) -> ResultType<()> {
-    set_path_permission_for_portable_service_shmem_impl(path, true)
-}
-
-#[inline]
-pub fn validate_path_for_portable_service_shmem_dir(path: &Path) -> ResultType<()> {
-    validate_portable_service_shmem_dir_target(path)
-}
-
-#[inline]
-pub fn set_path_permission_for_portable_service_shmem_file(path: &Path) -> ResultType<()> {
-    set_path_permission_for_portable_service_shmem_impl(path, false)
-}
-
 #[derive(Debug)]
 pub(super) struct LocalAllocGuard(*mut std::ffi::c_void);
 
@@ -346,179 +299,15 @@ fn make_sid_trustee_entry(
     }
 }
 
-fn validate_portable_service_shmem_dir_target(path: &Path) -> ResultType<()> {
-    let metadata = fs::symlink_metadata(path).map_err(|e| {
-        anyhow!(
-            "Failed to inspect portable service shared-memory ACL directory '{}': {}",
-            path.display(),
-            e
-        )
-    })?;
-    if is_reparse_point(&metadata) {
-        bail!(
-            "Portable service shared-memory ACL directory target is a reparse point and is rejected: '{}'",
-            path.display()
-        );
-    }
-    if !metadata.file_type().is_dir() {
-        bail!(
-            "Portable service shared-memory ACL target is not a directory: '{}'",
-            path.display()
-        );
-    }
-    Ok(())
-}
-
-fn set_path_permission_for_portable_service_shmem_impl(
-    path: &Path,
-    expect_dir: bool,
-) -> ResultType<()> {
-    if expect_dir {
-        validate_portable_service_shmem_dir_target(path)?;
-    } else {
-        let metadata_result = fs::symlink_metadata(path);
-        match metadata_result {
-            Ok(metadata) => {
-                if metadata.file_type().is_dir() {
-                    bail!(
-                        "Portable service shared-memory ACL target is a directory, expected file-like path: '{}'",
-                        path.display()
-                    );
-                }
-                if is_reparse_point(&metadata) {
-                    bail!(
-                        "Portable service shared-memory ACL file target is a reparse point and is rejected: '{}'",
-                        path.display()
-                    );
-                }
-            }
-            Err(e)
-                if e.kind() == io::ErrorKind::NotFound
-                    || e.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                // Keep going and let Win32 ACL APIs return the final OS error.
-                // `Path::exists()/is_file()` and metadata can collapse ACL-denied paths into
-                // a false "not found" signal under restricted directory ACLs.
-            }
-            Err(e) => {
-                bail!(
-                    "Failed to inspect portable service shared-memory ACL target '{}': {}",
-                    path.display(),
-                    e
-                );
-            }
-        }
-    }
-
-    let user_sid = current_process_user_sid_string()?;
-    let local_system_sid = sid_string_to_local_alloc_guard("S-1-5-18")?;
-    let administrators_sid = sid_string_to_local_alloc_guard("S-1-5-32-544")?;
-    let current_user_sid = sid_string_to_local_alloc_guard(&user_sid)?;
-    let authenticated_users_sid = if expect_dir {
-        Some(sid_string_to_local_alloc_guard("S-1-5-11")?)
-    } else {
-        None
-    };
-
-    let inherit_flags = if expect_dir {
-        ACE_FLAGS(OBJECT_INHERIT_ACE.0 | CONTAINER_INHERIT_ACE.0)
-    } else {
-        NO_INHERITANCE
-    };
-    let mut entries = vec![
-        make_sid_trustee_entry(
-            local_system_sid.as_sid_ptr(),
-            FILE_ALL_ACCESS.0,
-            inherit_flags,
-            false,
-        ),
-        make_sid_trustee_entry(
-            administrators_sid.as_sid_ptr(),
-            FILE_ALL_ACCESS.0,
-            inherit_flags,
-            true,
-        ),
-        make_sid_trustee_entry(
-            current_user_sid.as_sid_ptr(),
-            FILE_ALL_ACCESS.0,
-            inherit_flags,
-            false,
-        ),
-    ];
-    if let Some(auth_sid) = authenticated_users_sid.as_ref() {
-        // Keep the shared parent directory multi-user writable at directory level.
-        entries.push(make_sid_trustee_entry(
-            auth_sid.as_sid_ptr(),
-            FILE_GENERIC_WRITE.0,
-            NO_INHERITANCE,
-            true,
-        ));
-    }
-
-    // Rebuild mode: build a fresh DACL (old ACL not merged) and apply as protected.
-    // This avoids carrying over broad legacy ACEs from inherited/default ACLs.
-    // Reference:
-    // - SetEntriesInAclW:
-    //   https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-setentriesinaclw
-    // - SetNamedSecurityInfoW (PROTECTED_DACL_SECURITY_INFORMATION):
-    //   https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-setnamedsecurityinfow
-    let mut new_acl: *mut ACL = std::ptr::null_mut();
-    let set_entries_result =
-        unsafe { SetEntriesInAclW(Some(entries.as_slice()), None, &mut new_acl) };
-    if set_entries_result.0 != 0 {
-        bail!(
-            "SetEntriesInAclW failed for '{}': win32_error={}",
-            path.display(),
-            set_entries_result.0
-        );
-    }
-    if new_acl.is_null() {
-        bail!(
-            "SetEntriesInAclW returned null ACL for '{}'",
-            path.display()
-        );
-    }
-    let _acl_guard = LocalAllocGuard(new_acl as *mut std::ffi::c_void);
-
-    let path_utf16: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let security_info = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
-    let set_named_result = unsafe {
-        SetNamedSecurityInfoW(
-            PCWSTR::from_raw(path_utf16.as_ptr()),
-            SE_FILE_OBJECT,
-            security_info,
-            None,
-            None,
-            Some(new_acl),
-            None,
-        )
-    };
-    if set_named_result.0 != 0 {
-        bail!(
-            "SetNamedSecurityInfoW failed for '{}': win32_error={}",
-            path.display(),
-            set_named_result.0
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        current_process_user_sid_string, set_path_permission,
-        set_path_permission_for_portable_service_shmem_dir,
-        set_path_permission_for_portable_service_shmem_file, sid_string_to_local_alloc_guard,
-        LocalAllocGuard, ResultType,
+        set_path_permission, sid_string_to_local_alloc_guard, LocalAllocGuard, ResultType,
     };
     use hbb_common::bail;
     use std::{
         fs,
-        os::windows::{ffi::OsStrExt, fs::symlink_dir, fs::symlink_file},
+        os::windows::{ffi::OsStrExt, fs::symlink_dir},
         path::{Path, PathBuf},
     };
     use windows::{
@@ -527,13 +316,10 @@ mod tests {
             Security::{
                 AclSizeInformation,
                 Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT},
-                EqualSid as WinEqualSid, GetAce, GetAclInformation, GetSecurityDescriptorControl,
-                ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
-                DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+                EqualSid as WinEqualSid, GetAce, GetAclInformation, ACCESS_ALLOWED_ACE, ACE_HEADER,
+                ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
             },
-            Storage::FileSystem::{
-                FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-            },
+            Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
         },
     };
 
@@ -554,19 +340,6 @@ mod tests {
             Err(err) => {
                 eprintln!(
                     "skip {}: failed to create directory reparse point (symlink): {}",
-                    test_name, err
-                );
-                false
-            }
-        }
-    }
-
-    fn try_create_file_reparse_point(target: &Path, link: &Path, test_name: &str) -> bool {
-        match symlink_file(target, link) {
-            Ok(()) => true,
-            Err(err) => {
-                eprintln!(
-                    "skip {}: failed to create file reparse point (symlink): {}",
                     test_name, err
                 );
                 false
@@ -645,109 +418,6 @@ mod tests {
         false
     }
 
-    fn has_any_allow_ace_for_sid(dacl: *const ACL, sid_ptr: *mut std::ffi::c_void) -> bool {
-        has_allow_ace_with_mask(dacl, sid_ptr, 0)
-    }
-
-    fn is_dacl_protected(sd: PSECURITY_DESCRIPTOR) -> bool {
-        let mut control: u16 = 0;
-        let mut revision: u32 = 0;
-        if unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut revision) }.is_err() {
-            return false;
-        }
-        (control & SE_DACL_PROTECTED.0) != 0
-    }
-
-    #[test]
-    fn test_portable_service_shmem_dir_acl_policy() {
-        let dir = unique_acl_test_path("dir");
-        fs::create_dir_all(&dir).unwrap();
-        set_path_permission_for_portable_service_shmem_dir(&dir).unwrap();
-
-        let (dacl, sd_guard) = get_file_dacl(&dir).unwrap();
-        let current_user_sid =
-            sid_string_to_local_alloc_guard(&current_process_user_sid_string().unwrap()).unwrap();
-        let system_sid = sid_string_to_local_alloc_guard("S-1-5-18").unwrap();
-        let admin_sid = sid_string_to_local_alloc_guard("S-1-5-32-544").unwrap();
-        let auth_users_sid = sid_string_to_local_alloc_guard("S-1-5-11").unwrap();
-        let everyone_sid = sid_string_to_local_alloc_guard("S-1-1-0").unwrap();
-        let users_sid = sid_string_to_local_alloc_guard("S-1-5-32-545").unwrap();
-
-        assert!(has_allow_ace_with_mask(
-            dacl,
-            system_sid.as_sid_ptr(),
-            FILE_ALL_ACCESS.0
-        ));
-        assert!(has_allow_ace_with_mask(
-            dacl,
-            admin_sid.as_sid_ptr(),
-            FILE_ALL_ACCESS.0
-        ));
-        assert!(has_allow_ace_with_mask(
-            dacl,
-            current_user_sid.as_sid_ptr(),
-            FILE_ALL_ACCESS.0
-        ));
-        assert!(has_allow_ace_with_mask(
-            dacl,
-            auth_users_sid.as_sid_ptr(),
-            FILE_GENERIC_WRITE.0
-        ));
-        assert!(!has_any_allow_ace_for_sid(dacl, everyone_sid.as_sid_ptr()));
-        assert!(!has_any_allow_ace_for_sid(dacl, users_sid.as_sid_ptr()));
-        assert!(is_dacl_protected(PSECURITY_DESCRIPTOR(
-            sd_guard.as_sid_ptr()
-        )));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_portable_service_shmem_file_acl_policy() {
-        let dir = unique_acl_test_path("file");
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("shared_memory_portable_service_test");
-        fs::write(&file, b"x").unwrap();
-        set_path_permission_for_portable_service_shmem_file(&file).unwrap();
-
-        let (dacl, sd_guard) = get_file_dacl(&file).unwrap();
-        let current_user_sid =
-            sid_string_to_local_alloc_guard(&current_process_user_sid_string().unwrap()).unwrap();
-        let system_sid = sid_string_to_local_alloc_guard("S-1-5-18").unwrap();
-        let admin_sid = sid_string_to_local_alloc_guard("S-1-5-32-544").unwrap();
-        let auth_users_sid = sid_string_to_local_alloc_guard("S-1-5-11").unwrap();
-        let everyone_sid = sid_string_to_local_alloc_guard("S-1-1-0").unwrap();
-        let users_sid = sid_string_to_local_alloc_guard("S-1-5-32-545").unwrap();
-
-        assert!(has_allow_ace_with_mask(
-            dacl,
-            system_sid.as_sid_ptr(),
-            FILE_ALL_ACCESS.0
-        ));
-        assert!(has_allow_ace_with_mask(
-            dacl,
-            admin_sid.as_sid_ptr(),
-            FILE_ALL_ACCESS.0
-        ));
-        assert!(has_allow_ace_with_mask(
-            dacl,
-            current_user_sid.as_sid_ptr(),
-            FILE_ALL_ACCESS.0
-        ));
-        assert!(!has_any_allow_ace_for_sid(
-            dacl,
-            auth_users_sid.as_sid_ptr()
-        ));
-        assert!(!has_any_allow_ace_for_sid(dacl, everyone_sid.as_sid_ptr()));
-        assert!(!has_any_allow_ace_for_sid(dacl, users_sid.as_sid_ptr()));
-        assert!(is_dacl_protected(PSECURITY_DESCRIPTOR(
-            sd_guard.as_sid_ptr()
-        )));
-
-        let _ = fs::remove_file(&file);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
     #[test]
     fn test_set_path_permission_rx_applies_recursively() {
         let root = unique_acl_test_path("set_path_permission");
@@ -811,65 +481,6 @@ mod tests {
 
         let _ = fs::remove_dir(&link_dir);
         let _ = fs::remove_dir_all(&real_dir);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn test_portable_service_shmem_dir_acl_rejects_reparse_target() {
-        let root = unique_acl_test_path("reparse_shmem_dir");
-        let real_dir = root.join("real");
-        let link_dir = root.join("link");
-        fs::create_dir_all(&real_dir).unwrap();
-        if !try_create_dir_reparse_point(
-            &real_dir,
-            &link_dir,
-            "test_portable_service_shmem_dir_acl_rejects_reparse_target",
-        ) {
-            let _ = fs::remove_dir_all(&real_dir);
-            let _ = fs::remove_dir_all(&root);
-            return;
-        }
-
-        let result = set_path_permission_for_portable_service_shmem_dir(&link_dir);
-        let text = result.err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(
-            text.contains("reparse point"),
-            "expected reparse-point rejection, got '{}'",
-            text
-        );
-
-        let _ = fs::remove_dir(&link_dir);
-        let _ = fs::remove_dir_all(&real_dir);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn test_portable_service_shmem_file_acl_rejects_reparse_target() {
-        let root = unique_acl_test_path("reparse_shmem_file");
-        let real_file = root.join("real.txt");
-        let link_file = root.join("link.txt");
-        fs::create_dir_all(&root).unwrap();
-        fs::write(&real_file, b"x").unwrap();
-        if !try_create_file_reparse_point(
-            &real_file,
-            &link_file,
-            "test_portable_service_shmem_file_acl_rejects_reparse_target",
-        ) {
-            let _ = fs::remove_file(&real_file);
-            let _ = fs::remove_dir_all(&root);
-            return;
-        }
-
-        let result = set_path_permission_for_portable_service_shmem_file(&link_file);
-        let text = result.err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(
-            text.contains("reparse point"),
-            "expected reparse-point rejection, got '{}'",
-            text
-        );
-
-        let _ = fs::remove_file(&link_file);
-        let _ = fs::remove_file(&real_file);
         let _ = fs::remove_dir_all(&root);
     }
 }

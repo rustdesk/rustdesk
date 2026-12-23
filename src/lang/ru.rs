@@ -756,7 +756,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Your ID is blocked by the peer", "Ваш ID заблокирован удалённым устройством"),
         ("Your ip is blocked by the peer", "Ваш IP-адрес заблокирован удалённым устройством"),
         ("id_whitelist_caveat_tip", "ID сообщается подключающимся клиентом. Белый список уменьшает поверхность атаки и не заменяет пароль или 2FA"),
-        ("whitelist_cidr_tip", "Поддерживается нотация CIDR, например: 192.168.1.0/24"),
+        ("whitelist_cidr_tip", "Поддерживается нотация CIDR, например: 203.0.113.0/24"),
         ("Continue", "Продолжить"),
         ("Browser didn't open? Use the url below to sign in.", "Браузер не открылся? Используйте ссылку ниже для входа."),
         ("Lock canvas", "Заблокировать холст"),
@@ -834,5 +834,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Включить ввод Unicode"),
         ("unicode-input-tip", "Перехватывать текст Unicode, отправляемый такими инструментами, как KeePassXC Auto-Type. Требуется источник ввода 1."),
         ("Remote terminal access requires an active desktop session", "Для удалённого доступа к терминалу нужен активный сеанс рабочего стола"),
+        ("IP blacklisting", "Чёрный список IP-адресов"),
+        ("ip_blacklist_tip", "Заблокированные IP-адреса и подсети CIDR отклоняются, даже если они входят в белый список."),
+        ("Use IP blacklisting", "Использовать чёрный список IP-адресов"),
     ].iter().cloned().collect();
 }

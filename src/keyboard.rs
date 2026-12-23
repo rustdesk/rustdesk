@@ -1076,7 +1076,16 @@ pub fn event_to_key_events(
 
     let is_numpad_key = is_numpad_key(&event);
     if keyboard_mode != KeyboardMode::Translate || is_numpad_key {
-        let is_letter_key = is_letter_key_4_lock_modes(&event);
+        // A macOS peer keeps Caps Lock down until a key arrives without the modifier,
+        // so a digit would turn it off for input methods like Zhuyin. The Caps Lock key
+        // itself is left out: the peer replays it raw, behind its lock state's back.
+        let is_letter_key = is_letter_key_4_lock_modes(&event)
+            || (keyboard_mode == KeyboardMode::Map
+                && peer == OS_LOWER_MACOS
+                && !matches!(
+                    event.event_type,
+                    EventType::KeyPress(Key::CapsLock) | EventType::KeyRelease(Key::CapsLock)
+                ));
         for key_event in &mut key_events {
             if let Some(lock_modes) = _lock_modes {
                 parse_add_lock_modes_modifiers(key_event, lock_modes, is_numpad_key, is_letter_key);
@@ -1806,5 +1815,60 @@ mod tests {
         assert!(decoder.decode(0xD83D).unwrap().is_none());
         assert_eq!(decoder.decode(u32::from(b'A')).unwrap().unwrap().seq(), "A");
         assert_eq!(decoder.decode(u32::from(b'B')).unwrap().unwrap().seq(), "B");
+    }
+
+    // Key-ups keep the shared held-key table untouched while shortcut tests read it.
+    fn map_mode_key_up(peer: &str, key: rdev::Key, lock_modes: i32) -> Vec<base::message_proto::KeyEvent> {
+        let mut event = rdev::Event {
+            time: std::time::SystemTime::now(),
+            unicode: None,
+            platform_code: 0,
+            position_code: 0,
+            event_type: rdev::EventType::KeyRelease(key),
+            usb_hid: 0,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            extra_data: 0,
+        };
+        #[cfg(target_os = "windows")]
+        {
+            event.platform_code = rdev::win_code_from_key(key).unwrap_or_default();
+            event.position_code = rdev::win_scancode_from_key(key).unwrap_or_default();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            event.platform_code = rdev::macos_keycode_from_key(key).unwrap_or_default() as _;
+            event.position_code = event.platform_code;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            event.position_code = rdev::linux_keycode_from_key(key).unwrap_or_default();
+            event.platform_code = event.position_code;
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            event.usb_hid = rdev::usb_hid_keycode_from_key(key).unwrap_or_default();
+        }
+        super::event_to_key_events(
+            peer.into(),
+            &event,
+            base::message_proto::KeyboardMode::Map,
+            Some(lock_modes),
+        )
+    }
+
+    #[test]
+    fn macos_peer_gets_caps_lock_with_digit_keys() {
+        use base::message_proto::ControlKey;
+
+        const CAPS_LOCK_ON: i32 = 1 << 1;
+        let caps_lock_sent = |peer: &str, key: rdev::Key, lock_modes: i32| {
+            let events = map_mode_key_up(peer, key, lock_modes);
+            assert_eq!(events.len(), 1, "{peer} {key:?}");
+            events[0].modifiers.contains(&ControlKey::CapsLock.into())
+        };
+        assert!(caps_lock_sent("macos", rdev::Key::Num1, CAPS_LOCK_ON));
+        assert!(!caps_lock_sent("macos", rdev::Key::Num1, 0));
+        assert!(!caps_lock_sent("windows", rdev::Key::Num1, CAPS_LOCK_ON));
+        assert!(!caps_lock_sent("macos", rdev::Key::CapsLock, CAPS_LOCK_ON));
     }
 }

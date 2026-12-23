@@ -184,6 +184,16 @@ A refactor added to cover a corner case rarely converges. Each new counter, time
 * When a finding is about behavior an earlier commit of this same PR introduced, fix it by removing or simplifying that commit, not by adding a layer on top.
 * Judge growth across all rounds, not per round. If review follow-ups have grown the non-test diff by more than half of the first fix, or added a new kind of state (handles into another component, cross-component references, deferred / post-frame callbacks, timers, caches, flags), stop and ask the maintainer before pushing.
 * When keeping the user's preferred state is hard in a rare case, fall back to a deterministic default computed from the current inputs. Do not coordinate mutable state across components or frames to preserve the preference.
+* An older peer that would lose data, fail without an error, or crash is not a corner case: see "Peer compatibility".
+
+## Peer compatibility
+
+Peers of different versions still connect to each other, and unattended hosts are rarely updated: the host in #17581 ran 1.2.3, released in October 2023.
+
+* Before changing what one peer sends to another (a protobuf field, clipboard data and its flags, an option value, the order of messages), read how older receivers handle it in their own code, with `git show <tag>:<path>` at the releases that matter: the oldest one in use and the one where the receiving code last changed. Master's receiver tells you nothing about an old one.
+* If an older peer would lose or corrupt data, fail without an error, or crash, keep the old behavior for it: gate the change on the peer version, as `is_support_file_copy_paste()` does, with `lr.version` on the controlled side and `lc.version` on the controlling side. This is never a known limit, however old the release is.
+* A comment that keeps something "for compatibility" is a constraint. Before removing it, read the whole commit that added it: the receiver change it protects is often in the same diff.
+* The end-to-end test of such a change connects an official older release to the new build, in each direction the change affects. Download it from the release page and pin its SHA-256.
 
 ## Tests
 
@@ -197,6 +207,16 @@ A refactor added to cover a corner case rarely converges. Each new counter, time
 * A test behind a feature that no CI build enables needs a `cargo test` line that names it in a CI workflow, such as the Linux one in `.github/workflows/ci.yml`.
 * Web core tests are `flutter/web/js/src/*.test.ts`, run by jest in that repository's own CI.
 
+## End-to-end tests on a platform you do not have
+
+* A missing local Windows, macOS or Linux machine is no reason to skip an end-to-end test or to hand it back to the author: run it on a GitHub-hosted runner (`windows-2022`, `windows-11-arm`, `macos-latest`, `ubuntu-24.04`).
+* Start the workflow with a `push` to a throwaway branch (`workflow_dispatch` only sees workflows on the default branch), and delete the branch afterwards.
+* Test the PR's CI artifact, or a build made in the workflow, and record the commit, runner image and result in the PR.
+* Peers need no rendezvous server: before the first start, write `password` in `RustDesk.toml` and `direct-server = 'Y'`, `custom-rendezvous-server = '127.0.0.1'` in `RustDesk2.toml`, then connect to `127.0.0.1:21118` with `--connect ... --password <pw>` or a small protocol client.
+* Script any step that waits for a person, such as UAC, and say so in the PR. On `windows-2022` the job is a full administrator and UAC asks nothing; for a standard or split-token user, create one with `New-LocalUser` and start the app with `CreateProcessWithLogonW`.
+* Logs and artifacts of this repository are public: use throwaway accounts and passwords, print no IDs or tokens, and encrypt anything you take out.
+* Put PR screenshots in a secret gist (`gh gist create` without `--public`, then push the PNGs with git, since it takes no binary files) and embed them by their `gist.githubusercontent.com/<user>/<id>/raw/<sha>/<file>` URL.
+
 ## Reviewing a PR
 
 * Review only what the diff introduces. Verify ownership with `gh pr diff` before reporting a finding — if the offending lines are untouched context, it is a pre-existing problem, not this PR's.
@@ -204,6 +224,7 @@ A refactor added to cover a corner case rarely converges. Each new counter, time
 * Before re-reviewing, read the author's reply comments. Do not re-raise items they declined on scope grounds.
 * State a finding's consequence exactly: distinguish "the value is lost" from "the shortcut is inert but the value still saves".
 * Do not report a rare corner case as blocking when fixing it needs new state; mark it as a known limit the author may leave unfixed.
+* A change to what one peer sends to another is blocking until the PR shows how older receivers handle it. An older peer that would lose data or fail silently needs a version gate, even when the PR lists it under "Known limits".
 * Treat growth across review rounds as a finding: if the latest commits add more state than the original fix, say so instead of asking for more handling.
 
 ## Localization (`src/lang/*.rs`)

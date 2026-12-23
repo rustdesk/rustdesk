@@ -61,6 +61,7 @@ final isWebDesktop = isWebDesktop_;
 final isWebOnWindows = isWebOnWindows_;
 final isWebOnLinux = isWebOnLinux_;
 final isWebOnMacOs = isWebOnMacOS_;
+final isHyprland = isHyprland_;
 var isMobile = isAndroid || isIOS;
 var version = '';
 int androidVersion = 0;
@@ -1906,8 +1907,8 @@ Future _saveSessionWindowPosition(WindowType windowType, int windowId,
           id: peerId, k: windowFramePrefix + windowType.name);
       var lpos = LastWindowPosition.loadFromString(peerPos);
       return LastWindowPosition(
-              lpos?.width ?? pos.offsetWidth,
-              lpos?.height ?? pos.offsetHeight,
+              lpos?.width ?? pos.width,
+              lpos?.height ?? pos.height,
               lpos?.offsetWidth ?? pos.offsetWidth,
               lpos?.offsetHeight ?? pos.offsetHeight,
               isMaximized,
@@ -1972,8 +1973,9 @@ Future<Offset?> _adjustRestoreMainWindowOffset(
   double? left,
   double? top,
   double? width,
-  double? height,
-) async {
+  double? height, {
+  bool yFromPrimaryTop = false,
+}) async {
   if (left == null || top == null || width == null || height == null) {
     return null;
   }
@@ -1981,7 +1983,11 @@ Future<Offset?> _adjustRestoreMainWindowOffset(
   if (isDesktop || isWebDesktop) {
     final screens = await window_size.getScreenList();
     if (screens.isNotEmpty) {
-      final windowRect = Rect.fromLTWH(left, top, width, height);
+      var windowRect = Rect.fromLTWH(left, top, width, height);
+      if (yFromPrimaryTop) {
+        // window_size measures y from the top of the highest display.
+        windowRect = windowRect.translate(0, screens.first.frame.top);
+      }
       bool isVisible = false;
       for (final screen in screens) {
         final intersection = windowRect.intersect(screen.visibleFrame);
@@ -2098,6 +2104,9 @@ Future<bool> restoreWindowPosition(WindowType type,
     lpos.offsetHeight,
     size.width,
     size.height,
+    // On macOS window_manager measures y from the top of the primary display
+    // (NSScreen.screens[0]); sub windows use desktop_multi_window instead.
+    yFromPrimaryTop: isMacOS && type == WindowType.Main,
   );
   debugPrint(
       "restore lpos: ${size.width}/${size.height}, offset:${offsetLeftTop?.dx}/${offsetLeftTop?.dy}, isMaximized: ${lpos.isMaximized}, isFullscreen: ${lpos.isFullscreen}");
@@ -2115,7 +2124,11 @@ Future<bool> restoreWindowPosition(WindowType type,
       if (lpos.isMaximized == true) {
         await restorePos();
         if (!(bind.isIncomingOnly() || bind.isOutgoingOnly())) {
-          await windowManager.maximize();
+          // Hyprland maps every tiled window maximized, and takes any maximize
+          // request as a toggle of its own maximize mode.
+          if (!isHyprland || !await windowManager.isMaximized()) {
+            await windowManager.maximize();
+          }
         }
       } else {
         final storeSize = !bind.isIncomingOnly() || bind.isOutgoingOnly();
@@ -2172,6 +2185,8 @@ Future<bool> restoreWindowPosition(WindowType type,
         await restoreFrame();
         // An duration is needed to avoid the window being restored after maximized.
         Future.delayed(Duration(milliseconds: 300), () async {
+          // See the main window above.
+          if (isHyprland && await wc.isMaximized()) return;
           await wc.maximize();
         });
       } else {
@@ -2196,7 +2211,7 @@ Future<bool> initUniLinks() async {
   // check cold boot
   try {
     final initialLink = await getInitialLink();
-    print("initialLink: $initialLink");
+    print("initialLink received: ${initialLink?.isNotEmpty == true}");
     if (initialLink == null || initialLink.isEmpty) {
       return false;
     }
@@ -2206,8 +2221,10 @@ Future<bool> initUniLinks() async {
     } else {
       return handleUriLink(uriString: initialLink);
     }
-  } catch (err) {
-    debugPrintStack(label: "$err");
+  } catch (err, stackTrace) {
+    debugPrintStack(
+        label: "Failed to get initial link (${err.runtimeType})",
+        stackTrace: stackTrace);
     return false;
   }
 }
@@ -2223,7 +2240,7 @@ StreamSubscription? listenUniLinks({handleByFlutter = true}) {
   }
 
   final sub = uriLinkStream.listen((Uri? uri) {
-    debugPrint("A uri was received: $uri. handleByFlutter $handleByFlutter");
+    debugPrint("A uri was received. handleByFlutter $handleByFlutter");
     if (uri != null) {
       if (handleByFlutter) {
         handleUriLink(uri: uri);
@@ -2234,7 +2251,8 @@ StreamSubscription? listenUniLinks({handleByFlutter = true}) {
       print("uni listen error: uri is empty.");
     }
   }, onError: (err) {
-    print("uni links error: $err");
+    // A URI parse error can include the whole link, including its credentials.
+    print("Failed to receive a URI link (${err.runtimeType})");
   });
   return sub;
 }
@@ -2946,6 +2964,22 @@ WindowsTarget getWindowsTarget(int buildNumber) {
 /// Please use this function wrapped with `Platform.isWindows`.
 int getWindowsTargetBuildNumber() {
   return getWindowsTargetBuildNumber_();
+}
+
+/// Get the lines a wheel notch scrolls on Windows.
+///
+/// [Note]
+/// Please use this function wrapped with `Platform.isWindows`.
+int getWindowsWheelScrollLines() {
+  return getWheelScrollLines_();
+}
+
+/// Whether GTK runs on an X server (X11 or XWayland) rather than on Wayland.
+///
+/// [Note]
+/// Please use this function wrapped with `isLinux`.
+bool isLinuxGdkX11() {
+  return isGdkX11Display_();
 }
 
 /// Indicating we need to use compatible ui mode.
@@ -4008,6 +4042,15 @@ setResizable(bool resizable) {
 
 isOptionFixed(String key) => bind.mainIsOptionFixed(key: key);
 
+bool isViewCameraMenuHidden() =>
+    bind.mainGetBuildinOption(key: kOptionHideViewCameraMenu) == 'Y';
+
+bool isTerminalMenuHidden() =>
+    bind.mainGetBuildinOption(key: kOptionHideTerminalMenu) == 'Y';
+
+bool isTcpTunnelingMenuHidden() =>
+    bind.mainGetBuildinOption(key: kOptionHideTcpTunnelingMenu) == 'Y';
+
 bool isChangePermanentPasswordDisabled() =>
     bind.mainGetBuildinOption(key: kOptionDisableChangePermanentPassword) ==
     'Y';
@@ -4032,9 +4075,8 @@ get defaultOptionWhitelist => isCustomClient ? ',' : '';
 get defaultOptionAccessMode => isCustomClient ? 'custom' : '';
 get defaultOptionApproveMode => isCustomClient ? 'password-click' : '';
 
-bool whitelistNotEmpty() {
-  // https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/#whitelist
-  final v = bind.mainGetOptionSync(key: kOptionWhitelist);
+bool ipListNotEmpty(String option) {
+  final v = bind.mainGetOptionSync(key: option);
   return v != '' && v != ',';
 }
 

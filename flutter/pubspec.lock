@@ -1626,8 +1626,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: cf4aef0512092fad9344a27ffe1c47ad83269dfc
-      resolved-ref: cf4aef0512092fad9344a27ffe1c47ad83269dfc
+      ref: 294d6996e5a3a87f11c8e855c4b2b9c2e49e0409
+      resolved-ref: 294d6996e5a3a87f11c8e855c4b2b9c2e49e0409
       url: "https://github.com/rustdesk-org/window_manager"
     source: git
     version: "0.3.6"
@@ -1659,10 +1659,11 @@ packages:
   xterm:
     dependency: "direct main"
     description:
-      name: xterm
-      sha256: "168dfedca77cba33fdb6f52e2cd001e9fde216e398e89335c19b524bb22da3a2"
-      url: "https://pub.dev"
-    source: hosted
+      path: "."
+      ref: "748de2261d03a402ff6d7b753cda22c136ef79b4"
+      resolved-ref: "748de2261d03a402ff6d7b753cda22c136ef79b4"
+      url: "https://github.com/rustdesk-org/xterm.dart"
+    source: git
     version: "4.0.0"
   yaml:
     dependency: transitive

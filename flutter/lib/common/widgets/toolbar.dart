@@ -78,7 +78,7 @@ bool _isWindowsMode1PrivacyImpl(String privacyModeImpl) {
       privacyModeImpl == kPrivacyModeImplExcludeFromCapture;
 }
 
-// macOS privacy mode blacks out all online displays. Windows Mode 1 also
+// macOS and Linux privacy modes black out all online displays. Windows Mode 1 also
 // covers every local monitor with privacy overlay windows, so remote display
 // switching does not weaken local privacy protection.
 //
@@ -88,6 +88,7 @@ bool _isWindowsMode1PrivacyImpl(String privacyModeImpl) {
 // https://webrtc.googlesource.com/src/+/1845922d5a1bf9c27deeffb4a8c8daea124434c1/modules/desktop_capture/win/screen_capturer_win_magnifier.cc
 bool allowDisplaySwitchInPrivacyMode(PeerInfo pi, String privacyModeImpl) {
   return pi.platform == kPeerPlatformMacOS ||
+      pi.platform == kPeerPlatformLinux ||
       (pi.platform == kPeerPlatformWindows &&
           _isWindowsMode1PrivacyImpl(privacyModeImpl) &&
           versionCmp(pi.version, '1.4.8') >= 0);
@@ -599,21 +600,24 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
           child: Text(translate('Transfer file')),
           onPressed: () => connectWithToken(isFileTransfer: true)),
     );
-    if (bind.mainGetBuildinOption(key: kOptionHideToolbarViewCamera) != 'Y') {
+    if (bind.mainGetBuildinOption(key: kOptionHideToolbarViewCamera) != 'Y' &&
+        !isViewCameraMenuHidden()) {
       v.add(
         TTextMenu(
             child: Text(translate('View camera')),
             onPressed: () => connectWithToken(isViewCamera: true)),
       );
     }
-    if (bind.mainGetBuildinOption(key: kOptionHideToolbarTerminal) != 'Y') {
+    if (bind.mainGetBuildinOption(key: kOptionHideToolbarTerminal) != 'Y' &&
+        !isTerminalMenuHidden()) {
       v.add(
         TTextMenu(
             child: Text('${translate('Terminal')} (beta)'),
             onPressed: () => connectWithToken(isTerminal: true)),
       );
     }
-    if (bind.mainGetBuildinOption(key: kOptionHideToolbarTcpTunneling) != 'Y') {
+    if (bind.mainGetBuildinOption(key: kOptionHideToolbarTcpTunneling) != 'Y' &&
+        !isTcpTunnelingMenuHidden()) {
       v.add(
         TTextMenu(
             child: Text(translate('TCP tunneling')),
@@ -1483,6 +1487,10 @@ bool showVirtualDisplayMenu(FFI ffi) {
     return false;
   }
   if (!ffi.ffiModel.pi.isInstalled) {
+    return false;
+  }
+  // Plugging or unplugging a monitor changes the host's desktop layout.
+  if (!ffi.ffiModel.keyboard || ffi.ffiModel.viewOnly) {
     return false;
   }
   if (ffi.ffiModel.pi.isRustDeskIdd || ffi.ffiModel.pi.isAmyuniIdd) {

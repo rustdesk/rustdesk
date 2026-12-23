@@ -21,7 +21,7 @@ const REQUESTING_ACCOUNT_AUTH: &str = "Requesting account auth";
 const WAITING_ACCOUNT_AUTH: &str = "Waiting account auth";
 const LOGIN_ACCOUNT_AUTH: &str = "Login account auth";
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone)]
 pub struct OidcAuthUrl {
     code: String,
     url: Url,
@@ -254,8 +254,8 @@ impl OidcSession {
         remember_me: bool,
         auth_attempt: u64,
     ) {
+        log::info!("Requesting OIDC authorization");
         let auth_request_res = Self::auth(&api_server, &op, &id, &uuid);
-        log::info!("Request oidc auth result: {:?}", &auth_request_res);
         if !Self::auth_attempt_is_current(auth_attempt) {
             return;
         }
@@ -278,6 +278,15 @@ impl OidcSession {
                 return;
             }
         };
+        // The UI hands this URL to the OS, which would also open file:, UNC or other handlers.
+        if !matches!(code_url.url.scheme(), "http" | "https") {
+            Self::set_state_if_current(
+                auth_attempt,
+                REQUESTING_ACCOUNT_AUTH,
+                "Invalid auth response".to_owned(),
+            );
+            return;
+        }
 
         {
             let mut session = OIDC_SESSION.write().unwrap();
@@ -331,12 +340,18 @@ impl OidcSession {
                         return;
                     }
                 }
-                Ok(_) => {
-                    // ignore
-                }
-                Err(err) => {
-                    log::trace!("Failed query oidc {}", err);
-                    // ignore
+                // Each failure has its own throttle. Raw errors can contain the login code.
+                Err(err) if !err.is::<serde_json::Error>() => hbb_common::throttled_log!(
+                    crate::common::API_LOG_INTERVAL,
+                    warn,
+                    "OIDC polling failed (request failed), retrying"
+                ),
+                Err(_) | Ok(HbbHttpResponse::ErrorFormat | HbbHttpResponse::DataTypeFormat) => {
+                    hbb_common::throttled_log!(
+                        crate::common::API_LOG_INTERVAL,
+                        warn,
+                        "OIDC polling failed (invalid response), retrying"
+                    );
                 }
             }
             Self::sleep(QUERY_INTERVAL_SECS);
