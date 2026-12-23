@@ -1767,7 +1767,9 @@ impl Client {
                             msg_out.set_public_key(PublicKey::new());
                             conn.send(&msg_out).await?;
                             tokio::time::sleep(Duration::from_millis(30)).await;
-                            bail!("Handshake failed: the peer's identity could not be verified");
+                            // `Client::start` adds ": Please try later" to an error that starts
+                            // with `Failed`, and the UI translates that part.
+                            bail!("Failed to verify the peer's identity");
                         }
                     } else {
                         if is_webrtc {
