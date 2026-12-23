@@ -837,6 +837,10 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
 }
 
 pub(crate) fn prepare_server_start() {
+    prepare_server_machine_uid(is_root);
+}
+
+fn prepare_server_machine_uid(is_system: impl FnOnce() -> bool) {
     let inherited = std::env::var(SERVICE_MACHINE_UID_ENV).ok();
     std::env::remove_var(SERVICE_MACHINE_UID_ENV);
 
@@ -844,7 +848,7 @@ pub(crate) fn prepare_server_start() {
         return;
     }
     if let Some(uid) = inherited {
-        if is_root() && hbb_common::cache_machine_uid(uid) {
+        if is_system() && hbb_common::cache_machine_uid(uid) {
             log::warn!("[MachineGuid] using service cache after failed local read");
         }
     }
@@ -5048,6 +5052,39 @@ pub(super) fn get_pids_with_first_arg_by_wmic<S1: AsRef<str>, S2: AsRef<str>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_recovers_inherited_machine_uid() -> io::Result<()> {
+        use winapi::um::winreg::RegOverridePredefKey;
+
+        const UID: &str = "A83DF6E2-4A43-43FA-A706-2AC6283B172C";
+        const CHILD: &str = "RUSTDESK_TEST_SERVICE_UID";
+        const VERIFIED: i32 = 42;
+
+        // Isolate the process-wide UUID cache and registry view. A filter that
+        // matches no tests also exits successfully, so require a distinct code.
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .arg("--exact")
+                .arg("platform::windows::tests::server_recovers_inherited_machine_uid")
+                .env(CHILD, "1")
+                .env(SERVICE_MACHINE_UID_ENV, UID)
+                .status()?;
+            assert_eq!(status.code(), Some(VERIFIED));
+            return Ok(());
+        }
+
+        let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software")?;
+        let redirect = |root| unsafe { RegOverridePredefKey(HKEY_LOCAL_MACHINE, root) };
+        assert_eq!(redirect(key.raw_handle()), 0);
+        assert!(hbb_common::machine_uid::get().is_err());
+        prepare_server_machine_uid(|| true);
+        assert_eq!(redirect(null_mut()), 0);
+
+        assert!(hbb_common::get_uuid() == UID.as_bytes());
+        assert!(std::env::var_os(SERVICE_MACHINE_UID_ENV).is_none());
+        std::process::exit(VERIFIED);
+    }
 
     #[test]
     fn vbs_files_use_utf16le_with_bom_and_crlf() {
