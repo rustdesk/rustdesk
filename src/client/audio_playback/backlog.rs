@@ -56,11 +56,11 @@ impl PlaybackBacklog {
         }
         let no_refill = queued <= self.min_spare;
         self.min_spare = self.min_spare.min(spare);
-        if remaining > deferred.min(large) || no_refill || spare < self.threshold_frames {
+        if remaining > 0 || no_refill || spare < self.threshold_frames {
             self.remaining_frames = remaining;
             return 0;
         }
-        self.remaining_frames = self.window_frames;
+        self.remaining_frames = self.window_frames.saturating_sub(deferred.min(large));
         std::mem::replace(&mut self.min_spare, usize::MAX) - self.reserve_frames
     }
 }
