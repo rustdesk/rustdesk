@@ -5,9 +5,6 @@ use std::{
     time::Duration,
 };
 
-// Limit each drain to one millisecond's worth of 8 kHz samples so continuous input keeps moving.
-const MAX_MOVES_PER_BATCH: usize = 8;
-
 pub(super) struct InputReceiver {
     receiver: Receiver<MessageInput>,
     pending: Option<MessageInput>,
@@ -43,7 +40,7 @@ impl InputReceiver {
             return Ok(event);
         }
         // Never wait for another position or skip the target of a click, wheel or key.
-        for next in self.receiver.try_iter().take(MAX_MOVES_PER_BATCH - 1) {
+        for next in self.receiver.try_iter() {
             match next {
                 MessageInput::Mouse(m) if same_motion(mouse, &m) => *mouse = m,
                 other => {
@@ -87,7 +84,9 @@ mod tests {
         let drag = left | MOUSE_TYPE_MOVE;
         let drop_at = (drag, 640);
         let target = (MOUSE_TYPE_MOVE, 320);
-        for (mask, x) in [down, (drag, 510), drop_at, up, target, down, up] {
+        let moves = (1..=drop_at.1).map(|x| (drag, x));
+        let stroke = [down].into_iter().chain(moves).chain([up]);
+        for (mask, x) in stroke.chain([target, down, up]) {
             tx.send(mouse(mask, x)).unwrap();
         }
         drop(tx);
