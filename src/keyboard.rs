@@ -1357,18 +1357,41 @@ pub fn map_keyboard_mode(_peer: &str, event: &Event, key_event: KeyEvent) -> Vec
         return vec![evt];
     }
 
-    #[cfg(target_os = "windows")]
-    if event.platform_code == 0xE7 && event.position_code > 0 {
-        if let Some(c) = char::from_u32(event.position_code as u32) {
-            if is_press(event) {
-                let mut evt = key_event.clone();
-                evt.mode = KeyboardMode::Translate.into();
-                evt.set_seq(c.to_string());
-                evt.down = true;
-                return vec![evt];
-            } else {
+    // Handle VK_PACKET (0xE7) here only for non-rdev input (Flutter Input source 2);
+    // Input source 1 routes VK_PACKET through `UnicodePacket` in `try_handle_keyboard`.
+    #[cfg(all(target_os = "windows", any(feature = "flutter", test)))]
+    {
+        #[cfg(feature = "flutter")]
+        let is_rdev_source = IS_RDEV_ENABLED.load(Ordering::SeqCst);
+        #[cfg(not(feature = "flutter"))]
+        let is_rdev_source = false;
+
+        if !is_rdev_source && event.platform_code == 0xE7 {
+            if !is_press(event) {
                 return vec![];
             }
+            if let Some(name) = event
+                .unicode
+                .as_ref()
+                .and_then(|u| u.name.as_deref())
+                .filter(|n| !n.is_empty())
+            {
+                let mut evt = key_event;
+                evt.mode = KeyboardMode::Translate.into();
+                evt.set_seq(name.to_string());
+                evt.down = true;
+                return vec![evt];
+            }
+            if event.position_code > 0 {
+                if let Some(c) = char::from_u32(event.position_code as u32) {
+                    let mut evt = key_event;
+                    evt.mode = KeyboardMode::Translate.into();
+                    evt.set_seq(c.to_string());
+                    evt.down = true;
+                    return vec![evt];
+                }
+            }
+            return vec![];
         }
     }
 
@@ -1380,7 +1403,10 @@ pub fn map_keyboard_mode(_peer: &str, event: &Event, key_event: KeyEvent) -> Vec
         if let Some(name) = &unicode_info.name {
             if !name.is_empty() && is_press(event) {
                 let first_char = name.chars().next().unwrap_or('\0');
-                if !first_char.is_ascii() || name.chars().count() > 1 {
+                if event.position_code == 0
+                    || !first_char.is_ascii()
+                    || name.chars().count() > 1
+                {
                     let mut evt = key_event;
                     evt.mode = KeyboardMode::Translate.into();
                     evt.set_seq(name.to_string());
@@ -1956,6 +1982,32 @@ mod tests {
         };
         let res_release = map_keyboard_mode(OS_LOWER_WINDOWS, &event_release, key_event);
         assert!(res_release.is_empty());
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn test_map_keyboard_mode_zero_position_code_ascii() {
+        let event = Event {
+            time: std::time::SystemTime::now(),
+            unicode: Some(rdev::UnicodeInfo {
+                name: Some("a".to_string()),
+                unicode: "a".encode_utf16().collect(),
+                is_dead: false,
+            }),
+            platform_code: 0xFFFF,
+            position_code: 0,
+            event_type: EventType::KeyPress(Key::Unknown(0)),
+            usb_hid: 0,
+            extra_data: 0,
+        };
+        let mut key_event = KeyEvent::new();
+        key_event.mode = KeyboardMode::Map.into();
+
+        let res = map_keyboard_mode(OS_LOWER_WINDOWS, &event, key_event);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].mode, KeyboardMode::Translate.into());
+        assert_eq!(res[0].seq(), "a");
+        assert!(res[0].down);
     }
 
     #[test]
