@@ -126,8 +126,10 @@ fn playback_stays_continuous_when_packets_arrive_late_again() {
     check_repeated_delay(300, 2_200, &[]);
     check_repeated_delay(100, 3_000, &[(1_500, 1)]);
     check_repeated_delay(100, 3_000, &[(1_500, 3), (2_500, 1)]);
-    let every_third = (110..3_100).step_by(3 * BLOCK_MS).map(|ms| (ms, 2));
-    check_repeated_delay(100, 3_100, &every_third.collect::<Vec<_>>());
+    for n in [3, 4] {
+        let early = (110..3_100).step_by(n * BLOCK_MS).map(|ms| (ms, n - 1));
+        check_repeated_delay(100, 3_100, &early.collect::<Vec<_>>());
+    }
 }
 
 fn check_repeated_delay(delay_ms: usize, period_ms: usize, early_batches: &[(usize, usize)]) {

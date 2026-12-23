@@ -1,4 +1,6 @@
 const PACKETS_PER_SECOND: usize = 100;
+const WINDOWS_AFTER_GAP: usize = 2;
+const START_PACKETS: usize = 2;
 
 pub(super) struct PlaybackBacklog {
     window_frames: usize,
@@ -22,10 +24,10 @@ impl PlaybackBacklog {
         }
     }
 
+    // After an underrun, wait for a refill. A single batch can cover several callbacks.
     pub(super) fn discard_frames(&mut self, queued: usize, needed: usize) -> usize {
-        const WINDOWS_AFTER_GAP: usize = 2;
-        const START_PACKETS: usize = 2;
         let packet = self.window_frames / PACKETS_PER_SECOND;
+        let budget = self.threshold_frames - packet;
         let spare = queued.saturating_sub(needed);
         let before = self.remaining_frames;
         let mut remaining = before.saturating_sub(needed);
@@ -33,13 +35,18 @@ impl PlaybackBacklog {
         let large = self.threshold_frames + self.reserve_frames;
         let grace = span.saturating_sub(self.reserve_frames.max(needed));
         if before > span && queued > 0 {
-            let near_budget = spare > self.threshold_frames - packet && spare < large - packet;
+            let near_budget = spare > budget && spare < large - packet;
             remaining = grace.saturating_sub(needed + if near_budget { 0 } else { before - span });
+        }
+        let entering = (remaining..before).contains(&self.window_frames);
+        let refill = queued > self.min_spare && spare >= self.threshold_frames;
+        if entering && !refill {
+            remaining = before;
         }
         let gap = queued < needed || (self.min_spare != usize::MAX && spare <= self.reserve_frames);
         let observed = self.window_frames.saturating_sub(before);
         if gap || (spare < self.threshold_frames && observed < START_PACKETS * packet + needed) {
-            if queued < needed && before <= self.window_frames {
+            if queued < needed && (before <= self.window_frames || entering) {
                 // Time the underrun. A quick refill can follow audio already heard after a pause.
                 remaining = span + large;
             } else if gap && (before <= self.window_frames || before >= grace) {
@@ -50,23 +57,29 @@ impl PlaybackBacklog {
             return 0;
         }
         let extra = spare.saturating_sub(self.min_spare);
-        if spare > large && (remaining..before).contains(&self.window_frames) {
-            remaining = remaining.saturating_sub(extra.saturating_sub(packet).min(large));
-            self.min_spare = usize::MAX;
+        if entering && refill && spare > large {
+            let credit = extra.saturating_sub(packet).min(large);
+            self.remaining_frames = remaining.saturating_sub(credit);
+            self.min_spare = spare;
+            return 0;
         }
-        // Refills below the trigger undo progress in proportion to the shortfall.
-        let deficit = self.threshold_frames.saturating_sub(spare);
-        if deficit > 0 && queued > self.min_spare {
-            let age = (deficit as u64 * needed as u64).div_ceil(self.threshold_frames as u64);
-            remaining = before + age as usize;
+        // Below budget, a draining queue can look like repeated small refills.
+        if spare < self.threshold_frames && queued > self.min_spare && self.min_spare > budget {
+            let deficit = (self.threshold_frames - spare) as u64 * needed as u64;
+            remaining = before + deficit.div_ceil(self.threshold_frames as u64) as usize;
         }
-        if remaining > 0 || queued <= self.min_spare || deficit > 0 {
+        if remaining > 0 || !refill {
             self.remaining_frames = remaining;
             self.min_spare = self.min_spare.min(spare);
             return 0;
         }
-        let credit = extra.min(large).saturating_sub(self.threshold_frames);
-        self.remaining_frames = self.window_frames - credit;
+        self.finish_window(spare, extra.min(large).saturating_sub(budget))
+    }
+
+    fn finish_window(&mut self, spare: usize, credit: usize) -> usize {
+        // Allow one packet to confirm a new backlog after a small correction.
+        let packet = self.window_frames / PACKETS_PER_SECOND;
+        self.remaining_frames = self.window_frames + packet - credit;
         std::mem::replace(&mut self.min_spare, usize::MAX).min(spare) - self.reserve_frames
     }
 }
