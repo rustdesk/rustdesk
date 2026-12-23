@@ -108,6 +108,10 @@ impl Default for EnigoXdo {
 }
 
 impl EnigoXdo {
+    pub(super) fn is_available(&self) -> bool {
+        !self.xdo.is_null()
+    }
+
     /// Get the delay per keypress in microseconds.
     ///
     /// Default value is 12000 (12ms). This is Linux-specific.

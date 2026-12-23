@@ -264,7 +264,32 @@ impl KeyboardControllable for Enigo {
     /// Warning: Get 6^ in French.
     fn key_sequence(&mut self, sequence: &str) {
         if self.is_x11 {
-            self.xdo.key_sequence(sequence)
+            if !self.xdo.is_available() || sequence.is_ascii() || sequence.contains('\0') {
+                return self.xdo.key_sequence(sequence);
+            }
+            let Some(tfc) = &mut self.tfc else {
+                return self.xdo.key_sequence(sequence);
+            };
+            // 已有布局映射交给 libxdo, 避免 TFC 把俄语布局的 ₽ 发成 Alt+8.
+            let mut start = 0;
+            for (i, ch) in sequence.char_indices() {
+                if ch.is_ascii() || tfc.key_map_vec.iter().any(|map| map.contains_key(&ch)) {
+                    continue;
+                }
+                if start < i {
+                    self.xdo.key_sequence(&sequence[start..i]);
+                }
+                // libxdo 立即回收临时键码, 忙碌的应用可能还未解码. TFC 保留映射, 沿用原按键间隔.
+                start = i + ch.len_utf8();
+                if tfc.unicode_char(ch).is_ok() {
+                    std::thread::sleep(std::time::Duration::from_micros(self.xdo.delay()));
+                } else {
+                    self.xdo.key_sequence(&sequence[i..start]);
+                }
+            }
+            if start < sequence.len() {
+                self.xdo.key_sequence(&sequence[start..]);
+            }
         } else {
             if let Some(keyboard) = &mut self.custom_keyboard {
                 keyboard.key_sequence(sequence)
@@ -389,6 +414,51 @@ fn convert_to_tfc_key(key: Key) -> Option<TFC_Key> {
         }
     };
     Some(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hbb_common::x11::{keysym::XK_ISO_Level3_Shift, xlib::*};
+
+    #[test]
+    #[ignore = "需要独立 Xvfb 和 setxkbmap -layout ru, 会发送真实按键"]
+    fn x11_delayed_receiver_gets_mixed_sequence() {
+        let mut en = Enigo::new();
+        assert!(en.is_x11 && en.tfc.is_some());
+        unsafe {
+            let display = XOpenDisplay(std::ptr::null());
+            assert!(!display.is_null());
+            let (mut focus, mut revert) = (0, 0);
+            XGetInputFocus(display, &mut focus, &mut revert);
+            assert_eq!(focus, PointerRoot as Window);
+            XSelectInput(display, XDefaultRootWindow(display), KeyPressMask);
+            XSync(display, 0);
+            en.key_sequence("你好100₽好");
+            XSync(display, 0);
+
+            // 模拟繁忙的应用在整段输入结束后才解析按键.
+            let mut event = std::mem::zeroed();
+            let mut symbols = Vec::new();
+            while XCheckMaskEvent(display, KeyPressMask, &mut event) != 0 {
+                let key = event.key;
+                let (mut mods, mut symbol) = (0, 0);
+                XkbLookupKeySym(
+                    display,
+                    key.keycode as u8,
+                    key.state,
+                    &mut mods,
+                    &mut symbol,
+                );
+                symbols.push(symbol);
+            }
+            XCloseDisplay(display);
+            symbols.retain(|&sym| sym != XK_ISO_Level3_Shift as KeySym);
+            let [ni, hao, ruble] = ['你', '好', '₽'].map(|ch| 0x01000000 | ch as KeySym);
+            let zero = '0' as KeySym;
+            assert_eq!(symbols, [ni, hao, '1' as KeySym, zero, zero, ruble, hao]);
+        }
+    }
 }
 
 /// Both directions: the failure is silent, so a one-directional test passes against the bug.
