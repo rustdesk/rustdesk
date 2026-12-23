@@ -16,11 +16,11 @@ void main() {
 
   test('tablet mouse mode survives touch and keyboard hide', () {
     var physicalMouseMode =
-        physicalMouseModeAfterPointerKind(PointerDeviceKind.mouse);
+        isPhysicalMousePointerKind(PointerDeviceKind.mouse);
     expect(physicalMouseMode, isTrue);
 
     physicalMouseMode =
-        physicalMouseModeAfterPointerKind(PointerDeviceKind.touch);
+        isPhysicalMousePointerKind(PointerDeviceKind.touch);
     expect(physicalMouseMode, isFalse);
 
     physicalMouseMode =
@@ -28,7 +28,7 @@ void main() {
     expect(physicalMouseMode, isTrue);
 
     physicalMouseMode =
-        physicalMouseModeAfterPointerKind(PointerDeviceKind.mouse);
+        isPhysicalMousePointerKind(PointerDeviceKind.mouse);
     expect(physicalMouseMode, isTrue);
   });
 

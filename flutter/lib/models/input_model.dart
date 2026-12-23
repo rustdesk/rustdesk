@@ -1940,8 +1940,9 @@ class InputModel {
     // Track mouse down events for duplicate detection on iOS.
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (e.kind == ui.PointerDeviceKind.mouse) {
-      isPhysicalMouse.value =
-          physicalMouseModeAfterPointerKind(e.kind);
+      if (!isPhysicalMouse.value) {
+        isPhysicalMouse.value = true;
+      }
       _lastMouseDownTimeMs = nowMs;
       _lastMouseDownPos = e.position;
     }
@@ -1955,8 +1956,9 @@ class InputModel {
       if (isPhysicalMouse.value && _shouldIgnoreTouchAfterMouse(nowMs)) {
         return;
       }
-      isPhysicalMouse.value =
-          physicalMouseModeAfterPointerKind(e.kind);
+      if (isPhysicalMouse.value) {
+        isPhysicalMouse.value = false;
+      }
     }
     if (isPhysicalMouse.value) {
       // In relative mouse mode, send button events without position.
@@ -1981,8 +1983,7 @@ class InputModel {
     }
 
     if (!isPhysicalMousePointerKind(e.kind)) return;
-    isPhysicalMouse.value =
-        physicalMouseModeAfterPointerKind(e.kind);
+    isPhysicalMouse.value = true;
     if (isPhysicalMouse.value) {
       // In relative mouse mode, send button events without position.
       // Use _relativeMouse.enabled.value consistently with the guard above.
