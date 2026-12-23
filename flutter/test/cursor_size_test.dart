@@ -126,6 +126,20 @@ void main() {
     test('Windows peer cursor alpha survives resizing $pattern',
         () => _checkWindowsPeerAlpha(pattern, registrations));
   }
+  testWidgets('a 2x viewer distinguishes 1x and untagged Windows cursors',
+      (tester) async {
+    final ffi = _FFI(_Canvas(kRemoteViewStyleAdaptive));
+    ffi.ffiModel.pi.platform = kPeerPlatformWindows;
+    addTearDown(ffi.canvasModel.dispose);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final (density, logicalSize) in [(0.0, 16), (1.0, 32)]) {
+      final cursor = _Cursor(_data((32, 32), bitmapScale: density), ffi);
+      addTearDown(() => _dispose(cursor));
+      await _pumpView(tester, ffi, cursor, dpr: 2, zoom: false);
+      final side = Platform.isWindows ? logicalSize * 2 : logicalSize;
+      _expectSize(registrations.last, (side, side));
+    }
+  });
   for (final (style, zoom) in [
     (kRemoteViewStyleOriginal, false),
     (kRemoteViewStyleAdaptive, false),
@@ -313,25 +327,7 @@ Future<void> _checkView(WidgetTester tester, (String, bool) mode,
         : mode.$1 == kRemoteViewStyleOriginal
             ? 1.0 / dpr
             : canvas.viewStyle.scale;
-    tester.view.devicePixelRatio = dpr;
-    await tester.pumpWidget(MediaQuery(
-      data: MediaQueryData(devicePixelRatio: dpr),
-      child: MultiProvider(
-        providers: [
-          ChangeNotifierProvider<ImageModel>(create: (_) => _Image()),
-          ChangeNotifierProvider<CanvasModel>.value(value: canvas),
-          ChangeNotifierProvider<CursorModel>.value(value: cursor),
-        ],
-        child: ImagePaint(
-          ffi: ffi,
-          id: 'size',
-          zoomCursor: mode.$2.obs,
-          cursorOverImage: true.obs,
-          keyboardEnabled: true.obs,
-          remoteCursorMoved: false.obs,
-        ),
-      ),
-    ));
+    await _pumpView(tester, ffi, cursor, dpr: dpr, zoom: mode.$2);
     final video = tester.widget<CustomPaint>(find.byType(CustomPaint)).painter
         as ImagePainter;
     final scale = video.scale * (mode.$2 ? 1.0 : 1.0 / (canvas.scale * dpr));
@@ -356,4 +352,27 @@ Future<void> _checkView(WidgetTester tester, (String, bool) mode,
     }
   }
   await tester.pumpWidget(const SizedBox.shrink());
+}
+
+Future<void> _pumpView(WidgetTester tester, _FFI ffi, CursorModel cursor,
+    {required double dpr, required bool zoom}) {
+  tester.view.devicePixelRatio = dpr;
+  return tester.pumpWidget(MediaQuery(
+    data: MediaQueryData(devicePixelRatio: dpr),
+    child: MultiProvider(
+      providers: [
+        ChangeNotifierProvider<ImageModel>(create: (_) => _Image()),
+        ChangeNotifierProvider<CanvasModel>.value(value: ffi.canvasModel),
+        ChangeNotifierProvider<CursorModel>.value(value: cursor),
+      ],
+      child: ImagePaint(
+        ffi: ffi,
+        id: 'size',
+        zoomCursor: zoom.obs,
+        cursorOverImage: true.obs,
+        keyboardEnabled: true.obs,
+        remoteCursorMoved: false.obs,
+      ),
+    ),
+  ));
 }

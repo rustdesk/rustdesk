@@ -45,11 +45,18 @@ Uint8List _pixels(int size, int seed) =>
     Uint8List.fromList(List.generate(size * size * 4, (i) => (i + seed) % 256));
 
 /// A shape as the core delivers it, and keeps it.
-Future<void> _feed(_FFI ffi, String id, {int size = 8, int seed = 0}) {
+Future<void> _feed(_FFI ffi, String id,
+    {int size = 8, int seed = 0, double scale = 0}) {
   final pixels = _pixels(size, seed);
   ffi.cursor.core[id] = CursorShape(
-      hotx: 0, hoty: 0, width: size, height: size, scale: 0, colors: pixels);
-  return ffi.ffiModel.handleCursorData(id, 0, 0, size, size, pixels);
+      hotx: 0,
+      hoty: 0,
+      width: size,
+      height: size,
+      scale: scale,
+      colors: pixels);
+  return ffi.ffiModel
+      .handleCursorData(id, 0, 0, size, size, pixels, bitmapScale: scale);
 }
 
 void _select(_FFI ffi, String id) {
@@ -161,16 +168,19 @@ void main() {
   test('a new raster of a shape without pixels keeps the cursor shown before',
       () async {
     final cursor = ffi.cursorModel;
-    await _feed(ffi, '1', size: 32);
+    await _feed(ffi, '1', size: 32, scale: 1);
+    expect(cursor.cache!.bitmapScale, 1);
     buildCursorOfCache(cursor, 1.0, cursor.cache);
     await _settle();
     await _feed(ffi, '2', size: 32);
+    expect(cursor.cache!.bitmapScale, 0);
     final shown = _key(buildCursorOfCache(cursor, 1.0, cursor.cache));
     await _settle();
     _select(ffi, '1'); // its native cursor held its pixels, so they went
     expect(_key(buildCursorOfCache(cursor, 0.5, cursor.cache)), shown);
     await _settle();
     expect(ffi.cursor.fetched, ['1']);
+    expect(cursor.cache!.bitmapScale, 1);
     expect(_key(buildCursorOfCache(cursor, 0.5, cursor.cache)),
         cursor.nativeKey(cursor.cache!, 0.5));
   });
