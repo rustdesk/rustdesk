@@ -629,7 +629,13 @@ class RustDeskMcpBackend implements McpBackend {
   /// it, so a click or wheel would otherwise lose it before it completes.
   Future<void> _holding(McpInputState input, UuidValue sid,
       List<String> modifiers, Future<void> Function() body) async {
-    if (modifiers.isEmpty) return body();
+    // The peer can apply a key event sent right behind the mouse events before
+    // them, so give them time before a modifier is released or text follows.
+    Future<void> settle() => Future.delayed(const Duration(milliseconds: 50));
+    if (modifiers.isEmpty) {
+      await body();
+      return settle();
+    }
     Future<void> key(String m, bool down) async =>
         _checkInputResult(await bind.sessionInputMcpKey(
           sessionId: sid,
@@ -648,9 +654,7 @@ class RustDeskMcpBackend implements McpBackend {
         await key(m, true);
       }
       await body();
-      // On a Wayland peer the mouse events can land after a key event sent
-      // right behind them, so give them time before releasing.
-      await Future.delayed(const Duration(milliseconds: 50));
+      await settle();
     } finally {
       for (final m in modifiers.reversed) {
         await key(m, false);
