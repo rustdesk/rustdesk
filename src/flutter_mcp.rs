@@ -30,9 +30,10 @@ const MCP_REQUEST_SEPARATOR: char = '#';
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Whether the MCP server was started in this process. Every hook in existing
-/// code checks this first, so with the server off each path is the one it was
-/// before, at the cost of this load.
+/// Whether the MCP server was started in this process. The hooks in existing
+/// session code check this first, so with the server off each path is the one
+/// it was before, at the cost of this load. The one that does not is the
+/// record of whether a connection is verified, in `set_connection_type`.
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
