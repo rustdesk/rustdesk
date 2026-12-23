@@ -84,39 +84,39 @@ impl PlaybackBacklog {
         const LAG_BUDGET_MS: u64 = 100;
         const RESERVE_MS: u64 = 40;
         let frames = |ms| (u64::from(sample_rate) * ms / MILLISECONDS_PER_SECOND as u64) as usize;
-        let packet = sample_rate as usize / PACKETS_PER_SECOND;
         Self {
             window_frames: sample_rate as usize,
-            // A short callback can leave part of the current packet in the queue.
-            threshold_frames: frames(LAG_BUDGET_MS) + packet,
+            // Allow for the unplayed part of a packet in a short callback.
+            threshold_frames: frames(LAG_BUDGET_MS) + sample_rate as usize / PACKETS_PER_SECOND,
             reserve_frames: frames(RESERVE_MS),
             remaining_frames: sample_rate as usize,
             min_spare: usize::MAX,
         }
     }
 
-    fn discard_frames(&mut self, queued: usize, requested: usize) -> usize {
+    fn discard_frames(&mut self, queued: usize, needed: usize) -> usize {
         const WINDOWS_AFTER_GAP: usize = 2;
         const START_PACKETS: usize = 2;
-        let spare = queued.saturating_sub(requested);
-        let remaining = self.remaining_frames.saturating_sub(requested);
-        if queued < requested || (self.min_spare != usize::MAX && spare <= self.reserve_frames) {
-            // Allow for a partially filled first callback and audio already queued by the device.
-            let grace = WINDOWS_AFTER_GAP * self.window_frames - self.reserve_frames;
-            let restarting =
-                self.remaining_frames > self.window_frames && self.remaining_frames < grace;
-            let wait = if restarting { remaining } else { grace + spare };
-            self.remaining_frames = wait.max(self.window_frames);
-            self.min_spare = usize::MAX;
-            return 0;
-        }
-        // A partly played packet and one early packet can span several callbacks.
-        let observed = self.window_frames.saturating_sub(self.remaining_frames);
+        let spare = queued.saturating_sub(needed);
+        let before = self.remaining_frames;
+        let mut remaining = before.saturating_sub(needed);
+        let gap = queued < needed || (self.min_spare != usize::MAX && spare <= self.reserve_frames);
+        let observed = self.window_frames.saturating_sub(before);
         let start = START_PACKETS * self.window_frames / PACKETS_PER_SECOND;
-        if spare < self.threshold_frames && observed < start + requested {
+        if gap || (spare < self.threshold_frames && observed < start + needed) {
+            let grace = WINDOWS_AFTER_GAP * self.window_frames - self.reserve_frames;
+            if gap && (before <= self.window_frames || before >= grace) {
+                remaining = grace + spare;
+            }
             self.remaining_frames = remaining.max(self.window_frames);
             self.min_spare = usize::MAX;
             return 0;
+        }
+        // Measure after the initial bursts and leave time for audio already at the device.
+        let excess = spare.saturating_sub(self.threshold_frames + self.reserve_frames);
+        if excess > 0 && (remaining..before).contains(&self.window_frames) {
+            self.min_spare = usize::MAX;
+            remaining = remaining.saturating_sub(excess.min(self.threshold_frames));
         }
         let no_refill = queued <= self.min_spare;
         self.min_spare = self.min_spare.min(spare);

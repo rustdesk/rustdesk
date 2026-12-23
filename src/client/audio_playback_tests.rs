@@ -17,6 +17,7 @@ const MAX_SAMPLE_STEP: f32 = 0.01;
 const BLOCK_MS: usize = 10;
 const BLOCK_FRAMES: usize = SAMPLE_RATE as usize * BLOCK_MS / super::MILLISECONDS_PER_SECOND;
 const RESUMED_MS: usize = 2_000;
+const RECENT_MS: usize = 100;
 const FIRST_BURST: usize = 20 / BLOCK_MS;
 
 fn playback() -> (AudioBuffer, AudioPlaybackWriter) {
@@ -32,7 +33,6 @@ fn playback() -> (AudioBuffer, AudioPlaybackWriter) {
 #[test]
 fn playback_catches_up_after_a_stall_without_muting() {
     const STALL_MS: usize = 300;
-    const RECENT_MS: usize = 100;
     let (pcm, mut writer) = playback();
     let old = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
     let recent = OPPOSITE_ACTIVE_FRAME.repeat(BLOCK_FRAMES);
@@ -61,8 +61,9 @@ fn playback_catches_up_after_a_stall_without_muting() {
 
 #[test]
 fn playback_catches_up_when_delivery_resumes_in_stages() {
-    check_staged_restart(120, BLOCK_MS);
-    check_staged_restart(300, 30);
+    check_staged_restart(120, 20, BLOCK_MS);
+    check_staged_restart(300, 20, 30);
+    check_staged_restart(300, 90, 100);
     check_callback_resize_during_restart();
 }
 
@@ -90,9 +91,7 @@ fn check_callback_resize_during_restart() {
     }
 }
 
-fn check_staged_restart(stall_ms: usize, callback_ms: usize) {
-    const RESUMED_BLOCKS: usize = RESUMED_MS / BLOCK_MS;
-    const RECENT_BLOCKS: usize = 100 / BLOCK_MS;
+fn check_staged_restart(stall_ms: usize, first_ms: usize, callback_ms: usize) {
     let (pcm, mut writer) = playback();
     let old = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
     let recent = OPPOSITE_ACTIVE_FRAME.repeat(BLOCK_FRAMES);
@@ -100,15 +99,15 @@ fn check_staged_restart(stall_ms: usize, callback_ms: usize) {
     for _ in 0..stall_ms / BLOCK_MS {
         writer.write_output(&mut output);
     }
-    // The first 20 ms of sound and 10 ms of silence can share one device callback.
-    pcm.append_pcm(&old.repeat(FIRST_BURST));
+    // The first burst and the following 10 ms gap can share one device callback.
+    pcm.append_pcm(&old.repeat(first_ms / BLOCK_MS));
     let mut initial = vec![0.0; old.len() * callback_ms / BLOCK_MS];
-    for _ in 0..(FIRST_BURST + 1) * BLOCK_MS / callback_ms {
+    for _ in 0..(first_ms + BLOCK_MS) / callback_ms {
         writer.write_output(&mut initial);
     }
     pcm.append_pcm(&old.repeat(stall_ms / BLOCK_MS + 1));
-    for block in FIRST_BURST + 1..RESUMED_BLOCKS {
-        pcm.append_pcm(if block < RESUMED_BLOCKS - RECENT_BLOCKS {
+    for elapsed in (first_ms + BLOCK_MS..RESUMED_MS).step_by(BLOCK_MS) {
+        pcm.append_pcm(if elapsed < RESUMED_MS - RECENT_MS {
             &old
         } else {
             &recent
