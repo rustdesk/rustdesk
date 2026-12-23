@@ -61,9 +61,10 @@ fn playback_catches_up_after_a_stall_without_muting() {
 
 #[test]
 fn playback_catches_up_when_delivery_resumes_in_stages() {
-    check_staged_restart(120, 20, BLOCK_MS);
-    check_staged_restart(300, 20, 30);
-    check_staged_restart(300, 90, 100);
+    check_staged_restart((120, 120), 20, BLOCK_MS);
+    check_staged_restart((300, 300), 20, 30);
+    check_staged_restart((300, 300), 90, 100);
+    check_staged_restart((300, 0), 40, BLOCK_MS);
     check_callback_resize_during_restart();
 }
 
@@ -91,15 +92,14 @@ fn check_callback_resize_during_restart() {
     }
 }
 
-fn check_staged_restart(stall_ms: usize, first_ms: usize, callback_ms: usize) {
+fn check_staged_restart((stall_ms, dry_ms): (usize, usize), first_ms: usize, callback_ms: usize) {
     let (pcm, mut writer) = playback();
     let old = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
     let recent = OPPOSITE_ACTIVE_FRAME.repeat(BLOCK_FRAMES);
     let mut output = vec![0.0_f32; old.len()];
-    for _ in 0..stall_ms / BLOCK_MS {
+    for _ in 0..dry_ms / BLOCK_MS {
         writer.write_output(&mut output);
     }
-    // The first burst and the following 10 ms gap can share one device callback.
     pcm.append_pcm(&old.repeat(first_ms / BLOCK_MS));
     let mut initial = vec![0.0; old.len() * callback_ms / BLOCK_MS];
     for _ in 0..(first_ms + BLOCK_MS) / callback_ms {

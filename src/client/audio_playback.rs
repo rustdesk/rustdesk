@@ -1,3 +1,5 @@
+mod backlog;
+
 use hbb_common::{log, log_throttle::LogThrottle, thiserror};
 use ringbuf::{ring_buffer::RbBase, Rb};
 use std::sync::{
@@ -9,7 +11,6 @@ pub(super) const UNDERRUN_DECLICK_MS: usize = 5;
 pub(super) const AUDIO_PLAYBACK_LOG_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(5);
 const MILLISECONDS_PER_SECOND: usize = 1_000;
-const PACKETS_PER_SECOND: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AudioPlaybackConfig {
@@ -71,71 +72,13 @@ impl AudioPlaybackStatus {
     }
 }
 
-struct PlaybackBacklog {
-    window_frames: usize,
-    threshold_frames: usize,
-    reserve_frames: usize,
-    remaining_frames: usize,
-    min_spare: usize,
-}
-
-impl PlaybackBacklog {
-    fn new(sample_rate: u32) -> Self {
-        const LAG_BUDGET_MS: u64 = 100;
-        const RESERVE_MS: u64 = 40;
-        let frames = |ms| (u64::from(sample_rate) * ms / MILLISECONDS_PER_SECOND as u64) as usize;
-        Self {
-            window_frames: sample_rate as usize,
-            // Allow for the unplayed part of a packet in a short callback.
-            threshold_frames: frames(LAG_BUDGET_MS) + sample_rate as usize / PACKETS_PER_SECOND,
-            reserve_frames: frames(RESERVE_MS),
-            remaining_frames: sample_rate as usize,
-            min_spare: usize::MAX,
-        }
-    }
-
-    fn discard_frames(&mut self, queued: usize, needed: usize) -> usize {
-        const WINDOWS_AFTER_GAP: usize = 2;
-        const START_PACKETS: usize = 2;
-        let spare = queued.saturating_sub(needed);
-        let before = self.remaining_frames;
-        let mut remaining = before.saturating_sub(needed);
-        let gap = queued < needed || (self.min_spare != usize::MAX && spare <= self.reserve_frames);
-        let observed = self.window_frames.saturating_sub(before);
-        let start = START_PACKETS * self.window_frames / PACKETS_PER_SECOND;
-        if gap || (spare < self.threshold_frames && observed < start + needed) {
-            let grace = (WINDOWS_AFTER_GAP * self.window_frames)
-                .saturating_sub(self.reserve_frames.max(needed));
-            if gap && (before <= self.window_frames || before >= grace) {
-                remaining = grace + spare;
-            }
-            self.remaining_frames = remaining.max(self.window_frames);
-            self.min_spare = usize::MAX;
-            return 0;
-        }
-        // A small first burst can understate the steady backlog after a restart.
-        let large = spare > self.threshold_frames + self.reserve_frames;
-        if large && (remaining..before).contains(&self.window_frames) {
-            self.min_spare = usize::MAX;
-        }
-        let no_refill = queued <= self.min_spare;
-        self.min_spare = self.min_spare.min(spare);
-        if remaining > 0 || no_refill || spare < self.threshold_frames {
-            self.remaining_frames = remaining;
-            return 0;
-        }
-        self.remaining_frames = self.window_frames;
-        std::mem::replace(&mut self.min_spare, usize::MAX) - self.reserve_frames
-    }
-}
-
 pub(super) struct AudioPlaybackWriter {
     audio_buffer: std::sync::Arc<std::sync::Mutex<ringbuf::HeapRb<f32>>>,
     discontinuity_generation: std::sync::Arc<AtomicUsize>,
     observed_discontinuity_generation: usize,
     buffered_input: Vec<f32>,
     recovery: AudioPlaybackRecovery,
-    backlog: PlaybackBacklog,
+    backlog: backlog::PlaybackBacklog,
     pub(super) status: std::sync::Arc<AudioPlaybackStatus>,
     buffer_failed: bool,
 }
@@ -155,7 +98,7 @@ impl AudioPlaybackWriter {
             observed_discontinuity_generation,
             buffered_input: vec![0.0; buffer_capacity],
             recovery,
-            backlog: PlaybackBacklog::new(config.sample_rate),
+            backlog: backlog::PlaybackBacklog::new(config.sample_rate),
             status: Default::default(),
             buffer_failed: false,
         })
