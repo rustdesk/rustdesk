@@ -1,6 +1,12 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+bool isPhysicalMousePointerKind(PointerDeviceKind kind) =>
+    kind == PointerDeviceKind.mouse;
+
+bool isTrackpadPointerKind(PointerDeviceKind kind) =>
+    kind == PointerDeviceKind.trackpad;
+
 // iOS lacks a reliable NumLock state. Wayland peers don't identify the
 // backend, and requesting NumLock can turn it off on the portal.
 int iosLockModes(int capsLockBit, int numLockBit,

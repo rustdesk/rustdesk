@@ -1,10 +1,18 @@
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/models/input_modifier_utils.dart';
 
 void main() {
   const caps = 1;
   const keypad = 2;
+
+  test('pointer kind classification separates mouse and trackpad input', () {
+    expect(isPhysicalMousePointerKind(PointerDeviceKind.mouse), isTrue);
+    expect(isPhysicalMousePointerKind(PointerDeviceKind.touch), isFalse);
+    expect(isTrackpadPointerKind(PointerDeviceKind.trackpad), isTrue);
+    expect(isTrackpadPointerKind(PointerDeviceKind.mouse), isFalse);
+  });
 
   test('iOS keeps the keypad numeric on X11 and Windows', () {
     expect(iosLockModes(caps, keypad, capsLock: false, isWayland: false),
