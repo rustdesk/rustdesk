@@ -7,14 +7,34 @@ on:
 permissions:
   contents: read
 jobs:
+  downloads:
+    name: Verify both website downloads
+    if: github.repository == 'scoutr2019/rustdesk' && github.ref == 'refs/heads/thuisit-macos-release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Compare live DMGs with pinned release hashes independently of macOS capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in x86_64 aarch64; do
+            dmg="ThuisIT-Support-$arch.dmg"
+            curl --proto '=https' --fail --silent --show-error --location --retry 2 --max-time 120 \
+              "https://remote.thuisit.be/mac-test/$dmg" -o "$dmg"
+          done
+          sha256sum --check <<'HASHES'
+          67a9fd6df2a53921aea231e6af043a4ea6c996edbb54c7ba63e15c86b8faa3e1  ThuisIT-Support-x86_64.dmg
+          cb76e0b16a176dfc9454bcf465189bc72c0cb049ef5d5389a3a1fe2aa3a86845  ThuisIT-Support-aarch64.dmg
+          HASHES
   smoke:
+    name: Native launch (${{ matrix.cpu }} on ${{ matrix.runner }})
     if: github.repository == 'scoutr2019/rustdesk' && github.ref == 'refs/heads/thuisit-macos-release'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {runner: macos-26-intel, arch: x86_64, cpu: x86_64, sha256: 67a9fd6df2a53921aea231e6af043a4ea6c996edbb54c7ba63e15c86b8faa3e1}
-          - {runner: macos-latest, arch: aarch64, cpu: arm64, sha256: cb76e0b16a176dfc9454bcf465189bc72c0cb049ef5d5389a3a1fe2aa3a86845}
+          - {runner: macos-15-intel, arch: x86_64, cpu: x86_64, sha256: 67a9fd6df2a53921aea231e6af043a4ea6c996edbb54c7ba63e15c86b8faa3e1}
+          - {runner: macos-15, arch: aarch64, cpu: arm64, sha256: cb76e0b16a176dfc9454bcf465189bc72c0cb049ef5d5389a3a1fe2aa3a86845}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 12
     steps:
@@ -25,7 +45,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+          curl --proto '=https' --fail --silent --show-error --location --retry 2 --max-time 120 \
             "https://remote.thuisit.be/mac-test/$DMG" \
             --output "$DMG"
           printf '%s  %s\n' "$EXPECTED_SHA256" "$DMG" > SHA256SUMS.txt
