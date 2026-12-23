@@ -3231,7 +3231,7 @@ mod desktop {
         #[test]
         fn x11_fallback_takes_only_root_or_session_sockets() {
             let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-            let _socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            std::fs::File::create(&path).unwrap();
             let uid = hbb_common::users::get_effective_uid();
             let other = (uid + 1).to_string();
             assert!(is_owned_by_root_or(&path, &uid.to_string()));
