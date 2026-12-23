@@ -119,15 +119,16 @@ fn check_staged_restart((stall_ms, dry_ms): (usize, usize), first_ms: usize, cal
 
 #[test]
 fn playback_stays_continuous_when_packets_arrive_late_again() {
-    check_repeated_delay(100, 3_000, None);
-    check_repeated_delay(120, 2_000, None);
-    check_repeated_delay(120, 2_030, None);
-    check_repeated_delay(300, 2_000, None);
-    check_repeated_delay(300, 2_200, None);
-    check_repeated_delay(100, 3_000, Some(1_500));
+    check_repeated_delay(100, 3_000, &[]);
+    check_repeated_delay(120, 2_000, &[]);
+    check_repeated_delay(120, 2_030, &[]);
+    check_repeated_delay(300, 2_000, &[]);
+    check_repeated_delay(300, 2_200, &[]);
+    check_repeated_delay(100, 3_000, &[(1_500, 1)]);
+    check_repeated_delay(100, 3_000, &[(1_500, 3), (2_500, 1)]);
 }
 
-fn check_repeated_delay(delay_ms: usize, period_ms: usize, early_packet_ms: Option<usize>) {
+fn check_repeated_delay(delay_ms: usize, period_ms: usize, early_batches: &[(usize, usize)]) {
     let (pcm, mut writer) = playback();
     let block = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
     let mut output = vec![0.0_f32; block.len()];
@@ -136,18 +137,16 @@ fn check_repeated_delay(delay_ms: usize, period_ms: usize, early_packet_ms: Opti
     for _ in 0..delay_ms / BLOCK_MS {
         writer.write_output(&mut output);
     }
-    for _ in 0..delay_ms / BLOCK_MS {
-        pcm.append_pcm(&block);
-    }
-    for elapsed in (delay_ms..period_ms).step_by(BLOCK_MS) {
-        if early_packet_ms == Some(elapsed + BLOCK_MS) {
+    let mut sent = 0;
+    for due in delay_ms / BLOCK_MS + 1..=period_ms / BLOCK_MS {
+        let early = early_batches.iter().find(|(ms, _)| *ms == due * BLOCK_MS);
+        while sent < due + early.map_or(0, |(_, count)| *count) {
             pcm.append_pcm(&block);
-        }
-        if early_packet_ms != Some(elapsed) {
-            pcm.append_pcm(&block);
+            sent += 1;
         }
         writer.write_output(&mut output);
     }
+    assert_eq!(sent * BLOCK_MS, period_ms);
     for _ in 0..delay_ms / BLOCK_MS {
         writer.write_output(&mut output);
         assert_eq!(&output[output.len() - CHANNELS..], &ACTIVE_FRAME);
