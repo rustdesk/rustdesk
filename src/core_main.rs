@@ -772,7 +772,11 @@ fn import_config(path: &str) {
 }
 
 #[cfg(any(feature = "flutter", test))]
-mod connection_uri;
+fn password_param(password: &str) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("password", password)
+        .finish()
+}
 
 /// invoke a new connection
 ///
@@ -794,7 +798,7 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             }
             "--password" => {
                 if let Some(password) = args.next() {
-                    param_array.push(connection_uri::password_param(&password));
+                    param_array.push(password_param(&password));
                 }
             }
             "--relay" => {
@@ -935,4 +939,18 @@ fn parse_silent_install_args(args: &[String]) -> (Option<bool>, bool) {
 fn is_quick_support_exe(exe: &str) -> bool {
     let exe = exe.to_lowercase();
     exe.contains("-qs-") || exe.contains("-qs.exe") || exe.contains("_qs.exe")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn forwarded_password_preserves_special_characters() {
+        let password = "#a+b&%20 §";
+        let param = super::password_param(password);
+        let uri = url::Url::parse(&format!("rustdesk://connect/127.0.0.1:21118?{param}")).unwrap();
+        assert_eq!(
+            uri.query_pairs().collect::<Vec<_>>(),
+            [("password".into(), password.into())]
+        );
+    }
 }
