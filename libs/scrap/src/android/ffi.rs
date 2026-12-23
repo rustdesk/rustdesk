@@ -310,14 +310,18 @@ pub fn call_main_service_key_event(data: &[u8]) -> JniResult<()> {
         MAIN_SERVICE_CTX.read().unwrap().as_ref(),
     ) {
         let mut env = jvm.attach_current_thread_as_daemon()?;
-        let data = env.byte_array_from_slice(data)?;
+        // The thread stays attached between key events, so free the array with a frame.
+        env.with_local_frame(2, |env| -> JniResult<()> {
+            let data = env.byte_array_from_slice(data)?;
 
-        env.call_method(
-            ctx,
-            "rustKeyEventInput",
-            "([B)V",
-            &[JValue::Object(&JObject::from(data))],
-        )?;
+            env.call_method(
+                ctx,
+                "rustKeyEventInput",
+                "([B)V",
+                &[JValue::Object(&JObject::from(data))],
+            )?;
+            Ok(())
+        })?;
         return Ok(());
     } else {
         return Err(JniError::ThrowFailed(-1));
@@ -347,15 +351,23 @@ pub fn call_clipboard_manager_update_clipboard(data: &[u8]) -> JniResult<()> {
         CLIPBOARD_MANAGER.read().unwrap().as_ref(),
     ) {
         let mut env = jvm.attach_current_thread()?;
-        let data = env.byte_array_from_slice(data)?;
+        // A thread that was already attached stays attached, so free the array with a frame.
+        let result = env.with_local_frame(2, |env| -> JniResult<()> {
+            let data = env.byte_array_from_slice(data)?;
 
-        env.call_method(
-            cm,
-            "rustUpdateClipboard",
-            "([B)V",
-            &[JValue::Object(&JObject::from(data))],
-        )?;
-        return Ok(());
+            env.call_method(
+                cm,
+                "rustUpdateClipboard",
+                "([B)V",
+                &[JValue::Object(&JObject::from(data))],
+            )?;
+            Ok(())
+        });
+        // A pending exception would fail every later JNI call on this thread.
+        if env.exception_check()? {
+            env.exception_clear()?;
+        }
+        return result;
     } else {
         return Err(JniError::ThrowFailed(-1));
     }

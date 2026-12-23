@@ -2696,6 +2696,13 @@ mod desktop {
                     && !value(ENV_KEY_DBUS_SESSION_BUS_ADDRESS).is_empty()))
     }
 
+    /// Not followed through a symlink: anyone can plant one in the world-writable `/tmp/.X11-unix`.
+    fn is_owned_by_root_or(path: &Path, uid: &str) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path)
+            .map_or(false, |meta| meta.uid() == 0 || uid.parse() == Ok(meta.uid()))
+    }
+
     #[derive(Debug, Clone, Default)]
     pub struct Desktop {
         pub sid: String,
@@ -2938,7 +2945,7 @@ mod desktop {
                 }
             }
             if self.display.is_empty() {
-                self.display = Self::get_display_by_user(&self.username);
+                self.display = Self::get_display_by_user(&self.username, &self.uid);
             }
             if self.display.is_empty() {
                 self.display = ":0".to_owned();
@@ -3091,7 +3098,7 @@ mod desktop {
             }
         }
 
-        fn get_display_by_user(user: &str) -> String {
+        fn get_display_by_user(user: &str, uid: &str) -> String {
             // log::debug!("w {}", &user);
             if let Ok(output) = std::process::Command::new("w").arg(&user).output() {
                 for line in String::from_utf8_lossy(&output.stdout).lines() {
@@ -3116,9 +3123,15 @@ mod desktop {
                     let user_field = iter.nth(2);
                     if let Some(x) = iter.last() {
                         if x.starts_with("X") {
-                            last = x.replace("X", ":").to_owned();
+                            let display = x.replace("X", ":");
                             if user_field == Some(&user) {
-                                return last;
+                                return display;
+                            }
+                            // Only a root X server (display manager, Xorg.wrap) serves another
+                            // user's session. The uid still finds the session's own socket when
+                            // `ls` names its owner differently (numeric uid, alias).
+                            if is_owned_by_root_or(&Path::new("/tmp/.X11-unix").join(x), uid) {
+                                last = display;
                             }
                         }
                     }
@@ -3214,6 +3227,27 @@ mod desktop {
         use super::*;
         use crate::server::uinput::session::Seat;
         use hbb_common::tokio::sync::watch;
+
+        #[test]
+        fn x11_fallback_takes_only_root_or_session_sockets() {
+            let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            std::fs::File::create(&path).unwrap();
+            let uid = hbb_common::users::get_effective_uid();
+            let other = (uid + 1).to_string();
+            assert!(is_owned_by_root_or(&path, &uid.to_string()));
+            assert_eq!(is_owned_by_root_or(&path, &other), uid == 0);
+            std::fs::remove_file(&path).unwrap();
+            assert!(!is_owned_by_root_or(&path, &uid.to_string()));
+
+            use std::os::unix::fs::MetadataExt;
+            // Some build sandboxes map `/` to a non-root owner.
+            if std::fs::metadata("/").map_or(false, |meta| meta.uid() == 0) {
+                assert!(is_owned_by_root_or(Path::new("/"), &other));
+                std::os::unix::fs::symlink("/", &path).unwrap();
+                assert_eq!(is_owned_by_root_or(&path, &other), uid == 0);
+                std::fs::remove_file(&path).unwrap();
+            }
+        }
 
         #[test]
         fn wayland_server_restarts_once_when_its_input_is_ready_again() {
