@@ -169,8 +169,9 @@ class FfiModel with ChangeNotifier {
   bool get isPeerWindows => _pi.platform == kPeerPlatformWindows;
 
   bool get viewOnly => _viewOnly || agentControl;
-  String get agentControlGrant =>
-      bind.sessionGetAgentControl(sessionId: sessionId);
+  String get agentControlGrant => mcpWindowActive.value
+      ? bind.sessionGetAgentControl(sessionId: sessionId)
+      : '';
   bool get agentControl => agentControlGrant.isNotEmpty;
   bool get showMyCursor => _showMyCursor;
 
@@ -338,7 +339,9 @@ class FfiModel with ChangeNotifier {
     return (evt) async {
       var name = evt['name'];
       if (name == 'msgbox') {
-        mcpPendingStatus = mcpConnectionDialog(evt) ?? mcpPendingStatus;
+        if (mcpWindowActive.value) {
+          mcpPendingStatus = mcpConnectionDialog(evt) ?? mcpPendingStatus;
+        }
         handleMsgBox(evt, sessionId, peerId);
       } else if (name == 'close_connection') {
         closeConnection(id: peerId);
@@ -354,7 +357,6 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'sync_platform_additions') {
         handlePlatformAdditions(evt, sessionId, peerId);
       } else if (name == 'connection_ready') {
-        mcpPendingStatus = null;
         setConnectionType(peerId, evt['secure'] == 'true',
             evt['direct'] == 'true', evt['stream_type'] ?? '');
         resetRestartReconnectState();
@@ -1130,7 +1132,9 @@ class FfiModel with ChangeNotifier {
     // Disable relative mouse mode before reconnecting to ensure cursor is released.
     parent.target?.inputModel.setRelativeMouseMode(false);
     _cancelPendingMonitorRestore();
-    mcpPendingStatus = (state: 'connecting', message: null);
+    if (mcpWindowActive.value) {
+      mcpPendingStatus = (state: 'connecting', message: null);
+    }
     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
     clearPermissions();
     dialogManager.dismissAll();

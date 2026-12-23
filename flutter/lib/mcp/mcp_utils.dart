@@ -1,3 +1,10 @@
+import 'package:flutter/foundation.dart';
+
+/// Whether the MCP server may reach this window: it was on when the window
+/// opened, or it has called the window since and has not stopped. Otherwise
+/// nothing of MCP runs in the window's sessions.
+final mcpWindowActive = ValueNotifier(false);
+
 const String mcpHumanControlMessage =
     'This session is under human control. Call request_control and wait for '
     'the user to approve first.';

@@ -745,7 +745,9 @@ impl InvokeUiSession for FlutterHandler {
 
     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str) {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        crate::flutter_mcp::set_connection_verified(&self.mcp, is_secured);
+        if crate::flutter_mcp::enabled() {
+            crate::flutter_mcp::set_connection_verified(&self.mcp, is_secured);
+        }
         self.push_event(
             "connection_ready",
             &[
@@ -2119,14 +2121,14 @@ pub mod sessions {
             .read()
             .unwrap()
             .values()
-            .find(|s| s.ui_handler.mcp.id.to_string() == connection_id)
+            .find(|s| s.ui_handler.mcp.id().to_string() == connection_id)
             .cloned()
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn mcp_session_id(connection_id: &str) -> Option<SessionID> {
         SESSIONS.read().unwrap().values().find_map(|s| {
-            if s.ui_handler.mcp.id.to_string() == connection_id {
+            if s.ui_handler.mcp.id().to_string() == connection_id {
                 s.ui_handler
                     .session_handlers
                     .read()
@@ -2346,11 +2348,13 @@ pub mod sessions {
             .entry((session.get_id(), conn_type))
             .or_insert_with(|| {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                session
-                    .ui_handler
-                    .mcp
-                    .creator_session
-                    .get_or_init(|| session_id);
+                if crate::flutter_mcp::enabled() {
+                    session
+                        .ui_handler
+                        .mcp
+                        .creator_session
+                        .get_or_init(|| session_id);
+                }
                 session
             })
             .ui_handler

@@ -1018,7 +1018,12 @@ class _RemotePageState extends State<RemotePage>
             QualityMonitor(_ffi.qualityMonitorModel), null, null),
       ),
     );
-    paints.add(AgentControlBanner(ffi: _ffi));
+    // Its own listener: turning the flag must not rebuild the page, which
+    // would dismiss the open dialogs.
+    paints.add(ValueListenableBuilder<bool>(
+        valueListenable: mcpWindowActive,
+        builder: (_, active, __) =>
+            active ? AgentControlBanner(ffi: _ffi) : const Offstage()));
     return Stack(
       children: paints,
     );

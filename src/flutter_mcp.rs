@@ -1,7 +1,7 @@
 //! Native state behind the MCP server that runs in the Flutter main window.
 
 use crate::{
-    client::{screenshot::MCP_REQUEST_SEPARATOR, Data, Interface, Key, KEY_MAP},
+    client::{Data, Interface, Key, KEY_MAP},
     flutter_ffi::SessionID,
     input::{
         MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_TYPE_DOWN, MOUSE_TYPE_MASK, MOUSE_TYPE_UP,
@@ -24,21 +24,34 @@ use std::{
 
 // Results nobody collects, e.g. after a timeout, are dropped oldest first.
 const MAX_SCREENSHOTS: usize = 4;
+// A request's sid carries the session UUID and a request UUID, and the peer
+// echoes it.
+const MCP_REQUEST_SEPARATOR: char = '#';
 
-/// Human input goes through the agent-control gate only while the MCP server
-/// is turned on, so with it off every input path is the one it was before.
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the MCP server was started in this process. Every hook in existing
+/// code checks this first, so with the server off each path is the one it was
+/// before, at the cost of this load.
 pub fn enabled() -> bool {
-    use hbb_common::config::{is_incoming_only, option2bool, LocalConfig};
-    let key = base::config::keys::OPTION_ALLOW_MCP_SERVER;
-    !is_incoming_only() && option2bool(key, &LocalConfig::get_option(key))
+    ENABLED.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_enabled(on: bool) {
+    ENABLED.store(
+        on && !hbb_common::config::is_incoming_only(),
+        Ordering::Relaxed,
+    );
 }
 
 lazy_static::lazy_static! {
     static ref SCREENSHOTS: Mutex<VecDeque<ScreenshotResponse>> = Default::default();
 }
 
+#[derive(Default)]
 pub struct ConnectionInput {
-    pub id: SessionID,
+    /// Made on first use: none is made while the server is off.
+    id: OnceLock<SessionID>,
     pub(crate) creator_session: OnceLock<SessionID>,
     owner: RwLock<InputOwner>,
     /// Keys the human holds through the legacy key API, which reports names
@@ -50,15 +63,9 @@ pub struct ConnectionInput {
     unverified: AtomicBool,
 }
 
-impl Default for ConnectionInput {
-    fn default() -> Self {
-        Self {
-            id: SessionID::new_v4(),
-            creator_session: Default::default(),
-            owner: Default::default(),
-            human_keys: Default::default(),
-            unverified: Default::default(),
-        }
+impl ConnectionInput {
+    pub fn id(&self) -> SessionID {
+        *self.id.get_or_init(SessionID::new_v4)
     }
 }
 
@@ -208,7 +215,7 @@ pub fn try_set_agent_control(
         return false;
     };
     let mcp = &session.ui_handler.mcp;
-    if mcp.id.to_string() != connection_id
+    if mcp.id().to_string() != connection_id
         || (initial && mcp.creator_session.get() != Some(&session_id))
     {
         return false;
@@ -219,7 +226,7 @@ pub fn try_set_agent_control(
     }
     // The originating tab may have closed while the grant waited for the owner lock.
     if !crate::flutter::sessions::get_session_by_session_id(&session_id)
-        .is_some_and(|current| current.ui_handler.mcp.id == mcp.id)
+        .is_some_and(|current| current.ui_handler.mcp.id() == mcp.id())
     {
         return false;
     }
@@ -241,7 +248,7 @@ pub fn try_set_agent_control(
         // tab still cleans up what the focused one left down.
         let current_id = crate::flutter::get_cur_session_id();
         if let Some(current) = crate::flutter::sessions::get_session_by_session_id(&current_id) {
-            if current.ui_handler.mcp.id == session.ui_handler.mcp.id {
+            if current.ui_handler.mcp.id() == session.ui_handler.mcp.id() {
                 crate::keyboard::release_remote_keys_for_session(&current, current_id);
             }
         }
@@ -700,13 +707,7 @@ mod tests {
 
     fn session() -> (SessionID, crate::flutter::FlutterSession) {
         // Human input is gated only while the MCP server is on.
-        hbb_common::config::OVERWRITE_LOCAL_SETTINGS
-            .write()
-            .unwrap()
-            .insert(
-                base::config::keys::OPTION_ALLOW_MCP_SERVER.into(),
-                "Y".into(),
-            );
+        ENABLED.store(true, Ordering::Relaxed);
         let id = SessionID::new_v4();
         let session: crate::flutter::FlutterSession = std::sync::Arc::new(Default::default());
         session.lc.write().unwrap().initialize(
@@ -738,7 +739,7 @@ mod tests {
     fn initial_control_requires_the_tab_that_created_the_native_connection() {
         let (creator, session) = session();
         let sibling = SessionID::new_v4();
-        let connection = session.ui_handler.mcp.id.to_string();
+        let connection = session.ui_handler.mcp.id().to_string();
         crate::flutter::sessions::insert_session(
             sibling,
             hbb_common::rendezvous_proto::ConnType::DEFAULT_CONN,
@@ -757,32 +758,6 @@ mod tests {
         assert_eq!(agent_control_grant(&sibling), "new-launch");
         crate::flutter_ffi::session_close(sibling);
         crate::flutter_ffi::session_close(creator);
-    }
-
-    #[test]
-    fn desktop_readiness_requires_login_in_the_current_round() {
-        let (id, session) = session();
-        let ready = || {
-            crate::flutter_ffi::session_get_common(id, "is_desktop_ready".into(), String::new())
-                .as_deref() == Some("true")
-        };
-        let state = || session.connection_round_state.lock().unwrap();
-        let first = state().new_round();
-        state().set_connected(first);
-        assert!(!ready());
-        state().set_desktop_ready(first);
-        assert!(ready());
-        state().set_disconnected(first);
-        assert!(!ready());
-        let next = state().new_round();
-        state().set_connected(next);
-        state().set_desktop_ready(first);
-        assert!(!ready());
-        state().set_desktop_ready(next);
-        state().set_connected(first);
-        state().set_disconnected(first);
-        assert!(ready());
-        crate::flutter_ffi::session_close(id);
     }
 
     #[test]
@@ -920,7 +895,7 @@ mod tests {
     fn cleanup_survives_tab_close_and_cannot_revoke_a_new_grant() {
         let (a, connection) = session();
         let b = SessionID::new_v4();
-        let connection_id = connection.ui_handler.mcp.id.to_string();
+        let connection_id = connection.ui_handler.mcp.id().to_string();
         crate::flutter::sessions::insert_session(
             b,
             hbb_common::rendezvous_proto::ConnType::DEFAULT_CONN,
@@ -965,7 +940,7 @@ mod tests {
     #[test]
     fn disconnect_releases_keys_before_closing_but_preserves_close_grant() {
         let (id, connection) = session();
-        let connection_id = connection.ui_handler.mcp.id.to_string();
+        let connection_id = connection.ui_handler.mcp.id().to_string();
         let (sender, mut receiver) = hbb_common::tokio::sync::mpsc::unbounded_channel();
         *connection.sender.write().unwrap() = Some(sender);
         set_agent_control(id, "grant".into());
@@ -1286,7 +1261,7 @@ mod tests {
                 assert_eq!(message.mouse_event().x, 12);
                 assert_eq!(message.mouse_event().y, 34);
                 assert_eq!(message.mouse_event().modifiers, vec![expected.into()]);
-                release_input(&connection.ui_handler.mcp.id.to_string(), "grant", true);
+                release_input(&connection.ui_handler.mcp.id().to_string(), "grant", true);
                 while receiver.try_recv().is_ok() {}
                 crate::flutter_ffi::session_send_mouse(id, msg);
                 let Data::Message(message) = receiver.try_recv().unwrap() else {
@@ -1304,7 +1279,7 @@ mod tests {
     fn an_unverified_connection_ends_agent_control() {
         use crate::ui_session_interface::InvokeUiSession;
         let (id, session) = session();
-        let connection = session.ui_handler.mcp.id.to_string();
+        let connection = session.ui_handler.mcp.id().to_string();
         let mut receiver = capture(&session);
         set_agent_control(id, "grant".into());
         session.ui_handler.set_connection_type(true, false, "TCP");

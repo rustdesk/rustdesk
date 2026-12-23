@@ -23,10 +23,6 @@ class _ChatBinding extends Fake implements RustdeskImpl {
   final cmSent = <(int, String)>[];
 
   @override
-  String sessionGetAgentControl({required SessionID sessionId, dynamic hint}) =>
-      '';
-
-  @override
   String translate(
           {required String name, required String locale, dynamic hint}) =>
       name;

@@ -416,8 +416,12 @@ class _GeneralState extends State<_General> {
     final showMcpServer = !isWeb && !bind.isIncomingOnly();
     return ListView(
       controller: scrollController,
-      // The MCP card makes lazy scroll-extent estimates jump at the bottom.
-      cacheExtent: showMcpServer ? double.infinity : null,
+      // The MCP card, once on, makes lazy scroll-extent estimates jump at the
+      // bottom.
+      cacheExtent:
+          showMcpServer && mainGetLocalBoolOptionSync(kOptionEnableMcpServer)
+              ? double.infinity
+              : null,
       children: [
         if (!isWeb) service(),
         theme(),

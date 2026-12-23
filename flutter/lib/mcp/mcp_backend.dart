@@ -47,6 +47,9 @@ class RustDeskMcpBackend implements McpBackend {
 
   Future<dynamic> _callWindowId(
       int windowId, String method, Object? args, Duration timeout) async {
+    // A call still running when the server stops must not reach a window
+    // after `mcp_stop`, which would mark it as in use again.
+    if (method != kWindowEventMcpStop) _checkRunning();
     // A call made before the new window registers its handler is never
     // answered, so it must not wait forever.
     try {

@@ -309,7 +309,9 @@ pub fn session_close(session_id: SessionID) {
     if let Some(session) = sessions::remove_session_by_session_id(&session_id) {
         sessions::close_other_connections_on_remote_desktop_window_close(&session);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        crate::flutter_mcp::close_connection(&session);
+        if crate::flutter_mcp::enabled() {
+            crate::flutter_mcp::close_connection(&session);
+        }
         crate::keyboard::shortcuts::clear_session_state(&session_id);
         // `release_remote_keys` is not required for mobile platforms in common cases.
         // But we still call it to make the code more stable.
@@ -365,7 +367,7 @@ pub fn session_mcp_connection_id(session_id: SessionID) -> SyncReturn<String> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     return SyncReturn(
         sessions::get_session_by_session_id(&session_id)
-            .map(|s| s.ui_handler.mcp.id.to_string())
+            .map(|s| s.ui_handler.mcp.id().to_string())
             .unwrap_or_default(),
     );
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1430,6 +1432,7 @@ pub fn main_get_local_option(key: String) -> SyncReturn<String> {
 pub fn main_start_mcp_server() -> String {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     return crate::mcp_stdio::start()
+        .map(|_| crate::flutter_mcp::set_enabled(true))
         .err()
         .map(|err| err.to_string())
         .unwrap_or_default();
@@ -1439,7 +1442,10 @@ pub fn main_start_mcp_server() -> String {
 
 pub fn main_stop_mcp_server() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    crate::mcp_stdio::stop();
+    {
+        crate::mcp_stdio::stop();
+        crate::flutter_mcp::set_enabled(false);
+    }
 }
 
 pub fn main_mcp_reply(client: i32, body: String) {
@@ -3300,8 +3306,6 @@ pub fn session_get_common(
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
         let v = if key == "is_screenshot_supported" {
             s.is_screenshot_supported().to_string()
-        } else if key == "is_desktop_ready" {
-            s.connection_round_state.lock().unwrap().is_desktop_ready().to_string()
         } else if key == "login_method" {
             s.lc.read().unwrap().get_login_method().to_owned()
         } else {

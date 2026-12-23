@@ -13,6 +13,8 @@ import 'package:get/get.dart';
 
 import 'mcp_utils.dart';
 
+export 'mcp_utils.dart' show mcpWindowActive;
+
 const Duration _kControlRequestTimeout = Duration(seconds: 60);
 
 /// Handles the MCP calls the main window sends to a remote window. [pages]
@@ -30,6 +32,7 @@ Future<dynamic> handleMcpWindowCall(
       sessions[e.key] = e.value();
     } catch (_) {}
   }
+  mcpWindowActive.value = method != kWindowEventMcpStop;
   switch (method) {
     case kWindowEventMcpStop:
       final args = jsonDecode(arguments as String);
@@ -95,10 +98,7 @@ Map<String, dynamic> _describe(String peerId, FFI ffi) {
       ffi.ffiModel.secure == true &&
       pi.isSet.value &&
       // The window still shows "waiting for image", or a Windows session picker.
-      !ffi.ffiModel.waitForFirstImage.value &&
-      bind.sessionGetCommonSync(
-              sessionId: ffi.sessionId, key: 'is_desktop_ready', param: '') ==
-          'true';
+      !ffi.ffiModel.waitForFirstImage.value;
   final screenshots = ready &&
       bind.sessionGetCommonSync(
               sessionId: ffi.sessionId,

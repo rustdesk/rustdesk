@@ -25,7 +25,6 @@ class _Model extends FfiModel {
 }
 
 class _Binding extends Fake implements RustdeskImpl {
-  bool ready = false;
   bool lastTab = true;
   bool viewOnly = false;
 
@@ -40,7 +39,7 @@ class _Binding extends Fake implements RustdeskImpl {
           required String key,
           required String param,
           dynamic hint}) =>
-      (key == 'is_desktop_ready' && ready).toString();
+      'false';
   @override
   String sessionGetAgentControl({required UuidValue sessionId, dynamic hint}) =>
       'grant';
@@ -79,6 +78,7 @@ void main() {
     binding = _Binding();
     platformFFI.setBindingForTesting(binding);
     session = _Session();
+    mcpWindowActive.value = false;
   });
 
   test(
@@ -89,7 +89,6 @@ void main() {
     final event =
         session.ffiModel.startEventListener(session.sessionId, 'peer');
     expect(await describe(), containsPair('ready', false));
-    binding.ready = true;
     for (final (type, state) in [
       ('input-2fa', 'needs_2fa'),
       ('wait-remote-accept-nook', 'waiting_for_remote_accept'),
@@ -111,12 +110,34 @@ void main() {
     expect(await describe(), containsPair('input_allowed', true));
     binding.viewOnly = true;
     expect(await describe(), containsPair('input_allowed', false));
+    // A reconnect is not ready again before its own login.
+    await event({'name': 'msgbox', 'type': 'restarting'});
+    await event({'name': 'connection_ready', 'secure': 'true'});
+    expect(await describe(), containsPair('state', 'connecting'));
+    await event({'name': 'peer_info'});
+    expect(await describe(), containsPair('ready', true));
+  });
+
+  test('a session does not look at agent control while the server is off',
+      () async {
+    expect(session.ffiModel.agentControl, isFalse);
+    expect(session.ffiModel.viewOnly, isFalse);
+    await describe();
+    expect(session.ffiModel.agentControl, isTrue);
+    expect(session.ffiModel.viewOnly, isTrue);
+    await handleMcpWindowCall(
+        kWindowEventMcpStop,
+        jsonEncode({'cancelled_requests': []}),
+        {'peer': () => session},
+        (_) {},
+        (_) {});
+    expect(session.ffiModel.agentControl, isFalse);
+    expect(session.ffiModel.viewOnly, isFalse);
   });
 
   test('a connection without a verified peer identity is never ready',
       () async {
     session.ffiModel.pi.isSet.value = true;
-    binding.ready = true;
     expect(await describe(), containsPair('state', 'connecting'));
     session.ffiModel.setConnectionType('peer', false, true, 'TCP');
     final s = await describe();
