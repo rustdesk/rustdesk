@@ -47,8 +47,8 @@ Uint8List _pixels(int size, int seed) =>
 /// A shape as the core delivers it, and keeps it.
 Future<void> _feed(_FFI ffi, String id, {int size = 8, int seed = 0}) {
   final pixels = _pixels(size, seed);
-  ffi.cursor.core[id] =
-      CursorShape(hotx: 0, hoty: 0, width: size, height: size, colors: pixels);
+  ffi.cursor.core[id] = CursorShape(
+      hotx: 0, hoty: 0, width: size, height: size, scale: 0, colors: pixels);
   return ffi.ffiModel.handleCursorData(id, 0, 0, size, size, pixels);
 }
 

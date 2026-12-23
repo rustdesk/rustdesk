@@ -73,6 +73,7 @@ class EventToUI_Cursor implements EventToUI {
   final int hoty;
   final int width;
   final int height;
+  double get scale => 0;
   final Uint8List colors;
 }
 
@@ -81,6 +82,7 @@ class CursorShape {
   final int hoty;
   final int width;
   final int height;
+  double get scale => 0;
   final Uint8List colors;
 
   const CursorShape({

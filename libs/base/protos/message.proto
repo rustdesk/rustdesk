@@ -323,6 +323,8 @@ message CursorData {
   int32 width = 4;
   int32 height = 5;
   bytes colors = 6;
+  // Bitmap pixels per logical cursor pixel. Zero means unknown.
+  double scale = 7;
 }
 
 message CursorPosition {

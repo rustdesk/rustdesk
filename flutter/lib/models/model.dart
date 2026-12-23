@@ -1672,13 +1672,15 @@ class FfiModel with ChangeNotifier {
   }
 
   /// A shape arriving is the shape in use, as a cursor_id is.
-  handleCursorData(String id, int hotx, int hoty, int width, int height,
-      Uint8List colors) async {
+  handleCursorData(
+      String id, int hotx, int hoty, int width, int height, Uint8List colors,
+      {double bitmapScale = 0}) async {
     // The replay selects this last, whatever the order the shapes are replayed in.
     cachedPeerData.lastCursorId = {'id': id};
     parent.target?.cursorModel.id = id;
-    await parent.target?.cursorModel
-        .updateCursorData(id, hotx, hoty, width, height, colors);
+    await parent.target?.cursorModel.updateCursorData(
+        id, hotx, hoty, width, height, colors,
+        bitmapScale: bitmapScale);
   }
 
   /// Handle the peer info synchronization event based on [evt].
@@ -2880,6 +2882,7 @@ class CursorData {
   final String id;
   img2.Image? _image;
   double scale;
+  final double bitmapScale;
   Uint8List? data;
   final double hotxOrigin;
   final double hotyOrigin;
@@ -2909,6 +2912,7 @@ class CursorData {
     required this.id,
     required img2.Image image,
     required this.scale,
+    this.bitmapScale = 0,
     required this.data,
     required this.hotxOrigin,
     required this.hotyOrigin,
@@ -3544,7 +3548,8 @@ class CursorModel with ChangeNotifier {
   /// Its image is kept with the ones used last, see [_imageLimit]; a shape that does not decode
   /// is marked as one the core cannot give.
   Future<void> updateCursorData(String id, int hotxInt, int hotyInt, int width,
-      int height, Uint8List rgba) async {
+      int height, Uint8List rgba,
+      {double bitmapScale = 0}) async {
     final generation = _generation;
     if (_unavailable == id) _unavailable = null;
     final hotx = hotxInt.toDouble();
@@ -3557,7 +3562,7 @@ class CursorModel with ChangeNotifier {
       return;
     }
     if (!await _updateCache(
-        generation, rgba, image, id, hotx, hoty, width, height)) {
+        generation, rgba, image, id, hotx, hoty, width, height, bitmapScale)) {
       // Not kept, or the session was cleared while it decoded.
       image.dispose();
       _markUnavailable(generation, id);
@@ -3586,6 +3591,7 @@ class CursorModel with ChangeNotifier {
     double hoty,
     int w,
     int h,
+    double bitmapScale,
   ) async {
     Uint8List? data;
     img2.Image imgOrigin = img2.Image.fromBytes(
@@ -3620,6 +3626,7 @@ class CursorModel with ChangeNotifier {
       id: id,
       image: imgOrigin,
       scale: 1.0,
+      bitmapScale: bitmapScale,
       data: data,
       hotxOrigin: hotx,
       hotyOrigin: hoty,
@@ -3772,7 +3779,8 @@ class CursorModel with ChangeNotifier {
         } else {
           // Decoded even if the peer moved on: an animation comes back to it.
           await updateCursorData(id, shape.hotx, shape.hoty, shape.width,
-              shape.height, shape.colors);
+              shape.height, shape.colors,
+              bitmapScale: shape.scale);
         }
       } catch (e) {
         _markUnavailable(generation, id);
@@ -4314,7 +4322,8 @@ class FFI {
           }
         } else if (message is EventToUI_Cursor) {
           await ffiModel.handleCursorData(message.id, message.hotx,
-              message.hoty, message.width, message.height, message.colors);
+              message.hoty, message.width, message.height, message.colors,
+              bitmapScale: message.scale);
         } else if (message is EventToUI_Texture) {
           final display = message.field0;
           final gpuTexture = message.field1;

@@ -3148,6 +3148,7 @@ fn cursor_shape(id: u64, cd: &CursorData, compressed: &[u8]) -> CursorData {
         hoty: cd.hoty,
         width: cd.width,
         height: cd.height,
+        scale: cd.scale,
         colors: compressed.to_vec().into(),
         ..Default::default()
     }
@@ -3214,7 +3215,7 @@ impl CursorDedupe {
     /// Hashes the compressed colors: one peer compresses the same pixels to the same bytes, and
     /// a shape seen before is then never decompressed again.
     fn name(cd: &CursorData) -> u64 {
-        crate::cursor_content_id(cd.width, cd.height, cd.hotx, cd.hoty, &cd.colors)
+        crate::cursor_content_id(cd)
     }
 
     fn id(&self, peer_id: u64) -> u64 {

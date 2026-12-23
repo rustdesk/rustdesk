@@ -559,7 +559,7 @@ fn cursor_shape_message(
     mut data: CursorData,
     compress: impl FnOnce(&[u8]) -> Vec<u8>,
 ) -> Arc<Message> {
-    data.id = crate::cursor_content_id(data.width, data.height, data.hotx, data.hoty, &data.colors);
+    data.id = crate::cursor_content_id(&data);
     if let Some(msg) = cursor_data_message(data.id) {
         return msg;
     }
@@ -2790,6 +2790,11 @@ mod cursor_shape_tests {
         let again = cursor_shape_message(raw(2), &mut compress);
         assert!(Arc::ptr_eq(&shown, &again), "a new handle, the same shape");
         assert_eq!(compressed, 1, "a shape sent before is not compressed again");
+
+        let mut scaled = raw(3);
+        scaled.scale = 2.0;
+        let scaled = cursor_shape_message(scaled, hbb_common::compress::compress);
+        assert_eq!(scaled.cursor_data().scale, 2.0);
 
         let sending = shared_cursor_shape(shape(u64::MAX - 3));
         let mut few = HashMap::from([(1, shown.clone())]);

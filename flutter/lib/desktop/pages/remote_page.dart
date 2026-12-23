@@ -1215,14 +1215,20 @@ class _ImagePaintState extends State<ImagePaint> {
   /// Matches desktop cursors to the rendered image and native pixel units.
   ///
   /// Windows cursor pixels are physical; NSCursor/GdkCursor use logical pixels.
-  /// Unzoomed Adaptive/Custom views preserve macOS cursors' point dimensions.
+  /// Unzoomed Adaptive/Custom views preserve a known logical cursor size.
   double _getDesktopCursorScale(CanvasModel c, double dpr) {
     final peer = widget.ffi.ffiModel;
     if (!zoomCursor.value &&
-        peer.pi.platform == kPeerPlatformMacOS &&
         (c.viewStyle.style == kRemoteViewStyleAdaptive ||
             c.viewStyle.style == kRemoteViewStyleCustom)) {
-      return isWindows ? dpr : 1.0;
+      final unit = isWindows ? dpr : 1.0;
+      if (peer.pi.platform == kPeerPlatformMacOS) return unit;
+      if (peer.isPeerWindows && keyboardEnabled.isTrue) {
+        final density = Provider.of<CursorModel>(context).cache?.bitmapScale;
+        if (density != null && density.isFinite && density >= 1) {
+          return unit / density;
+        }
+      }
     }
     if (peer.isPeerLinux && peer.pi.currentDisplay == kAllDisplayValue) {
       if (!zoomCursor.value || c.viewStyle.style == kRemoteViewStyleOriginal) {

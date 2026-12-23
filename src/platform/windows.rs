@@ -252,6 +252,50 @@ impl Drop for IconInfo {
     }
 }
 
+// Only shared system cursors have a known size at 96 DPI. An application can
+// choose the same bitmap dimensions for a deliberately larger pointer.
+fn system_cursor_scale(handle: HCURSOR, width: i32, height: i32) -> ResultType<f64> {
+    use hbb_common::libloading::os::windows::Library;
+    type SystemDpi = unsafe extern "system" fn() -> UINT;
+    type Metric = unsafe extern "system" fn(i32, UINT) -> i32;
+
+    unsafe {
+        let system = [
+            IDC_ARROW,
+            IDC_IBEAM,
+            IDC_HAND,
+            IDC_WAIT,
+            IDC_CROSS,
+            IDC_UPARROW,
+            IDC_SIZENWSE,
+            IDC_SIZENESW,
+            IDC_SIZEWE,
+            IDC_SIZENS,
+            IDC_SIZEALL,
+            IDC_NO,
+            IDC_APPSTARTING,
+            IDC_HELP,
+        ];
+        if width != height
+            || !system
+                .into_iter()
+                .any(|id| LoadCursorW(null_mut(), id) == handle)
+        {
+            return Ok(0.0);
+        }
+        // These APIs are absent before Windows 10 1607. The bitmap can stay at
+        // the process's system DPI across monitors and uses discrete sizes.
+        let user32 = Library::load_with_flags("user32.dll", LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+        let dpi = user32.get::<SystemDpi>(b"GetDpiForSystem\0")?();
+        let metric = user32.get::<Metric>(b"GetSystemMetricsForDpi\0")?;
+        let base = metric(SM_CXCURSOR, USER_DEFAULT_SCREEN_DPI as _);
+        if base <= 0 || dpi == 0 || width != metric(SM_CXCURSOR, dpi) {
+            return Ok(0.0);
+        }
+        Ok(f64::from(width) / f64::from(base))
+    }
+}
+
 // https://github.com/TurboVNC/tightvnc/blob/a235bae328c12fd1c3aed6f3f034a37a6ffbbd22/vnc_winsrc/winvnc/vncEncoder.cpp
 // https://github.com/TigerVNC/tigervnc/blob/master/win/rfb_win32/DeviceFrameBuffer.cxx
 pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
@@ -303,6 +347,10 @@ pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
                 bm_mask.bmHeight,
             ) > 0;
         }
+        let scale = system_cursor_scale(hcursor as _, width, height).unwrap_or_else(|err| {
+            log::trace!("Windows cursor density unavailable: {err}");
+            0.0
+        });
         if do_outline {
             let mut outline = Vec::new();
             outline.resize(((width + 2) * (height + 2) * 4) as _, 0);
@@ -322,6 +370,7 @@ pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
 
         Ok(CursorData {
             id: hcursor,
+            scale,
             colors: cbits.into(),
             hotx: ii.0.xHotspot as _,
             hoty: ii.0.yHotspot as _,

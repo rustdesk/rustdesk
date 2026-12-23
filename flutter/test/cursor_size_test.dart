@@ -138,7 +138,8 @@ void main() {
   }
 }
 
-CursorData _data((int, int) size, {Offset hotspot = Offset.zero}) {
+CursorData _data((int, int) size,
+    {Offset hotspot = Offset.zero, double bitmapScale = 0}) {
   final image = img.Image(width: size.$1, height: size.$2, numChannels: 4);
   for (final pixel in image) {
     pixel.setRgba(64, 32, 16, 255);
@@ -149,6 +150,7 @@ CursorData _data((int, int) size, {Offset hotspot = Offset.zero}) {
       id: '$size',
       image: image,
       scale: 1,
+      bitmapScale: bitmapScale,
       data: Platform.isWindows
           ? image.getBytes(order: img.ChannelOrder.bgra)
           : Uint8List.fromList(img.encodePng(image)),
@@ -280,6 +282,7 @@ const _viewCases = [
   (1.0, kPeerPlatformMacOS, 2.0),
   (1.25, kPeerPlatformLinux, 2.0),
   (2.0, kPeerPlatformMacOS, 1.0),
+  (1.0, kPeerPlatformWindows, 1.0),
 ];
 
 Future<void> _checkView(WidgetTester tester, (String, bool) mode,
@@ -290,11 +293,17 @@ Future<void> _checkView(WidgetTester tester, (String, bool) mode,
   final display = _Display();
   ffi.ffiModel.pi.displays.addAll([Display(), display]);
   ffi.ffiModel.pi.currentDisplay = 1;
-  final cursor = _Cursor(_data((sourceSize, sourceSize)), ffi);
-  addTearDown(() => _dispose(cursor));
+  final standard = _Cursor(_data((sourceSize, sourceSize)), ffi);
+  final win2x = _Cursor(
+      _data((sourceSize, sourceSize),
+          hotspot: const Offset(4, 4), bitmapScale: 2),
+      ffi);
+  addTearDown(() => _dispose(standard));
+  addTearDown(() => _dispose(win2x));
   addTearDown(canvas.dispose);
   addTearDown(tester.view.resetDevicePixelRatio);
   for (final (dpr, peer, peerScale) in _viewCases) {
+    final cursor = peer == kPeerPlatformWindows ? win2x : standard;
     ffi.ffiModel.pi.platform = peer;
     display.scale = peerScale;
     canvas.scale = mode.$1 == kRemoteViewStyleCustom
@@ -331,7 +340,15 @@ Future<void> _checkView(WidgetTester tester, (String, bool) mode,
         ? (sourceSize * (Platform.isWindows ? dpr : 1.0)).ceil()
         : (size * scale * (Platform.isWindows ? dpr : 1.0)).ceil();
     final key = cursor.nativeKey(cursor.cache, cursor.cache.scale);
-    _expectSize(registrations.singleWhere((v) => v['name'] == key), (w, w));
+    final args = registrations.singleWhere((v) => v['name'] == key);
+    if (peer == kPeerPlatformWindows &&
+        !mode.$2 &&
+        mode.$1 != kRemoteViewStyleOriginal) {
+      _expectSize(args, (32, 32));
+      expect((args['hotX'], args['hotY']), (2.0, 2.0));
+    } else {
+      _expectSize(args, (w, w));
+    }
   }
   await tester.pumpWidget(const SizedBox.shrink());
 }
