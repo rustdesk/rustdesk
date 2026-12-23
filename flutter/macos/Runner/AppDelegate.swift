@@ -12,7 +12,7 @@ class AppDelegate: FlutterAppDelegate {
         if CommandLine.arguments.dropFirst().elementsEqual(["--mcp"]) {
             rustdesk_core_main()
         }
-        _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
+        exit(NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv))
     }
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
