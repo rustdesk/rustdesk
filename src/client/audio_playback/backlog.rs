@@ -49,18 +49,18 @@ impl PlaybackBacklog {
             self.min_spare = usize::MAX;
             return 0;
         }
-        let deferred = spare.saturating_sub(self.min_spare).saturating_sub(packet);
+        let extra = spare.saturating_sub(self.min_spare);
         if spare > large && (remaining..before).contains(&self.window_frames) {
-            remaining = remaining.saturating_sub(deferred.min(large));
+            remaining = remaining.saturating_sub(extra.saturating_sub(packet).min(large));
             self.min_spare = usize::MAX;
         }
-        let no_refill = queued <= self.min_spare;
-        self.min_spare = self.min_spare.min(spare);
-        if remaining > 0 || no_refill || spare < self.threshold_frames {
+        if remaining > 0 || queued <= self.min_spare || spare < self.threshold_frames {
             self.remaining_frames = remaining;
+            self.min_spare = self.min_spare.min(spare);
             return 0;
         }
-        self.remaining_frames = self.window_frames.saturating_sub(deferred.min(large));
-        std::mem::replace(&mut self.min_spare, usize::MAX) - self.reserve_frames
+        let credit = extra.min(large).saturating_sub(self.threshold_frames);
+        self.remaining_frames = self.window_frames - credit;
+        std::mem::replace(&mut self.min_spare, usize::MAX).min(spare) - self.reserve_frames
     }
 }
