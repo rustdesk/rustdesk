@@ -103,6 +103,12 @@ void main() {
       buttons: kPrimaryMouseButton,
     ));
     expect(input.isPhysicalMouse.value, isTrue);
+    input.onPointUpImage(PointerUpEvent(
+      pointer: 1,
+      kind: PointerDeviceKind.mouse,
+      position: const Offset(100, 100),
+      buttons: 0,
+    ));
 
     input.onPointDownImage(PointerDownEvent(
       pointer: 2,
@@ -121,7 +127,10 @@ void main() {
 
     expect(input.isPhysicalMouse.value, isTrue);
     expect(binding.mouseEvents, hasLength(1));
-    expect(binding.mouseEvents.single['x'], '250');
-    expect(binding.mouseEvents.single['y'], '180');
+    expect(binding.mouseEvents.single['type'], '');
+    expect(binding.mouseEvents.single['x'],
+        '${(250 - CanvasModel.leftToEdge).toInt()}');
+    expect(binding.mouseEvents.single['y'],
+        '${(180 - CanvasModel.topToEdge).toInt()}');
   });
 }
