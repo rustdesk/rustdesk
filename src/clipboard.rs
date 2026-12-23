@@ -976,7 +976,9 @@ mod proto {
             Ok(ClipboardFormat::ImageSvg) => Some(ClipboardData::Image(arboard::ImageData::svg(
                 String::from_utf8(data).unwrap_or_default(),
             ))),
-            Ok(ClipboardFormat::Special) => {
+            Ok(ClipboardFormat::Special)
+                if clipboard.special_name == super::CLIPBOARD_FORMAT_EXCEL_XML_SPREADSHEET =>
+            {
                 Some(ClipboardData::Special((clipboard.special_name, data)))
             }
             _ => None,
@@ -1014,13 +1016,14 @@ mod proto {
 
     #[cfg(all(test, not(target_os = "android")))]
     mod tests {
+        use super::super::CLIPBOARD_FORMAT_EXCEL_XML_SPREADSHEET;
         use super::{from_clipboard, special_to_proto};
         use arboard::ClipboardData;
 
         #[test]
         fn preserves_uncompressed_special_clipboard_data() {
             let data = vec![0x01, 0x02, 0x03];
-            let name = "custom-format".to_owned();
+            let name = CLIPBOARD_FORMAT_EXCEL_XML_SPREADSHEET.to_owned();
 
             let clipboard = special_to_proto(data.clone(), name.clone());
 
@@ -1032,6 +1035,12 @@ mod proto {
                 Some(ClipboardData::Special((restored_name, restored_data)))
                     if restored_name == name && restored_data == data
             ));
+        }
+
+        #[test]
+        fn drops_unknown_special_formats() {
+            let clipboard = special_to_proto(vec![0x01, 0x02, 0x03], "custom-format".to_owned());
+            assert!(from_clipboard(clipboard).is_none());
         }
     }
 }
