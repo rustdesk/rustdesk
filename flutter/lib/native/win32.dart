@@ -1,8 +1,26 @@
 import 'dart:ffi' hide Size;
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 
 import 'package:win32/win32.dart' as win32;
+
+final _hasDpiMetrics =
+    DynamicLibrary.open('user32.dll').providesSymbol('GetSystemMetricsForDpi');
+
+// Match the host's discrete cursor sizes, which need not follow display DPR.
+double getWindowsCursorScale(double dpr) {
+  if (dpr == 1 || !dpr.isFinite || !_hasDpiMetrics) return dpr;
+  const baseDpi = 96;
+  const metric = win32.SYSTEM_METRICS_INDEX.SM_CXCURSOR;
+  final base = win32.GetSystemMetricsForDpi(metric, baseDpi);
+  final width = win32.GetSystemMetricsForDpi(metric, (baseDpi * dpr).round());
+  if (base <= 0 || width <= 0) {
+    debugPrint('Windows cursor metric failed at DPR $dpr ($base, $width)');
+    return dpr;
+  }
+  return width / base;
+}
 
 /// Get windows target build number.
 ///

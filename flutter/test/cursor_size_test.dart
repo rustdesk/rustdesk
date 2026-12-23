@@ -283,6 +283,8 @@ const _viewCases = [
   (1.25, kPeerPlatformLinux, 2.0),
   (2.0, kPeerPlatformMacOS, 1.0),
   (1.0, kPeerPlatformWindows, 1.0),
+  (1.25, kPeerPlatformWindows, 1.0),
+  (1.75, kPeerPlatformWindows, 1.0),
 ];
 
 Future<void> _checkView(WidgetTester tester, (String, bool) mode,
@@ -344,8 +346,11 @@ Future<void> _checkView(WidgetTester tester, (String, bool) mode,
     if (peer == kPeerPlatformWindows &&
         !mode.$2 &&
         mode.$1 != kRemoteViewStyleOriginal) {
-      _expectSize(args, (32, 32));
-      expect((args['hotX'], args['hotY']), (2.0, 2.0));
+      // Windows uses 32 px at 125% and 48 px at 175% for its stock arrow.
+      final (side, hot) =
+          Platform.isWindows && dpr == 1.75 ? (48, 3.0) : (32, 2.0);
+      _expectSize(args, (side, side));
+      expect((args['hotX'], args['hotY']), (hot, hot));
     } else {
       _expectSize(args, (w, w));
     }

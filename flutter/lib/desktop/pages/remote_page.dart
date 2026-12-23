@@ -27,6 +27,8 @@ import 'macos_full_screen_focus_recovery.dart';
 
 import 'package:flutter_hbb/native/custom_cursor.dart'
     if (dart.library.html) 'package:flutter_hbb/web/custom_cursor.dart';
+import 'package:flutter_hbb/native/win32.dart'
+    if (dart.library.html) 'package:flutter_hbb/web/win32.dart';
 
 final SimpleWrapper<bool> _firstEnterImage = SimpleWrapper(false);
 
@@ -1221,12 +1223,13 @@ class _ImagePaintState extends State<ImagePaint> {
     if (!zoomCursor.value &&
         (c.viewStyle.style == kRemoteViewStyleAdaptive ||
             c.viewStyle.style == kRemoteViewStyleCustom)) {
-      final unit = isWindows ? dpr : 1.0;
-      if (peer.pi.platform == kPeerPlatformMacOS) return unit;
+      if (peer.pi.platform == kPeerPlatformMacOS) {
+        return isWindows ? dpr : 1.0;
+      }
       if (peer.isPeerWindows && keyboardEnabled.isTrue) {
         final density = Provider.of<CursorModel>(context).cache?.bitmapScale;
         if (density != null && density.isFinite && density >= 1) {
-          return unit / density;
+          return (isWindows ? getWindowsCursorScale(dpr) : 1.0) / density;
         }
       }
     }

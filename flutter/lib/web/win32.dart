@@ -1,3 +1,4 @@
+double getWindowsCursorScale(double dpr) => dpr;
 
 /// No use, for compilation only.
 int getWindowsTargetBuildNumber_() {
