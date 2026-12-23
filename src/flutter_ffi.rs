@@ -367,7 +367,7 @@ pub fn session_reconnect(session_id: SessionID, force_relay: bool) {
 
 pub fn session_reconnect_sync(session_id: SessionID, force_relay: bool) -> SyncReturn<bool> {
     let replaced_round = sessions::get_session_by_session_id(&session_id)
-        .is_some_and(|session| session.try_reconnect(force_relay));
+        .is_some_and(|session| session.reconnect(force_relay));
     session_on_waiting_for_image_dialog_show(session_id);
     SyncReturn(replaced_round)
 }
