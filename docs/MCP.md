@@ -36,7 +36,7 @@ The agent uses only sessions whose peer identity RustDesk verified, so the encry
 
 Screenshots need agent control, like input: a session under human control returns no screen.
 
-`get_session` and `list_sessions` report `screenshot_supported` and `screenshot_displays` for each ready session. Choose a display index from `screenshot_displays` for `screenshot` or `screenshot_after_ms`. These indices include the monitors shown in other windows of the same connection. To capture another monitor, select it in a remote window. The default display index is `0`. On older peers, the controller relies on the monitor selections reported by the windows. If a monitor is added or capture changes during a request, a screenshot may still time out. Reselect the monitor and retry.
+`get_session` and `list_sessions` report `screenshot_supported` and `screenshot_displays` for each ready session. Choose a display index from `screenshot_displays` for `screenshot` or `screenshot_after_ms`. These indices include the monitors shown in other windows of the same connection. To capture another monitor, select it in a remote window. The default display index is `0`. The controller relies on the monitor selections reported by the windows. If a monitor is added or capture changes during a request, a screenshot may still time out. Reselect the monitor and retry.
 
 `screenshot` accepts an optional `scale` greater than zero and at most one, for example `{"session_id":"…","scale":0.5}`. The default, `1`, returns the original PNG. Scaling happens on the controller after capture: it reduces returned image bytes and model image-processing work, not the remote capture or transfer time.
 
