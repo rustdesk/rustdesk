@@ -3125,7 +3125,7 @@ static UINT wf_cliprdr_server_format_list(CliprdrClientContext *context,
 		mapping = &(clipboard->format_mappings[i]);
 		/* Do not validate the peer-provided formatId as a Windows registered format.
 		 * It is only a remote protocol ID used when requesting data from the peer.
-		 * For named formats, RegisterClipboardFormatW creates the local Windows
+		 * For supported names, RegisterClipboardFormatW creates the local Windows
 		 * clipboard ID below, and that local ID is checked before publishing. */
 		mapping->remote_format_id = format->formatId;
 
@@ -3171,10 +3171,16 @@ static UINT wf_cliprdr_server_format_list(CliprdrClientContext *context,
 				goto fail;
 			}
 
-			mapping->local_format_id = RegisterClipboardFormatW((LPWSTR)mapping->name);
-			if (mapping->local_format_id == 0)
+			/* Registered names consume session-wide atoms until logoff. */
+			if (context->EnableOthers ||
+			    _wcsicmp(mapping->name, L"FileGroupDescriptorW") == 0 ||
+			    _wcsicmp(mapping->name, L"FileContents") == 0)
 			{
-				goto fail;
+				mapping->local_format_id = RegisterClipboardFormatW((LPWSTR)mapping->name);
+				if (mapping->local_format_id == 0)
+				{
+					goto fail;
+				}
 			}
 		}
 		else

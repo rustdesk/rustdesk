@@ -290,8 +290,8 @@ impl Handler {
 
         if let Some(stream) = &mut self.stream {
             loop {
-                match rt.block_on(stream.next_timeout(800))? {
-                    Some(Data::ClipboardNonFile(Some((err, mut contents)))) => {
+                match rt.block_on(stream.next_timeout(800)) {
+                    Ok(Some(Data::ClipboardNonFile(Some((err, mut contents))))) => {
                         if !err.is_empty() {
                             bail!("{}", err);
                         } else {
@@ -320,16 +320,23 @@ impl Handler {
                                         // Reconnect to avoid the next raw data remaining in the buffer.
                                         self.stream = None;
                                         log::debug!("Failed to get raw clipboard data: {}", e);
+                                        return Err(e.into());
                                     }
                                 }
                             }
                             return Ok(contents);
                         }
                     }
-                    Some(Data::ClipboardFile(ClipboardFile::MonitorReady)) => {
+                    Ok(Some(Data::ClipboardFile(ClipboardFile::MonitorReady))) => {
                         // ClipboardFile::MonitorReady is the first message sent by cm.
                     }
-                    _ => {
+                    Err(e) => {
+                        // A late reply would be mistaken for the next request's reply.
+                        self.stream = None;
+                        return Err(e);
+                    }
+                    Ok(_) => {
+                        self.stream = None;
                         bail!("failed to get clipboard data from cm");
                     }
                 }
@@ -351,6 +358,68 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
     }
     CLIPBOARD_SERVICE_OK.store(false, Ordering::SeqCst);
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use parity_tokio_ipc::{dummy_endpoint, Endpoint};
+
+    #[test]
+    fn clipboard_timeout_disconnects_cm() -> ResultType<()> {
+        let rt = Runtime::new()?;
+        let path = dummy_endpoint();
+        let mut listener = rt.block_on(async { Endpoint::new(path.clone()).incoming() })?;
+        let client = rt.block_on(Endpoint::connect(&path))?;
+        let mut cm = ipc::Connection::new(rt.block_on(listener.next()).unwrap()?);
+        let mut handler = Handler {
+            ctx: None,
+            stream: Some(ipc::ConnectionTmpl::new(client)),
+            rt: Some(rt),
+        };
+
+        let err = handler.read_clipboard_from_cm_ipc().unwrap_err();
+        assert!(err.is::<tokio::time::error::Elapsed>());
+        let rt = handler.rt.as_ref().unwrap();
+        let request = rt.block_on(cm.next_timeout(2000))?;
+        assert!(matches!(request, Some(Data::ClipboardNonFile(None))));
+        assert!(matches!(rt.block_on(cm.next_timeout2(2000)), Some(Err(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn clipboard_raw_timeout_returns_error() -> ResultType<()> {
+        let rt = Runtime::new()?;
+        let path = dummy_endpoint();
+        let mut listener = rt.block_on(async { Endpoint::new(path.clone()).incoming() })?;
+        let client = rt.block_on(Endpoint::connect(&path))?;
+        let mut cm = ipc::Connection::new(rt.block_on(listener.next()).unwrap()?);
+        let entry = ClipboardNonFile {
+            compress: false,
+            content: Bytes::new(),
+            content_len: 4096,
+            next_raw: true,
+            width: 32,
+            height: 32,
+            format: ClipboardFormat::ImageRgba as i32,
+            special_name: String::new(),
+        };
+        let response = Data::ClipboardNonFile(Some((String::new(), vec![entry])));
+        // Queue the reply first so only the raw frame can time out.
+        rt.block_on(cm.send(&response))?;
+        let mut handler = Handler {
+            ctx: None,
+            stream: Some(ipc::ConnectionTmpl::new(client)),
+            rt: Some(rt),
+        };
+
+        let err = handler.read_clipboard_from_cm_ipc().unwrap_err();
+        assert!(err.is::<tokio::time::error::Elapsed>());
+        let rt = handler.rt.as_ref().unwrap();
+        let request = rt.block_on(cm.next_timeout(2000))?;
+        assert!(matches!(request, Some(Data::ClipboardNonFile(None))));
+        Ok(())
+    }
 }
 
 #[cfg(test)]

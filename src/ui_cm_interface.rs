@@ -304,7 +304,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             .read()
             .unwrap()
             .iter()
-            .filter(|(_k, v)| !v.is_file_transfer && !v.is_terminal)
+            .filter(|(_k, v)| !v.is_file_transfer && !v.is_terminal && v.port_forward.is_empty())
             .next()
             .is_none()
         {

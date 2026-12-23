@@ -1628,7 +1628,15 @@ pub fn handle_key(evt: &KeyEvent) {
 fn reset_input() {
     unsafe {
         let _lock = VIRTUAL_INPUT_MTX.lock();
+        // Caps Lock may still be held for a peer. `LockModesHandler` releases it on the next
+        // key without the CapsLock modifier, but only while this record says it is down.
+        let capslock_down = VIRTUAL_INPUT_STATE
+            .as_ref()
+            .map_or(false, |input| input.capslock_down);
         VIRTUAL_INPUT_STATE = VirtualInputState::new();
+        if let Some(input) = VIRTUAL_INPUT_STATE.as_mut() {
+            input.capslock_down = capslock_down;
+        }
     }
 }
 
