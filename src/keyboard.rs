@@ -1352,6 +1352,15 @@ pub fn legacy_keyboard_mode(event: &Event, mut key_event: KeyEvent) -> Vec<KeyEv
 }
 
 #[inline]
+fn legacy_text_key_event(text: String) -> KeyEvent {
+    let mut evt = KeyEvent::new();
+    // Legacy text input injects Unicode (including UTF-16 surrogate pairs) on the peer
+    // without releasing held Shift modifiers, matching `UnicodePacket::decode`.
+    evt.set_seq(text);
+    evt
+}
+
+#[inline]
 pub fn map_keyboard_mode(_peer: &str, event: &Event, key_event: KeyEvent) -> Vec<KeyEvent> {
     if let Some(evt) = windows_peer_special_key(_peer, event) {
         return vec![evt];
@@ -1373,45 +1382,36 @@ pub fn map_keyboard_mode(_peer: &str, event: &Event, key_event: KeyEvent) -> Vec
             if let Some(name) = event
                 .unicode
                 .as_ref()
+                .filter(|u| !u.is_dead)
                 .and_then(|u| u.name.as_deref())
                 .filter(|n| !n.is_empty())
             {
-                let mut evt = key_event;
-                evt.mode = KeyboardMode::Translate.into();
-                evt.set_seq(name.to_string());
-                evt.down = true;
-                return vec![evt];
+                return vec![legacy_text_key_event(name.to_string())];
             }
             if event.position_code > 0 {
                 if let Some(c) = char::from_u32(event.position_code as u32) {
-                    let mut evt = key_event;
-                    evt.mode = KeyboardMode::Translate.into();
-                    evt.set_seq(c.to_string());
-                    evt.down = true;
-                    return vec![evt];
+                    return vec![legacy_text_key_event(c.to_string())];
                 }
             }
             return vec![];
         }
     }
 
-    if let Some(mapped) = _map_keyboard_mode(_peer, event, key_event.clone()) {
+    if let Some(mapped) = _map_keyboard_mode(_peer, event, key_event) {
         return vec![mapped];
     }
 
     if let Some(unicode_info) = &event.unicode {
-        if let Some(name) = &unicode_info.name {
-            if !name.is_empty() && is_press(event) {
-                let first_char = name.chars().next().unwrap_or('\0');
-                if event.position_code == 0
-                    || !first_char.is_ascii()
-                    || name.chars().count() > 1
-                {
-                    let mut evt = key_event;
-                    evt.mode = KeyboardMode::Translate.into();
-                    evt.set_seq(name.to_string());
-                    evt.down = true;
-                    return vec![evt];
+        if !unicode_info.is_dead && is_press(event) {
+            if let Some(name) = &unicode_info.name {
+                if !name.is_empty() {
+                    let first_char = name.chars().next().unwrap_or('\0');
+                    if event.position_code == 0
+                        || !first_char.is_ascii()
+                        || name.chars().count() > 1
+                    {
+                        return vec![legacy_text_key_event(name.to_string())];
+                    }
                 }
             }
         }
@@ -1950,9 +1950,9 @@ mod tests {
 
         let res = map_keyboard_mode(OS_LOWER_WINDOWS, &event, key_event);
         assert_eq!(res.len(), 1);
-        assert_eq!(res[0].mode, KeyboardMode::Translate.into());
+        assert_eq!(res[0].mode, KeyboardMode::Legacy.into());
         assert_eq!(res[0].seq(), "â");
-        assert!(res[0].down);
+        assert!(!res[0].down);
     }
 
     #[test]
@@ -1972,9 +1972,9 @@ mod tests {
 
         let res = map_keyboard_mode(OS_LOWER_WINDOWS, &event_press, key_event.clone());
         assert_eq!(res.len(), 1);
-        assert_eq!(res[0].mode, KeyboardMode::Translate.into());
+        assert_eq!(res[0].mode, KeyboardMode::Legacy.into());
         assert_eq!(res[0].seq(), "ế");
-        assert!(res[0].down);
+        assert!(!res[0].down);
 
         let event_release = Event {
             event_type: EventType::KeyRelease(Key::Unknown(0)),
@@ -2005,9 +2005,9 @@ mod tests {
 
         let res = map_keyboard_mode(OS_LOWER_WINDOWS, &event, key_event);
         assert_eq!(res.len(), 1);
-        assert_eq!(res[0].mode, KeyboardMode::Translate.into());
+        assert_eq!(res[0].mode, KeyboardMode::Legacy.into());
         assert_eq!(res[0].seq(), "a");
-        assert!(res[0].down);
+        assert!(!res[0].down);
     }
 
     #[test]
