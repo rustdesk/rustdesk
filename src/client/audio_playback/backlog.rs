@@ -33,9 +33,8 @@ impl PlaybackBacklog {
         let large = self.threshold_frames + self.reserve_frames;
         let grace = span.saturating_sub(self.reserve_frames.max(needed));
         if before > span && queued > 0 {
-            let refilled = spare >= large - packet;
-            let advance = if refilled { before - span } else { 0 };
-            remaining = grace.saturating_sub(needed + advance);
+            let near_budget = spare > self.threshold_frames - packet && spare < large - packet;
+            remaining = grace.saturating_sub(needed + if near_budget { 0 } else { before - span });
         }
         let gap = queued < needed || (self.min_spare != usize::MAX && spare <= self.reserve_frames);
         let observed = self.window_frames.saturating_sub(before);
@@ -50,8 +49,9 @@ impl PlaybackBacklog {
             self.min_spare = usize::MAX;
             return 0;
         }
-        // A small first burst can understate the steady backlog after a restart.
         if spare > large && (remaining..before).contains(&self.window_frames) {
+            let deferred = spare.saturating_sub(self.min_spare).saturating_sub(packet);
+            remaining = remaining.saturating_sub(deferred.min(large));
             self.min_spare = usize::MAX;
         }
         let no_refill = queued <= self.min_spare;
