@@ -1369,7 +1369,16 @@ pub fn get_local_option(key: &str) -> String {
     {
         if v.is_empty() {
             if !is_public(&Config::get_rendezvous_server()) {
-                return "N".to_owned();
+                // Under WebSocket transport, WebRTC is the only direct P2P path;
+                // and configured custom ICE servers explicitly opt into WebRTC.
+                if key != keys::OPTION_ENABLE_WEBRTC
+                    || (!use_ws()
+                        && Config::get_option(keys::OPTION_ICE_SERVERS)
+                            .trim()
+                            .is_empty())
+                {
+                    return "N".to_owned();
+                }
             }
         }
     }
