@@ -430,7 +430,6 @@ class InputModel {
 
   // trackpad
   var _trackpadLastDelta = Offset.zero;
-  Future<void> _androidTrackpadPanSend = Future<void>.value();
   var _stopFling = true;
   var _fling = false;
   Timer? _flingTimer;
@@ -1929,9 +1928,9 @@ class InputModel {
   void onPointUpImage(PointerEvent e) {
     if (isDesktop) _queryOtherWindowCoords = false;
     if (isAndroid && e.kind == ui.PointerDeviceKind.mouse) {
-      // An Android touchpad up can still report other held buttons.
-      _lastButtons = e.buttons;
-      _releasePressedMouseButtons(_pressedMouseButtons & ~e.buttons);
+      // Some mouse-up events repeat the previous button mask.
+      _getMouseEvent(e, _kMouseEventUp);
+      _releasePressedMouseButtons(_pressedMouseButtons & ~_lastButtons);
       return;
     }
     if (isViewOnly && !showMyCursor) return;
@@ -2161,17 +2160,8 @@ class InputModel {
     if (isViewCamera) return false;
     final msg = json.encode(modify(evt));
     if (_deferAndroidPanStart) {
-      final id = sessionId;
       // Native bridge workers can enqueue concurrent calls out of order.
-      _androidTrackpadPanSend = _androidTrackpadPanSend
-          .then((_) => bind.sessionSendPointer(sessionId: id, msg: msg))
-          .catchError((Object error, StackTrace stack) {
-        FlutterError.reportError(FlutterErrorDetails(
-          exception: error,
-          stack: stack,
-          context: ErrorDescription('sending an Android trackpad $type event'),
-        ));
-      });
+      bind.sessionSendPointerSync(sessionId: sessionId, msg: msg);
     } else {
       bind.sessionSendPointer(sessionId: sessionId, msg: msg);
     }

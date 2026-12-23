@@ -1369,6 +1369,11 @@ class RustdeskImpl {
     throw UnimplementedError("sessionSendPointer");
   }
 
+  void sessionSendPointerSync(
+      {required UuidValue sessionId, required String msg, dynamic hint}) {
+    throw UnimplementedError("sessionSendPointerSync");
+  }
+
   Future<void> sessionSendMouse(
       {required UuidValue sessionId, required String msg, dynamic hint}) {
     return Future(

@@ -1960,6 +1960,11 @@ pub fn session_send_pointer(session_id: SessionID, msg: String) {
     super::flutter::session_send_pointer(session_id, msg);
 }
 
+pub fn session_send_pointer_sync(session_id: SessionID, msg: String) -> SyncReturn<()> {
+    super::flutter::session_send_pointer(session_id, msg);
+    SyncReturn(())
+}
+
 /// Send mouse event from Flutter to the remote peer.
 ///
 /// # Relative Mouse Mode Message Contract

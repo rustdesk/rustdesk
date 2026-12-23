@@ -16,14 +16,9 @@ class _PointerBinding extends Fake implements RustdeskImpl {
   final events = <Object?>[];
 
   @override
-  Future<void> sessionSendPointer(
-      {required UuidValue sessionId, required String msg, dynamic hint}) async {
-    final event = jsonDecode(msg)['v'];
-    if (event['t'] != kMouseEventTypePanEnd) {
-      // Model native workers that enqueue START and UPDATE later than END.
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
-    events.add(event);
+  void sessionSendPointerSync(
+      {required UuidValue sessionId, required String msg, dynamic hint}) {
+    events.add(jsonDecode(msg)['v']);
   }
 }
 
@@ -51,7 +46,7 @@ class _AndroidPeerModel extends FfiModel {
 
 void main() {
   testWidgets('Android peer receives moving trackpad pans in order',
-      (tester) async {
+      (_) async {
     final binding = _PointerBinding();
     platformFFI.setBindingForTesting(binding);
     final peer = _AndroidPeer();
@@ -79,10 +74,6 @@ void main() {
     input.onPointerPanZoomUpdate(
         PointerPanZoomUpdateEvent(position: anchor, pan: const Offset(8, 12)));
     input.onPointerPanZoomEnd(end);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 10));
-    await tester.pump(const Duration(milliseconds: 10));
-    await tester.pump(const Duration(milliseconds: 10));
     expect(binding.events, [
       {'t': kMouseEventTypePanStart, 'v': {'x': 200, 'y': 250}},
       {'t': kMouseEventTypePanUpdate, 'v': {'x': 0, 'y': 12}},
@@ -93,7 +84,6 @@ void main() {
     binding.events.clear();
     input.onPointerPanZoomStart(start);
     input.onPointerPanZoomEnd(end);
-    await tester.pump(const Duration(milliseconds: 10));
     expect(binding.events, isEmpty);
   }, variant: const TargetPlatformVariant({TargetPlatform.android}));
 
