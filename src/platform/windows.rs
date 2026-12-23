@@ -2645,6 +2645,63 @@ pub fn is_elevated(process_id: Option<DWORD>) -> ResultType<bool> {
     }
 }
 
+pub fn integrity_level(process_id: Option<DWORD>) -> ResultType<u32> {
+    use base::platform::windows::RAIIHandle;
+    use winapi::um::{
+        securitybaseapi::{GetSidSubAuthority, GetSidSubAuthorityCount},
+        winnt::{TokenIntegrityLevel, SECURITY_MAX_SID_SIZE, TOKEN_MANDATORY_LABEL},
+    };
+    // GetTokenInformation stores the SID that `Label.Sid` points to in the same buffer.
+    #[repr(C)]
+    struct MandatoryLabel {
+        label: TOKEN_MANDATORY_LABEL,
+        _sid: [u8; SECURITY_MAX_SID_SIZE],
+    }
+    unsafe {
+        let handle: HANDLE = match process_id {
+            Some(process_id) => OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process_id),
+            None => GetCurrentProcess(),
+        };
+        if handle == NULL {
+            bail!(
+                "Failed to open process, error {}",
+                io::Error::last_os_error()
+            )
+        }
+        let _handle = RAIIHandle(handle);
+        let mut token: HANDLE = mem::zeroed();
+        if OpenProcessToken(handle, TOKEN_QUERY, &mut token) == FALSE {
+            bail!(
+                "Failed to open process token, error {}",
+                io::Error::last_os_error()
+            )
+        }
+        let _token = RAIIHandle(token);
+        let mut token_label: MandatoryLabel = mem::zeroed();
+        let mut size: DWORD = 0;
+        if GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            (&mut token_label) as *mut _ as *mut c_void,
+            mem::size_of::<MandatoryLabel>() as _,
+            &mut size,
+        ) == FALSE
+        {
+            bail!(
+                "Failed to get token information, error {}",
+                io::Error::last_os_error()
+            )
+        }
+        let sid = token_label.label.Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        if count == 0 {
+            bail!("Token integrity level has no RID")
+        }
+
+        Ok(*GetSidSubAuthority(sid, (count - 1) as DWORD))
+    }
+}
+
 #[inline]
 unsafe fn read_token_user_buffer(token: WinHANDLE, subject: &str) -> ResultType<Vec<u8>> {
     let mut token_user_size = 0u32;
