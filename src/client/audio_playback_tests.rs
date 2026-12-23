@@ -123,6 +123,7 @@ fn playback_stays_continuous_when_packets_arrive_late_again() {
     check_repeated_delay(120, 2_000, None);
     check_repeated_delay(120, 2_030, None);
     check_repeated_delay(300, 2_000, None);
+    check_repeated_delay(300, 2_200, None);
     check_repeated_delay(100, 3_000, Some(1_500));
 }
 

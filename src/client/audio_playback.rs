@@ -104,7 +104,8 @@ impl PlaybackBacklog {
         let observed = self.window_frames.saturating_sub(before);
         let start = START_PACKETS * self.window_frames / PACKETS_PER_SECOND;
         if gap || (spare < self.threshold_frames && observed < start + needed) {
-            let grace = WINDOWS_AFTER_GAP * self.window_frames - self.reserve_frames;
+            let grace = (WINDOWS_AFTER_GAP * self.window_frames)
+                .saturating_sub(self.reserve_frames.max(needed));
             if gap && (before <= self.window_frames || before >= grace) {
                 remaining = grace + spare;
             }
@@ -112,11 +113,10 @@ impl PlaybackBacklog {
             self.min_spare = usize::MAX;
             return 0;
         }
-        // Measure after the initial bursts and leave time for audio already at the device.
-        let excess = spare.saturating_sub(self.threshold_frames + self.reserve_frames);
-        if excess > 0 && (remaining..before).contains(&self.window_frames) {
+        // A small first burst can understate the steady backlog after a restart.
+        let large = spare > self.threshold_frames + self.reserve_frames;
+        if large && (remaining..before).contains(&self.window_frames) {
             self.min_spare = usize::MAX;
-            remaining = remaining.saturating_sub(excess.min(self.threshold_frames));
         }
         let no_refill = queued <= self.min_spare;
         self.min_spare = self.min_spare.min(spare);
