@@ -49,14 +49,14 @@ impl PlaybackBacklog {
             self.min_spare = usize::MAX;
             return 0;
         }
+        let deferred = spare.saturating_sub(self.min_spare).saturating_sub(packet);
         if spare > large && (remaining..before).contains(&self.window_frames) {
-            let deferred = spare.saturating_sub(self.min_spare).saturating_sub(packet);
             remaining = remaining.saturating_sub(deferred.min(large));
             self.min_spare = usize::MAX;
         }
         let no_refill = queued <= self.min_spare;
         self.min_spare = self.min_spare.min(spare);
-        if remaining > 0 || no_refill || spare < self.threshold_frames {
+        if remaining > deferred.min(large) || no_refill || spare < self.threshold_frames {
             self.remaining_frames = remaining;
             return 0;
         }
