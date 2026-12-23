@@ -1919,18 +1919,7 @@ class InputModel {
   }
 
   void _releasePressedMouseButtons(int buttons) {
-    if (buttons == 0) return;
-    if (isAndroid &&
-        (peerPlatform == kPeerPlatformWindows ||
-            peerPlatform == kPeerPlatformLinux ||
-            peerPlatform == kPeerPlatformMacOS)) {
-      final cursor = parent.target!.cursorModel;
-      if (cursor.isPeerControlProtected || !cursor.gotMouseControl) {
-        // The desktop shares button state with the operator who took control.
-        _pressedMouseButtons &= ~buttons;
-        return;
-      }
-    }
+    // Release each tracked press even if the pointer left the canvas.
     while (buttons != 0) {
       final button = buttons & -buttons;
       _pressedMouseButtons &= ~button;
