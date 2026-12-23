@@ -1909,6 +1909,12 @@ class InputModel {
     _releasePressedMouseButtons(_pressedMouseButtons);
   }
 
+  void resetMouseButtonsForReconnect() {
+    // A reconnect can replace the sender while keeping this input model.
+    _lastButtons = 0;
+    _pressedMouseButtons = 0;
+  }
+
   void _releasePressedMouseButtons(int buttons) {
     // Button-up has no position. It must finish a forwarded down even if
     // the pointer left the canvas or the peer took cursor control.
