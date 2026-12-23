@@ -30,9 +30,16 @@ class _AndroidPeer extends Fake implements FFI {
   @override
   late final ffiModel = _AndroidPeerModel(WeakReference(this));
   @override
-  late final cursorModel = CursorModel(WeakReference(this));
+  late final _PeerCursor cursorModel = _PeerCursor(WeakReference(this));
   @override
   late final canvasModel = CanvasModel(WeakReference(this));
+}
+
+class _PeerCursor extends CursorModel {
+  _PeerCursor(super.parent);
+
+  @override
+  bool isPeerControlProtected = false;
 }
 
 class _AndroidPeerModel extends FfiModel {
@@ -45,6 +52,38 @@ class _AndroidPeerModel extends FfiModel {
 }
 
 void main() {
+  testWidgets('a moving pan can regain control without moving its anchor',
+      (_) async {
+    final binding = _PointerBinding();
+    platformFFI.setBindingForTesting(binding);
+    final peer = _AndroidPeer();
+    final input = InputModel(WeakReference<FFI>(peer));
+    final anchor =
+        Offset(200 + CanvasModel.leftToEdge, 250 + CanvasModel.topToEdge);
+
+    input.onPointerPanZoomStart(PointerPanZoomStartEvent(position: anchor));
+    peer.cursorModel
+      ..isPeerControlProtected = true
+      ..gotMouseControl = false;
+    input.onPointerPanZoomUpdate(PointerPanZoomUpdateEvent(
+        position: anchor,
+        pan: const Offset(0, 4),
+        panDelta: const Offset(0, 4)));
+    expect(binding.events, isEmpty);
+
+    peer.cursorModel.isPeerControlProtected = false;
+    input.onPointerPanZoomUpdate(PointerPanZoomUpdateEvent(
+        position: anchor,
+        pan: const Offset(0, 32),
+        panDelta: const Offset(0, 28)));
+    input.onPointerPanZoomEnd(PointerPanZoomEndEvent(position: anchor));
+    expect(binding.events, [
+      {'t': kMouseEventTypePanStart, 'v': {'x': 200, 'y': 250}},
+      {'t': kMouseEventTypePanUpdate, 'v': {'x': 0, 'y': 28}},
+      {'t': kMouseEventTypePanEnd, 'v': {'x': 200, 'y': 250}},
+    ]);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+
   testWidgets('Android peer receives moving trackpad pans in order',
       (_) async {
     final binding = _PointerBinding();

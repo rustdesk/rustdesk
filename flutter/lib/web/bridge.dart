@@ -257,6 +257,11 @@ class RustdeskImpl {
     return Future(() => js.context.callMethod('setByName', ['reconnect']));
   }
 
+  bool sessionReconnectSync(
+      {required UuidValue sessionId, required bool forceRelay, dynamic hint}) {
+    throw UnimplementedError("sessionReconnectSync");
+  }
+
   Future<void> sessionToggleOption(
       {required UuidValue sessionId, required String value, dynamic hint}) {
     return Future(

@@ -1696,18 +1696,21 @@ class InputModel {
     }
     if (x != 0 || y != 0) {
       if (peerPlatform == kPeerPlatformAndroid) {
+        final controlPosition = deferAndroidPanStart ? e.position + e.pan : null;
         if (deferAndroidPanStart) {
           // Android peers do not use this delta for flinging. Keep the last
           // nonzero delta so a stationary update does not end a started pan.
           // The Android embedder reports the original anchor in e.position.
           if (_trackpadLastDelta == Offset.zero &&
-              !handlePointerEvent('touch', kMouseEventTypePanStart, e.position)) {
+              !handlePointerEvent('touch', kMouseEventTypePanStart, e.position,
+                  controlPosition: controlPosition)) {
             return;
           }
           _trackpadLastDelta = delta;
         }
         handlePointerEvent('touch', kMouseEventTypePanUpdate,
-            Offset(x.toDouble(), y.toDouble()));
+            Offset(x.toDouble(), y.toDouble()),
+            controlPosition: controlPosition);
       } else {
         if (isViewCamera) return;
         bind.sessionSendMouse(
@@ -1916,8 +1919,18 @@ class InputModel {
   }
 
   void _releasePressedMouseButtons(int buttons) {
-    // Button-up has no position. It must finish a forwarded down even if
-    // the pointer left the canvas or the peer took cursor control.
+    if (buttons == 0) return;
+    if (isAndroid &&
+        (peerPlatform == kPeerPlatformWindows ||
+            peerPlatform == kPeerPlatformLinux ||
+            peerPlatform == kPeerPlatformMacOS)) {
+      final cursor = parent.target!.cursorModel;
+      if (cursor.isPeerControlProtected || !cursor.gotMouseControl) {
+        // The desktop shares button state with the operator who took control.
+        _pressedMouseButtons &= ~buttons;
+        return;
+      }
+    }
     while (buttons != 0) {
       final button = buttons & -buttons;
       _pressedMouseButtons &= ~button;
@@ -2129,10 +2142,12 @@ class InputModel {
     return Offset(x, y);
   }
 
-  bool handlePointerEvent(String kind, String type, Offset offset) {
+  bool handlePointerEvent(String kind, String type, Offset offset,
+      {Offset? controlPosition}) {
     double x = offset.dx;
     double y = offset.dy;
-    if (_checkPeerControlProtected(x, y)) {
+    final position = controlPosition ?? offset;
+    if (_checkPeerControlProtected(position.dx, position.dy)) {
       return false;
     }
     // Only touch events are handled for now. So we can just ignore buttons.

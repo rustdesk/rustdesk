@@ -365,6 +365,13 @@ pub fn session_reconnect(session_id: SessionID, force_relay: bool) {
     session_on_waiting_for_image_dialog_show(session_id);
 }
 
+pub fn session_reconnect_sync(session_id: SessionID, force_relay: bool) -> SyncReturn<bool> {
+    let replaced_round = sessions::get_session_by_session_id(&session_id)
+        .is_some_and(|session| session.try_reconnect(force_relay));
+    session_on_waiting_for_image_dialog_show(session_id);
+    SyncReturn(replaced_round)
+}
+
 pub fn session_toggle_option(session_id: SessionID, value: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         log::warn!("toggle option {}", &value);
