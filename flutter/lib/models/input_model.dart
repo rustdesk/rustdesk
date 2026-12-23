@@ -430,6 +430,7 @@ class InputModel {
 
   // trackpad
   var _trackpadLastDelta = Offset.zero;
+  Future<void> _androidTrackpadPanSend = Future<void>.value();
   var _stopFling = true;
   var _fling = false;
   Timer? _flingTimer;
@@ -2158,8 +2159,22 @@ class InputModel {
 
     final evt = PointerEventToRust(kind, type, evtValue).toJson();
     if (isViewCamera) return false;
-    bind.sessionSendPointer(
-        sessionId: sessionId, msg: json.encode(modify(evt)));
+    final msg = json.encode(modify(evt));
+    if (_deferAndroidPanStart) {
+      final id = sessionId;
+      // Native bridge workers can enqueue concurrent calls out of order.
+      _androidTrackpadPanSend = _androidTrackpadPanSend
+          .then((_) => bind.sessionSendPointer(sessionId: id, msg: msg))
+          .catchError((Object error, StackTrace stack) {
+        FlutterError.reportError(FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          context: ErrorDescription('sending an Android trackpad $type event'),
+        ));
+      });
+    } else {
+      bind.sessionSendPointer(sessionId: sessionId, msg: msg);
+    }
     return true;
   }
 
