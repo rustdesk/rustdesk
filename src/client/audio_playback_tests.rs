@@ -126,6 +126,8 @@ fn playback_stays_continuous_when_packets_arrive_late_again() {
     check_repeated_delay(300, 2_200, &[]);
     check_repeated_delay(100, 3_000, &[(1_500, 1)]);
     check_repeated_delay(100, 3_000, &[(1_500, 3), (2_500, 1)]);
+    let every_third = (110..3_100).step_by(3 * BLOCK_MS).map(|ms| (ms, 2));
+    check_repeated_delay(100, 3_100, &every_third.collect::<Vec<_>>());
 }
 
 fn check_repeated_delay(delay_ms: usize, period_ms: usize, early_batches: &[(usize, usize)]) {
@@ -134,13 +136,10 @@ fn check_repeated_delay(delay_ms: usize, period_ms: usize, early_batches: &[(usi
     let mut output = vec![0.0_f32; block.len()];
     pcm.append_pcm(&block);
     writer.write_output(&mut output);
-    for _ in 0..delay_ms / BLOCK_MS {
-        writer.write_output(&mut output);
-    }
     let mut sent = 0;
-    for due in delay_ms / BLOCK_MS + 1..=period_ms / BLOCK_MS {
+    for due in 1..=period_ms / BLOCK_MS {
         let early = early_batches.iter().find(|(ms, _)| *ms == due * BLOCK_MS);
-        while sent < due + early.map_or(0, |(_, count)| *count) {
+        while due * BLOCK_MS > delay_ms && sent < due + early.map_or(0, |(_, count)| *count) {
             pcm.append_pcm(&block);
             sent += 1;
         }

@@ -24,6 +24,7 @@ impl PlaybackBacklog {
 
     pub(super) fn discard_frames(&mut self, queued: usize, needed: usize) -> usize {
         const WINDOWS_AFTER_GAP: usize = 2;
+        const START_PACKETS: usize = 2;
         let packet = self.window_frames / PACKETS_PER_SECOND;
         let spare = queued.saturating_sub(needed);
         let before = self.remaining_frames;
@@ -36,8 +37,8 @@ impl PlaybackBacklog {
             remaining = grace.saturating_sub(needed + if near_budget { 0 } else { before - span });
         }
         let gap = queued < needed || (self.min_spare != usize::MAX && spare <= self.reserve_frames);
-        let deficit = self.threshold_frames.saturating_sub(spare);
-        if gap || (deficit > 0 && before + needed >= self.window_frames) {
+        let observed = self.window_frames.saturating_sub(before);
+        if gap || (spare < self.threshold_frames && observed < START_PACKETS * packet + needed) {
             if queued < needed && before <= self.window_frames {
                 // Time the underrun. A quick refill can follow audio already heard after a pause.
                 remaining = span + large;
@@ -54,6 +55,7 @@ impl PlaybackBacklog {
             self.min_spare = usize::MAX;
         }
         // Refills below the trigger undo progress in proportion to the shortfall.
+        let deficit = self.threshold_frames.saturating_sub(spare);
         if deficit > 0 && queued > self.min_spare {
             let age = (deficit as u64 * needed as u64).div_ceil(self.threshold_frames as u64);
             remaining = before + age as usize;
