@@ -7,6 +7,11 @@ bool isPhysicalMousePointerKind(PointerDeviceKind kind) =>
 bool isTrackpadPointerKind(PointerDeviceKind kind) =>
     kind == PointerDeviceKind.trackpad;
 
+bool physicalMouseModeAfterPointerKind(PointerDeviceKind kind) =>
+    kind == PointerDeviceKind.mouse;
+
+bool physicalMouseModeAfterKeyboardHide(bool touchMode) => !touchMode;
+
 // iOS lacks a reliable NumLock state. Wayland peers don't identify the
 // backend, and requesting NumLock can turn it off on the portal.
 int iosLockModes(int capsLockBit, int numLockBit,

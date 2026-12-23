@@ -14,6 +14,31 @@ void main() {
     expect(isTrackpadPointerKind(PointerDeviceKind.mouse), isFalse);
   });
 
+  test('tablet mouse mode survives touch and keyboard hide', () {
+    var physicalMouseMode =
+        physicalMouseModeAfterPointerKind(PointerDeviceKind.mouse);
+    expect(physicalMouseMode, isTrue);
+
+    physicalMouseMode =
+        physicalMouseModeAfterPointerKind(PointerDeviceKind.touch);
+    expect(physicalMouseMode, isFalse);
+
+    physicalMouseMode =
+        physicalMouseModeAfterKeyboardHide(false);
+    expect(physicalMouseMode, isTrue);
+
+    physicalMouseMode =
+        physicalMouseModeAfterPointerKind(PointerDeviceKind.mouse);
+    expect(physicalMouseMode, isTrue);
+  });
+
+  test('keyboard hide preserves an explicitly selected touch mode', () {
+    expect(
+      physicalMouseModeAfterKeyboardHide(true),
+      isFalse,
+    );
+  });
+
   test('iOS keeps the keypad numeric on X11 and Windows', () {
     expect(iosLockModes(caps, keypad, capsLock: false, isWayland: false),
         1 << keypad);
