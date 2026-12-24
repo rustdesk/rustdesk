@@ -711,6 +711,15 @@ pub fn session_input_string(session_id: SessionID, value: String) {
     }
 }
 
+pub fn session_send_clipboard_text(session_id: SessionID, text: String) {
+    #[cfg(target_os = "ios")]
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.send_clipboard_text(text);
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = (session_id, text);
+}
+
 // chat_client_mode
 pub fn session_send_chat(session_id: SessionID, text: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {

@@ -23,6 +23,7 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
+import '../ios_clipboard_sync.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 
@@ -95,6 +96,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Orientation? _currentOrientation;
   final _uniqueKey = UniqueKey();
   Timer? _iosKeyboardWorkaroundTimer;
+  IOSClipboardSync? _iosClipboardSync;
 
   final _blockableOverlayState = BlockableOverlayState();
 
@@ -168,6 +170,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       }
     });
     WidgetsBinding.instance.addObserver(this);
+    if (isIOS) {
+      // Do not let a count from a previous session hide a copy in this one.
+      gFFI.ffiModel.peerPasteboardChangeCount = null;
+      _iosClipboardSync = IOSClipboardSync(
+        getChangeCount: getIOSPasteboardChangeCount,
+        hasText: getIOSPasteboardHasStrings,
+        getText: () async =>
+            (await Clipboard.getData(Clipboard.kTextPlain))?.text,
+        send: (text) =>
+            bind.sessionSendClipboardText(sessionId: sessionId, text: text),
+        canSend: _canSendIOSClipboard,
+        peerChangeCount: () => gFFI.ffiModel.peerPasteboardChangeCount,
+        isApplyingPeerClipboard: () =>
+            gFFI.ffiModel.peerClipboardWritesInFlight > 0,
+      );
+      // Records the current change count, so only later copies are sent.
+      _trySyncIOSClipboard();
+    }
 
     inputModel.keyboardInputAllowed = true;
 
@@ -188,6 +208,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Future<void> dispose() async {
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
+    _iosClipboardSync = null;
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
     // after several awaits (canvas save, image update, the `enable_soft_keyboard`
     // platform call), so if the app is backgrounded while this page is disposing,
@@ -230,10 +251,47 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
+  // Same conditions as Session::is_text_clipboard_required on the Rust side,
+  // checked here so the pasteboard is not read when nothing may be sent.
+  bool _canSendIOSClipboard() {
+    if (!mounted || _iosClipboardSync == null) return false;
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return false;
+    }
+    if (gFFI.connType != ConnType.defaultConn) return false;
+    final ffiModel = gFFI.ffiModel;
+    if (!ffiModel.loggedIn) return false;
+    if (ffiModel.permissions['clipboard'] == false ||
+        ffiModel.permissions['keyboard'] == false) {
+      return false;
+    }
+    return !bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: 'disable-clipboard') &&
+        !bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: kOptionToggleViewOnly);
+  }
+
   // For client side
   // When switching from other app to this app, try to sync clipboard.
   void trySyncClipboard() {
+    if (isIOS) {
+      _trySyncIOSClipboard();
+      return;
+    }
     gFFI.invokeMethod("try_sync_clipboard");
+  }
+
+  Future<void> _trySyncIOSClipboard() async {
+    final sync = _iosClipboardSync;
+    if (sync == null) return;
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    try {
+      await sync.check();
+    } catch (e) {
+      debugPrint('Failed to sync iOS clipboard: $e');
+    }
   }
 
   bool _shouldGateKeyboardForWayland() {

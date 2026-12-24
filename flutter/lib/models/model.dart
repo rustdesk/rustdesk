@@ -104,10 +104,42 @@ class CachedPeerData {
   }
 }
 
+const _iosPasteboardChannel = MethodChannel('rustdesk/pasteboard');
+
+/// UIPasteboard.general.changeCount on iOS, null elsewhere or on failure.
+/// Reading the counter does not trigger the iOS paste permission prompt.
+Future<int?> getIOSPasteboardChangeCount() async {
+  if (!isIOS) return null;
+  try {
+    return await _iosPasteboardChannel.invokeMethod<int>('changeCount');
+  } catch (_) {
+    return null;
+  }
+}
+
+/// UIPasteboard.general.hasStrings on iOS, null elsewhere or on failure.
+/// Like the change count, it does not trigger the iOS paste permission prompt.
+Future<bool?> getIOSPasteboardHasStrings() async {
+  if (!isIOS) return null;
+  try {
+    return await _iosPasteboardChannel.invokeMethod<bool>('hasStrings');
+  } catch (_) {
+    return null;
+  }
+}
+
 class FfiModel with ChangeNotifier {
   CachedPeerData cachedPeerData = CachedPeerData();
   PeerInfo _pi = PeerInfo();
   int? lastUserDisplay;
+  // iOS pasteboard change count after applying text received from the peer,
+  // so the iOS client sync does not send that text back.
+  int? peerPasteboardChangeCount;
+  // Number of texts from the peer being written to the iOS pasteboard.
+  int peerClipboardWritesInFlight = 0;
+  // True once the current connection received its peer info (logged in).
+  // Unlike pi.isSet, it is cleared on reconnect.
+  bool loggedIn = false;
   int? pendingMonitorRestore;
   Timer? _pendingRestoreTimer;
   Rect? _rect;
@@ -217,6 +249,26 @@ class FfiModel with ChangeNotifier {
     }
   }
 
+  // Writes text received from the peer to the iOS pasteboard and records the
+  // resulting change count, so the iOS clipboard sync does not send it back.
+  Future<void> _applyPeerClipboardIOS(dynamic content) async {
+    if (content is! String) return;
+    peerClipboardWritesInFlight++;
+    try {
+      final counts = await _iosPasteboardChannel
+          .invokeListMethod<int>('setString', content);
+      final before = counts?[0];
+      final after = counts?[1];
+      // iOS may ignore a write made in the background. The pasteboard then
+      // still holds the user's own copy, which must not be marked as the peer's.
+      if (after != null && after != before) peerPasteboardChangeCount = after;
+    } catch (e) {
+      debugPrint('Failed to apply peer clipboard: $e');
+    } finally {
+      peerClipboardWritesInFlight--;
+    }
+  }
+
   updatePermission(Map<String, dynamic> evt, String id) {
     // Track previous keyboard permission to detect revocation.
     final hadKeyboardPerm = _permissions['keyboard'] != false;
@@ -249,6 +301,7 @@ class FfiModel with ChangeNotifier {
 
   clear() {
     _pi = PeerInfo();
+    loggedIn = false;
     lastUserDisplay = null;
     _cancelPendingMonitorRestore();
     _secure = null;
@@ -358,7 +411,11 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'cursor_position') {
         await parent.target?.cursorModel.updateCursorPosition(evt, peerId);
       } else if (name == 'clipboard') {
-        Clipboard.setData(ClipboardData(text: evt['content']));
+        if (isIOS) {
+          await _applyPeerClipboardIOS(evt['content']);
+        } else {
+          Clipboard.setData(ClipboardData(text: evt['content']));
+        }
       } else if (name == 'permission') {
         updatePermission(evt, peerId);
       } else if (name == 'chat_client_mode') {
@@ -1122,6 +1179,7 @@ class FfiModel with ChangeNotifier {
     parent.target?.inputModel.setRelativeMouseMode(false);
     _cancelPendingMonitorRestore();
     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
+    loggedIn = false;
     clearPermissions();
     dialogManager.dismissAll();
     dialogManager.showLoading(translate('Connecting...'),
@@ -1488,6 +1546,7 @@ class FfiModel with ChangeNotifier {
       }
     }
 
+    if (!isCache) loggedIn = true;
     _pi.isSet.value = true;
     stateGlobal.resetLastResolutionGroupValues(peerId);
 
