@@ -11,6 +11,7 @@ import 'package:window_manager/window_manager.dart';
 import 'mcp_backend.dart';
 import 'mcp_dispatcher.dart';
 import 'mcp_input.dart';
+import 'mcp_utils.dart';
 
 /// Requests from `rustdesk --mcp` processes, relayed by the native listener.
 const String _kMcpRequestEvent = 'mcp_request';
@@ -110,6 +111,7 @@ class McpServerManager {
     await windowManager.show();
     await windowManager.focus();
     await RdPlatformChannel.instance.raiseWindow();
+    final shown = Stopwatch()..start();
     final navigator = Navigator.of(context, rootNavigator: true);
     final route = DialogRoute<bool>(
       context: context,
@@ -123,7 +125,10 @@ class McpServerManager {
               onPressed: () => Navigator.of(ctx).pop(false),
               child: Text(translate('Cancel'))),
           TextButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
+              onPressed: () {
+                if (shown.elapsed < mcpApprovalDelay) return;
+                Navigator.of(ctx).pop(true);
+              },
               child: Text(translate('OK'))),
         ],
       ),

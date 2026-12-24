@@ -269,15 +269,18 @@ void main() {
     });
   }
 
-  testWidgets('control cancellation and expiry have different results',
+  testWidgets('control approval, cancellation and expiry differ',
       (tester) async {
     const channel = MethodChannel('mixin.one/flutter_multi_window');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const window = MethodChannel('org.rustdesk.rustdesk/window');
     messenger.setMockMethodCallHandler(channel, (_) async => null);
+    messenger.setMockMethodCallHandler(window, (_) async => null);
     kWindowId = 1;
     addTearDown(() {
       messenger.setMockMethodCallHandler(channel, null);
+      messenger.setMockMethodCallHandler(window, null);
       kWindowId = null;
     });
     final session = _Session();
@@ -298,6 +301,17 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pump();
     expect(await cancelled, isFalse);
+
+    final approved = request();
+    await tester.pump();
+    // This click was meant for the program the prompt has just covered.
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    expect(find.text('Agent control request'), findsOneWidget);
+    await tester.runAsync(() => Future.delayed(mcpApprovalDelay));
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    expect(await approved, isTrue);
 
     final expired = request();
     await tester.pump();

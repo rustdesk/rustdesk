@@ -150,6 +150,7 @@ Map<String, dynamic> _describe(String peerId, FFI ffi) {
 Future<bool?> _askAgentControl(String peerId, FFI ffi, String requestId) async {
   final window = WindowController.fromWindowId(kWindowId!);
   final tag = 'mcp-agent-control-$requestId';
+  final shown = Stopwatch()..start();
   // Register before yielding so cancellation can find the dialog even while
   // showing or focusing the window is still in progress.
   final answer = ffi.dialogManager
@@ -168,9 +169,11 @@ Future<bool?> _askAgentControl(String peerId, FFI ffi, String requestId) async {
                       icon: const Icon(Icons.close_rounded),
                       onPressed: () => close(false),
                       isOutline: true),
-                  dialogButton('OK',
-                      icon: const Icon(Icons.done_rounded),
-                      onPressed: () => close(true)),
+                  dialogButton('OK', icon: const Icon(Icons.done_rounded),
+                      onPressed: () {
+                    if (shown.elapsed < mcpApprovalDelay) return;
+                    close(true);
+                  }),
                 ],
                 // No onSubmit: a stray Enter typed in another tab must not
                 // grant control.
@@ -187,7 +190,8 @@ Future<bool?> _askAgentControl(String peerId, FFI ffi, String requestId) async {
       window
           .show()
           .then((_) => window.focus())
-          .then((_) => RdPlatformChannel.instance.raiseWindow()),
+          .then((_) => RdPlatformChannel.instance.raiseWindow())
+          .then((_) => shown.reset()),
     ], eagerError: true);
     return results.first as bool?;
   } finally {
