@@ -59,7 +59,12 @@ impl Server {
         */
     }
 
-    pub fn connect(addr: *const i8) -> Result<Server, Error> {
+    /// `addr` goes to `xcb_connect` as it is, so only `default` may call this:
+    ///
+    /// ```compile_fail
+    /// let _ = scrap::x11::Server::connect(std::ptr::null());
+    /// ```
+    fn connect(addr: *const i8) -> Result<Server, Error> {
         unsafe {
             let mut screenp = 0;
             let raw = xcb_connect(addr, &mut screenp);
