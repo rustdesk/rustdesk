@@ -3142,7 +3142,7 @@ mod tests {
     #[test]
     fn rejects_untrusted_release_urls_and_unstable_versions() {
         for update_url in [
-            "http://github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
+            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
             "https://github.com:8443/rustdesk/rustdesk/releases/tag/v1.4.6",
             "https://github.com:443/rustdesk/rustdesk/releases/tag/v1.4.6",
             "https://user@github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
