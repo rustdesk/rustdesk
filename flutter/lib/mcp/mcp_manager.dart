@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -110,6 +111,9 @@ class McpServerManager {
     if (await windowManager.isMinimized()) await windowManager.restore();
     await windowManager.show();
     await windowManager.focus();
+    // Closing the main window took it off the list of windows that keep RustDesk
+    // running.
+    await rustDeskWinManager.registerActiveWindow(kWindowMainId);
     await RdPlatformChannel.instance.raiseWindow();
     final shown = Stopwatch()..start();
     final navigator = Navigator.of(context, rootNavigator: true);
