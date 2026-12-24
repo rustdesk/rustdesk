@@ -341,6 +341,12 @@ pub fn input_key(
         return "Linux peers do not support holding ordinary keys across calls. Use action press."
             .into();
     }
+    // A Windows or macOS peer types a character at `down` and ignores its `up`. Only with a
+    // hotkey modifier (Ctrl, Meta, on Windows also Alt) does it hold the key, and then an `up`
+    // without one, as every release of what the agent holds sends, leaves the key down for good.
+    if !press && (name.chars().count() == 1 || matches!(KEY_MAP.get(name), Some(Key::Chr(_)))) {
+        return "A character key cannot be held across calls. Use action press.".into();
+    }
     send_agent_key(&session, name, down, press, alt, ctrl, shift, command);
     if down && !press {
         owner.agent_keys.insert(name.to_owned());
@@ -1273,6 +1279,32 @@ mod tests {
                 while receiver.try_recv().is_ok() {}
             }
         }
+        crate::flutter_ffi::session_close(id);
+    }
+
+    #[test]
+    fn a_character_key_is_pressed_but_not_held() {
+        let (id, session) = session();
+        let mut receiver = capture(&session);
+        set_agent_control(id, "grant".into());
+        for name in ["a", "VK_A", "VK_0"] {
+            for down in [true, false] {
+                assert!(
+                    !input_key(id, "grant", name, down, false, false, true, false, false)
+                        .is_empty(),
+                    "{name}"
+                );
+            }
+        }
+        assert!(sent_keys(&mut receiver).is_empty());
+        assert!(input_key(id, "grant", "a", false, true, false, true, false, false).is_empty());
+        assert!(
+            input_key(id, "grant", "VK_LEFT", true, false, false, false, false, false).is_empty()
+        );
+        assert!(
+            input_key(id, "grant", "VK_LEFT", false, false, false, false, false, false).is_empty()
+        );
+        assert_eq!(sent_keys(&mut receiver).len(), 3);
         crate::flutter_ffi::session_close(id);
     }
 

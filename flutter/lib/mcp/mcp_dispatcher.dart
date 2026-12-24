@@ -630,7 +630,9 @@ class McpDispatcher {
         'press_key',
         'Press a key, optionally with modifiers, e.g. key `VK_C` with '
             'modifiers [`ctrl`]. `action` `down` holds the key and `up` '
-            'releases it. Linux peers do not support holding ordinary keys; '
+            'releases it. Only keys such as the arrows and function keys can '
+            'be held: a letter, digit or other character key takes `press` '
+            'only. Linux peers do not support holding ordinary keys; '
             'use `press` on Linux. Always release what '
             'you hold. Modifier keys cannot be held this way: pass '
             '`modifiers` to the input that needs them. `Meta` is the Windows '
