@@ -5,6 +5,7 @@ mod ar;
 mod az;
 mod be;
 mod bg;
+mod bn;
 mod ca;
 mod cn;
 mod cs;
@@ -109,6 +110,7 @@ pub const LANGS: &[(&str, &str)] = &[
     ("hi", "हिंदी"),
     ("gu", "ગુજરાતી"),
     ("az", "Azərbaycan dili"),
+    ("bn", "বাংলা"),
 ];
 
 pub(crate) fn cjk_ui_unavailable() -> bool {
@@ -263,6 +265,7 @@ pub fn translate_locale(name: String, locale: &str) -> String {
         "gu" => gu::T.deref(),
         "gl" => gl::T.deref(),
         "az" => az::T.deref(),
+        "bn" => bn::T.deref(),
         _ => en::T.deref(),
     };
     let (name, placeholder_value) = extract_placeholder(&name);

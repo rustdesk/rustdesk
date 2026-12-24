@@ -11,7 +11,7 @@ use crate::{
 };
 use hbb_common::{allow_err, bail, log, ResultType};
 use objc2::{msg_send_id, rc::autoreleasepool, rc::Id, runtime::ProtocolObject, ClassType};
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL};
+use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardTypeFileURL};
 use objc2_foundation::{NSArray, NSString};
 use std::{
     io,
@@ -29,7 +29,22 @@ lazy_static::lazy_static! {
 }
 
 pub const TEMP_FILE_PREFIX: &str = ".rustdesk_";
-const RUSTDESK_FILE_URL_OWNER_TYPE: &str = "com.rustdesk.file-url-owner";
+
+// The paste observer watches the whole disk for the placeholder's name. Other accounts can list
+// `/tmp`; they can neither list this per-user folder nor get its FSEvents, so they cannot learn the
+// name and create a same-named file that would pick where the pasted files go.
+pub(super) fn placeholder_dir() -> io::Result<String> {
+    let mut buf = [0 as libc::c_char; libc::PATH_MAX as usize];
+    let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr(), buf.len()) };
+    if n == 0 || n > buf.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            "no per-user temporary folder",
+        ));
+    }
+    let dir = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+    Ok(dir.to_string_lossy().trim_end_matches('/').to_string())
+}
 
 #[derive(Default, Debug, Clone, PartialEq)]
 pub(super) struct PasteObserverInfo {
@@ -176,7 +191,7 @@ impl PasteboardContext {
 
     fn temp_files_count() -> usize {
         let mut count = 0;
-        if let Ok(entries) = std::fs::read_dir("/tmp") {
+        if let Ok(entries) = placeholder_dir().and_then(std::fs::read_dir) {
             for entry in entries {
                 if let Ok(entry) = entry {
                     let path = entry.path();
@@ -294,11 +309,11 @@ impl PasteboardContext {
             )]);
             let item = objc2_app_kit::NSPasteboardItem::new();
             item.setDataProvider_forTypes(&ProtocolObject::from_id(provider), &types);
-            item.setString_forType(
-                &NSString::from_str(""),
-                &NSString::from_str(RUSTDESK_FILE_URL_OWNER_TYPE),
+            // Universal Clipboard would hand the placeholder to the user's other Macs, where it
+            // replaces the file they copied.
+            self.pasteboard.prepareForNewContentsWithOptions(
+                NSPasteboardContentsOptions::NSPasteboardContentsCurrentHostOnly,
             );
-            self.pasteboard.clearContents();
             if !self
                 .pasteboard
                 .writeObjects(&Id::cast(NSArray::from_vec(vec![item])))
@@ -434,83 +449,4 @@ pub fn create_pasteboard_context() -> ResultType<Box<PasteboardContext>> {
     });
     context.init();
     Ok(context)
-}
-
-pub fn has_rustdesk_file_url_owner() -> bool {
-    autoreleasepool(|_| unsafe {
-        let Some(pasteboard): Option<Id<NSPasteboard>> =
-            msg_send_id![NSPasteboard::class(), generalPasteboard]
-        else {
-            return false;
-        };
-        let Some(items) = pasteboard.pasteboardItems() else {
-            return false;
-        };
-        items.iter().any(|item| {
-            item.types()
-                .iter()
-                .any(|ty| ty.to_string() == RUSTDESK_FILE_URL_OWNER_TYPE)
-        })
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ownership_check_skips_lazy_provider_until_external_read() {
-        struct TempFileGuard(String);
-        impl Drop for TempFileGuard {
-            fn drop(&mut self) {
-                if let Err(e) = std::fs::remove_file(&self.0) {
-                    eprintln!("failed to remove temp file {}: {e}", self.0);
-                }
-            }
-        }
-
-        let pasteboard: Option<Id<NSPasteboard>> =
-            unsafe { msg_send_id![NSPasteboard::class(), generalPasteboard] };
-        let pasteboard = pasteboard.expect("failed to get general pasteboard");
-        let (tx, rx) = channel();
-        let (tx_paste_task, rx_paste_task) = channel();
-        let context = PasteboardContext {
-            pasteboard: pasteboard.clone(),
-            observer: Arc::new(Mutex::new(PasteObserver::new())),
-            tx_handle: Some(ContextInfo {
-                tx,
-                handle: thread::spawn(|| {}),
-            }),
-            tx_remove_file: None,
-            remove_file_handle: None,
-            tx_paste_task,
-            paste_task: Arc::new(Mutex::new(PasteTask::new(rx_paste_task))),
-        };
-
-        let before_count = PasteboardContext::temp_files_count();
-        autoreleasepool(|_| {
-            context
-                .set_clipboard_item(context.tx_handle.as_ref().unwrap(), 9, 7)
-                .unwrap();
-        });
-
-        assert!(has_rustdesk_file_url_owner());
-        assert!(
-            rx.try_recv().is_err(),
-            "ownership check must not invoke lazy file-url provider"
-        );
-        assert_eq!(PasteboardContext::temp_files_count(), before_count);
-
-        let url = unsafe { pasteboard.stringForType(NSPasteboardTypeFileURL) }
-            .expect("external read should resolve lazy file URL")
-            .to_string();
-        let task_info = rx
-            .try_recv()
-            .expect("external read should notify provider channel")
-            .expect("provider should create placeholder file");
-        let _guard = TempFileGuard(task_info.source_path.clone());
-
-        assert!(url.ends_with(&task_info.source_path));
-        assert!(Path::new(&task_info.source_path).exists());
-    }
 }

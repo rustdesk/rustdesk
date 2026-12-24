@@ -107,11 +107,7 @@ pub(crate) mod keyboard;
 mod verified_update;
 mod msi_registry;
 pub(crate) use acl::current_process_user_sid_string;
-pub use acl::{
-    set_path_permission, set_path_permission_for_portable_service_shmem_dir,
-    set_path_permission_for_portable_service_shmem_file,
-    validate_path_for_portable_service_shmem_dir,
-};
+pub use acl::set_path_permission;
 use installer_handoff::{run_cmds, InstallCommands};
 use installer_shell::{
     escape_nested_cmd_ampersands, shortcut_bytes, staged_shortcut_commands,
@@ -1983,13 +1979,29 @@ fn write_vbs(cmds: String, tip: &str) -> ResultType<PathBuf> {
             tmp = dir;
         }
     }
-    tmp.push(format!("{}_{}.vbs", crate::get_app_name(), tip));
-    let mut file = fs::File::create(&tmp)?;
+    // The fallback folders are shared by all users: a fixed name could be created there in
+    // advance by someone else, who could then rewrite the script before cscript runs it.
+    tmp.push(format!(
+        "{}_{}_{}.vbs",
+        crate::get_app_name(),
+        tip,
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
     let cmds = cmds.replace("\r\n", "\n").replace('\n', "\r\n");
     let mut utf16: Vec<u16> = cmds.encode_utf16().collect();
-    file.write_all(UTF16LE_BOM)?;
-    file.write_all(to_le(&mut utf16))?;
-    file.sync_all()?;
+    if let Err(err) = file
+        .write_all(UTF16LE_BOM)
+        .and_then(|_| file.write_all(to_le(&mut utf16)))
+        .and_then(|_| file.sync_all())
+    {
+        drop(file);
+        allow_err!(fs::remove_file(&tmp));
+        return Err(err.into());
+    }
     Ok(tmp)
 }
 
@@ -2394,11 +2406,12 @@ oLink.Save
     .to_str()
     .unwrap_or("")
     .to_owned();
-    std::process::Command::new("cscript")
+    let result = std::process::Command::new("cscript")
         .arg(&shortcut)
         .creation_flags(CREATE_NO_WINDOW)
-        .output()?;
+        .output();
     allow_err!(std::fs::remove_file(shortcut));
+    result?;
     Ok(())
 }
 

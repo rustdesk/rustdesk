@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
+import 'package:flutter_hbb/mcp/mcp_remote_window.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 
 import '../../consts.dart';
@@ -500,6 +501,11 @@ class _RemotePageState extends State<RemotePage>
       // and let OS to handle events instead.
       _rawKeyFocusNode.unfocus();
     }
+    if (isLinux) {
+      // The pointer can stay over the image, so no leave replays the release
+      // of a key held when another window took the keyboard.
+      _ffi.inputModel.releaseHeldKeys();
+    }
     stateGlobal.isFocused.value = false;
     _syncMacOSKeyboardGrab();
 
@@ -885,7 +891,7 @@ class _RemotePageState extends State<RemotePage>
   void leaveView(PointerExitEvent evt) {
     _ffi.canvasModel.disableEdgeScroll();
 
-    if (_ffi.ffiModel.keyboard) {
+    if (_ffi.ffiModel.keyboard && !_ffi.ffiModel.agentControl) {
       _ffi.inputModel.tryMoveEdgeOnExit(evt.position);
     }
 
@@ -1012,6 +1018,12 @@ class _RemotePageState extends State<RemotePage>
             QualityMonitor(_ffi.qualityMonitorModel), null, null),
       ),
     );
+    // Its own listener: turning the flag must not rebuild the page, which
+    // would dismiss the open dialogs.
+    paints.add(ValueListenableBuilder<bool>(
+        valueListenable: mcpWindowActive,
+        builder: (_, active, __) =>
+            active ? AgentControlBanner(ffi: _ffi) : const Offstage()));
     return Stack(
       children: paints,
     );

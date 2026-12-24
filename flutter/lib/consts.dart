@@ -82,6 +82,13 @@ const String kWindowEventMoveTabToNewWindow = "move_tab_to_new_window";
 const String kWindowEventGetCachedSessionData = "get_cached_session_data";
 const String kWindowEventOpenMonitorSession = "open_monitor_session";
 
+const String kWindowEventMcpListSessions = "mcp_list_sessions";
+const String kWindowEventMcpRefreshControl = "mcp_refresh_control";
+const String kWindowEventMcpRequestControl = "mcp_request_control";
+const String kWindowEventMcpClose = "mcp_close_session";
+const String kWindowEventMcpControlTakenOver = "mcp_control_taken_over";
+const String kWindowEventMcpStop = "mcp_stop";
+
 const String kOptionViewStyle = "view_style";
 const String kOptionKeyboardMode = "keyboard_mode";
 const String kOptionScrollStyle = "scroll_style";
@@ -96,7 +103,9 @@ const String kOptionOpenInWindows = "allow-open-in-windows";
 const String kOptionForceAlwaysRelay = "force-always-relay";
 const String kOptionViewOnly = "view_only";
 const String kOptionEnableLanDiscovery = "enable-lan-discovery";
+const String kOptionEnableMcpServer = "allow-mcp-server";
 const String kOptionWhitelist = "whitelist";
+const String kOptionIpBlacklist = "ip-blacklist";
 const String kOptionIdWhitelist = "id-whitelist";
 const String kOptionEnableAbr = "enable-abr";
 const String kOptionEnableRecordSession = "enable-record-session";
@@ -212,6 +221,10 @@ const String kOptionHideProxySetting = "hide-proxy-settings";
 const String kOptionHideWebSocketSetting = "hide-websocket-settings";
 const String kOptionHideStopService = "hide-stop-service";
 const String kOptionHideAccountPasswordLogin = "hide-account-password-login";
+// Menu entries for outgoing connections on the controlling side.
+const String kOptionHideViewCameraMenu = "hide-view-camera-menu";
+const String kOptionHideTerminalMenu = "hide-terminal-menu";
+const String kOptionHideTcpTunnelingMenu = "hide-tcp-tunneling-menu";
 const String kOptionHideToolbarOsPassword = "hide-toolbar-os-password";
 const String kOptionHideToolbarSendClipboardKeystrokes =
     "hide-toolbar-send-clipboard-keystrokes";

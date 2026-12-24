@@ -241,4 +241,29 @@ void wayland_shortcuts_inhibit_init_for_subwindow(void* view) {
   }
 }
 
+static void on_shortcuts_inhibit_method_call(FlMethodChannel* /*channel*/,
+                                             FlMethodCall* method_call,
+                                             gpointer user_data) {
+  g_autoptr(FlMethodResponse) response = nullptr;
+  if (strcmp(fl_method_call_get_name(method_call), "enable") == 0) {
+    wayland_shortcuts_inhibit_init_for_subwindow(user_data);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else {
+    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  }
+  fl_method_call_respond(method_call, response, nullptr);
+}
+
+// Public API: Let the sub-window's Dart side opt in to shortcuts inhibit
+void wayland_shortcuts_inhibit_register_channel(FlView* view) {
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  FlMethodChannel* channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "org.rustdesk.rustdesk/shortcuts_inhibit", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(
+      channel, on_shortcuts_inhibit_method_call, view, nullptr);
+  g_object_set_data_full(G_OBJECT(view), "shortcuts-inhibit-channel", channel,
+                         g_object_unref);
+}
+
 #endif  // defined(GDK_WINDOWING_WAYLAND) && defined(HAS_KEYBOARD_SHORTCUTS_INHIBIT)

@@ -497,7 +497,7 @@ impl Client {
 
         let (stop_udp_tx, stop_udp_rx) = oneshot::channel::<()>();
         let udp =
-        // no need to care about multiple rendezvous servers case, since it is acutally not used any more.
+        // no need to care about multiple rendezvous servers case, since it is actually not used any more.
         // Shared state for UDP NAT test result
         if crate::get_udp_punch_enabled() && !interface.is_force_relay() {
             if let Ok((socket, addr)) = new_direct_udp_for_unverified(&rendezvous_server).await {
@@ -1951,12 +1951,22 @@ impl Client {
             };
 
             tx_started.send(()).ok();
+            #[cfg(target_os = "windows")]
+            let mut last_read = 0;
             loop {
                 if !CLIPBOARD_STATE.lock().unwrap().running {
                     break;
                 }
                 match rx_cb_result.recv_timeout(Duration::from_millis(CLIPBOARD_INTERVAL)) {
                     Ok(ClipboardEvent::Changed) => {
+                        #[cfg(target_os = "windows")]
+                        {
+                            let Some(seq) = crate::clipboard::settled_clipboard_seq(last_read)
+                            else {
+                                continue;
+                            };
+                            last_read = seq;
+                        }
                         handler.check_clipboard(true);
                     }
                     #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
@@ -4142,6 +4152,10 @@ pub fn start_video_thread<F, T>(
             }
         }
         log::info!("Video decoder loop exits");
+        // The decoder and its frame buffers are freed before the heap is trimmed.
+        drop(video_handler);
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        crate::platform::linux::trim_heap_after_decoder_exit();
     });
 }
 
@@ -4418,6 +4432,42 @@ fn activate_os(interface: &impl Interface, send_left_click: bool) {
     */
 }
 
+/// [`activate_os`] that sends each step only while `allow` lets it, so agent
+/// control taken in between stops the rest. Returns whether every step was sent.
+#[cfg(all(
+    feature = "flutter",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+pub(crate) fn activate_os_while(
+    interface: &impl Interface,
+    send_left_click: bool,
+    allow: impl Fn(&dyn Fn()) -> bool,
+) -> bool {
+    let mouse = |mask, x, y| send_mouse(mask, x, y, false, false, false, false, interface);
+    let left_up = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_UP;
+    for (mask, x, y) in [(left_up, 0, 0), (0, 0, 0), (0, 3, 3)] {
+        if !allow(&|| mouse(mask, x, y)) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let button = if send_left_click {
+        MOUSE_BUTTON_LEFT
+    } else {
+        MOUSE_BUTTON_RIGHT
+    };
+    allow(&|| {
+        mouse(button << 3 | MOUSE_TYPE_DOWN, 0, 0);
+        mouse(button << 3 | MOUSE_TYPE_UP, 0, 0);
+    })
+}
+
+#[cfg(all(
+    feature = "flutter",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+pub(crate) const OS_PASSWORD_PROMPT_DELAY: Duration = Duration::from_millis(1200);
+
 /// Input the OS's password.
 ///
 /// # Arguments
@@ -4438,7 +4488,7 @@ pub fn input_os_password(p: String, activate: bool, interface: impl Interface) {
 /// * `p` - The password.
 /// * `activate` - Whether to activate OS.
 /// * `interface` - The interface for sending data.
-fn _input_os_password(p: String, activate: bool, interface: impl Interface) {
+pub(crate) fn _input_os_password(p: String, activate: bool, interface: impl Interface) {
     let input_password = !p.is_empty();
     if activate {
         // Click event is used to bring up the password input box.
@@ -4480,10 +4530,30 @@ pub fn auto_login(p: String, pi: &PeerInfo, interface: impl Interface) {
     });
 }
 
-/// Windows and macOS peers from the 1.5.1 release handle `os_login`.
+/// Windows and macOS peers from the 1.5.1 release, and Linux peers from 1.5.6, handle `os_login`.
 fn is_peer_handling_os_login(pi: &PeerInfo) -> bool {
+    if pi.platform == crate::common::PLATFORM_LINUX {
+        return hbb_common::get_version_number(&pi.version)
+            >= hbb_common::get_version_number("1.5.6");
+    }
     (pi.platform == crate::common::PLATFORM_WINDOWS || pi.platform == crate::common::PLATFORM_MACOS)
         && hbb_common::get_version_number(&pi.version) >= hbb_common::get_version_number("1.5.1")
+}
+
+#[cfg(test)]
+mod os_login_tests {
+    use super::*;
+
+    #[test]
+    fn linux_peers_from_1_5_6_check_the_lock_screen_themselves() {
+        let peer = |version: &str| PeerInfo {
+            platform: crate::common::PLATFORM_LINUX.to_owned(),
+            version: version.to_owned(),
+            ..Default::default()
+        };
+        assert!(is_peer_handling_os_login(&peer("1.5.6")));
+        assert!(!is_peer_handling_os_login(&peer("1.5.5")));
+    }
 }
 
 #[derive(Copy, Clone)]

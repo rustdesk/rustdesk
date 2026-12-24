@@ -24,6 +24,8 @@ pub const OPTION_REMOTE_MENUBAR_DRAG_LEFT: &str = "remote-menubar-drag-left";
 pub const OPTION_REMOTE_MENUBAR_DRAG_RIGHT: &str = "remote-menubar-drag-right";
 pub const OPTION_HIDE_AB_TAGS_PANEL: &str = "hideAbTagsPanel";
 pub const OPTION_ENABLE_CONFIRM_CLOSING_TABS: &str = "enable-confirm-closing-tabs";
+pub const OPTION_ALLOW_CLOSE_OTHER_CONNECTIONS_ON_REMOTE_DESKTOP_WINDOW_CLOSE: &str =
+    "allow-close-other-connections-on-remote-desktop-window-close";
 pub const OPTION_ENABLE_OPEN_NEW_CONNECTIONS_IN_TABS: &str = "enable-open-new-connections-in-tabs";
 pub const OPTION_TEXTURE_RENDER: &str = "use-texture-render";
 // Internal health record written by the texture-render watchdog/probe;
@@ -57,6 +59,7 @@ pub const OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION: &str = "allow-remote-config-m
 pub const OPTION_ENABLE_LAN_DISCOVERY: &str = "enable-lan-discovery";
 pub const OPTION_DIRECT_ACCESS_PORT: &str = "direct-access-port";
 pub const OPTION_WHITELIST: &str = "whitelist";
+pub const OPTION_IP_BLACKLIST: &str = "ip-blacklist";
 pub const OPTION_ID_WHITELIST: &str = "id-whitelist";
 pub const OPTION_ALLOW_AUTO_DISCONNECT: &str = "allow-auto-disconnect";
 pub const OPTION_AUTO_DISCONNECT_TIMEOUT: &str = "auto-disconnect-timeout";
@@ -127,6 +130,10 @@ pub const OPTION_HIDE_REMOTE_PRINTER_SETTINGS: &str = "hide-remote-printer-setti
 pub const OPTION_HIDE_WEBSOCKET_SETTINGS: &str = "hide-websocket-settings";
 pub const OPTION_HIDE_STOP_SERVICE: &str = "hide-stop-service";
 pub const OPTION_HIDE_ACCOUNT_PASSWORD_LOGIN: &str = "hide-account-password-login";
+// Menu entries for outgoing connections on the controlling side.
+pub const OPTION_HIDE_VIEW_CAMERA_MENU: &str = "hide-view-camera-menu";
+pub const OPTION_HIDE_TERMINAL_MENU: &str = "hide-terminal-menu";
+pub const OPTION_HIDE_TCP_TUNNELING_MENU: &str = "hide-tcp-tunneling-menu";
 pub const OPTION_HIDE_TOOLBAR_OS_PASSWORD: &str = "hide-toolbar-os-password";
 pub const OPTION_HIDE_TOOLBAR_SEND_CLIPBOARD_KEYSTROKES: &str =
     "hide-toolbar-send-clipboard-keystrokes";
@@ -163,6 +170,7 @@ pub const OPTION_ALLOW_HTTPS_21114: &str = "allow-https-21114";
 pub const OPTION_USE_RAW_TCP_FOR_API: &str = "use-raw-tcp-for-api";
 pub const OPTION_HIDE_POWERED_BY_ME: &str = "hide-powered-by-me";
 pub const OPTION_MAIN_WINDOW_ALWAYS_ON_TOP: &str = "main-window-always-on-top";
+pub const OPTION_ALLOW_MCP_SERVER: &str = "allow-mcp-server";
 
 // flutter local options
 pub const OPTION_FLUTTER_REMOTE_MENUBAR_STATE: &str = "remoteMenubarState";
@@ -241,6 +249,7 @@ pub const KEYS_LOCAL_SETTINGS: &[&str] = &[
     OPTION_THEME,
     OPTION_LANGUAGE,
     OPTION_ENABLE_CONFIRM_CLOSING_TABS,
+    OPTION_ALLOW_CLOSE_OTHER_CONNECTIONS_ON_REMOTE_DESKTOP_WINDOW_CLOSE,
     OPTION_ENABLE_OPEN_NEW_CONNECTIONS_IN_TABS,
     OPTION_TEXTURE_RENDER,
     OPTION_ALLOW_D3D_RENDER,
@@ -312,6 +321,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_DIRECT_SERVER,
     OPTION_DIRECT_ACCESS_PORT,
     OPTION_WHITELIST,
+    OPTION_IP_BLACKLIST,
     OPTION_ID_WHITELIST,
     OPTION_ALLOW_AUTO_DISCONNECT,
     OPTION_AUTO_DISCONNECT_TIMEOUT,
@@ -374,6 +384,9 @@ pub const KEYS_BUILDIN_SETTINGS: &[&str] = &[
     OPTION_HIDE_WEBSOCKET_SETTINGS,
     OPTION_HIDE_STOP_SERVICE,
     OPTION_HIDE_ACCOUNT_PASSWORD_LOGIN,
+    OPTION_HIDE_VIEW_CAMERA_MENU,
+    OPTION_HIDE_TERMINAL_MENU,
+    OPTION_HIDE_TCP_TUNNELING_MENU,
     OPTION_HIDE_TOOLBAR_OS_PASSWORD,
     OPTION_HIDE_TOOLBAR_SEND_CLIPBOARD_KEYSTROKES,
     OPTION_HIDE_TOOLBAR_VIEW_CAMERA,

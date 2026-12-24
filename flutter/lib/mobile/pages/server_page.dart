@@ -728,11 +728,16 @@ class ConnectionManager extends StatelessWidget {
     return Column(
         children: serverModel.clients
             .map((client) => PaddingCard(
-                title: translate(
-                    client.isFileTransfer ? "Transfer file" : "Share screen"),
+                title: translate(client.isFileTransfer
+                    ? "Transfer file"
+                    : client.type_() == ClientType.portForward
+                        ? "TCP tunneling"
+                        : "Share screen"),
                 titleIcon: client.isFileTransfer
                     ? Icon(Icons.folder_outlined)
-                    : Icon(Icons.mobile_screen_share),
+                    : client.type_() == ClientType.portForward
+                        ? Icon(Icons.forward_outlined)
+                        : Icon(Icons.mobile_screen_share),
                 child: Column(children: [
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -922,7 +927,11 @@ class ClientInfo extends StatelessWidget {
                       children: [
                     Text(client.name, style: const TextStyle(fontSize: 18)),
                     const SizedBox(width: 8),
-                    Text(client.peerId, style: const TextStyle(fontSize: 10))
+                    Text(client.peerId, style: const TextStyle(fontSize: 10)),
+                    if (client.portForward.isNotEmpty)
+                      Text(
+                          "${translate('TCP tunneling')}: ${client.portForward}",
+                          style: const TextStyle(fontSize: 10)),
                   ]))
             ],
           ),

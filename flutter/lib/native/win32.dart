@@ -19,6 +19,19 @@ int getWindowsTargetBuildNumber_() {
   return buildNumber;
 }
 
+/// Get the lines a wheel notch scrolls, as Flutter's Windows embedder reads them.
+///
+/// [Note]
+/// Please use this function wrapped with `Platform.isWindows`.
+int getWheelScrollLines_() {
+  const spiGetWheelScrollLines = 0x0068;
+  final lines = calloc<Uint32>()..value = 3;
+  win32.SystemParametersInfo(spiGetWheelScrollLines, 0, lines, 0);
+  final value = lines.value;
+  calloc.free(lines);
+  return value;
+}
+
 /// Get Windows OS version pointer
 ///
 /// [Note]
