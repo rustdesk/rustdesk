@@ -37,7 +37,7 @@ RustDesk accoglie il contributo di tutti. Per ulteriori informazioni su come ini
 
 ## Dipendenze
 
-Le versioni desktop utilizzano Flutter o Sciter (deprecato) per l'interfaccia utente: questo tutorial è solo per Sciter, perchè è più facile per iniziare. Controlla il nostro [CI](https://github.com/rustdesk/rustdesk/blob/master/.github/workflows/flutter-build.yml) per la compilazione della versione Flutter.
+Le versioni desktop utilizzano Flutter o Sciter (deprecato) per l'interfaccia utente: questo tutorial è solo per Sciter, perché è più facile per iniziare. Controlla il nostro [CI](https://github.com/rustdesk/rustdesk/blob/master/.github/workflows/flutter-build.yml) per la compilazione della versione Flutter.
 
 Scarica la libreria dinamica Sciter.
 
