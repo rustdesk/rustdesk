@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'mcp_backend.dart';
@@ -104,10 +105,11 @@ class McpServerManager {
   Future<bool?> _askUser(String peerId) async {
     final context = globalKey.currentContext;
     if (context == null) return false;
-    // A dialog in a hidden or minimized window would never be seen.
+    // A dialog in a hidden, minimized or covered window would never be seen.
     if (await windowManager.isMinimized()) await windowManager.restore();
     await windowManager.show();
     await windowManager.focus();
+    await RdPlatformChannel.instance.raiseWindow();
     final navigator = Navigator.of(context, rootNavigator: true);
     final route = DialogRoute<bool>(
       context: context,

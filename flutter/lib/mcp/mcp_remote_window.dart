@@ -9,6 +9,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/main.dart' show kWindowId;
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:get/get.dart';
 
 import 'mcp_utils.dart';
@@ -183,7 +184,10 @@ Future<bool?> _askAgentControl(String peerId, FFI ffi, String requestId) async {
   try {
     final results = await Future.wait<dynamic>([
       answer,
-      window.show().then((_) => window.focus()),
+      window
+          .show()
+          .then((_) => window.focus())
+          .then((_) => RdPlatformChannel.instance.raiseWindow()),
     ], eagerError: true);
     return results.first as bool?;
   } finally {
