@@ -31,8 +31,13 @@ impl PlaybackBacklog {
         let refill = queued > self.min_spare && spare >= self.threshold;
         let (mut next, gap) = self.advance(queued, needed, refill);
         let observed = self.window.saturating_sub(self.remaining);
-        if gap || (spare < self.threshold && observed < START_PACKETS * packet + needed) {
-            self.remaining = next.max(self.window);
+        let warmup = START_PACKETS * packet;
+        let starting = self.min_spare == usize::MAX || observed < warmup + needed;
+        if gap || (spare < self.threshold && starting) {
+            // A healthy stream can straddle packet boundaries before a stall.
+            let paced = queued <= packet || (observed > 0 && spare < packet);
+            let credit = if paced { warmup } else { 0 };
+            self.remaining = next.max(self.window - credit);
             self.min_spare = usize::MAX;
             return 0;
         }
@@ -44,8 +49,10 @@ impl PlaybackBacklog {
             self.min_spare = spare;
             return 0;
         }
-        // A draining packet group can look like repeated small refills.
-        if spare < self.threshold && queued > self.min_spare && self.min_spare > budget {
+        // Do not count normal single-packet refills between isolated early batches.
+        let at_budget = self.min_spare == budget && queued <= self.threshold;
+        let refill_below = queued > self.min_spare && (self.min_spare > budget || at_budget);
+        if spare < self.threshold && refill_below {
             let deficit = (self.threshold - spare) as u64 * needed as u64;
             next = self.remaining + deficit.div_ceil(self.threshold as u64) as usize;
         }
