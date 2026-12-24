@@ -5,13 +5,12 @@ Ecco le linee guida se stai pensando di aiutarci.
 
 ## Contribuzione
 
-I contributi a RustDesk o alle sue dipendenze dovrebbero essere forniti sotto forma di richieste pull GitHub. 
-Ogni richiesta pull verrà esaminata da un collaboratore principale (qualcuno con il permesso di applicare) ed è abilitato all'uso dell'albero principale o dare un feedback per le modifiche che sarebbero necessarie. 
+I contributi a RustDesk o alle sue dipendenze dovrebbero essere forniti sotto forma di richieste pull su GitHub. 
+Ogni richiesta pull verrà esaminata da un collaboratore principale (qualcuno con il permesso di inserire il pull) e abilitato all'uso dell'albero principale o a dare un feedback per le modifiche necessarie. 
 Tutti i contributi dovrebbero seguire questo formato, anche quelli dei contributori principali.
 
-Se desideri lavorare su un problema, rivendicalo prima commentando
-il problema di GitHub su cui vuoi lavorare. 
-Questo per evitare duplicati sforzi dei contributori sullo stesso problema.
+Se desideri lavorare su un problema, rivendicalo prima commentando il problema di GitHub su cui vuoi lavorare. 
+Questo per evitare duplicati e inutili sforzi di più contributori sullo stesso problema.
 
 ## Elenco di controllo delle richieste pull
 
@@ -30,7 +29,7 @@ Per istruzioni specifiche su git, vedi [Workflow GitHub - 101](https://github.co
 
 ## Condotta
 
-https://github.com/rustdesk/rustdesk/blob/master/docs/CODE_OF_CONDUCT.md
+https://github.com/rustdesk/rustdesk/blob/master/docs/CODE_OF_CONDUCT-IT.md
 
 ## Comunicazioni
 
