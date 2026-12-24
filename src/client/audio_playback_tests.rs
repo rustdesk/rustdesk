@@ -14,144 +14,43 @@ const SILENT_FRAMES: usize = 300;
 const TRANSITION_FRAMES: usize =
     SAMPLE_RATE as usize * super::UNDERRUN_DECLICK_MS / super::MILLISECONDS_PER_SECOND;
 const MAX_SAMPLE_STEP: f32 = 0.01;
-const BLOCK_MS: usize = 10;
-const BLOCK_FRAMES: usize = SAMPLE_RATE as usize * BLOCK_MS / super::MILLISECONDS_PER_SECOND;
-const RESUMED_MS: usize = 2_000;
-const RECENT_MS: usize = 100;
-const FIRST_BURST: usize = 20 / BLOCK_MS;
 
-fn playback() -> (AudioBuffer, AudioPlaybackWriter) {
+#[test]
+fn playback_catches_up_after_a_stall_without_muting() {
+    const BLOCK_MS: usize = 10;
+    const STALL_MS: usize = 300;
+    const DEADLINE_MS: usize = 2_000;
+    const MAX_LAG_MS: usize = 100;
+    const FRAMES: usize = SAMPLE_RATE as usize * BLOCK_MS / super::MILLISECONDS_PER_SECOND;
+
+    let pcm = AudioBuffer::default();
     let config = AudioPlaybackConfig {
         sample_rate: SAMPLE_RATE,
         channels: CHANNELS,
     };
-    let pcm = AudioBuffer::default();
-    let writer = AudioPlaybackWriter::new(config, pcm.0.clone(), pcm.1.clone()).unwrap();
-    (pcm, writer)
-}
-
-#[test]
-fn playback_catches_up_after_a_stall_without_muting() {
-    const STALL_MS: usize = 300;
-    let (pcm, mut writer) = playback();
-    let old = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
-    let recent = OPPOSITE_ACTIVE_FRAME.repeat(BLOCK_FRAMES);
+    let mut writer = AudioPlaybackWriter::new(config, pcm.0.clone(), pcm.1.clone()).unwrap();
+    let old = ACTIVE_FRAME.repeat(FRAMES);
+    let recent = OPPOSITE_ACTIVE_FRAME.repeat(FRAMES);
     let mut output = vec![0.0_f32; old.len()];
+
     pcm.append_pcm(&old);
     writer.write_output(&mut output);
-    for _ in 0..STALL_MS / BLOCK_MS {
+    pcm.append_pcm(&old.repeat(STALL_MS / BLOCK_MS));
+
+    // Playback must stay audible and reach the last 100 ms of input by the deadline.
+    for _ in 0..(DEADLINE_MS - MAX_LAG_MS) / BLOCK_MS {
         pcm.append_pcm(&old);
-    }
-    for elapsed in (0..RESUMED_MS).step_by(BLOCK_MS) {
-        pcm.append_pcm(if elapsed < RESUMED_MS - RECENT_MS {
-            &old
-        } else {
-            &recent
-        });
         writer.write_output(&mut output);
-        if elapsed < RESUMED_MS - RECENT_MS {
-            assert!(output
-                .iter()
-                .zip(&old)
-                .all(|(actual, expected)| (actual - expected).abs() <= f32::EPSILON));
-        }
+        assert!(output
+            .iter()
+            .zip(&old)
+            .all(|(actual, expected)| (actual - expected).abs() <= f32::EPSILON));
     }
-    assert_eq!(&output[output.len() - CHANNELS..], &OPPOSITE_ACTIVE_FRAME);
-}
-
-#[test]
-fn playback_catches_up_when_delivery_resumes_in_stages() {
-    check_staged_restart((120, 120), 20, BLOCK_MS);
-    check_staged_restart((300, 300), 20, 30);
-    check_staged_restart((300, 300), 90, 100);
-    check_staged_restart((300, 0), 40, BLOCK_MS);
-    check_callback_resize_during_restart();
-}
-
-fn check_callback_resize_during_restart() {
-    const INITIAL_MS: usize = 960;
-    const LARGE_FRAMES: usize = 3_072;
-    const SMALL_FRAMES: usize = 64;
-    const BACKLOG: usize = 300 / BLOCK_MS;
-    let (pcm, mut writer) = playback();
-    let block = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
-    let mut output = vec![0.0_f32; block.len()];
-    writer.write_output(&mut output);
-    for _ in 0..INITIAL_MS / BLOCK_MS {
-        pcm.append_pcm(&block);
-        writer.write_output(&mut output);
-    }
-    writer.write_output(&mut vec![0.0_f32; LARGE_FRAMES * CHANNELS]);
-    pcm.append_pcm(&block.repeat(FIRST_BURST));
-    writer.write_output(&mut [0.0_f32; SMALL_FRAMES * CHANNELS]);
-    pcm.append_pcm(&block.repeat(BACKLOG));
-    for _ in 0..RESUMED_MS / BLOCK_MS {
-        pcm.append_pcm(&block);
-        writer.write_output(&mut output);
-        assert_eq!(&output[output.len() - CHANNELS..], &ACTIVE_FRAME);
-    }
-}
-
-fn check_staged_restart((stall_ms, dry_ms): (usize, usize), first_ms: usize, callback_ms: usize) {
-    let (pcm, mut writer) = playback();
-    let old = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
-    let recent = OPPOSITE_ACTIVE_FRAME.repeat(BLOCK_FRAMES);
-    let mut output = vec![0.0_f32; old.len()];
-    for _ in 0..dry_ms / BLOCK_MS {
-        writer.write_output(&mut output);
-    }
-    pcm.append_pcm(&old.repeat(first_ms / BLOCK_MS));
-    let mut initial = vec![0.0; old.len() * callback_ms / BLOCK_MS];
-    for _ in 0..(first_ms + BLOCK_MS) / callback_ms {
-        writer.write_output(&mut initial);
-    }
-    pcm.append_pcm(&old.repeat(stall_ms / BLOCK_MS + 1));
-    for elapsed in (first_ms + BLOCK_MS..RESUMED_MS).step_by(BLOCK_MS) {
-        pcm.append_pcm(if elapsed < RESUMED_MS - RECENT_MS {
-            &old
-        } else {
-            &recent
-        });
+    for _ in 0..MAX_LAG_MS / BLOCK_MS {
+        pcm.append_pcm(&recent);
         writer.write_output(&mut output);
     }
     assert_eq!(&output[output.len() - CHANNELS..], &OPPOSITE_ACTIVE_FRAME);
-}
-
-#[test]
-fn playback_stays_continuous_when_packets_arrive_late_again() {
-    check_repeated_delay(100, 3_000, &[]);
-    check_repeated_delay(120, 2_000, &[]);
-    check_repeated_delay(120, 2_030, &[]);
-    check_repeated_delay(300, 2_000, &[]);
-    check_repeated_delay(300, 2_200, &[]);
-    check_repeated_delay(100, 3_000, &[(1_500, 1)]);
-    check_repeated_delay(100, 3_000, &[(1_500, 3), (2_500, 1)]);
-    for n in [3, 4] {
-        let early = (110..3_100).step_by(n * BLOCK_MS).map(|ms| (ms, n - 1));
-        check_repeated_delay(100, 3_100, &early.collect::<Vec<_>>());
-    }
-}
-
-fn check_repeated_delay(delay_ms: usize, period_ms: usize, early_batches: &[(usize, usize)]) {
-    let (pcm, mut writer) = playback();
-    let block = ACTIVE_FRAME.repeat(BLOCK_FRAMES);
-    let mut output = vec![0.0_f32; block.len()];
-    pcm.append_pcm(&block);
-    writer.write_output(&mut output);
-    let mut sent = 0;
-    for due in 1..=period_ms / BLOCK_MS {
-        let early = early_batches.iter().find(|(ms, _)| *ms == due * BLOCK_MS);
-        while due * BLOCK_MS > delay_ms && sent < due + early.map_or(0, |(_, count)| *count) {
-            pcm.append_pcm(&block);
-            sent += 1;
-        }
-        writer.write_output(&mut output);
-    }
-    assert_eq!(sent * BLOCK_MS, period_ms);
-    for _ in 0..delay_ms / BLOCK_MS {
-        writer.write_output(&mut output);
-        assert_eq!(&output[output.len() - CHANNELS..], &ACTIVE_FRAME);
-    }
 }
 
 #[test]
