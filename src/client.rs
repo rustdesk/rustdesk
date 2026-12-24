@@ -2844,6 +2844,9 @@ pub struct LoginConfigHandler {
     id: String,
     pub conn_type: ConnType,
     pub is_terminal_admin: bool,
+    /// A terminal for an MCP command: it uses a new non-persistent service
+    /// and leaves the peer's saved terminal settings alone.
+    pub(crate) mcp_terminal: bool,
     hash: Hash,
     password: Vec<u8>, // remember password for reconnect
     pub remember: bool,
@@ -3385,6 +3388,9 @@ impl LoginConfigHandler {
         }
         let mut msg = OptionMessage::new();
         if self.conn_type.eq(&ConnType::TERMINAL) {
+            if self.mcp_terminal {
+                return None;
+            }
             if self.get_toggle_option(keys::OPTION_TERMINAL_PERSISTENT) {
                 msg.terminal_persistent = BoolOption::Yes.into();
                 return Some(msg);
@@ -3902,6 +3908,9 @@ impl LoginConfigHandler {
             ConnType::TERMINAL => {
                 let mut terminal = Terminal::new();
                 terminal.service_id = self.get_option(self.get_key_terminal_service_id());
+                if self.mcp_terminal {
+                    terminal.service_id.clear();
+                }
                 lr.set_terminal(terminal);
             }
             _ => {}

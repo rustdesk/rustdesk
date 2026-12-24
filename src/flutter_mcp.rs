@@ -435,6 +435,84 @@ pub fn remote_action(session_id: SessionID, grant_id: &str, action: &str) -> Str
     String::new()
 }
 
+/// Adds a terminal-only connection for `run_command` to the peer of
+/// `session_id`. It logs in like that session, so the agent never sees the
+/// password. It asks the peer for a service of its own: a terminal service
+/// ends when its last connection closes, so joining the human's would end
+/// their terminal with the command.
+pub fn add_terminal_session(
+    session_id: SessionID,
+    grant_id: &str,
+    terminal_session_id: SessionID,
+) -> String {
+    let Some(session) = crate::flutter::sessions::get_session_by_session_id(&session_id) else {
+        return "The session was closed.".into();
+    };
+    let (id, peer_relay, conn_token, login_method) = {
+        let owner = session.ui_handler.mcp.owner.read().unwrap();
+        if !owner.accepts(Some(grant_id)) {
+            return "Control changed; the command was cancelled.".into();
+        }
+        let lc = session.lc.read().unwrap();
+        let Some(pi) = lc.peer_info.as_ref() else {
+            return "The session is not ready.".into();
+        };
+        if pi.platform == crate::common::PLATFORM_ANDROID {
+            return "Android peers have no terminal.".into();
+        }
+        if hbb_common::get_version_number(&pi.version) < hbb_common::get_version_number("1.4.1")
+        {
+            return "Running commands needs RustDesk 1.4.1 or newer on the remote side.".into();
+        }
+        (
+            lc.get_id().to_owned(),
+            lc.peer_relay,
+            lc.get_conn_token(),
+            lc.get_login_method(),
+        )
+    };
+    // Sessions of one peer and type share a connection, so a terminal window
+    // to this peer would carry the command and its service.
+    let terminals = || {
+        crate::flutter::sessions::get_session_count(
+            id.clone(),
+            hbb_common::rendezvous_proto::ConnType::TERMINAL,
+        )
+    };
+    if terminals() > 0 {
+        return "A terminal connection to this peer is open, in a RustDesk terminal window or for another command. Close the window or wait for the command, then try again.".into();
+    }
+    let terminal = match crate::flutter::session_add(
+        &terminal_session_id,
+        &id,
+        false,
+        false,
+        false,
+        false,
+        true,
+        "",
+        peer_relay,
+        String::new(),
+        false,
+        conn_token,
+        login_method,
+    ) {
+        Ok(terminal) => terminal,
+        Err(e) => return e.to_string(),
+    };
+    if !crate::flutter::sessions::get_session_by_session_id(&terminal_session_id)
+        .is_some_and(|current| std::sync::Arc::ptr_eq(&current, &terminal))
+        || terminals() != 1
+    {
+        crate::flutter::sessions::remove_session_by_session_id(&terminal_session_id);
+        return "A terminal connection to this peer was opened meanwhile. Try again.".into();
+    }
+    let mut lc = terminal.lc.write().unwrap();
+    lc.mcp_terminal = true;
+    lc.is_terminal_admin = false;
+    String::new()
+}
+
 pub fn with_human_input(session_id: SessionID, send: impl FnOnce()) {
     with_human_session(session_id, |_| send());
 }

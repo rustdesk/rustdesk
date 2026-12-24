@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'mcp_command.dart';
 import 'mcp_image.dart';
 import 'mcp_utils.dart';
 
@@ -78,6 +79,17 @@ abstract class McpBackend {
       {String action = 'press'});
 
   Future<void> disconnect(String sessionId);
+
+  /// Runs [command] on the peer of [sessionId] once the user approves it.
+  /// Waits up to [timeoutMs] and returns the job's state and output so far;
+  /// [commandOutput] reads a job that is still running.
+  Future<Map<String, dynamic>> runCommand(String sessionId, String command,
+      {int timeoutMs = 0});
+
+  /// Returns a job's state and the output since the previous result, waiting
+  /// up to [waitMs] for it to end. [stop] ends the job first.
+  Future<Map<String, dynamic>> commandOutput(String jobId,
+      {int waitMs = 0, bool stop = false});
 }
 
 class _Tool {
@@ -205,6 +217,36 @@ const _sessionSchema = {
     },
   },
   'required': ['peer_id', 'state'],
+};
+
+const _commandSchema = {
+  'type': 'object',
+  'properties': {
+    'job_id': {'type': 'string'},
+    'state': {
+      'type': 'string',
+      'enum': [
+        'waiting_for_approval',
+        'connecting',
+        'running',
+        'done',
+        'failed',
+        'stopped',
+      ],
+    },
+    'exit_code': {'type': 'integer'},
+    'output': {
+      'type': 'string',
+      'description': 'Output since the previous result for this job.',
+    },
+    'truncated': {
+      'type': 'boolean',
+      'description': 'Older output was dropped because it exceeded '
+          '$kMcpMaxCommandOutput characters between two results.',
+    },
+    'message': {'type': 'string'},
+  },
+  'required': ['job_id', 'state', 'output'],
 };
 
 class McpDispatcher {
@@ -733,6 +775,98 @@ class McpDispatcher {
           return text('ok');
         },
       ),
+      _Tool(
+        'run_command',
+        'Run a shell command on the remote computer and return its output and '
+            'exit code, instead of typing it and reading the screen. Needs '
+            'agent control. The user approves each command. It runs in a '
+            'separate RustDesk terminal connection that reuses the login of '
+            'this session and does not show on the remote screen: a new '
+            'PowerShell without profile on Windows, the login shell on macOS '
+            'and Linux (bash, zsh or another POSIX shell), as the user the '
+            'remote RustDesk opens terminals for, '
+            'usually the signed-in user. The peer needs RustDesk 1.4.1 or '
+            'newer with the terminal permission enabled. stdout and stderr '
+            'arrive together as terminal text with escape sequences removed. '
+            'There is no input: on Windows a PowerShell prompt fails, elsewhere '
+            'reading stdin gets nothing. A program that asks on the terminal '
+            'itself, such as sudo, runs until it is stopped. On '
+            'Windows the exit code is the last native exit code if not 0, '
+            'else 1 when the command recorded a PowerShell error, even one '
+            'hidden with `-ErrorAction SilentlyContinue` (use `Ignore` to '
+            'leave it out). The command is stopped when agent control ends; '
+            'a program it detached from the terminal can go on. One command '
+            'per peer and one approval at a time, and not while a RustDesk '
+            'terminal window to that peer is open. Waits up to `timeout_ms`; '
+            'if the command is still running then, or still waiting for '
+            'approval, call get_command_output with the returned `job_id`.',
+        {
+          'session_id': _sessionIdProp,
+          'command': {
+            'type': 'string',
+            'description': 'The command, at most $kMcpMaxCommandChars '
+                'characters. Several lines are run as one script.',
+          },
+          'timeout_ms': {
+            'type': 'integer',
+            'description': 'Milliseconds to wait for the command to finish, '
+                '0 to 20000. Default 20000. The command keeps running after.',
+          },
+        },
+        ['session_id', 'command'],
+        _input,
+        (a) async {
+          final command = _requireString(a, 'command');
+          if (command.length > kMcpMaxCommandChars) {
+            throw McpToolException('`command` is longer than '
+                '$kMcpMaxCommandChars characters.');
+          }
+          if (mcpHiddenChars.hasMatch(command)) {
+            throw McpToolException('`command` has control or invisible '
+                'characters, which the approval prompt cannot show.');
+          }
+          final timeout = a['timeout_ms'] == null
+              ? 20000
+              : _requireInt(a, 'timeout_ms').clamp(0, 20000);
+          return structured(
+              await backend.runCommand(sid(a), command, timeoutMs: timeout));
+        },
+        outputSchema: _commandSchema,
+      ),
+      _Tool(
+        'get_command_output',
+        'Get the state and new output of a command started by run_command. '
+            'Each result holds the output since the previous one for that job. '
+            'With `wait_ms` it waits for the command to end. `stop` ends the '
+            'command and its shell first.',
+        {
+          'job_id': {
+            'type': 'string',
+            'description': 'Job id returned by `run_command`.',
+          },
+          'wait_ms': {
+            'type': 'integer',
+            'description': 'Milliseconds to wait, 0 to 20000. Default 0.',
+          },
+          'stop': {
+            'type': 'boolean',
+            'description': 'End the command. Default false.',
+          },
+        },
+        ['job_id'],
+        _safeWrite,
+        (a) async {
+          final stop = a['stop'] ?? false;
+          if (stop is! bool) {
+            throw McpToolException('Missing or invalid argument: stop');
+          }
+          return structured(await backend.commandOutput(
+              _requireString(a, 'job_id'),
+              waitMs: _optionalInt(a, 'wait_ms').clamp(0, 20000),
+              stop: stop));
+        },
+        outputSchema: _commandSchema,
+      ),
     ];
   }
 
@@ -830,7 +964,9 @@ class McpDispatcher {
                   'using mouse or keyboard tools. If a write is refused because '
                   'the human is in control, call `request_control`; call '
                   '`release_control` when you are done. Input tools accept '
-                  '`screenshot_after_ms` to return a screenshot of the result.',
+                  '`screenshot_after_ms` to return a screenshot of the result. '
+                  'To run a command and read its output, use `run_command` '
+                  'instead of typing it.',
         };
       case 'ping':
         return {};

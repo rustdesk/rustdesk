@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:flutter_hbb/mcp/mcp_command.dart';
 import 'package:flutter_hbb/mcp/mcp_utils.dart';
 import 'package:flutter_hbb/mcp/mcp_dispatcher.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -121,6 +122,20 @@ class _FakeBackend implements McpBackend {
   @override
   Future<void> disconnect(String sessionId) async =>
       calls.add('disconnect $sessionId');
+
+  @override
+  Future<Map<String, dynamic>> runCommand(String sessionId, String command,
+      {int timeoutMs = 0}) async {
+    calls.add('run $sessionId $command $timeoutMs');
+    return {'job_id': 'j1', 'state': 'running', 'output': 'partial'};
+  }
+
+  @override
+  Future<Map<String, dynamic>> commandOutput(String jobId,
+      {int waitMs = 0, bool stop = false}) async {
+    calls.add('output $jobId $waitMs $stop');
+    return {'job_id': jobId, 'state': 'done', 'exit_code': 0, 'output': 'x'};
+  }
 }
 
 Future<Map<String, dynamic>> _rpc(
@@ -137,6 +152,15 @@ Map<String, dynamic> _call(String tool, Map<String, dynamic> args) => {
     };
 
 void main() {
+  test('a command connection must be verified', () {
+    bool unverified(String name, String? secure) => mcpIsUnverifiedConnection(
+        {'name': name, if (secure != null) 'secure': secure});
+    expect(unverified('connection_ready', 'true'), isFalse);
+    expect(unverified('connection_ready', 'false'), isTrue);
+    expect(unverified('connection_ready', null), isTrue);
+    expect(unverified('peer_info', null), isFalse);
+  });
+
   late _FakeBackend backend;
   late McpDispatcher dispatcher;
 
@@ -207,6 +231,8 @@ void main() {
         'press_key',
         'remote_action',
         'disconnect',
+        'run_command',
+        'get_command_output',
       });
       for (final t in r['result']['tools']) {
         expect(t['inputSchema']['type'], 'object');
@@ -669,6 +695,118 @@ void main() {
       expect(r['result']['isError'], true);
       final u = await _rpc(dispatcher, _call('rm_rf', {}));
       expect(u['error']['code'], -32602);
+    });
+
+    test('run_command validates the command and returns the job', () async {
+      for (final command in [
+        null,
+        '',
+        7,
+        'x' * (kMcpMaxCommandChars + 1),
+        'dir \u202Etxt.exe',
+        'dir\x1B[2K',
+        'dir #\rdel x',
+      ]) {
+        final r = await _rpc(dispatcher,
+            _call('run_command', {'session_id': 's', 'command': command}));
+        expect(r['result']['isError'], true);
+      }
+      expect(backend.calls, isEmpty);
+      final r = await _rpc(dispatcher,
+          _call('run_command', {'session_id': 's', 'command': 'Get-Date'}));
+      expect(r['result']['structuredContent'],
+          {'job_id': 'j1', 'state': 'running', 'output': 'partial'});
+      await _rpc(
+          dispatcher,
+          _call('run_command',
+              {'session_id': 's', 'command': 'ls', 'timeout_ms': 90000}));
+      expect(backend.calls, ['run s Get-Date 20000', 'run s ls 20000']);
+    });
+
+    test('get_command_output passes the wait and stop', () async {
+      final bad = await _rpc(dispatcher,
+          _call('get_command_output', {'job_id': 'j1', 'stop': 'yes'}));
+      expect(bad['result']['isError'], true);
+      final r = await _rpc(dispatcher,
+          _call('get_command_output', {'job_id': 'j1', 'wait_ms': 5000}));
+      expect(r['result']['structuredContent']['exit_code'], 0);
+      await _rpc(dispatcher,
+          _call('get_command_output', {'job_id': 'j1', 'stop': true}));
+      expect(backend.calls, ['output j1 5000 false', 'output j1 0 true']);
+    });
+  });
+
+  group('command output', () {
+    const nonce = 'abcd1234';
+
+    test('the echoed input never contains the markers', () {
+      for (final windows in [true, false]) {
+        final input = mcpWrapCommand("echo 'a'\nexit", nonce, windows: windows);
+        expect(input, isNot(contains('RDMCP_${nonce}_')));
+        expect(input, endsWith('\r'));
+        expect('\r'.allMatches(input), hasLength(1));
+      }
+    });
+
+    test('on macOS and Linux the shell reads the command as counted bytes', () {
+      expect(mcpCommandText("echo 'a\tb'\r\nprintf '\\n'"),
+          r"echo 'a\tb'\nprintf '\\n'");
+      final input = mcpWrapCommand('echo \u{1F600}', nonce, windows: false);
+      expect(input, contains('count=9 '));
+      expect(input, isNot(contains('echo \u{1F600}')));
+      // macOS cuts a line at 1024 bytes.
+      expect(input.length, lessThan(1000));
+      final output = McpCommandOutput(nonce)..add('$input\r\n');
+      expect(output.ready, isFalse);
+      output.add('RDMCP_${nonce}_R\r\n');
+      expect(output.ready, isTrue);
+      output.add('RDMCP_${nonce}_B\r\nhi\r\nRDMCP_${nonce}_E0_\r\n');
+      expect((output.take().text, output.exitCode), ('hi', 0));
+    });
+
+    test('on Windows the command runs in a child PowerShell', () {
+      final input = mcpWrapCommand('exit 3', nonce, windows: true);
+      final encoded =
+          RegExp(r'-EncodedCommand ([A-Za-z0-9+/=]+);').firstMatch(input)![1]!;
+      final bytes = base64Decode(encoded);
+      final child = String.fromCharCodes([
+        for (var i = 0; i < bytes.length; i += 2) bytes[i] | bytes[i + 1] << 8
+      ]);
+      // An `exit` in the command ends only the child; the parent then prints
+      // the end marker with the child's exit code.
+      expect(input, contains('-NonInteractive'));
+      expect(input, contains(r'$__c=$LASTEXITCODE'));
+      expect(child, startsWith(r'$__s=$env:RDMCP_S;Remove-Item Env:RDMCP_S;'));
+      expect(child, contains(r'[ScriptBlock]::Create($__s)'));
+    });
+
+    test('takes the output between the markers from a split stream', () {
+      const stream = '\x1b[HPS> \x1b[93m\$__n\x1b[m="RDMCP_\${__n}_B"\r\n'
+          'RDMCP_${nonce}_B\r\nline one\r\n\x1b[31mred\x1b[m\x1b[3Cgap\r\n'
+          '10%\r20%\r\n\x1b]0;title\x07\x1b]0;title\x1b\\RDMCP_${nonce}_E3_\r\nPS> ';
+      for (var i = 0; i <= stream.length; i++) {
+        final output = McpCommandOutput(nonce)
+          ..add(stream.substring(0, i))
+          ..add(stream.substring(i));
+        expect(output.exitCode, 3, reason: 'split at $i');
+        expect(output.take().text, 'line one\nred   gap\n20%',
+            reason: 'split at $i');
+      }
+    });
+
+    test('a lone escape character does not hide the end marker', () {
+      final output = McpCommandOutput(nonce)
+        ..add('RDMCP_${nonce}_B\r\na\x1b\r\nRDMCP_${nonce}_E0_\r\n');
+      expect((output.take().text, output.exitCode), ('a', 0));
+    });
+
+    test('holds back a partial end marker until it completes', () {
+      final output = McpCommandOutput(nonce)
+        ..add('RDMCP_${nonce}_B\r\nabc\r\nRDMCP_abcd');
+      expect(output.take().text, 'abc\n');
+      output.add('1234_E0_\r\n');
+      expect(output.exitCode, 0);
+      expect(output.take().text, '');
     });
   });
 

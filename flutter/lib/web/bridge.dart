@@ -2051,6 +2051,13 @@ class RustdeskImpl {
           dynamic hint}) async =>
       'Not supported';
 
+  String sessionAddMcpTerminal(
+          {required UuidValue sessionId,
+          required String grantId,
+          required UuidValue terminalSessionId,
+          dynamic hint}) =>
+      'Not supported';
+
   bool sessionTrySetAgentControl(
           {required UuidValue sessionId,
           required String connectionId,
