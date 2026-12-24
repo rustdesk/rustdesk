@@ -4432,6 +4432,42 @@ fn activate_os(interface: &impl Interface, send_left_click: bool) {
     */
 }
 
+/// [`activate_os`] that sends each step only while `allow` lets it, so agent
+/// control taken in between stops the rest. Returns whether every step was sent.
+#[cfg(all(
+    feature = "flutter",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+pub(crate) fn activate_os_while(
+    interface: &impl Interface,
+    send_left_click: bool,
+    allow: impl Fn(&dyn Fn()) -> bool,
+) -> bool {
+    let mouse = |mask, x, y| send_mouse(mask, x, y, false, false, false, false, interface);
+    let left_up = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_UP;
+    for (mask, x, y) in [(left_up, 0, 0), (0, 0, 0), (0, 3, 3)] {
+        if !allow(&|| mouse(mask, x, y)) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let button = if send_left_click {
+        MOUSE_BUTTON_LEFT
+    } else {
+        MOUSE_BUTTON_RIGHT
+    };
+    allow(&|| {
+        mouse(button << 3 | MOUSE_TYPE_DOWN, 0, 0);
+        mouse(button << 3 | MOUSE_TYPE_UP, 0, 0);
+    })
+}
+
+#[cfg(all(
+    feature = "flutter",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+pub(crate) const OS_PASSWORD_PROMPT_DELAY: Duration = Duration::from_millis(1200);
+
 /// Input the OS's password.
 ///
 /// # Arguments
@@ -4452,7 +4488,7 @@ pub fn input_os_password(p: String, activate: bool, interface: impl Interface) {
 /// * `p` - The password.
 /// * `activate` - Whether to activate OS.
 /// * `interface` - The interface for sending data.
-fn _input_os_password(p: String, activate: bool, interface: impl Interface) {
+pub(crate) fn _input_os_password(p: String, activate: bool, interface: impl Interface) {
     let input_password = !p.is_empty();
     if activate {
         // Click event is used to bring up the password input box.

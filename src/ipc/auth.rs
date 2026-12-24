@@ -31,7 +31,10 @@ use windows::Win32::{Foundation::HANDLE, System::Pipes::GetNamedPipeClientProces
 #[cfg(windows)]
 #[inline]
 pub(crate) fn is_windows_main_or_service_ipc(postfix: &str) -> bool {
-    postfix.is_empty() || hbb_common::config::is_service_ipc_postfix(postfix)
+    // The MCP pipes of `rustdesk --mcp` take the main pipe's protection.
+    postfix.is_empty()
+        || hbb_common::config::is_service_ipc_postfix(postfix)
+        || postfix.starts_with(crate::POSTFIX_MCP)
 }
 
 #[cfg(windows)]

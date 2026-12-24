@@ -193,6 +193,12 @@ pub fn core_main() -> Option<CoreMainAction> {
     }
     hbb_common::init_log(false, &log_name);
 
+    #[cfg(feature = "flutter")]
+    if args == ["--mcp"] {
+        crate::mcp_stdio::run_stdio();
+        return None;
+    }
+
     // linux uni (url) go here.
     #[cfg(all(target_os = "linux", feature = "flutter"))]
     if args.len() > 0 && args[0].starts_with(&crate::get_uri_prefix()) {

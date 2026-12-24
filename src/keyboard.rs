@@ -348,6 +348,13 @@ pub mod client {
     }
 
     pub fn process_event(keyboard_mode: &str, event: &Event, lock_modes: Option<i32>) {
+        #[cfg(all(
+            feature = "flutter",
+            not(any(target_os = "android", target_os = "ios"))
+        ))]
+        if crate::flutter_mcp::enabled() {
+            return crate::flutter_mcp::process_human_key_event(keyboard_mode, event, lock_modes);
+        }
         // Shortcut intercept — must come before any wire encoding.
         // A press that fires a shortcut is consumed, and so are its auto repeats
         // and its release; every other event passes through to the
@@ -854,6 +861,29 @@ pub fn release_remote_keys(keyboard_mode: &str) {
     release_remote_keys_for_events(keyboard_mode, take_remote_keys());
 }
 
+#[cfg(all(
+    feature = "flutter",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+pub fn release_remote_keys_for_session(
+    session: &crate::flutter::FlutterSession,
+    session_id: SessionID,
+) {
+    // MCP holds the ownership lock here; cleanup targets this session directly
+    // rather than re-entering the human-input gate or following a focus change.
+    let keyboard_mode = session.get_keyboard_mode();
+    for (key, mut event) in take_remote_keys() {
+        event.event_type = EventType::KeyRelease(key);
+        client::process_event_with_session(&keyboard_mode, &event, None, session, session_id);
+        if key == Key::Alt || key == Key::AltGr {
+            event.event_type = EventType::KeyPress(key);
+            client::process_event_with_session(&keyboard_mode, &event, None, session, session_id);
+            event.event_type = EventType::KeyRelease(key);
+            client::process_event_with_session(&keyboard_mode, &event, None, session, session_id);
+        }
+    }
+}
+
 pub fn get_keyboard_mode_enum(keyboard_mode: &str) -> KeyboardMode {
     match keyboard_mode {
         "map" => KeyboardMode::Map,
@@ -1099,6 +1129,13 @@ pub fn event_to_key_events(
 }
 
 pub fn send_key_event(key_event: &KeyEvent) {
+    #[cfg(all(
+        feature = "flutter",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    if crate::flutter_mcp::enabled() {
+        return crate::flutter_mcp::send_human_key_event(key_event);
+    }
     #[cfg(not(feature = "flutter"))]
     if let Some(session) = CUR_SESSION.lock().unwrap().as_ref() {
         session.send_key_event(key_event);
@@ -1207,6 +1244,12 @@ pub fn legacy_keyboard_mode(event: &Event, mut key_event: KeyEvent) -> Vec<KeyEv
         Key::UpArrow => Some(ControlKey::UpArrow),
         Key::Delete => {
             if is_win && ctrl && alt {
+                // Flutter sends converted events under the agent-control lock.
+                #[cfg(feature = "flutter")]
+                if crate::flutter_mcp::enabled() {
+                    events.push(client::event_ctrl_alt_del(&peer));
+                    return events;
+                }
                 client::ctrl_alt_del();
                 return events;
             }
@@ -1332,6 +1375,11 @@ pub fn legacy_keyboard_mode(event: &Event, mut key_event: KeyEvent) -> Vec<KeyEv
         }
         if chr != '\0' {
             if chr == 'l' && is_win && command {
+                #[cfg(feature = "flutter")]
+                if crate::flutter_mcp::enabled() {
+                    events.push(client::event_lock_screen());
+                    return events;
+                }
                 client::lock_screen();
                 return events;
             }

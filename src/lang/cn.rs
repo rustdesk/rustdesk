@@ -837,5 +837,16 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", "IP 黑名单"),
         ("ip_blacklist_tip", "黑名单中的 IP 和 CIDR 网段即使在白名单中也会被拒绝访问。"),
         ("Use IP blacklisting", "阻止黑名单上的 IP 访问"),
+        ("MCP server", "MCP 服务器"),
+        ("Enable MCP server", "启用 MCP 服务器"),
+        ("Running", "运行中"),
+        ("Starting...", "正在启动..."),
+        ("MCP connection request", "MCP 连接请求"),
+        ("Agent control request", "Agent 控制请求"),
+        ("An AI agent asks to take exclusive control of {}. Your input is blocked until you take over again.", "AI Agent 请求独占控制 {}。在你重新接管之前，你的输入将被屏蔽。"),
+        ("AI agent is in control", "AI Agent 正在控制"),
+        ("Take over", "接管"),
+        ("mcp-server-tip", "允许 Claude 等 MCP 客户端通过 RustDesk 控制远程电脑。客户端以 --mcp 参数启动 RustDesk，不开放网络端口；每次连接和控制请求都需要你的批准。"),
+        ("An MCP client wants to connect to {} and take initial control. Your input is blocked until you take over. Allow?", "MCP 客户端想要连接到 {} 并获得初始控制权。在您接管前，您的输入将被阻止。是否允许？"),
     ].iter().cloned().collect();
 }

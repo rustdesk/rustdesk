@@ -497,7 +497,9 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
             icon: Icon(Icons.edit, color: isMobile ? MyTheme.accent : null),
           ),
         ),
-        onPressed: () => handleOsPasswordAction(sessionId, ffi.dialogManager),
+        onPressed: ffi.ffiModel.agentControl
+            ? null
+            : () => handleOsPasswordAction(sessionId, ffi.dialogManager),
       ),
     );
   }
@@ -509,33 +511,36 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
           'Y') {
     v.add(TTextMenu(
         child: Text(translate('Send clipboard keystrokes')),
-        onPressed: () async {
-          Future<void> sendClipboardKeystrokes() async {
-            ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
-            if (data != null && data.text != null) {
-              bind.sessionInputString(
-                  sessionId: sessionId, value: data.text ?? "");
-            }
-          }
+        onPressed: ffi.ffiModel.agentControl
+            ? null
+            : () async {
+                Future<void> sendClipboardKeystrokes() async {
+                  ClipboardData? data =
+                      await Clipboard.getData(Clipboard.kTextPlain);
+                  if (data != null && data.text != null) {
+                    bind.sessionInputString(
+                        sessionId: sessionId, value: data.text ?? "");
+                  }
+                }
 
-          final allowWaylandKeyboard =
-              mainGetPeerBoolOptionSync(id, kPeerOptionAllowWaylandKeyboard);
-          if (shouldShowWaylandKeyboardPrompt(
-            connectionId: sessionId.toString(),
-            isWaylandPeer: isWaylandPeer,
-            allowWaylandKeyboardRemembered: allowWaylandKeyboard,
-          )) {
-            ffi.inputModel.keyboardInputAllowed = false;
-            showWaylandKeyboardInputWarningDialog(
-              id: id,
-              connectionId: sessionId.toString(),
-              ffi: ffi,
-              onEnable: sendClipboardKeystrokes,
-            );
-            return;
-          }
-          await sendClipboardKeystrokes();
-        },
+                final allowWaylandKeyboard = mainGetPeerBoolOptionSync(
+                    id, kPeerOptionAllowWaylandKeyboard);
+                if (shouldShowWaylandKeyboardPrompt(
+                  connectionId: sessionId.toString(),
+                  isWaylandPeer: isWaylandPeer,
+                  allowWaylandKeyboardRemembered: allowWaylandKeyboard,
+                )) {
+                  ffi.inputModel.keyboardInputAllowed = false;
+                  showWaylandKeyboardInputWarningDialog(
+                    id: id,
+                    connectionId: sessionId.toString(),
+                    ffi: ffi,
+                    onEnable: sendClipboardKeystrokes,
+                  );
+                  return;
+                }
+                await sendClipboardKeystrokes();
+              },
         actionId: kShortcutActionSendClipboardKeystrokes));
   }
   if (isDefaultConn &&
@@ -1138,6 +1143,14 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
     var value =
         bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
     if (ffiModel.viewOnly) value = true;
+    // Agent control reads as View Mode here, but the clipboard keeps following
+    // its own options, so show those.
+    if (ffiModel.agentControl) {
+      value =
+          bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option) ||
+              bind.sessionGetToggleOptionSync(
+                  sessionId: sessionId, arg: kOptionToggleViewOnly);
+    }
     v.add(TToggleMenu(
         value: value,
         actionId: kShortcutActionToggleDisableClipboard,

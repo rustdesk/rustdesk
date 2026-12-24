@@ -837,5 +837,16 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", "IP 차단 목록"),
         ("ip_blacklist_tip", "차단된 IP와 CIDR 서브넷은 화이트리스트에 있더라도 거부됩니다."),
         ("Use IP blacklisting", "IP 차단 목록 사용"),
+        ("MCP server", ""),
+        ("Enable MCP server", ""),
+        ("Running", ""),
+        ("Starting...", ""),
+        ("MCP connection request", ""),
+        ("Agent control request", ""),
+        ("An AI agent asks to take exclusive control of {}. Your input is blocked until you take over again.", ""),
+        ("AI agent is in control", ""),
+        ("Take over", ""),
+        ("mcp-server-tip", ""),
+        ("An MCP client wants to connect to {} and take initial control. Your input is blocked until you take over. Allow?", ""),
     ].iter().cloned().collect();
 }

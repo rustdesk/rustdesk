@@ -1649,6 +1649,35 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
     }
 }
 
+/// Connects to this user's MCP listener. A listener of another user, e.g. one
+/// that took the name first, must not receive the agent's requests; on
+/// Windows connect() checks the pipe's owner.
+#[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) async fn connect_mcp(
+    ms_timeout: u64,
+    postfix: &str,
+) -> ResultType<ConnectionTmpl<ConnClient>> {
+    let conn = connect(ms_timeout, postfix).await?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if conn.peer_uid() != Some(unsafe { hbb_common::libc::geteuid() }) {
+        bail!("The MCP listener belongs to another user");
+    }
+    Ok(conn)
+}
+
+/// The MCP listener takes the main channel's clients: this user's processes
+/// running this executable, or a privileged one.
+#[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) fn authorize_mcp_client(stream: &Connection, postfix: &str) -> bool {
+    #[cfg(windows)]
+    return authorize_windows_main_ipc_connection(stream, postfix);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let _ = postfix;
+        authorize_unix_main_ipc_connection(stream)
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub async fn connect_for_uid(
     ms_timeout: u64,
@@ -1857,6 +1886,12 @@ where
                 bail!("reset by the peer");
             }
         }
+    }
+
+    /// For a relay that reads while it writes; see mcp_stdio.
+    #[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) fn into_framed(self) -> Framed<T, BytesCodec> {
+        self.inner
     }
 }
 

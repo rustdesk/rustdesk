@@ -14,6 +14,7 @@ import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/page_body.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/mcp/mcp_manager.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
@@ -412,8 +413,15 @@ class _GeneralState extends State<_General> {
   @override
   Widget build(BuildContext context) {
     final scrollController = ScrollController();
+    final showMcpServer = !isWeb && !bind.isIncomingOnly();
     return ListView(
       controller: scrollController,
+      // The MCP card, once on, makes lazy scroll-extent estimates jump at the
+      // bottom.
+      cacheExtent:
+          showMcpServer && mainGetLocalBoolOptionSync(kOptionEnableMcpServer)
+              ? double.infinity
+              : null,
       children: [
         if (!isWeb) service(),
         theme(),
@@ -423,6 +431,7 @@ class _GeneralState extends State<_General> {
         if (!isWeb) record(context),
         if (!isWeb) WaylandCard(),
         other(),
+        if (showMcpServer) mcpServer(),
         if (!bind.isIncomingOnly()) keyboardShortcuts(),
       ],
     ).marginOnly(bottom: _kListViewBottomMargin);
@@ -721,6 +730,26 @@ class _GeneralState extends State<_General> {
       ));
     }
     return _Card(title: 'Other', children: children);
+  }
+
+  Widget mcpServer() {
+    return _Card(title: 'MCP server', children: [
+      Tooltip(
+        message: translate('mcp-server-tip'),
+        child: _OptionCheckBox(
+          context,
+          'Enable MCP server',
+          kOptionEnableMcpServer,
+          isServer: false,
+          update: (_) async {
+            await McpServerManager.instance.sync();
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      if (mainGetLocalBoolOptionSync(kOptionEnableMcpServer))
+        const _McpConnectionInfo(),
+    ]);
   }
 
   Widget wallpaper() {
@@ -3459,3 +3488,69 @@ void changeSocks5Proxy() async {
 }
 
 //#endregion
+
+class _McpConnectionInfo extends StatelessWidget {
+  const _McpConnectionInfo();
+
+  @override
+  Widget build(BuildContext context) {
+    final m = McpServerManager.instance;
+    final theme = Theme.of(context);
+    final hasError = m.lastError != null;
+    final statusColor = hasError
+        ? Colors.red
+        : (m.running ? Colors.green : theme.disabledColor);
+    final status = hasError
+        ? m.lastError!
+        : (m.running ? translate('Running') : translate('Starting...'));
+    final config = const JsonEncoder.withIndent('  ').convert(m.clientConfig());
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration:
+                  BoxDecoration(color: statusColor, shape: BoxShape.circle),
+            ).marginOnly(right: 8),
+            Flexible(
+              child: Text(status,
+                  style: TextStyle(fontSize: 13, color: statusColor),
+                  overflow: TextOverflow.ellipsis),
+            ),
+          ],
+        ),
+        Container(
+          width: double.infinity,
+          margin: const EdgeInsets.only(top: 10, bottom: 12),
+          padding: const EdgeInsets.only(left: 12, top: 9, bottom: 9),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surface,
+            border: Border.all(color: theme.dividerColor),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: SelectableText(
+                  config,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.copy_rounded, size: 16),
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: config));
+                  showToast(translate('Copied'));
+                },
+              ),
+            ],
+          ),
+        ),
+      ],
+    ).marginOnly(left: 35, right: 10, top: 4, bottom: 8);
+  }
+}
