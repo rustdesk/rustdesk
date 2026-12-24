@@ -1143,6 +1143,14 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
     var value =
         bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
     if (ffiModel.viewOnly) value = true;
+    // Agent control reads as View Mode here, but the clipboard keeps following
+    // its own options, so show those.
+    if (ffiModel.agentControl) {
+      value =
+          bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option) ||
+              bind.sessionGetToggleOptionSync(
+                  sessionId: sessionId, arg: kOptionToggleViewOnly);
+    }
     v.add(TToggleMenu(
         value: value,
         actionId: kShortcutActionToggleDisableClipboard,
