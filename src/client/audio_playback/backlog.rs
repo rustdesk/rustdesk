@@ -49,12 +49,14 @@ impl PlaybackBacklog {
             self.min_spare = spare;
             return 0;
         }
-        // Do not count normal single-packet refills between isolated early batches.
-        let at_budget = self.min_spare == budget && queued <= self.threshold;
-        let refill_below = queued > self.min_spare && (self.min_spare > budget || at_budget);
-        if spare < self.threshold && refill_below {
+        // A draining packet group can look like repeated small refills.
+        if spare < self.threshold && queued > self.min_spare && self.min_spare > budget {
             let deficit = (self.threshold - spare) as u64 * needed as u64;
             next = self.remaining + deficit.div_ceil(self.threshold as u64) as usize;
+        } else if self.min_spare == budget && self.remaining <= warmup {
+            // One early packet must not finish the observation on a steady queue.
+            let growth = extra.min(queued.saturating_sub(self.threshold));
+            next = self.remaining.saturating_sub(needed.min(growth));
         }
         self.min_spare = self.min_spare.min(spare);
         if next > 0 || !refill {
