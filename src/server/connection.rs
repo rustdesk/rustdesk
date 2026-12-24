@@ -468,6 +468,7 @@ pub struct Connection<'a> {
     start_cm_ipc_para: Option<StartCmIpcPara>,
     auto_disconnect_timer: Option<(Instant, u64)>,
     authed_conn_id: Option<self::raii::AuthedConnID>,
+    login_reads: Vec<Message>,
     file_remove_log_control: FileRemoveLogControl,
     last_supported_encoding: Option<SupportedEncoding>,
     services_subed: bool,
@@ -703,6 +704,7 @@ impl Connection<'_> {
             }),
             auto_disconnect_timer: None,
             authed_conn_id: None,
+            login_reads: Vec::new(),
             file_remove_log_control: FileRemoveLogControl::new(id),
             last_supported_encoding: None,
             services_subed: false,
@@ -796,6 +798,17 @@ impl Connection<'_> {
 
         let mut manual_disconnect = false;
         loop {
+            if !conn.login_reads.is_empty() {
+                // What the peer sent while the login waited for displays.
+                last_recv_time = Instant::now();
+                let mut alive = true;
+                for msg in std::mem::take(&mut conn.login_reads) {
+                    alive = alive && conn.on_message(msg).await;
+                }
+                if !alive {
+                    break;
+                }
+            }
             tokio::select! {
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
 
@@ -2296,6 +2309,12 @@ impl Connection<'_> {
             try_activate_screen();
 
             let displays_on_login = match select_screen_msg {
+                #[cfg(target_os = "linux")]
+                Some(msg_out) => match self.wait_displays_on_login(msg_out).await {
+                    Some(res) => res,
+                    None => return false,
+                },
+                #[cfg(not(target_os = "linux"))]
                 Some(msg_out) => {
                     super::display_service::update_get_sync_displays_on_login_with_msg(
                         self.send(msg_out),
@@ -2473,6 +2492,46 @@ impl Connection<'_> {
                 })
                 .into();
                 *wait_session_id_confirm = true;
+            }
+        }
+    }
+
+    /// Like `update_get_sync_displays_on_login_with_msg`, but keeps reading the peer, because a
+    /// login blocked on the portal would not see it leave. `None` means it left.
+    #[cfg(target_os = "linux")]
+    async fn wait_displays_on_login(
+        &mut self,
+        msg: Message,
+    ) -> Option<ResultType<(Vec<DisplayInfo>, usize)>> {
+        let work = super::display_service::update_get_sync_displays_on_login();
+        tokio::pin!(work);
+        let delay = super::wayland::is_inited_msg_delay_ms();
+        let late = tokio::time::sleep(std::time::Duration::from_millis(delay));
+        tokio::pin!(late);
+        let mut msg = Some(msg);
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut late, if msg.is_some() => self.send(msg.take().unwrap()).await,
+                res = &mut work => return Some(res),
+                read = self.stream.next(), if self.login_reads.len() < 64 => {
+                    if let Some(Ok(bytes)) = read {
+                        self.session_last_recv_time.as_ref().map(|t| *t.lock().unwrap() = Instant::now());
+                        let Ok(msg_in) = Message::parse_from_bytes(&bytes) else { continue };
+                        let close = matches!(&msg_in.union, Some(message::Union::Misc(m))
+                            if matches!(m.union, Some(misc::Union::CloseReason(_))));
+                        if !close {
+                            self.login_reads.push(msg_in);
+                            continue;
+                        }
+                        raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
+                    }
+                    // Without this id the portal wait sees no peer and ends the request.
+                    self.authed_conn_id = None;
+                    work.await.ok();
+                    super::wayland::clear_unused();
+                    return None;
+                }
             }
         }
     }

@@ -27,6 +27,15 @@ lazy_static::lazy_static! {
 
 pub fn init() {
     set_map_err(map_err_scrap);
+    scrap::wayland::pipewire::set_nobody_waits(no_remote_peer);
+}
+
+fn no_remote_peer() -> bool {
+    !AUTHED_CONNS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.conn_type == AuthConnType::Remote)
 }
 
 pub(super) fn increment_active_display_count() -> usize {
@@ -700,6 +709,13 @@ pub(super) async fn get_displays_and_primary() -> ResultType<(Vec<DisplayInfo>, 
     .map_err(|err| anyhow::anyhow!("Wayland display info task failed: {err}"))?
 }
 
+/// Frees a capture that no video service will take over.
+pub(super) fn clear_unused() {
+    if no_remote_peer() && *ACTIVE_DISPLAY_COUNT.read().unwrap() == 0 {
+        clear();
+    }
+}
+
 pub fn clear() {
     if is_x11() {
         return;
@@ -749,12 +765,7 @@ pub(super) fn try_close_portal_session() {
         .name("portal-session-close".into())
         .spawn(|| {
             // The drop counted before this thread ran: count again.
-            if !AUTHED_CONNS
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|c| c.conn_type == AuthConnType::Remote)
-            {
+            if no_remote_peer() {
                 scrap::wayland::pipewire::try_close_session();
             }
         }) {
