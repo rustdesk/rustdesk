@@ -16,7 +16,7 @@ comunità includono:
 * Dimostrare empatia e gentilezza verso gli altri
 * Rispettare opinioni, punti di vista ed esperienze diverse dalle nostre
 * Offrire e accettare con gentilezza i feedback costruttivi
-* Assumerci le nostre responsabilità responsabilità e scusarci con le persone colpite dai nostri
+* Assumerci le nostre responsabilità e scusarci con le persone colpite dai nostri
   errori, imparando dall'esperienza
 * Concentrarci su ciò che è meglio non solo per noi come individui, ma per
   l'intera comunità
