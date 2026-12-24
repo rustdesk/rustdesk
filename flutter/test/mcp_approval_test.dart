@@ -269,15 +269,75 @@ void main() {
     });
   }
 
-  testWidgets('control cancellation and expiry have different results',
+  testWidgets(
+      'closing the last session keeps the main window a connect prompt reopened',
+      (tester) async {
+    const main = MethodChannel('window_manager');
+    const window = MethodChannel('org.rustdesk.rustdesk/window');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(main, (call) async {
+      calls.add(call.method);
+      return call.method == 'isMinimized' ? false : null;
+    });
+    messenger.setMockMethodCallHandler(window, (_) async => null);
+    rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);
+    const sessionWindow = 1;
+    final manager = McpServerManager.instance;
+    addTearDown(() async {
+      rustDeskWinManager.unregisterActiveWindowListener(onActiveWindowChanged);
+      await rustDeskWinManager.unregisterActiveWindow(kWindowMainId);
+      binding.options[kOptionEnableMcpServer] = 'N';
+      await manager.sync();
+      messenger.setMockMethodCallHandler(main, null);
+      messenger.setMockMethodCallHandler(window, null);
+    });
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: globalKey, home: const Scaffold(body: SizedBox())));
+    binding.options[kOptionEnableMcpServer] = 'Y';
+    // The manager keeps its queue, which must not belong to this test's fake clock.
+    await tester.runAsync(manager.sync);
+
+    await rustDeskWinManager.registerActiveWindow(kWindowMainId);
+    await rustDeskWinManager.registerActiveWindow(sessionWindow);
+    // The user closes the main window, which only hides it.
+    await rustDeskWinManager.unregisterActiveWindow(kWindowMainId);
+    final connect = platformFFI.tryHandle({
+      'name': 'mcp_request',
+      'client': 3,
+      'body': jsonEncode({
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {
+          'name': 'connect',
+          'arguments': {'peer_id': '123'},
+        },
+      }),
+    });
+    await tester.pumpAndSettle();
+    expect(calls, contains('show'));
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await connect;
+
+    await rustDeskWinManager.unregisterActiveWindow(sessionWindow);
+    expect(calls, isNot(contains('close')));
+  });
+
+  testWidgets('control approval, cancellation and expiry differ',
       (tester) async {
     const channel = MethodChannel('mixin.one/flutter_multi_window');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const window = MethodChannel('org.rustdesk.rustdesk/window');
     messenger.setMockMethodCallHandler(channel, (_) async => null);
+    messenger.setMockMethodCallHandler(window, (_) async => null);
     kWindowId = 1;
     addTearDown(() {
       messenger.setMockMethodCallHandler(channel, null);
+      messenger.setMockMethodCallHandler(window, null);
       kWindowId = null;
     });
     final session = _Session();
@@ -298,6 +358,17 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pump();
     expect(await cancelled, isFalse);
+
+    final approved = request();
+    await tester.pump();
+    // This click was meant for the program the prompt has just covered.
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    expect(find.text('Agent control request'), findsOneWidget);
+    await tester.runAsync(() => Future.delayed(mcpApprovalDelay));
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    expect(await approved, isTrue);
 
     final expired = request();
     await tester.pump();

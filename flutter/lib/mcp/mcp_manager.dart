@@ -5,11 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/utils/multi_window_manager.dart';
+import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'mcp_backend.dart';
 import 'mcp_dispatcher.dart';
 import 'mcp_input.dart';
+import 'mcp_utils.dart';
 
 /// Requests from `rustdesk --mcp` processes, relayed by the native listener.
 const String _kMcpRequestEvent = 'mcp_request';
@@ -104,10 +107,15 @@ class McpServerManager {
   Future<bool?> _askUser(String peerId) async {
     final context = globalKey.currentContext;
     if (context == null) return false;
-    // A dialog in a hidden or minimized window would never be seen.
+    // A dialog in a hidden, minimized or covered window would never be seen.
     if (await windowManager.isMinimized()) await windowManager.restore();
     await windowManager.show();
     await windowManager.focus();
+    // Closing the main window took it off the list of windows that keep RustDesk
+    // running.
+    await rustDeskWinManager.registerActiveWindow(kWindowMainId);
+    await RdPlatformChannel.instance.raiseWindow();
+    final shown = Stopwatch()..start();
     final navigator = Navigator.of(context, rootNavigator: true);
     final route = DialogRoute<bool>(
       context: context,
@@ -121,7 +129,10 @@ class McpServerManager {
               onPressed: () => Navigator.of(ctx).pop(false),
               child: Text(translate('Cancel'))),
           TextButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
+              onPressed: () {
+                if (shown.elapsed < mcpApprovalDelay) return;
+                Navigator.of(ctx).pop(true);
+              },
               child: Text(translate('OK'))),
         ],
       ),

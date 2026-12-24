@@ -5,6 +5,10 @@ import 'package:flutter/foundation.dart';
 /// nothing of MCP runs in the window's sessions.
 final mcpWindowActive = ValueNotifier(false);
 
+/// OK of an MCP prompt does nothing this long after the prompt came up: a click
+/// that was meant for the program it now covers must not approve it.
+const Duration mcpApprovalDelay = Duration(seconds: 1);
+
 const String mcpHumanControlMessage =
     'This session is under human control. Call request_control and wait for '
     'the user to approve first.';

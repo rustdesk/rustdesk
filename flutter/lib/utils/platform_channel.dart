@@ -17,6 +17,8 @@ class RdPlatformChannel {
       MethodChannel("org.rustdesk.rustdesk/host");
   final MethodChannel _shortcutsInhibitChannel =
       MethodChannel("org.rustdesk.rustdesk/shortcuts_inhibit");
+  final MethodChannel _windowChannel =
+      MethodChannel("org.rustdesk.rustdesk/window");
 
   /// Let this sub-window inhibit compositor shortcuts on Wayland while it has
   /// focus.
@@ -26,6 +28,18 @@ class RdPlatformChannel {
       await _shortcutsInhibitChannel.invokeMethod("enable");
     } on MissingPluginException {
       // Builds without HAS_KEYBOARD_SHORTCUTS_INHIBIT register no channel.
+    }
+  }
+
+  /// Put this window above the other ones without taking the keyboard focus.
+  /// Windows keeps a window that only asks for focus behind the application
+  /// the user works in.
+  Future<void> raiseWindow() async {
+    if (!isWindows) return;
+    try {
+      await _windowChannel.invokeMethod("raise");
+    } catch (e) {
+      debugPrint("Failed to raise the window: $e");
     }
   }
 
