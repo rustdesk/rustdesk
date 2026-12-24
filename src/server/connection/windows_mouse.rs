@@ -44,6 +44,9 @@ impl InputReceiver {
             match next {
                 MessageInput::Mouse(m) if same_motion(mouse, &m) => *mouse = m,
                 other => {
+                    // try_iter() already removed this event from the queue.
+                    // For [drag(10), drag(20), release, move(30)], return drag(20) now,
+                    // save the release for the next call, and leave move(30) queued.
                     self.pending = Some(other);
                     break;
                 }
