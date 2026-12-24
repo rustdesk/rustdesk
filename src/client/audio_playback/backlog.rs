@@ -53,10 +53,9 @@ impl PlaybackBacklog {
         if spare < self.threshold && queued > self.min_spare && self.min_spare > budget {
             let deficit = (self.threshold - spare) as u64 * needed as u64;
             next = self.remaining + deficit.div_ceil(self.threshold as u64) as usize;
-        } else if self.min_spare == budget && self.remaining <= warmup {
-            // One early packet must not finish the observation on a steady queue.
-            let growth = extra.min(queued.saturating_sub(self.threshold));
-            next = self.remaining.saturating_sub(needed.min(growth));
+        } else if self.remaining <= warmup && self.min_spare <= budget {
+            let excess = if refill { spare - budget } else { 0 };
+            next = self.remaining.saturating_sub(needed.min(excess));
         }
         self.min_spare = self.min_spare.min(spare);
         if next > 0 || !refill {
