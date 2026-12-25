@@ -44,11 +44,60 @@ class MobileTextInputController extends ChangeNotifier {
   // Android IMEs also mark ordinary predictive English words as composing.
   final _ime = MobileImeInput(
       forwardComposing: defaultTargetPlatform == TargetPlatform.android);
+  TextInputConnection? _connection;
 
   void resetContext() => notifyListeners();
 
+  void prepareArrow(String key, {bool modified = false}) {
+    final value = _ime.value;
+    final caret = value.selection.extentOffset;
+    final next = switch (key) {
+      'VK_LEFT' => caret - 1,
+      'VK_RIGHT' => caret + 1,
+      _ => -1,
+    };
+    if (modified ||
+        !_ime.composing ||
+        !value.selection.isCollapsed ||
+        next < MobileImeInput.boundary.length ||
+        next > value.text.length ||
+        !RegExp(r'^ [0-9]+$').hasMatch(value.text)) {
+      clearHistory();
+      return;
+    }
+    // SwiftKey composes digits. Mirror the toolbar move without ending that
+    // composition. The toolbar itself sends the arrow to the remote editor.
+    _ime.update([
+      TextEditingDeltaNonTextUpdate(
+          oldText: value.text,
+          selection: TextSelection.collapsed(offset: next),
+          composing: value.composing)
+    ]);
+    _connection?.setEditingState(_ime.value);
+  }
+
+  void clearHistory() {
+    // Android restarts the IME anyway if the composing span changes. In that
+    // case keep the new client ID so pending suggestions cannot cross the reset.
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        _ime.composing) {
+      resetContext();
+      return;
+    }
+    if (_ime.value == MobileImeInput.initialValue) return;
+    // Keep Gboard on the current number or symbol page.
+    _ime.reset();
+    if (_connection?.attached == true) _connection!.setEditingState(_ime.value);
+  }
+
   void resetSentContext() {
     if (_ime.hasSentText) resetContext();
+  }
+
+  void _close() {
+    _connection?.close();
+    _connection = null;
   }
 }
 
@@ -89,7 +138,7 @@ class _MobileTextInputState extends State<MobileTextInput>
   MobileImeInput get _ime => widget.controller._ime;
   final _commandKeys = <PhysicalKeyboardKey>{};
   final _floatingCursor = MobileFloatingCursor();
-  TextInputConnection? _connection;
+  TextInputConnection? get _connection => widget.controller._connection;
 
   @override
   TextEditingValue get currentTextEditingValue => _ime.value;
@@ -119,6 +168,7 @@ class _MobileTextInputState extends State<MobileTextInput>
     }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_reset);
+      oldWidget.controller._close();
       widget.controller.addListener(_reset);
     }
     if ((oldWidget.controller != widget.controller ||
@@ -143,8 +193,7 @@ class _MobileTextInputState extends State<MobileTextInput>
         state != null &&
         state != AppLifecycleState.resumed;
     if (!widget.enabled || !widget.focusNode.hasFocus || interrupted) {
-      _connection?.close();
-      _connection = null;
+      widget.controller._close();
       _commandKeys.clear();
       _reset();
       return;
@@ -157,7 +206,7 @@ class _MobileTextInputState extends State<MobileTextInput>
   }
 
   void _attach({bool showKeyboard = true}) {
-    _connection = TextInput.attach(
+    widget.controller._connection = TextInput.attach(
       this,
       TextInputConfiguration(
         inputType: widget.commandMode
@@ -326,7 +375,7 @@ class _MobileTextInputState extends State<MobileTextInput>
     if (_connection?.attached == true) {
       _connection?.connectionClosedReceived();
     }
-    _connection = null;
+    widget.controller._connection = null;
     _reset();
     widget.focusNode.unfocus();
     widget.onClose?.call();
@@ -354,7 +403,7 @@ class _MobileTextInputState extends State<MobileTextInput>
     WidgetsBinding.instance.removeObserver(this);
     widget.focusNode.removeListener(_focusChanged);
     widget.controller.removeListener(_reset);
-    _connection?.close();
+    widget.controller._close();
     super.dispose();
   }
 

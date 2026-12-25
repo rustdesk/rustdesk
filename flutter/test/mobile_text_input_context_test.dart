@@ -34,6 +34,44 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: platforms);
 
+  for (final composing in [false, true]) {
+    testWidgets('Left keeps Android numbers active, composing=$composing',
+        (tester) async {
+      final input = InputFixture();
+      await input.mount(tester);
+      await input.type(tester, '12', composing: composing);
+      final client = currentClient(tester);
+      input.controller.prepareArrow('VK_LEFT');
+      await tester.pump();
+      expect(currentClient(tester), client);
+      if (composing) {
+        expect(tester.testTextInput.editingState?['selectionBase'], 2);
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        expect(tester.testTextInput.editingState?['text'], ' 2');
+      } else {
+        await input.type(tester, '3');
+        expect(input.sent, [('12', false), ('3', false)]);
+      }
+      expect(input.backspaces, composing ? 1 : 0);
+      expect(input.errors, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
+  testWidgets('a suggestion cannot follow a toolbar arrow to a new position',
+      (tester) async {
+    final input = InputFixture();
+    await input.mount(tester);
+    await input.type(tester, 'teh', composing: true);
+    final client = currentClient(tester);
+    input.controller.prepareArrow('VK_LEFT');
+    await lateEdit(tester, client,
+        insertion: true, replace: 'teh', text: 'the');
+    expect(input.remoteText, 'teh');
+    expect(input.errors, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('Android Back cannot apply a dialog correction to the old field',
       (tester) async {
     final session = mobileTestSession();

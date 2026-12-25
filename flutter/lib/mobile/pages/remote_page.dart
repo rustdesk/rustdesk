@@ -550,8 +550,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       return _mobileKey(text == ' ' ? 'VK_SPACE' : text);
     }
     if (text == ' ') return _mobileKey('VK_SPACE');
+    void reset() {
+      if (text.contains(_outsidePrintableAscii)) {
+        _textController.resetContext();
+      } else {
+        _textController.clearHistory();
+      }
+    }
+
     return submitMobileText(_mobileInput, gFFI.ffiModel.pi, text,
-        resetContext: _textController.resetContext, sendKey: (key, shift) {
+        resetContext: reset, sendKey: (key, shift) {
       // This edit already owns the queue. Awaiting _mobileKey would deadlock.
       _checkMobileTextAllowed();
       return bind.sessionInputKey(
@@ -564,6 +572,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           shift: shift,
           command: false);
     });
+  }
+
+  void _toolbarArrow(String key) {
+    if (!isAndroid || !_mobileFocusNode.hasPrimaryFocus) {
+      inputModel.inputKey(key);
+      return;
+    }
+    if (!_mobileInputAllowed || gFFI.ffiModel.waitForFirstImage.value) return;
+    _textController.prepareArrow(key,
+        modified: inputModel.ctrl ||
+            inputModel.alt ||
+            inputModel.shift ||
+            inputModel.command);
+    unawaited(_mobileKey(key).catchError(_reportMobileInputError));
   }
 
   Future<void> _mobileKey(String name, {bool withModifiers = true}) {
@@ -927,6 +949,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           final chatKeyboardRequested =
               gFFI.chatModel.softKeyboardRequested.value;
           return KeyHelpTools(
+              onArrow: _toolbarArrow,
               keyboardIsVisible: keyboardVisibilityController.isVisible &&
                   (_showEdit || chatKeyboardRequested),
               onModifiersChanged: () => setState(() {}),
@@ -1174,6 +1197,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 }
 
 class KeyHelpTools extends StatefulWidget {
+  final ValueChanged<String> onArrow;
   final bool keyboardIsVisible;
   final bool showGestureHelp;
   final VoidCallback? onModifiersChanged;
@@ -1184,6 +1208,7 @@ class KeyHelpTools extends StatefulWidget {
   KeyHelpTools(
       {required this.keyboardIsVisible,
       required this.showGestureHelp,
+      required this.onArrow,
       this.onModifiersChanged});
 
   @override
@@ -1362,16 +1387,16 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
       }),
       SizedBox(width: 9999),
       wrap('', () {
-        inputModel.inputKey('VK_LEFT');
+        widget.onArrow('VK_LEFT');
       }, icon: Icons.keyboard_arrow_left),
       wrap('', () {
-        inputModel.inputKey('VK_UP');
+        widget.onArrow('VK_UP');
       }, icon: Icons.keyboard_arrow_up),
       wrap('', () {
-        inputModel.inputKey('VK_DOWN');
+        widget.onArrow('VK_DOWN');
       }, icon: Icons.keyboard_arrow_down),
       wrap('', () {
-        inputModel.inputKey('VK_RIGHT');
+        widget.onArrow('VK_RIGHT');
       }, icon: Icons.keyboard_arrow_right),
       wrap(isMac ? 'Cmd+C' : 'Ctrl+C', () {
         sendPrompt(isMac, 'VK_C');
