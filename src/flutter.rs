@@ -1325,7 +1325,6 @@ pub fn session_add(
     is_shared_password: bool,
     conn_token: Option<String>,
     login_method: &str,
-    mcp_terminal: bool,
 ) -> ResultType<FlutterSession> {
     let conn_type = if is_file_transfer {
         ConnType::FILE_TRANSFER
@@ -1388,7 +1387,6 @@ pub fn session_add(
         conn_token,
         login_method,
     );
-    session.lc.write().unwrap().mcp_terminal = mcp_terminal;
 
     let session = Arc::new(session.clone());
     sessions::insert_session(session_id.to_owned(), conn_type, session.clone());

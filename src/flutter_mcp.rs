@@ -470,26 +470,24 @@ pub fn add_terminal_session(
             lc.get_login_method(),
         )
     };
-    let terminal = match crate::flutter::session_add(
-        &terminal_session_id,
-        &id,
-        false,
-        false,
-        false,
-        false,
-        true,
-        "",
-        peer_relay,
-        String::new(),
-        false,
-        conn_token,
-        login_method,
-        true,
-    ) {
-        Ok(terminal) => terminal,
-        Err(e) => return e.to_string(),
-    };
-    terminal.lc.write().unwrap().is_terminal_admin = false;
+    let conn_type = hbb_common::rendezvous_proto::ConnType::TERMINAL;
+    let terminal = crate::flutter::FlutterSession::default();
+    {
+        let mut lc = terminal.lc.write().unwrap();
+        lc.initialize(
+            id,
+            conn_type,
+            None,
+            peer_relay,
+            None,
+            None,
+            conn_token,
+            login_method,
+        );
+        lc.mcp_terminal = true;
+        lc.is_terminal_admin = false;
+    }
+    crate::flutter::sessions::insert_session(terminal_session_id, conn_type, terminal);
     String::new()
 }
 
