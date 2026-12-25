@@ -299,16 +299,20 @@ class _FloatingMouseState extends State<FloatingMouse> {
   }
 
   void _updateBlockedRect() {
+    if (_lastBlockedRect != null) {
+      _cursorModel.removeBlockedRect(_lastBlockedRect!);
+      _lastBlockedRect = null;
+    }
     final context = _mouseWidgetKey.currentContext;
     if (context == null) return;
     final renderBox = context.findRenderObject() as RenderBox?;
     if (renderBox == null || !renderBox.attached) return;
 
-    final newRect = renderBox.localToGlobal(Offset.zero) & renderBox.size;
-
-    if (_lastBlockedRect != null) {
-      _cursorModel.removeBlockedRect(_lastBlockedRect!);
-    }
+    // CursorModel.shouldBlock() gets positions inside the canvas, which this
+    // widget covers: window coordinates are off by the safe area insets.
+    final newRect = renderBox.localToGlobal(Offset.zero,
+            ancestor: this.context.findRenderObject()) &
+        renderBox.size;
     _cursorModel.addBlockedRect(newRect);
     _lastBlockedRect = newRect;
   }
@@ -592,6 +596,10 @@ class _FloatingMouseState extends State<FloatingMouse> {
 
   @override
   Widget build(BuildContext context) {
+    // The mouse shrinks, grows, hides and changes scale without being moved.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _updateBlockedRect();
+    });
     if (!_isInitialized) {
       return const Offstage();
     }

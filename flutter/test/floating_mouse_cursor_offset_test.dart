@@ -98,7 +98,7 @@ class _Ffi extends Fake implements FFI {
   final input = _Input();
 
   @override
-  final cursorModel = _Cursor();
+  late CursorModel cursorModel = _Cursor();
 }
 
 void main() {
@@ -164,6 +164,38 @@ void main() {
     expect(reported.dy, moreOrLessEquals(handleTopLeft.dy - safeArea.dy));
 
     await gesture.up();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  // https://github.com/rustdesk/rustdesk/issues/17834
+  testWidgets('the virtual mouse blocks the canvas only under itself',
+      (tester) async {
+    tester.view.physicalSize = const Size(900, 400);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(left: 44);
+    addTearDown(tester.view.reset);
+
+    final ffi = _Ffi();
+    ffi.cursorModel = CursorModel(WeakReference(ffi));
+    ffi.ffiModel.virtualMouseMode.setShowVirtualMouse(true);
+    await tester.pumpWidget(MaterialApp(
+      home: Provider<CursorModel>.value(
+        value: ffi.cursorModel,
+        child: SafeArea(child: Stack(children: [FloatingMouse(ffi: ffi)])),
+      ),
+    ));
+    await tester.pump();
+    // The canvas fills the safe area and gets touch positions inside itself.
+    bool blocks(Offset p) => ffi.cursorModel.shouldBlock(p.dx - 44, p.dy);
+
+    final body = tester.getCenter(find.byIcon(Icons.drag_indicator));
+    expect(blocks(body), isTrue);
+    expect(blocks(body + const Offset(50, 0)), isFalse);
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pump();
+    expect(blocks(body + const Offset(30, 0)), isFalse);
+
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
