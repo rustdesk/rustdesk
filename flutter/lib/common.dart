@@ -1975,6 +1975,7 @@ Future<Offset?> _adjustRestoreMainWindowOffset(
   double? width,
   double? height, {
   bool yFromPrimaryTop = false,
+  bool titleBarOnly = false,
 }) async {
   if (left == null || top == null || width == null || height == null) {
     return null;
@@ -1987,6 +1988,15 @@ Future<Offset?> _adjustRestoreMainWindowOffset(
       if (yFromPrimaryTop) {
         // window_size measures y from the top of the highest display.
         windowRect = windowRect.translate(0, screens.first.frame.top);
+      }
+      if (titleBarOnly) {
+        // A window is moved by its title bar. After a display layout change
+        // the rest of it can still be on a display while the title bar is not.
+        // The frame is in physical pixels on Windows.
+        final scale =
+            isWindows ? screens.map((e) => e.scaleFactor).reduce(max) : 1.0;
+        windowRect = windowRect.topLeft &
+            Size(width, min(height, kDesktopRemoteTabBarHeight * scale));
       }
       bool isVisible = false;
       for (final screen in screens) {
@@ -2107,6 +2117,8 @@ Future<bool> restoreWindowPosition(WindowType type,
     // On macOS window_manager measures y from the top of the primary display
     // (NSScreen.screens[0]); sub windows use desktop_multi_window instead.
     yFromPrimaryTop: isMacOS && type == WindowType.Main,
+    // AppKit already keeps the title bar of the macOS main window on a display.
+    titleBarOnly: type == WindowType.Main && (isLinux || isWindows),
   );
   debugPrint(
       "restore lpos: ${size.width}/${size.height}, offset:${offsetLeftTop?.dx}/${offsetLeftTop?.dy}, isMaximized: ${lpos.isMaximized}, isFullscreen: ${lpos.isFullscreen}");

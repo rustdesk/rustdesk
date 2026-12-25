@@ -441,6 +441,19 @@ class _DesktopTabState extends State<DesktopTab>
   }
 
   @override
+  void onWindowMove() {
+    // The Linux main window is told about every move and resize step ("move"),
+    // but never that one has ended ("moved", "resized"). It is an active
+    // window from the time it has been restored and shown.
+    if (isLinux &&
+        tabType == DesktopTabType.main &&
+        rustDeskWinManager.getActiveWindows().contains(kMainWindowId)) {
+      _saveFrame();
+    }
+    super.onWindowMove();
+  }
+
+  @override
   void onWindowClose() async {
     mainWindowClose() async => await windowManager.hide();
     notMainWindowClose(WindowController windowController) async {
