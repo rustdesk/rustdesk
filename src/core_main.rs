@@ -105,8 +105,13 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
         i += 1;
     }
+    // Only with the root service installed: without it nothing syncs root's config, and the
+    // caller's own config is the one in use.
     #[cfg(target_os = "macos")]
-    if crate::platform::is_installed() && is_user_main_ipc_scope_cli_command(&args) {
+    if crate::platform::is_installed()
+        && is_user_main_ipc_scope_cli_command(&args)
+        && crate::platform::macos::is_installed_daemon(false)
+    {
         crate::platform::macos::use_root_home_if_root();
     }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
