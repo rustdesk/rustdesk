@@ -2514,7 +2514,11 @@ impl Connection<'_> {
         loop {
             tokio::select! {
                 biased;
-                _ = &mut late, if msg.is_some() => self.send(msg.take().unwrap()).await,
+                _ = &mut late, if msg.is_some() => {
+                    if let Some(msg) = msg.take() {
+                        self.send(msg).await;
+                    }
+                }
                 res = &mut work => return Some(res),
                 _ = keepalive.tick() => {
                     let mut msg_out = Message::new();
@@ -2524,7 +2528,10 @@ impl Connection<'_> {
                 read = self.stream.next(), if self.login_reads.len() < 64 => {
                     if let Some(Ok(bytes)) = read {
                         self.session_last_recv_time.as_ref().map(|t| *t.lock().unwrap() = Instant::now());
-                        let Ok(msg_in) = Message::parse_from_bytes(&bytes) else { continue };
+                        let Ok(msg_in) = Message::parse_from_bytes(&bytes) else {
+                            log::debug!("login wait: dropped a message that does not parse");
+                            continue;
+                        };
                         let close = matches!(&msg_in.union, Some(message::Union::Misc(m))
                             if matches!(m.union, Some(misc::Union::CloseReason(_))));
                         if !close {
@@ -2535,7 +2542,9 @@ impl Connection<'_> {
                     }
                     // Without this id the portal wait sees no peer and ends the request.
                     self.authed_conn_id = None;
-                    work.await.ok();
+                    if let Err(err) = work.await {
+                        log::info!("displays on login, after the peer left: {err}");
+                    }
                     super::wayland::clear_unused();
                     return None;
                 }
