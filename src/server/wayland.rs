@@ -28,8 +28,14 @@ lazy_static::lazy_static! {
 pub fn init() {
     set_map_err(map_err_scrap);
     // Only a server process has peers to wait for; the whiteboard also asks the portal.
+    // A camera view runs the same video service, so it waits for the portal too.
     scrap::wayland::pipewire::set_nobody_waits(|| {
-        crate::common::is_server_running() && no_remote_peer()
+        crate::common::is_server_running()
+            && !AUTHED_CONNS
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| matches!(c.conn_type, AuthConnType::Remote | AuthConnType::ViewCamera))
     });
 }
 
