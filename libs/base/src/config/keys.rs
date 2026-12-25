@@ -64,6 +64,7 @@ pub const OPTION_ID_WHITELIST: &str = "id-whitelist";
 pub const OPTION_ALLOW_AUTO_DISCONNECT: &str = "allow-auto-disconnect";
 pub const OPTION_AUTO_DISCONNECT_TIMEOUT: &str = "auto-disconnect-timeout";
 pub const OPTION_ALLOW_ONLY_CONN_WINDOW_OPEN: &str = "allow-only-conn-window-open";
+pub const OPTION_ALLOW_ONLY_ONE_REMOTE_SESSION: &str = "allow-only-one-remote-session";
 pub const OPTION_ALLOW_AUTO_RECORD_INCOMING: &str = "allow-auto-record-incoming";
 pub const OPTION_ALLOW_AUTO_RECORD_OUTGOING: &str = "allow-auto-record-outgoing";
 pub const OPTION_HIDE_RECORDING_BUTTON: &str = "hide-recording-button";
@@ -326,6 +327,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ALLOW_AUTO_DISCONNECT,
     OPTION_AUTO_DISCONNECT_TIMEOUT,
     OPTION_ALLOW_ONLY_CONN_WINDOW_OPEN,
+    OPTION_ALLOW_ONLY_ONE_REMOTE_SESSION,
     OPTION_ALLOW_AUTO_RECORD_INCOMING,
     OPTION_WINDOWS_SERVICE_VIDEO_SAVE_DIRECTORY,
     OPTION_ENABLE_ABR,

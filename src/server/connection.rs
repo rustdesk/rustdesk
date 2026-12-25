@@ -2050,15 +2050,6 @@ impl Connection<'_> {
             return false;
         }
         self.lr.trusted_device_v2_token.clear();
-        self.authorized = true;
-        self.unauthorized_id = None;
-        // One-time means gone once it has let a peer in, not once that peer
-        // leaves. This session's later logins come in on the password the
-        // session remembers, so they are not affected.
-        password::update_temporary_password();
-        // Releases the budget `check_id_whitelist` charges against this address: only a peer
-        // that got this far proved more than a self-reported id.
-        self.clear_id_whitelist_failures();
         let (conn_type, auth_conn_type) = if self.file_transfer.is_some() {
             (1, AuthConnType::FileTransfer)
         } else if self.is_port_forward() {
@@ -2070,13 +2061,27 @@ impl Connection<'_> {
         } else {
             (0, AuthConnType::Remote)
         };
-        self.authed_conn_id = Some(self::raii::AuthedConnID::new(
+        let Some(authed_conn_id) = self::raii::AuthedConnID::try_new(
             self.inner.id(),
             auth_conn_type,
             self.session_key(),
             self.tx_from_authed.clone(),
             self.lr.clone(),
-        ));
+        ) else {
+            self.send_login_error_before_close("Connection not allowed")
+                .await;
+            return false;
+        };
+        self.authed_conn_id = Some(authed_conn_id);
+        self.authorized = true;
+        self.unauthorized_id = None;
+        // One-time means gone once it has let a peer in, not once that peer
+        // leaves. This session's later logins come in on the password the
+        // session remembers, so they are not affected.
+        password::update_temporary_password();
+        // Releases the budget `check_id_whitelist` charges against this address: only a peer
+        // that got this far proved more than a self-reported id.
+        self.clear_id_whitelist_failures();
         self.session_last_recv_time = SESSIONS
             .lock()
             .unwrap()
@@ -7225,6 +7230,21 @@ pub struct AuthedConn {
     pub printer: bool,
 }
 
+impl AuthedConn {
+    fn try_register(self, conns: &Mutex<Vec<Self>>, only_one_remote: bool) -> bool {
+        // Check and insert under the same lock so simultaneous logins cannot both win.
+        let mut conns = conns.lock().unwrap();
+        if only_one_remote
+            && self.conn_type == AuthConnType::Remote
+            && conns.iter().any(|c| c.conn_type == AuthConnType::Remote)
+        {
+            return false;
+        }
+        conns.push(self);
+        true
+    }
+}
+
 mod raii {
     // ALIVE_CONNS: all connections, including unauthorized connections
     // AUTHED_CONNS: all authorized connections
@@ -7265,23 +7285,28 @@ mod raii {
                 .any(|c| Self::is_newer_session_remote(c, id, key))
         }
 
-        pub fn new(
+        pub fn try_new(
             conn_id: i32,
             conn_type: AuthConnType,
             session_key: SessionKey,
             sender: mpsc::UnboundedSender<Data>,
             lr: LoginRequest,
-        ) -> Self {
+        ) -> Option<Self> {
             let printer = conn_type == crate::server::AuthConnType::Remote
                 && crate::is_support_remote_print(&lr.version)
                 && lr.my_platform == hbb_common::whoami::Platform::Windows.to_string();
-            AUTHED_CONNS.lock().unwrap().push(AuthedConn {
+            let conn = AuthedConn {
                 conn_id,
                 conn_type,
                 session_key,
                 sender,
                 printer,
-            });
+            };
+            let only_one_remote =
+                Config::get_bool_option(keys::OPTION_ALLOW_ONLY_ONE_REMOTE_SESSION);
+            if !conn.try_register(&AUTHED_CONNS, only_one_remote) {
+                return None;
+            }
             Self::check_wake_lock();
             use std::sync::Once;
             static _ONCE: Once = Once::new();
@@ -7294,7 +7319,7 @@ mod raii {
                     .unwrap()
                     .on_connection_open(conn_id);
             }
-            Self(conn_id, conn_type)
+            Some(Self(conn_id, conn_type))
         }
 
         fn check_wake_lock() {
@@ -8360,6 +8385,38 @@ mod test {
             Connection::scoped_login_option(AuthConnType::FileTransfer, &option);
         assert!(scoped.is_none());
         assert_eq!(violation, Some("login.option"));
+    }
+
+    #[test]
+    fn only_one_remote_session_limits_desktop_connections_until_disconnect() {
+        use AuthConnType::*;
+        let conns = Mutex::new(Vec::new());
+        let key = keys::OPTION_ALLOW_ONLY_ONE_REMOTE_SESSION;
+        let register = |conn_id, conn_type, value: &str| {
+            AuthedConn {
+                conn_id,
+                conn_type,
+                session_key: SessionKey {
+                    peer_id: conn_id.to_string(),
+                    name: String::new(),
+                    session_id: 7,
+                },
+                sender: mpsc::unbounded_channel().0,
+                printer: false,
+            }
+            .try_register(&conns, config::option2bool(key, value))
+        };
+        assert!(register(1, FileTransfer, "Y"));
+        assert!(register(2, Remote, "Y"));
+        assert!(!register(3, Remote, "Y"));
+        assert!(register(4, Terminal, "Y"));
+        assert!(register(5, PortForward, "Y"));
+        assert!(register(6, ViewCamera, "Y"));
+        conns.lock().unwrap().retain(|c| c.conn_id != 2);
+        assert!(register(7, Remote, "Y"));
+        assert!(register(8, Remote, ""));
+        assert!(register(9, Remote, "N"));
+        assert!(!register(10, Remote, "Y"));
     }
 
     #[test]
