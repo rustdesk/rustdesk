@@ -13,7 +13,7 @@ import 'package:provider/provider.dart';
 
 class _FfiModel extends Fake implements FfiModel {
   @override
-  bool get touchMode => false;
+  bool touchMode = false;
 
   @override
   late VirtualMouseMode virtualMouseMode = VirtualMouseMode(this);
@@ -137,7 +137,7 @@ class _Cursor extends Fake implements CursorModel {
 
 class _Ffi extends Fake implements FFI {
   @override
-  final ffiModel = _FfiModel();
+  final _FfiModel ffiModel = _FfiModel();
 
   @override
   final canvasModel = _Canvas();
@@ -164,6 +164,7 @@ void main() {
   const filterWindow = Duration(milliseconds: 700);
   Future<_Ffi> afterMouseClick(WidgetTester tester, Duration delay) async {
     final ffi = _Ffi();
+    ffi.ffiModel.touchMode = true;
     ffi.cursorModel.inside = true;
     await tester.pumpWidget(RawTouchGestureDetectorRegion(
         ffi: ffi, child: const ColoredBox(color: Colors.black)));
@@ -194,6 +195,26 @@ void main() {
       expect(ffi.cursorModel.moves, isNot(contains(echo)));
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
+
+  testWidgets('iPad releases a fast drag that crosses pan slop at lift',
+      (tester) async {
+    final ffi = await afterMouseClick(tester, quickDelay);
+    final finger = TestPointer(2);
+    final send = tester.binding.handlePointerEvent;
+    send(finger.down(displaced));
+    for (final dy in [kTouchSlop + 1, kTouchSlop + 2]) {
+      send(finger.move(displaced.translate(0, dy)));
+      await tester.pump();
+    }
+    // Flutter can deliver a final synthetic move and up in one packet.
+    final last = finger.move(displaced.translate(0, kPanSlop + 1));
+    send(last.copyWith(synthesized: true));
+    send(finger.up());
+    await tester.pump(kDoubleTapTimeout);
+    expect(ffi.input.clicks,
+        [('down', MouseButtons.left), ('up', MouseButtons.left)]);
+    expect(ffi.input.pressedAt, displaced);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('iPad ignores a drifting echo and accepts the next tap',
       (tester) async {

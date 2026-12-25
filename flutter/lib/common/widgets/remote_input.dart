@@ -115,6 +115,7 @@ class _RawTouchGestureDetectorRegionState
   // `onDoubleTap()` does not provide the position of the tap event.
   Offset _lastPosOfDoubleTapDown = Offset.zero;
   bool _touchModePanStarted = false;
+  Future<void>? _iosPanStart;
   bool _holdDragPressed = false;
   Offset _doubleFinerTapPosition = Offset.zero;
 
@@ -147,6 +148,13 @@ class _RawTouchGestureDetectorRegionState
             if (event.kind != PointerDeviceKind.touch) return;
             // Android needs the release for the press sent in onLongPressDown.
             if (!ffiModel.isPeerMobile && inputModel.shouldIgnoreTouchDown) {
+              // A fast drag can exceed tap slop before onTapDown runs.
+              if (handleTouch) {
+                _lastTapDownDetails = TapDownDetails(
+                    kind: event.kind,
+                    globalPosition: event.position,
+                    localPosition: event.localPosition);
+              }
               tapDevices.remove(event.kind);
               GestureBinding.instance.gestureArena
                   .add(event.pointer, const _IgnoredMouseTouch());
@@ -392,7 +400,8 @@ class _RawTouchGestureDetectorRegionState
     await inputModel.sendMouse('up', MouseButtons.left);
   }
 
-  onOneFingerPanStart(BuildContext context, DragStartDetails d) async {
+  Future<void> onOneFingerPanStart(
+      BuildContext context, DragStartDetails d) async {
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
     lastDeviceKind = d.kind ?? lastDeviceKind;
@@ -469,6 +478,10 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanEnd(DragEndDetails d) async {
+    // The final move and up can arrive in one packet, before the press.
+    final start = _iosPanStart;
+    _iosPanStart = null;
+    if (start != null) await start;
     _touchModePanStarted = false;
     if (isNotTouchBasedDevice()) {
       return;
@@ -489,6 +502,7 @@ class _RawTouchGestureDetectorRegionState
   // stuck in the "started" state and cause issues such as the Magic Mouse
   // double-click problem on iPad with magic mouse.
   onOneFingerPanCancel() {
+    _iosPanStart = null;
     _touchModePanStarted = false;
   }
 
@@ -624,9 +638,14 @@ class _RawTouchGestureDetectorRegionState
       CustomTouchGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
               () => CustomTouchGestureRecognizer(), (instance) {
-        instance.onOneFingerPanStart =
-            (DragStartDetails d) => onOneFingerPanStart(context, d);
+        final filterMouse = tapDevices != null && !ffiModel.isPeerMobile;
         instance
+          // RawPointerMouseRegion already handles physical mouse drags.
+          ..supportedDevices = filterMouse ? kTouchBasedDeviceKinds : null
+          ..onOneFingerPanStart = (d) {
+            final start = onOneFingerPanStart(context, d);
+            if (filterMouse && handleTouch) _iosPanStart = start;
+          }
           ..onOneFingerPanUpdate = onOneFingerPanUpdate
           ..onOneFingerPanEnd = onOneFingerPanEnd
           ..onOneFingerPanCancel = onOneFingerPanCancel
