@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart';
@@ -57,6 +58,18 @@ class RawKeyFocusScope extends StatelessWidget {
 bool isSpecialHoldDragActive = false;
 // Cache the last focal point to calculate deltas in special hold-drag mode.
 Offset _lastSpecialHoldDragFocalPoint = Offset.zero;
+
+// Without a competing tap, the pan recognizer can win by default as soon
+// as the long press rejects. Absorb the touch unless a gesture claims it.
+class _IgnoredMouseTouch implements GestureArenaMember {
+  const _IgnoredMouseTouch();
+
+  @override
+  void acceptGesture(int pointer) {}
+
+  @override
+  void rejectGesture(int pointer) {}
+}
 
 class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
@@ -118,8 +131,33 @@ class _RawTouchGestureDetectorRegionState
   SessionID get sessionId => ffi.sessionId;
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
 
+  bool get _useIosTouchFilter =>
+      !isWeb && defaultTargetPlatform == TargetPlatform.iOS && !widget.isCamera;
+
   @override
   Widget build(BuildContext context) {
+    if (_useIosTouchFilter) {
+      final tapDevices = PointerDeviceKind.values.toSet();
+      // The child listener runs before tap recognition, which can outlast
+      // the mouse filter. Keep long presses and pans eligible.
+      return RawGestureDetector(
+        gestures: makeGestures(context, tapDevices: tapDevices),
+        child: Listener(
+          onPointerDown: (event) {
+            if (event.kind != PointerDeviceKind.touch) return;
+            // Android needs the release for the press sent in onLongPressDown.
+            if (!ffiModel.isPeerMobile && inputModel.shouldIgnoreTouchDown) {
+              tapDevices.remove(event.kind);
+              GestureBinding.instance.gestureArena
+                  .add(event.pointer, const _IgnoredMouseTouch());
+            } else {
+              tapDevices.add(event.kind);
+            }
+          },
+          child: widget.child,
+        ),
+      );
+    }
     return RawGestureDetector(
       child: widget.child,
       gestures: makeGestures(context),
@@ -363,8 +401,14 @@ class _RawTouchGestureDetectorRegionState
     }
     if (handleTouch) {
       if (lastTapDownDetails != null) {
-        await ffi.cursorModel.move(lastTapDownDetails.localPosition.dx,
-            lastTapDownDetails.localPosition.dy);
+        // An ignored finger tap skips onTapUp. Keep the initial move before
+        // pan updates, using the current contact even if it is a stylus.
+        final origin = _useIosTouchFilter &&
+                lastTapDownDetails.kind == PointerDeviceKind.touch &&
+                !ffiModel.isPeerMobile
+            ? _cacheLongPressPosition
+            : lastTapDownDetails.localPosition;
+        await ffi.cursorModel.move(origin.dx, origin.dy);
       }
       if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
         return;
@@ -531,7 +575,7 @@ class _RawTouchGestureDetectorRegionState
           }
         };
 
-  makeGestures(BuildContext context) {
+  makeGestures(BuildContext context, {Set<PointerDeviceKind>? tapDevices}) {
     return <Type, GestureRecognizerFactory>{
       // Official
       TapGestureRecognizer:
@@ -546,6 +590,7 @@ class _RawTouchGestureDetectorRegionState
           GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
               () => DoubleTapGestureRecognizer(), (instance) {
         instance
+          ..supportedDevices = tapDevices
           ..onDoubleTapDown = onDoubleTapDown
           ..onDoubleTap = onDoubleTap;
       }),
@@ -563,6 +608,7 @@ class _RawTouchGestureDetectorRegionState
           GestureRecognizerFactoryWithHandlers<HoldTapMoveGestureRecognizer>(
               () => HoldTapMoveGestureRecognizer(),
               (instance) => instance
+                ..supportedDevices = tapDevices
                 ..onHoldDragStart = onHoldDragStart
                 ..onHoldDragUpdate = onHoldDragUpdate
                 ..onHoldDragCancel = onHoldDragEnd
@@ -571,6 +617,7 @@ class _RawTouchGestureDetectorRegionState
           GestureRecognizerFactoryWithHandlers<DoubleFinerTapGestureRecognizer>(
               () => DoubleFinerTapGestureRecognizer(), (instance) {
         instance
+          ..supportedDevices = tapDevices
           ..onDoubleFinerTap = onDoubleFinerTap
           ..onDoubleFinerTapDown = onDoubleFinerTapDown;
       }),
