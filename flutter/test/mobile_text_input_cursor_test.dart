@@ -7,7 +7,7 @@ import 'mobile_text_input_test.dart' show InputFixture;
 import 'mobile_text_input_context_test.dart' show currentClient;
 
 void main() {
-  testWidgets('floating cursor moves remotely and retires its old text context',
+  testWidgets('floating cursor ignores vertical drift and clears old context',
       verifyFloatingCursor,
       variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   testWidgets('native cursor movement edits the remote insertion point',
@@ -145,6 +145,7 @@ Future<void> verifyFloatingCursor(WidgetTester tester) async {
   await mount(tester, input, editor);
   await input.type(tester, 'hello');
   await floating(tester, 'Start', Offset.zero);
+  await floating(tester, 'Update', const Offset(-24, -24));
   await floating(tester, 'Update', const Offset(-24, 0));
   await floating(tester, 'End', Offset.zero);
   expect(editor.cursor, 3);
@@ -221,6 +222,7 @@ class RemoteEditor {
   }
 
   Future<void> arrow(String key) async {
+    expect(key, anyOf('VK_LEFT', 'VK_RIGHT'));
     final backwards = (key == 'VK_LEFT') != rtl;
     if (backwards && cursor == 0) return;
     // GTK moves by grapheme even when Backspace removes a single mark.

@@ -3483,4 +3483,3 @@ mod tests {
         assert!(super::session_submit_text(super::SessionID::nil(), "hello".into()).is_err());
     }
 }
-
