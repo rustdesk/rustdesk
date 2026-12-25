@@ -3439,17 +3439,97 @@ impl Drop for SessionIdleInhibit {
     }
 }
 
-pub struct WakeLock(Option<keepawake::AwakeHandle>, Option<SessionIdleInhibit>);
+/// GNOME's `gsd-power` clears the X11 DPMS timeouts to 0 when a session idle inhibit
+/// (`org.freedesktop.ScreenSaver.Inhibit` or `org.gnome.SessionManager.Inhibit`) is taken,
+/// but on some versions (e.g. GNOME 46 on Ubuntu 24.04) does not restore them when the
+/// inhibit is released. Remember the pre-inhibit timeouts and put them back on drop if
+/// they are still all zero, so the local display can blank again after the remote session.
+/// Kept as the last field of `WakeLock` so it drops after both inhibitors are released.
+struct X11DpmsRestore(Option<(u32, u32, u32)>);
+
+fn parse_x11_dpms(output: &str) -> Option<(u32, u32, u32)> {
+    let line = output
+        .lines()
+        .find(|l| l.contains("Standby:") && l.contains("Suspend:") && l.contains("Off:"))?;
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let value = |key: &str| -> Option<u32> {
+        let i = tokens.iter().position(|&t| t == key)?;
+        tokens.get(i + 1)?.parse().ok()
+    };
+    Some((value("Standby:")?, value("Suspend:")?, value("Off:")?))
+}
+
+fn x11_dpms() -> Option<(u32, u32, u32)> {
+    if std::env::var_os("DISPLAY").is_none() {
+        return None;
+    }
+    let output = std::process::Command::new("xset").arg("q").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_x11_dpms(&String::from_utf8_lossy(&output.stdout))
+}
+
+impl X11DpmsRestore {
+    fn capture() -> Self {
+        let saved = x11_dpms().filter(|&v| v != (0, 0, 0));
+        if let Some((standby, suspend, off)) = saved {
+            log::info!("wakelock: saved X11 DPMS timeouts {standby}/{suspend}/{off}");
+        }
+        Self(saved)
+    }
+}
+
+impl Drop for X11DpmsRestore {
+    fn drop(&mut self) {
+        if let Some((standby, suspend, off)) = self.0 {
+            // Only repair the desktop's missing restore; never override a deliberate
+            // user change to a different non-zero timeout.
+            if x11_dpms() == Some((0, 0, 0)) {
+                match std::process::Command::new("xset")
+                    .args([
+                        "dpms",
+                        &standby.to_string(),
+                        &suspend.to_string(),
+                        &off.to_string(),
+                    ])
+                    .status()
+                {
+                    Ok(status) if status.success() => {
+                        log::info!(
+                            "wakelock: restored X11 DPMS timeouts {standby}/{suspend}/{off}"
+                        );
+                    }
+                    other => {
+                        log::info!("wakelock: failed to restore X11 DPMS timeouts: {other:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub struct WakeLock(
+    Option<keepawake::AwakeHandle>,
+    Option<SessionIdleInhibit>,
+    X11DpmsRestore,
+);
 
 impl WakeLock {
     pub fn new(display: bool, idle: bool, sleep: bool) -> Self {
+        // Capture before taking the inhibit, which may zero the X11 DPMS timeouts.
+        let dpms = if display {
+            X11DpmsRestore::capture()
+        } else {
+            X11DpmsRestore(None)
+        };
         match keepawake::Builder::new()
             .display(display)
             .idle(idle)
             .sleep(sleep)
             .create()
         {
-            Ok(handle) => WakeLock(Some(handle), None),
+            Ok(handle) => WakeLock(Some(handle), None, dpms),
             Err(err) => {
                 // Not `.ok()`: a discarded error is how a login screen ran with no inhibitor at
                 // all and nobody noticed.
@@ -3481,9 +3561,37 @@ impl WakeLock {
                 } else {
                     None
                 };
-                WakeLock(system, session)
+                WakeLock(system, session, dpms)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod x11_dpms_tests {
+    use super::parse_x11_dpms;
+
+    #[test]
+    fn parse_real_xset_output() {
+        let output = "Screen Saver:\n  prefer blanking:  yes    allow exposures:  yes\n  timeout:  300    cycle:  300\nDPMS (Display Power Management Signaling):\n  Standby: 300    Suspend: 600    Off: 900\n  DPMS is Enabled\n  Monitor is On\n";
+        assert_eq!(parse_x11_dpms(output), Some((300, 600, 900)));
+    }
+
+    #[test]
+    fn parse_zero_and_partial_dpms() {
+        let zero = "DPMS (Display Power Management Signaling):\n  Standby: 0    Suspend: 0    Off: 0\n  DPMS is Enabled\n  Monitor is On\n";
+        assert_eq!(parse_x11_dpms(zero), Some((0, 0, 0)));
+        let partial = "DPMS (Display Power Management Signaling):\n  Standby: 0    Suspend: 0    Off: 900\n  DPMS is Enabled\n  Monitor is On\n";
+        assert_eq!(parse_x11_dpms(partial), Some((0, 0, 900)));
+    }
+
+    #[test]
+    fn parse_missing_or_malformed() {
+        assert_eq!(parse_x11_dpms("Screen Saver:\n  timeout: 300\n"), None);
+        assert_eq!(
+            parse_x11_dpms("DPMS:\n  Standby: x    Suspend: 600    Off: 900\n"),
+            None
+        );
     }
 }
 
