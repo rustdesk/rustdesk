@@ -162,12 +162,17 @@ void main() {
   const displaced = Offset(606, 42);
   const loggedDelay = Duration(milliseconds: 537);
   const filterWindow = Duration(milliseconds: 700);
-  Future<_Ffi> afterMouseClick(WidgetTester tester, Duration delay) async {
+  Future<_Ffi> mountIpad(WidgetTester tester) async {
     final ffi = _Ffi();
     ffi.ffiModel.touchMode = true;
     ffi.cursorModel.inside = true;
     await tester.pumpWidget(RawTouchGestureDetectorRegion(
         ffi: ffi, child: const ColoredBox(color: Colors.black)));
+    return ffi;
+  }
+
+  Future<_Ffi> afterMouseClick(WidgetTester tester, Duration delay) async {
+    final ffi = await mountIpad(tester);
     await tester.tapAt(mousePosition, kind: PointerDeviceKind.mouse);
     await tester.pump(delay);
     ffi.input.shouldIgnoreTouchDown = true;
@@ -196,7 +201,7 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
-  testWidgets('iPad releases a fast drag that crosses pan slop at lift',
+  testWidgets('iPad keeps the first drag origin when a mouse echo overlaps',
       (tester) async {
     final ffi = await afterMouseClick(tester, quickDelay);
     final finger = TestPointer(2);
@@ -206,14 +211,41 @@ void main() {
       send(finger.move(displaced.translate(0, dy)));
       await tester.pump();
     }
+    final echo = TestPointer(3);
+    send(echo.down(mousePosition));
+    send(echo.up());
     // Flutter can deliver a final synthetic move and up in one packet.
-    final last = finger.move(displaced.translate(0, kPanSlop + 1));
+    final last = finger.move(displaced.translate(0, 2 * kPanSlop));
     send(last.copyWith(synthesized: true));
     send(finger.up());
     await tester.pump(kDoubleTapTimeout);
     expect(ffi.input.clicks,
         [('down', MouseButtons.left), ('up', MouseButtons.left)]);
     expect(ffi.input.pressedAt, displaced);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('iPad accepts a finger drag after a nearby mouse drag',
+      (tester) async {
+    final ffi = await mountIpad(tester);
+    const travel = Offset(0, 90);
+    // Outside the mouse filter from down, within double-tap time from up.
+    const dragTime = Duration(milliseconds: 550);
+    const gap = Duration(milliseconds: 250);
+    final mouse =
+        await tester.startGesture(mousePosition, kind: PointerDeviceKind.mouse);
+    await mouse.moveBy(travel);
+    await tester.pump(dragTime);
+    await mouse.up();
+    await tester.pump(gap);
+    final origin = mousePosition + travel;
+    final finger = await tester.startGesture(origin);
+    await tester.pump(kPressTimeout);
+    const step = Offset(0, 20);
+    await finger.moveBy(step);
+    await finger.moveBy(step);
+    await finger.up();
+    await tester.pump(kDoubleTapTimeout);
+    expect(ffi.input.pressedAt, origin);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('iPad ignores a drifting echo and accepts the next tap',

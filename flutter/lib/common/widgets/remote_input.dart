@@ -139,10 +139,14 @@ class _RawTouchGestureDetectorRegionState
   Widget build(BuildContext context) {
     if (_useIosTouchFilter) {
       final tapDevices = PointerDeviceKind.values.toSet();
+      // A mouse drag must not become the first tap of a hold-drag.
+      final holdDevices = tapDevices.toSet();
+      if (!ffiModel.isPeerMobile) holdDevices.remove(PointerDeviceKind.mouse);
       // The child listener runs before tap recognition, which can outlast
       // the mouse filter. Keep long presses and pans eligible.
       return RawGestureDetector(
-        gestures: makeGestures(context, tapDevices: tapDevices),
+        gestures: makeGestures(context,
+            tapDevices: tapDevices, holdDevices: holdDevices),
         child: Listener(
           onPointerDown: (event) {
             if (event.kind != PointerDeviceKind.touch) return;
@@ -156,10 +160,12 @@ class _RawTouchGestureDetectorRegionState
                     localPosition: event.localPosition);
               }
               tapDevices.remove(event.kind);
+              holdDevices.remove(event.kind);
               GestureBinding.instance.gestureArena
                   .add(event.pointer, const _IgnoredMouseTouch());
             } else {
               tapDevices.add(event.kind);
+              holdDevices.add(event.kind);
             }
           },
           child: widget.child,
@@ -589,7 +595,10 @@ class _RawTouchGestureDetectorRegionState
           }
         };
 
-  makeGestures(BuildContext context, {Set<PointerDeviceKind>? tapDevices}) {
+  makeGestures(BuildContext context,
+      {Set<PointerDeviceKind>? tapDevices,
+      Set<PointerDeviceKind>? holdDevices}) {
+    late CustomTouchGestureRecognizer pan;
     return <Type, GestureRecognizerFactory>{
       // Official
       TapGestureRecognizer:
@@ -612,7 +621,14 @@ class _RawTouchGestureDetectorRegionState
           GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
               () => LongPressGestureRecognizer(), (instance) {
         instance
-          ..onLongPressDown = onLongPressDown
+          ..onLongPressDown = (d) {
+            // Long press sees the new contact before pan counts it. An echo
+            // must not replace the origin of a finger still tracked by pan.
+            if (tapDevices?.contains(d.kind) == false && pan.pointerCount > 0) {
+              return;
+            }
+            onLongPressDown(d);
+          }
           ..onLongPressUp = onLongPressUp
           ..onLongPress = onLongPress
           ..onLongPressMoveUpdate = onLongPressMoveUpdate;
@@ -622,7 +638,7 @@ class _RawTouchGestureDetectorRegionState
           GestureRecognizerFactoryWithHandlers<HoldTapMoveGestureRecognizer>(
               () => HoldTapMoveGestureRecognizer(),
               (instance) => instance
-                ..supportedDevices = tapDevices
+                ..supportedDevices = holdDevices
                 ..onHoldDragStart = onHoldDragStart
                 ..onHoldDragUpdate = onHoldDragUpdate
                 ..onHoldDragCancel = onHoldDragEnd
@@ -639,6 +655,7 @@ class _RawTouchGestureDetectorRegionState
           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
               () => CustomTouchGestureRecognizer(), (instance) {
         final filterMouse = tapDevices != null && !ffiModel.isPeerMobile;
+        pan = instance;
         instance
           // RawPointerMouseRegion already handles physical mouse drags.
           ..supportedDevices = filterMouse ? kTouchBasedDeviceKinds : null
