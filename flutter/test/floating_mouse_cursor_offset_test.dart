@@ -201,28 +201,37 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
-  testWidgets('iPad keeps the first drag origin when a mouse echo overlaps',
-      (tester) async {
-    final ffi = await afterMouseClick(tester, quickDelay);
-    final finger = TestPointer(2);
-    final send = tester.binding.handlePointerEvent;
-    send(finger.down(displaced));
-    for (final dy in [kTouchSlop + 1, kTouchSlop + 2]) {
-      send(finger.move(displaced.translate(0, dy)));
-      await tester.pump();
-    }
-    final echo = TestPointer(3);
-    send(echo.down(mousePosition));
-    send(echo.up());
-    // Flutter can deliver a final synthetic move and up in one packet.
-    final last = finger.move(displaced.translate(0, 2 * kPanSlop));
-    send(last.copyWith(synthesized: true));
-    send(finger.up());
-    await tester.pump(kDoubleTapTimeout);
-    expect(ffi.input.clicks,
-        [('down', MouseButtons.left), ('up', MouseButtons.left)]);
-    expect(ffi.input.pressedAt, displaced);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  for (final (echoFirst, delay, secondOrigin) in const [
+    (false, quickDelay, mousePosition),
+    (true, loggedDelay, Offset(350, 42)),
+  ]) {
+    final order = echoFirst ? 'before' : 'after';
+    testWidgets('iPad drag origin when the echo lands $order the finger',
+        (tester) async {
+      final ffi = await afterMouseClick(tester, delay);
+      final first = TestPointer(2);
+      final second = TestPointer(3);
+      final send = tester.binding.handlePointerEvent;
+      send(first.down(displaced));
+      for (final dy in [kTouchSlop + 1, kTouchSlop + 2]) {
+        send(first.move(displaced.translate(0, dy)));
+        await tester.pump();
+      }
+      send(second.down(secondOrigin));
+      final (finger, echo, origin) = echoFirst
+          ? (second, first, secondOrigin)
+          : (first, second, displaced);
+      send(echo.up());
+      // Flutter can deliver a final synthetic move and up in one packet.
+      final last = finger.move(origin.translate(0, 2 * kPanSlop));
+      send(last.copyWith(synthesized: true));
+      send(finger.up());
+      await tester.pump(kDoubleTapTimeout);
+      expect(ffi.input.clicks,
+          [('down', MouseButtons.left), ('up', MouseButtons.left)]);
+      expect(ffi.input.pressedAt, origin);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
 
   testWidgets('iPad accepts a finger drag after a nearby mouse drag',
       (tester) async {

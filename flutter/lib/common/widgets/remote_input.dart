@@ -598,6 +598,7 @@ class _RawTouchGestureDetectorRegionState
   makeGestures(BuildContext context,
       {Set<PointerDeviceKind>? tapDevices,
       Set<PointerDeviceKind>? holdDevices}) {
+    final filterMouse = tapDevices != null && !ffiModel.isPeerMobile;
     late CustomTouchGestureRecognizer pan;
     return <Type, GestureRecognizerFactory>{
       // Official
@@ -620,6 +621,17 @@ class _RawTouchGestureDetectorRegionState
       LongPressGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
               () => LongPressGestureRecognizer(), (instance) {
+        // The first contact may lift before the second starts a gesture.
+        // Pan tracks one contact at tap slop, or none if long press wins.
+        void useRemainingOrigin() {
+          final origin = instance.initialPosition?.local;
+          if (pan.pointerCount <= 1 &&
+              origin != null &&
+              _lastTapDownDetails?.localPosition == origin) {
+            _cacheLongPressPosition = origin;
+          }
+        }
+
         instance
           ..onLongPressDown = (d) {
             // Long press sees the new contact before pan counts it. An echo
@@ -629,6 +641,8 @@ class _RawTouchGestureDetectorRegionState
             }
             onLongPressDown(d);
           }
+          ..onLongPressCancel = filterMouse ? useRemainingOrigin : null
+          ..onLongPressStart = filterMouse ? (_) => useRemainingOrigin() : null
           ..onLongPressUp = onLongPressUp
           ..onLongPress = onLongPress
           ..onLongPressMoveUpdate = onLongPressMoveUpdate;
@@ -654,7 +668,6 @@ class _RawTouchGestureDetectorRegionState
       CustomTouchGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
               () => CustomTouchGestureRecognizer(), (instance) {
-        final filterMouse = tapDevices != null && !ffiModel.isPeerMobile;
         pan = instance;
         instance
           // RawPointerMouseRegion already handles physical mouse drags.
