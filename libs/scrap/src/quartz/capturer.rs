@@ -2,22 +2,31 @@ use std::ptr;
 
 use block::{Block, ConcreteBlock};
 use hbb_common::libc::c_void;
+use hbb_common::log;
 use std::sync::{Arc, Mutex};
 
 use super::config::Config;
 use super::display::Display;
 use super::ffi::*;
 use super::frame::Frame;
+use super::sck::{self, SckCapturer};
+
+enum CaptureBackend {
+    Sck(SckCapturer),
+    CgDisplayStream {
+        stream: CGDisplayStreamRef,
+        queue: DispatchQueue,
+        stopped: Arc<Mutex<bool>>,
+    },
+}
 
 pub struct Capturer {
-    stream: CGDisplayStreamRef,
-    queue: DispatchQueue,
+    backend: CaptureBackend,
 
     width: usize,
     height: usize,
     format: PixelFormat,
     display: Display,
-    stopped: Arc<Mutex<bool>>,
 }
 
 impl Capturer {
@@ -27,8 +36,36 @@ impl Capturer {
         height: usize,
         format: PixelFormat,
         config: Config,
-        handler: F,
+        mut handler: F,
     ) -> Result<Capturer, CGError> {
+        if format == PixelFormat::Argb8888 && !sck::is_disabled_by_env() && sck::is_available() {
+            match SckCapturer::new(display.id(), width, height, &config, handler) {
+                Ok(sck_capturer) => {
+                    log::info!(
+                        "Using ScreenCaptureKit backend for display {} ({}x{})",
+                        display.id(),
+                        width,
+                        height
+                    );
+                    return Ok(Capturer {
+                        backend: CaptureBackend::Sck(sck_capturer),
+                        width,
+                        height,
+                        format,
+                        display,
+                    });
+                }
+                Err((err_code, returned_handler)) => {
+                    log::warn!(
+                        "ScreenCaptureKit init failed for display {} (code={}), falling back to CGDisplayStream",
+                        display.id(),
+                        err_code
+                    );
+                    handler = returned_handler;
+                }
+            }
+        }
+
         let stopped = Arc::new(Mutex::new(false));
         let cloned_stopped = stopped.clone();
         let handler: FrameAvailableHandler = ConcreteBlock::new(move |status, _, surface, _| {
@@ -68,13 +105,15 @@ impl Capturer {
 
         match unsafe { CGDisplayStreamStart(stream) } {
             CGError::Success => Ok(Capturer {
-                stream,
-                queue,
+                backend: CaptureBackend::CgDisplayStream {
+                    stream,
+                    queue,
+                    stopped,
+                },
                 width,
                 height,
                 format,
                 display,
-                stopped,
             }),
             x => Err(x),
         }
@@ -92,20 +131,36 @@ impl Capturer {
     pub fn display(&self) -> Display {
         self.display
     }
+
+    pub fn has_errored(&self) -> bool {
+        match &self.backend {
+            CaptureBackend::Sck(sck) => sck.has_errored(),
+            CaptureBackend::CgDisplayStream { stopped, .. } => {
+                stopped.lock().map(|g| *g).unwrap_or(false)
+            }
+        }
+    }
 }
 
 impl Drop for Capturer {
     fn drop(&mut self) {
-        unsafe {
-            let _ = CGDisplayStreamStop(self.stream);
-            loop {
-                if *self.stopped.lock().unwrap() {
-                    break;
+        if let CaptureBackend::CgDisplayStream {
+            stream,
+            queue,
+            stopped,
+        } = &mut self.backend
+        {
+            unsafe {
+                let _ = CGDisplayStreamStop(*stream);
+                loop {
+                    if *stopped.lock().unwrap() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(30));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(30));
+                CFRelease(*stream);
+                dispatch_release(*queue);
             }
-            CFRelease(self.stream);
-            dispatch_release(self.queue);
         }
     }
 }

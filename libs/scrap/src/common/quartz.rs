@@ -61,7 +61,16 @@ impl crate::TraitCapturer for Capturer {
                         }))
                     }
 
-                    None => Err(io::ErrorKind::WouldBlock.into()),
+                    None => {
+                        if self.inner.has_errored() {
+                            Err(io::Error::new(
+                                io::ErrorKind::Other,
+                                "macOS screen capture stream stopped",
+                            ))
+                        } else {
+                            Err(io::ErrorKind::WouldBlock.into())
+                        }
+                    }
                 }
             }
 

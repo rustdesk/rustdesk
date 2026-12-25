@@ -2,6 +2,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     println,
+    process::Command,
 };
 
 #[cfg(all(target_os = "linux", feature = "linux-pkg-config"))]
@@ -260,8 +261,80 @@ fn main() {
     } else if cfg!(target_os = "macos") {
         // Quartz is second because macOS is the (annoying) exception.
         println!("cargo:rustc-cfg=quartz");
+        build_macos_sck();
     } else if cfg!(unix) {
         // On UNIX we pray that X11 (with XCB) is available.
         println!("cargo:rustc-cfg=x11");
     }
+}
+
+fn build_macos_sck() {
+    let src_dir = env::var_os("CARGO_MANIFEST_DIR").unwrap();
+    let out_dir = env::var_os("OUT_DIR").unwrap();
+    let src_file = Path::new(&src_dir)
+        .join("src")
+        .join("quartz")
+        .join("sck_capture.m");
+    let obj_file = Path::new(&out_dir).join("sck_capture.o");
+    let lib_file = Path::new(&out_dir).join("libscrap_sck.a");
+
+    println!("cargo:rerun-if-changed={}", src_file.display());
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+
+    let mut clang = Command::new("clang");
+    clang.args(["-c", "-fobjc-arc", "-O2"]);
+
+    if let Ok(arch) = env::var("CARGO_CFG_TARGET_ARCH") {
+        let clang_arch = match arch.as_str() {
+            "aarch64" => Some("arm64"),
+            "x86_64" => Some("x86_64"),
+            _ => None,
+        };
+        if let Some(a) = clang_arch {
+            clang.args(["-arch", a]);
+        }
+    }
+
+    if let Ok(deploy_target) = env::var("MACOSX_DEPLOYMENT_TARGET") {
+        if !deploy_target.is_empty() {
+            clang.arg(format!("-mmacosx-version-min={}", deploy_target));
+        }
+    }
+
+    let status = clang
+        .arg(&src_file)
+        .arg("-o")
+        .arg(&obj_file)
+        .status()
+        .expect("failed to invoke clang to compile sck_capture.m");
+    if !status.success() {
+        panic!(
+            "clang failed to compile {} with status {}",
+            src_file.display(),
+            status
+        );
+    }
+
+    let ar_status = Command::new("ar")
+        .args(["rcs"])
+        .arg(&lib_file)
+        .arg(&obj_file)
+        .status()
+        .expect("failed to invoke ar to archive libscrap_sck.a");
+    if !ar_status.success() {
+        panic!(
+            "ar failed to create {} with status {}",
+            lib_file.display(),
+            ar_status
+        );
+    }
+
+    println!(
+        "cargo:rustc-link-search=native={}",
+        Path::new(&out_dir).display()
+    );
+    println!("cargo:rustc-link-lib=static=scrap_sck");
+    println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=framework=CoreMedia");
+    println!("cargo:rustc-link-lib=framework=CoreVideo");
 }
