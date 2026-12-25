@@ -1,94 +1,85 @@
 const PACKETS_PER_SECOND: usize = 100;
-const WINDOWS_AFTER_GAP: usize = 2;
-const START_PACKETS: usize = 2;
+const BUDGET_MS: u64 = 100;
+const RESERVE_MS: u64 = 40;
+const RECOVERY_SECS: usize = 2;
 
+#[derive(Default)]
 pub(super) struct PlaybackBacklog {
-    window: usize,
-    threshold: usize,
-    reserve: usize,
-    remaining: usize,
+    rate: usize,
+    previous_spare: usize,
     min_spare: usize,
+    observed: usize,
+    gap_wait: Option<usize>,
 }
 
 impl PlaybackBacklog {
     pub(super) fn new(hz: u32) -> Self {
-        const BUDGET_MS: u64 = 100;
-        const RESERVE_MS: u64 = 40;
-        let frames = |ms| (u64::from(hz) * ms / super::MILLISECONDS_PER_SECOND as u64) as usize;
         Self {
-            window: hz as usize,
-            threshold: frames(BUDGET_MS) + hz as usize / PACKETS_PER_SECOND,
-            reserve: frames(RESERVE_MS),
-            remaining: hz as usize,
-            min_spare: usize::MAX,
+            rate: hz as usize,
+            ..Self::default()
         }
     }
 
     pub(super) fn discard_frames(&mut self, queued: usize, needed: usize) -> usize {
+        let packet = self.rate / PACKETS_PER_SECOND;
+        let budget = self.frames(BUDGET_MS);
+        let reserve = self.frames(RESERVE_MS);
         let spare = queued.saturating_sub(needed);
-        let packet = self.window / PACKETS_PER_SECOND;
-        let budget = self.threshold - packet;
-        let refill = queued > self.min_spare && spare >= self.threshold;
-        let (mut next, gap) = self.advance(queued, needed, refill);
-        let observed = self.window.saturating_sub(self.remaining);
-        let warmup = START_PACKETS * packet;
-        let starting = self.min_spare == usize::MAX || observed < warmup + needed;
-        if gap || (spare < self.threshold && starting) {
-            // A healthy stream can straddle packet boundaries before a stall.
-            let paced = queued <= packet || (observed > 0 && spare < packet);
-            let credit = if paced { warmup } else { 0 };
-            self.remaining = next.max(self.window - credit);
-            self.min_spare = usize::MAX;
+        self.track_gap(queued, needed, reserve);
+        let previous = std::mem::replace(&mut self.previous_spare, spare);
+        let refill = queued > previous;
+        let over_budget = spare >= budget + packet;
+        self.observe(spare, needed, refill && !over_budget);
+        if self.observed < self.rate || !refill || !over_budget || previous < budget {
             return 0;
         }
-
-        let large = self.threshold + self.reserve;
-        let extra = spare.saturating_sub(self.min_spare);
-        if (next..self.remaining).contains(&self.window) && spare > large {
-            self.remaining = next.saturating_sub(extra.saturating_sub(packet).min(large));
-            self.min_spare = spare;
-            return 0;
+        let mut discard = self.min_spare - reserve;
+        if let Some(wait) = self.gap_wait {
+            // Leave room for one packet inside the budget after an underrun.
+            discard = discard.min(spare - budget + packet);
+            // Count skipped frames toward recovery only in the last 100 ms.
+            if wait >= discard.min(budget) || previous < budget + packet.max(needed) {
+                return 0;
+            }
         }
-        // A draining packet group can look like repeated small refills.
-        if spare < self.threshold && queued > self.min_spare && self.min_spare > budget {
-            let deficit = (self.threshold - spare) as u64 * needed as u64;
-            next = self.remaining + deficit.div_ceil(self.threshold as u64) as usize;
-        } else if self.remaining <= warmup && self.min_spare <= budget {
-            let excess = if refill { spare - budget } else { 0 };
-            next = self.remaining.saturating_sub(needed.min(excess));
-        }
-        self.min_spare = self.min_spare.min(spare);
-        if next > 0 || !refill {
-            self.remaining = next;
-            return 0;
-        }
-        self.remaining = self.window + packet - extra.min(large).saturating_sub(budget);
-        std::mem::replace(&mut self.min_spare, usize::MAX) - self.reserve
+        self.gap_wait = None;
+        self.observed = 0;
+        self.previous_spare -= discard;
+        discard
     }
 
-    // A single batch can feed several callbacks. Only a refill starts the final window.
-    fn advance(&self, queued: usize, needed: usize, refill: bool) -> (usize, bool) {
-        let spare = queued.saturating_sub(needed);
-        let span = WINDOWS_AFTER_GAP * self.window;
-        let grace = span.saturating_sub(self.reserve.max(needed));
-        let before = self.remaining;
-        let mut next = before.saturating_sub(needed);
-        if before > span && queued > 0 {
-            let budget = self.threshold - self.window / PACKETS_PER_SECOND;
-            let near_budget = spare > budget && spare < budget + self.reserve;
-            next = grace.saturating_sub(needed + if near_budget { 0 } else { before - span });
+    fn observe(&mut self, spare: usize, needed: usize, low_refill: bool) {
+        // Measure the minimum in the latter half so split deliveries can settle.
+        self.min_spare = if self.observed < self.rate / 2 {
+            spare
+        } else {
+            self.min_spare.min(spare)
+        };
+        if spare <= self.frames(RESERVE_MS) || (low_refill && self.gap_wait.is_some()) {
+            self.observed = 0;
+        } else if low_refill {
+            self.observed = self.observed.saturating_sub(self.rate / PACKETS_PER_SECOND);
+        } else {
+            self.observed = (self.observed + needed).min(self.rate);
         }
-        // A short interruption can follow sound already played since the stall.
-        if queued < needed && next <= self.window {
-            return (span + self.threshold + self.reserve, true);
+    }
+
+    fn track_gap(&mut self, queued: usize, needed: usize, reserve: usize) {
+        // A short second interruption can be part of the same restart.
+        let dry = queued < needed && self.gap_wait.unwrap_or_default() <= self.rate + reserve;
+        let low = queued <= needed + reserve;
+        let drained = self.observed == self.rate && low;
+        if dry || drained {
+            self.gap_wait = Some(RECOVERY_SECS * self.rate);
+        } else if self.gap_wait == Some(0) && low && queued > self.previous_spare {
+            self.gap_wait = None;
         }
-        if !refill && (next..before).contains(&self.window) {
-            next = before;
+        if let Some(wait) = &mut self.gap_wait {
+            *wait = wait.saturating_sub(queued.min(needed));
         }
-        let gap = queued < needed || (self.min_spare != usize::MAX && spare <= self.reserve);
-        if gap && (before <= self.window || before >= grace) {
-            next = next.max(grace + spare);
-        }
-        (next, gap)
+    }
+
+    fn frames(&self, ms: u64) -> usize {
+        (self.rate as u64 * ms / super::MILLISECONDS_PER_SECOND as u64) as usize
     }
 }
