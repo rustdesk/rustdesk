@@ -845,7 +845,6 @@ pub fn session_input_string(session_id: SessionID, value: String) {
     }
 }
 
-<<<<<<< HEAD
 #[allow(unused_variables)]
 pub fn session_input_mcp_key(
     session_id: SessionID,
