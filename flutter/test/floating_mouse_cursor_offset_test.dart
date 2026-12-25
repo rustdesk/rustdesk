@@ -201,12 +201,16 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
-  for (final (echoFirst, delay, secondOrigin) in const [
-    (false, quickDelay, mousePosition),
-    (true, loggedDelay, Offset(350, 42)),
+  for (final (echoFirst, drift) in const [
+    (false, 0.0),
+    (true, 0.0),
+    (true, kTouchSlop + 1),
+    (true, 24.0),
   ]) {
     final order = echoFirst ? 'before' : 'after';
-    testWidgets('iPad drag origin when the echo lands $order the finger',
+    final delay = echoFirst ? loggedDelay : quickDelay;
+    final secondOrigin = echoFirst ? const Offset(350, 42) : mousePosition;
+    testWidgets('iPad drag origin with echo $order finger and $drift px drift',
         (tester) async {
       final ffi = await afterMouseClick(tester, delay);
       final first = TestPointer(2);
@@ -218,6 +222,11 @@ void main() {
         await tester.pump();
       }
       send(second.down(secondOrigin));
+      if (drift > 0) {
+        // Both contacts cross tap slop before the echo lifts.
+        await tester.pump(kPressTimeout);
+        send(second.move(secondOrigin.translate(0, drift)));
+      }
       final (finger, echo, origin) = echoFirst
           ? (second, first, secondOrigin)
           : (first, second, displaced);
