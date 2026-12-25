@@ -192,6 +192,9 @@ class _RawTouchGestureDetectorRegionState
         return;
       }
       // Mobile, "Mouse mode"
+      if (!inputModel.relativeMouseMode.value) {
+        await ffi.cursorModel.syncIfNeeded();
+      }
       await inputModel.tap(MouseButtons.left);
     }
   }
@@ -224,6 +227,9 @@ class _RawTouchGestureDetectorRegionState
     if (!handleTouch) {
       if (shouldBlockMouseModeEvent()) {
         return;
+      }
+      if (!inputModel.relativeMouseMode.value) {
+        await ffi.cursorModel.syncIfNeeded();
       }
     }
     await inputModel.tap(MouseButtons.left);
@@ -277,6 +283,9 @@ class _RawTouchGestureDetectorRegionState
         if (shouldBlockMouseModeEvent()) {
           return;
         }
+        if (!inputModel.relativeMouseMode.value) {
+          await ffi.cursorModel.syncIfNeeded();
+        }
       }
       await inputModel.tap(MouseButtons.right);
     } else {
@@ -319,6 +328,9 @@ class _RawTouchGestureDetectorRegionState
     final isDesktopInRemoteRect = (isDesktop || isWebDesktop) &&
         ffi.cursorModel.isInRemoteRect(_doubleFinerTapPosition);
     if (isMobileMouseMode || isDesktopInRemoteRect) {
+      if (isMobileMouseMode && !inputModel.relativeMouseMode.value) {
+        await ffi.cursorModel.syncIfNeeded();
+      }
       await inputModel.tap(MouseButtons.right);
     }
   }
@@ -333,6 +345,9 @@ class _RawTouchGestureDetectorRegionState
       if (isSpecialHoldDragActive) return;
       if (!inputModel.keyboardPerm || inputModel.isViewCamera) return;
       _holdDragPressed = true;
+      if (!inputModel.relativeMouseMode.value) {
+        await ffi.cursorModel.syncIfNeeded();
+      }
       await inputModel.sendMouse('down', MouseButtons.left);
     }
   }

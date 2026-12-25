@@ -806,7 +806,8 @@ class FfiModel with ChangeNotifier {
       if (newRect.left != _rect?.left || newRect.top != _rect?.top) {
         parent.target?.cursorModel.updateDisplayOrigin(
             newRect.left, newRect.top,
-            updateCursorPos: updateCursorPos);
+            updateCursorPos: updateCursorPos,
+            width: newRect.width, height: newRect.height);
       }
       _rect = newRect;
       // Await updateViewStyle to ensure view geometry is fully updated before
@@ -2470,7 +2471,7 @@ class CanvasModel with ChangeNotifier {
     if (notify) {
       notifyListeners();
     }
-    if (!isMobile && refreshMousePos) {
+    if (!isMobile && refreshMousePos && parent.target?.inputModel.lastMousePos != Offset.zero) {
       parent.target?.inputModel.refreshMousePos();
     }
     tryUpdateScrollStyle(Duration.zero, style);
@@ -3144,6 +3145,7 @@ class CursorModel with ChangeNotifier {
   Rect? _windowRect;
   List<RemoteWindowCoords> _remoteWindowCoords = [];
   bool gotMouseControl = true;
+  bool _needsCursorSync = false;
   DateTime _lastPeerMouse = DateTime.now()
       .subtract(Duration(milliseconds: 3000 * kMouseControlTimeoutMSec));
   String peerId = '';
@@ -3325,11 +3327,21 @@ class CursorModel with ChangeNotifier {
     if (!_moveLocalIfInRemoteRect(x, y)) {
       return false;
     }
+    _needsCursorSync = false;
     await parent.target?.inputModel.moveMouse(_x, _y);
     return true;
   }
 
   Future<void> syncCursorPosition() async {
+    _needsCursorSync = false;
+    await parent.target?.inputModel.moveMouse(_x, _y);
+  }
+
+  /// Syncs the local cursor position to the remote host once before the first
+  /// mobile mouse-mode button event when initialization skipped moveMouse.
+  Future<void> syncIfNeeded() async {
+    if (!_needsCursorSync) return;
+    _needsCursorSync = false;
     await parent.target?.inputModel.moveMouse(_x, _y);
   }
 
@@ -3382,6 +3394,7 @@ class CursorModel with ChangeNotifier {
   reset() {
     _x = _displayOriginX;
     _y = _displayOriginY;
+    _needsCursorSync = false;
     parent.target?.inputModel.moveMouse(_x, _y);
     parent.target?.canvasModel.reset();
     notifyListeners();
@@ -3478,6 +3491,7 @@ class CursorModel with ChangeNotifier {
       parent.target?.canvasModel.panY(-dy * scale);
     }
 
+    _needsCursorSync = false;
     parent.target?.inputModel.moveMouse(_x, _y);
     notifyListeners();
   }
@@ -3855,13 +3869,22 @@ class CursorModel with ChangeNotifier {
     notifyListeners();
   }
 
-  updateDisplayOrigin(double x, double y, {updateCursorPos = true}) {
+  updateDisplayOrigin(double x, double y,
+      {updateCursorPos = true, double? width, double? height}) {
     _displayOriginX = x;
     _displayOriginY = y;
     if (updateCursorPos) {
-      _x = x + 1;
-      _y = y + 1;
-      parent.target?.inputModel.moveMouse(x, y);
+      final rect = parent.target?.ffiModel.rect;
+      final w = width ?? rect?.width ?? 0;
+      final h = height ?? rect?.height ?? 0;
+      if (w > 0 && h > 0) {
+        _x = x + w / 2;
+        _y = y + h / 2;
+      } else {
+        _x = x + 1;
+        _y = y + 1;
+      }
+      _needsCursorSync = true;
     }
     parent.target?.canvasModel.resetOffset();
     notifyListeners();
@@ -3873,7 +3896,7 @@ class CursorModel with ChangeNotifier {
     _displayOriginY = y;
     _x = xCursor;
     _y = yCursor;
-    parent.target?.inputModel.moveMouse(x, y);
+    _needsCursorSync = true;
     notifyListeners();
   }
 
@@ -3883,6 +3906,7 @@ class CursorModel with ChangeNotifier {
     _image = null;
     _firstUpdateMouseTime = null;
     gotMouseControl = true;
+    _needsCursorSync = false;
     disposeImages();
 
     _clearCache();
