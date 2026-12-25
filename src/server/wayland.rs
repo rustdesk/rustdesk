@@ -711,7 +711,9 @@ pub(super) async fn get_displays_and_primary() -> ResultType<(Vec<DisplayInfo>, 
 
 /// Frees a capture that no video service will take over.
 pub(super) fn clear_unused() {
-    if no_remote_peer() && *ACTIVE_DISPLAY_COUNT.read().unwrap() == 0 {
+    // Held until the capture is freed: a video service counts itself before it takes a capturer.
+    let count = ACTIVE_DISPLAY_COUNT.write().unwrap();
+    if *count == 0 && no_remote_peer() {
         clear();
     }
 }

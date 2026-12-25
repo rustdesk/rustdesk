@@ -2508,12 +2508,19 @@ impl Connection<'_> {
         let delay = super::wayland::is_inited_msg_delay_ms();
         let late = tokio::time::sleep(std::time::Duration::from_millis(delay));
         tokio::pin!(late);
+        // The client drops a connection that sends nothing for 30 s.
+        let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(10));
         let mut msg = Some(msg);
         loop {
             tokio::select! {
                 biased;
                 _ = &mut late, if msg.is_some() => self.send(msg.take().unwrap()).await,
                 res = &mut work => return Some(res),
+                _ = keepalive.tick() => {
+                    let mut msg_out = Message::new();
+                    msg_out.set_test_delay(TestDelay::default());
+                    self.send(msg_out).await;
+                }
                 read = self.stream.next(), if self.login_reads.len() < 64 => {
                     if let Some(Ok(bytes)) = read {
                         self.session_last_recv_time.as_ref().map(|t| *t.lock().unwrap() = Instant::now());
