@@ -21,13 +21,14 @@ const String _kMarker = 'RDMCP_';
 // child PowerShell, so an `exit` in it ends only the child and its code is
 // reported: the Windows terminal does not tell when the shell itself exits.
 // -NonInteractive makes a prompt fail instead of waiting for input that never
-// comes.
+// comes. The ESC \ before the end marker ends an escape sequence that the
+// command left open and that would hide the marker.
 const String _kPowerShell = r"""$__n='{N}';"RDMCP_${__n}_B";"""
     r"""$env:RDMCP_S=[Text.Encoding]::UTF8.GetString("""
     r"""[Convert]::FromBase64String('{S}'));"""
     r"""& (Get-Process -Id $PID).Path -NoProfile -NonInteractive"""
     r""" -EncodedCommand {E};$__c=$LASTEXITCODE;"""
-    r""""RDMCP_${__n}_E${__c}_";exit $__c""";
+    r""""$([char]27)\RDMCP_${__n}_E${__c}_";exit $__c""";
 
 // Runs the command from RDMCP_S, which it removes so that programs the command
 // starts do not inherit it. The child is new, so $Error holds only what the
@@ -65,7 +66,7 @@ const String _kPosix = r"""    set +e; __n={N}; stty -echo -icanon min 1 time 0;
     r"""__s=$(printf '%b' "$(dd bs=1 count={L} 2>/dev/null)"); """
     r"""stty echo icanon; printf 'RDMCP_%s_B\n' "$__n"; """
     r"""(eval "$__s") </dev/null; __c=$?; """
-    r"""printf 'RDMCP_%s_E%s_\n' "$__n" "$__c"; exit $__c""";
+    r"""printf '\033\\RDMCP_%s_E%s_\n' "$__n" "$__c"; exit $__c""";
 
 /// [command] as macOS and Linux get it once [McpCommandOutput.ready]: on one
 /// line, with the escapes of `printf %b`.
@@ -96,8 +97,10 @@ String mcpWrapCommand(String command, String nonce, {required bool windows}) {
 
 // The last alternative is a two-character sequence. It leaves out the
 // introducers of the longer ones, so an unfinished one is not taken for it.
+// A string that the next escape character cuts off ends there.
 final _ansi = RegExp(r'\x1B(?:\[([0-?]*)[ -/]*([@-~])'
-    r'|\][^\x07\x1B]*(?:\x07|\x1B\\)|[PX^_][^\x1B]*\x1B\\|[()*+].'
+    r'|\][^\x07\x1B]*(?:\x07|\x1B\\|(?=\x1B)|$)'
+    r'|[PX^_][^\x1B]*(?:\x1B\\|(?=\x1B)|$)|[()*+].'
     r'|[0-OQ-WYZ\\`-~])');
 // The start of a sequence that the next chunk may complete.
 final _unfinished = RegExp(r'\x1B(?:\[[0-?]*[ -/]*'
@@ -133,6 +136,9 @@ class McpCommandOutput {
 
   final String nonce;
   final int maxChars;
+  final _decoded = StringBuffer();
+  late final _utf8 = const Utf8Decoder(allowMalformed: true)
+      .startChunkedConversion(StringConversionSink.fromStringSink(_decoded));
   String _escape = '';
   String _before = '';
   String _body = '';
@@ -152,15 +158,28 @@ class McpCommandOutput {
   String get _begin => '$_kMarker${nonce}_B';
   String get _end => '$_kMarker${nonce}_E';
 
+  /// Adds terminal data, which can end in the middle of a character.
+  void addBytes(List<int> data) {
+    _utf8.add(data);
+    final text = _decoded.toString();
+    _decoded.clear();
+    add(text);
+  }
+
   void add(String chunk) {
     if (_exitCode != null) return;
     var text = _escape + chunk;
     _escape = '';
     // Keep a sequence split across chunks for the next one.
     final split = _unfinished.firstMatch(text)?.start;
-    if (split != null && text.length - split < 256) {
+    if (split != null) {
       _escape = text.substring(split);
       text = text.substring(0, split);
+      // The content of a long one is dropped either way.
+      if (_escape.length > 256) {
+        _escape = _escape.substring(0, 2) +
+            (_escape.endsWith('\x1B') ? '\x1B' : '');
+      }
     }
     text = mcpStripAnsi(text);
     if (!_started) {
@@ -177,11 +196,12 @@ class McpCommandOutput {
       text = _before.substring(i + _begin.length);
       _before = '';
     }
-    if (_lead) {
-      text = text.replaceFirst(RegExp(r'^[\r\n]+'), '');
-      _lead = text.isEmpty;
-    }
     _body += text;
+    // The rest of the line of the begin marker.
+    if (_lead && _body.contains('\n')) {
+      _body = _body.substring(_body.indexOf('\n') + 1);
+      _lead = false;
+    }
     final end =
         RegExp('${RegExp.escape(_end)}(-?\\d{1,10})_').firstMatch(_body);
     if (end != null) {
@@ -203,16 +223,16 @@ class McpCommandOutput {
       if (finished) _before = '';
       return (text: mcpTerminalText(text).trim(), truncated: false);
     }
-    final keep = _exitCode != null || finished ? 0 : _heldBack();
-    var text = _body.substring(0, _body.length - keep);
+    final keep = _exitCode != null || finished
+        ? 0
+        : _lead
+            ? _body.length
+            : _heldBack();
+    final text = _body.substring(0, _body.length - keep);
     _body = _body.substring(_body.length - keep);
     final truncated = _truncated;
     _truncated = false;
-    text = mcpTerminalText(text);
-    return (
-      text: _exitCode != null || finished ? text.trimRight() : text,
-      truncated: truncated
-    );
+    return (text: mcpTerminalText(text), truncated: truncated);
   }
 
   int _heldBack() {

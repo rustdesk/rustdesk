@@ -888,9 +888,9 @@ class RustDeskMcpBackend implements McpBackend {
     final s = await _writable(sessionId);
     final input = _inputFor(sessionId);
     if (input == null) throw McpToolException(mcpHumanControlMessage);
-    _checkGrant(sessionId, input);
     final platform = await bind.sessionGetPlatform(
         sessionId: UuidValue(sessionId), isRemote: true);
+    _checkGrant(sessionId, input);
     final peerId = s['peer_id'] as String;
     if (_askingCommand ||
         _jobs.values.any((job) => !job.finished && job.peerId == peerId)) {

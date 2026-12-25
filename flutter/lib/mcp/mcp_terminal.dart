@@ -12,9 +12,7 @@ import 'mcp_command.dart';
 import 'mcp_dispatcher.dart';
 import 'mcp_utils.dart';
 
-// Clear of the ids a terminal window numbers its tabs with, should the human
-// open one on this connection while the command runs.
-const int _kTerminalId = 1000;
+const int _kTerminalId = 1;
 const Duration _kOpenTimeout = Duration(seconds: 60);
 const Duration _kControlCheckInterval = Duration(milliseconds: 500);
 
@@ -197,7 +195,7 @@ class McpCommandJob {
         final data = evt['data'];
         if (data is! String) return;
         try {
-          output.add(utf8.decode(base64Decode(data), allowMalformed: true));
+          output.addBytes(base64Decode(data));
         } on FormatException {
           return;
         }

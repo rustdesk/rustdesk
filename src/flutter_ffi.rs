@@ -178,6 +178,7 @@ pub fn session_add_sync(
         is_shared_password,
         conn_token,
         &login_method,
+        false,
     );
     // We can't put the remove call together with `std::env::var("IS_TERMINAL_ADMIN")`.
     // Because there are some `bail!` in `session_add()`, we must make sure `IS_TERMINAL_ADMIN` is removed at last.

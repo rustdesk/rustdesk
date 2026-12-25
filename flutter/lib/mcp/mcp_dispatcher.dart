@@ -787,7 +787,8 @@ class McpDispatcher {
             'remote RustDesk opens terminals for, '
             'usually the signed-in user. The peer needs RustDesk 1.4.1 or '
             'newer with the terminal permission enabled. stdout and stderr '
-            'arrive together as terminal text with escape sequences removed. '
+            'arrive together as terminal text with escape sequences removed; '
+            'on Windows, blank lines can be merged. '
             'There is no input: on Windows a PowerShell prompt fails, elsewhere '
             'reading stdin gets nothing. A program that asks on the terminal '
             'itself, such as sudo, runs until it is stopped. On '
@@ -796,8 +797,7 @@ class McpDispatcher {
             'hidden with `-ErrorAction SilentlyContinue` (use `Ignore` to '
             'leave it out). The command is stopped when agent control ends; '
             'a program it detached from the terminal can go on. One command '
-            'per peer and one approval at a time, and not while a RustDesk '
-            'terminal window to that peer is open. Waits up to `timeout_ms`; '
+            'per peer and one approval at a time. Waits up to `timeout_ms`; '
             'if the command is still running then, or still waiting for '
             'approval, call get_command_output with the returned `job_id`.',
         {

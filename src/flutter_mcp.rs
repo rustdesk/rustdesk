@@ -437,9 +437,8 @@ pub fn remote_action(session_id: SessionID, grant_id: &str, action: &str) -> Str
 
 /// Adds a terminal-only connection for `run_command` to the peer of
 /// `session_id`. It logs in like that session, so the agent never sees the
-/// password. It asks the peer for a service of its own: a terminal service
-/// ends when its last connection closes, so joining the human's would end
-/// their terminal with the command.
+/// password. Neither the connection nor the peer's terminal service is shared
+/// with a terminal window of the human, which would end with the command.
 pub fn add_terminal_session(
     session_id: SessionID,
     grant_id: &str,
@@ -471,17 +470,6 @@ pub fn add_terminal_session(
             lc.get_login_method(),
         )
     };
-    // Sessions of one peer and type share a connection, so a terminal window
-    // to this peer would carry the command and its service.
-    let terminals = || {
-        crate::flutter::sessions::get_session_count(
-            id.clone(),
-            hbb_common::rendezvous_proto::ConnType::TERMINAL,
-        )
-    };
-    if terminals() > 0 {
-        return "A terminal connection to this peer is open, in a RustDesk terminal window or for another command. Close the window or wait for the command, then try again.".into();
-    }
     let terminal = match crate::flutter::session_add(
         &terminal_session_id,
         &id,
@@ -496,20 +484,12 @@ pub fn add_terminal_session(
         false,
         conn_token,
         login_method,
+        true,
     ) {
         Ok(terminal) => terminal,
         Err(e) => return e.to_string(),
     };
-    if !crate::flutter::sessions::get_session_by_session_id(&terminal_session_id)
-        .is_some_and(|current| std::sync::Arc::ptr_eq(&current, &terminal))
-        || terminals() != 1
-    {
-        crate::flutter::sessions::remove_session_by_session_id(&terminal_session_id);
-        return "A terminal connection to this peer was opened meanwhile. Try again.".into();
-    }
-    let mut lc = terminal.lc.write().unwrap();
-    lc.mcp_terminal = true;
-    lc.is_terminal_admin = false;
+    terminal.lc.write().unwrap().is_terminal_admin = false;
     String::new()
 }
 

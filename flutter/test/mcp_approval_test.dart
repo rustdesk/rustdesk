@@ -353,7 +353,7 @@ void main() {
     void send(Map<String, Object> response) =>
         binding.terminal.add(EventToUI.event(
             jsonEncode({'name': 'terminal_response', ...response})));
-    const opened = {'type': 'opened', 'terminal_id': 1000, 'success': true};
+    const opened = {'type': 'opened', 'terminal_id': 1, 'success': true};
 
     test('is not sent when control ended while the terminal opened', () {
       final job = start();
@@ -375,7 +375,7 @@ void main() {
     test('fails when the shell exits before running it', () {
       final job = start();
       send(opened);
-      send({'type': 'closed', 'terminal_id': 1000, 'exit_code': 0});
+      send({'type': 'closed', 'terminal_id': 1, 'exit_code': 0});
       expect(job.state, 'failed');
     });
   });

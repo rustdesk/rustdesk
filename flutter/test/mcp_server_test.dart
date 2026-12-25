@@ -761,7 +761,7 @@ void main() {
       output.add('RDMCP_${nonce}_R\r\n');
       expect(output.ready, isTrue);
       output.add('RDMCP_${nonce}_B\r\nhi\r\nRDMCP_${nonce}_E0_\r\n');
-      expect((output.take().text, output.exitCode), ('hi', 0));
+      expect((output.take().text, output.exitCode), ('hi\n', 0));
     });
 
     test('on Windows the command runs in a child PowerShell', () {
@@ -789,7 +789,61 @@ void main() {
           ..add(stream.substring(0, i))
           ..add(stream.substring(i));
         expect(output.exitCode, 3, reason: 'split at $i');
-        expect(output.take().text, 'line one\nred   gap\n20%',
+        expect(output.take().text, 'line one\nred   gap\n20%\n',
+            reason: 'split at $i');
+      }
+    });
+
+    test('keeps blank lines and spaces of the output, read at any time', () {
+      const stream =
+          'RDMCP_${nonce}_B\r\n\r\nhello  \r\n\r\nRDMCP_${nonce}_E0_\r\n';
+      for (var i = 0; i <= stream.length; i++) {
+        final output = McpCommandOutput(nonce)..add(stream.substring(0, i));
+        final first = output.take().text;
+        output.add(stream.substring(i));
+        expect(first + output.take().text, '\nhello  \n\n',
+            reason: 'split at $i');
+      }
+    });
+
+    test('a character split between two packets stays whole', () {
+      final bytes = utf8.encode('RDMCP_${nonce}_B\r\nč漢\u{1F600}'
+          'RDMCP_${nonce}_E0_');
+      for (var i = 0; i <= bytes.length; i++) {
+        final output = McpCommandOutput(nonce)
+          ..addBytes(bytes.sublist(0, i))
+          ..addBytes(bytes.sublist(i));
+        expect(output.take().text, 'č漢\u{1F600}', reason: 'split at $i');
+      }
+    });
+
+    test('drops a long escape sequence that comes in several packets', () {
+      final output = McpCommandOutput(nonce)
+        ..add('RDMCP_${nonce}_B\r\na\x1b]0;${'t' * 300}')
+        ..add('${'t' * 300}\x1b')
+        ..add('\\b');
+      expect(output.take(finished: true).text, 'ab');
+    });
+
+    test('an escape sequence left open does not hide the end marker', () {
+      for (final windows in [true, false]) {
+        expect(mcpWrapCommand('dir', nonce, windows: windows),
+            contains(windows ? r'$([char]27)\RDMCP_' : r'\033\\RDMCP_%s_E'));
+      }
+      final output = McpCommandOutput(nonce)
+        ..add('RDMCP_${nonce}_B\r\n\x1b]0;hello\r\n')
+        ..add('\x1b\\RDMCP_${nonce}_E0_\r\n');
+      expect((output.take().text, output.exitCode), ('', 0));
+    });
+
+    test('a string that another escape sequence cuts off is dropped', () {
+      const stream = 'RDMCP_${nonce}_B\r\na\x1b]0;hello\x1b]0;title\x1b\\b'
+          '\x1bPhello\x1b[31mc\x1b\\RDMCP_${nonce}_E0_\r\n';
+      for (var i = 0; i <= stream.length; i++) {
+        final output = McpCommandOutput(nonce)
+          ..add(stream.substring(0, i))
+          ..add(stream.substring(i));
+        expect((output.take().text, output.exitCode), ('abc', 0),
             reason: 'split at $i');
       }
     });
@@ -797,7 +851,7 @@ void main() {
     test('a lone escape character does not hide the end marker', () {
       final output = McpCommandOutput(nonce)
         ..add('RDMCP_${nonce}_B\r\na\x1b\r\nRDMCP_${nonce}_E0_\r\n');
-      expect((output.take().text, output.exitCode), ('a', 0));
+      expect((output.take().text, output.exitCode), ('a\n', 0));
     });
 
     test('holds back a partial end marker until it completes', () {

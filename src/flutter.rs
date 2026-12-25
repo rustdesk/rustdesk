@@ -1325,6 +1325,7 @@ pub fn session_add(
     is_shared_password: bool,
     conn_token: Option<String>,
     login_method: &str,
+    mcp_terminal: bool,
 ) -> ResultType<FlutterSession> {
     let conn_type = if is_file_transfer {
         ConnType::FILE_TRANSFER
@@ -1387,6 +1388,7 @@ pub fn session_add(
         conn_token,
         login_method,
     );
+    session.lc.write().unwrap().mcp_terminal = mcp_terminal;
 
     let session = Arc::new(session.clone());
     sessions::insert_session(session_id.to_owned(), conn_type, session.clone());
@@ -2342,10 +2344,15 @@ pub mod sessions {
 
     #[inline]
     pub fn insert_session(session_id: SessionID, conn_type: ConnType, session: FlutterSession) {
+        let mut peer_key = session.get_id();
+        if session.lc.read().unwrap().mcp_terminal {
+            // Nothing else may join the connection of an MCP command.
+            peer_key = format!("{peer_key}/{session_id}");
+        }
         SESSIONS
             .write()
             .unwrap()
-            .entry((session.get_id(), conn_type))
+            .entry((peer_key, conn_type))
             .or_insert_with(|| {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if crate::flutter_mcp::enabled() {
