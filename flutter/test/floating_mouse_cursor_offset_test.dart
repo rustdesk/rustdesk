@@ -47,6 +47,12 @@ class _Input extends Fake implements InputModel {
       clicks.add((type, button));
 
   @override
+  Future<void> tapDown(MouseButtons button) => sendMouse('down', button);
+
+  @override
+  Future<void> tapUp(MouseButtons button) => sendMouse('up', button);
+
+  @override
   Map<String, dynamic>? handleMouse(
     Map<String, dynamic> evt,
     Offset offset, {
@@ -168,9 +174,8 @@ void main() {
     await tester.pump();
   });
 
-  // https://github.com/rustdesk/rustdesk/issues/17834
-  testWidgets('the virtual mouse blocks the canvas only under itself',
-      (tester) async {
+  // The canvas fills the safe area, beside a cutout on the left.
+  Future<_Ffi> pumpBesideCutout(WidgetTester tester) async {
     tester.view.physicalSize = const Size(900, 400);
     tester.view.devicePixelRatio = 1;
     tester.view.padding = const FakeViewPadding(left: 44);
@@ -186,7 +191,13 @@ void main() {
       ),
     ));
     await tester.pump();
-    // The canvas fills the safe area and gets touch positions inside itself.
+    return ffi;
+  }
+
+  // https://github.com/rustdesk/rustdesk/issues/17834
+  testWidgets('the virtual mouse blocks the canvas only under itself',
+      (tester) async {
+    final ffi = await pumpBesideCutout(tester);
     bool blocks(Offset p) => ffi.cursorModel.shouldBlock(p.dx - 44, p.dy);
 
     final body = tester.getCenter(find.byIcon(Icons.drag_indicator));
@@ -195,8 +206,37 @@ void main() {
     await tester.tap(find.byIcon(Icons.close));
     await tester.pump();
     expect(blocks(body + const Offset(30, 0)), isFalse);
+    expect(
+        blocks(tester.getCenter(find.byIcon(Icons.drag_indicator))), isFalse);
 
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a virtual button held for long is released', (tester) async {
+    final ffi = await pumpBesideCutout(tester);
+
+    final body = tester.getTopLeft(find.byType(MouseBody));
+    final finger = await tester.startGesture(body + const Offset(12, 30));
+    await tester.pump(const Duration(seconds: 8));
     await tester.pump();
+    await finger.up();
+    expect(ffi.input.clicks,
+        [('down', MouseButtons.left), ('up', MouseButtons.left)]);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('the small mouse stays on screen at the right edge',
+      (tester) async {
+    await pumpBesideCutout(tester);
+
+    final body = find.byIcon(Icons.drag_indicator);
+    await tester.drag(body, const Offset(900, 0));
+    await tester.pump(const Duration(seconds: 8));
+    await tester.pump();
+    // The big mouse at the edge has its middle at 842.
+    expect(tester.getCenter(body).dx, inExclusiveRange(850, 900));
+
+    await tester.pumpWidget(const SizedBox());
   });
 }
