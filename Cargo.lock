@@ -7073,7 +7073,6 @@ dependencies = [
  "bytes",
  "cc",
  "cfg-if 1.0.0",
- "chrono",
  "cidr-utils",
  "clipboard",
  "clipboard-master",
