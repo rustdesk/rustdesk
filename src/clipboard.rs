@@ -630,6 +630,16 @@ impl ClipboardContext {
         force: bool,
     ) -> ResultType<Vec<ClipboardData>> {
         let _lock = ARBOARD_MTX.lock().unwrap();
+        #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
+        let _pb_lock = {
+            let mut pb_lock = clipboard::platform::unix::macos::lock_pasteboard();
+            if formats.iter().any(|f| matches!(f, ClipboardFormat::FileUrl))
+                && pb_lock.is_rustdesk_file_url_current()
+            {
+                return Ok(vec![]);
+            }
+            pb_lock
+        };
         let data = self.get_formats(formats)?;
         if data.is_empty() {
             return Ok(data);
@@ -676,7 +686,11 @@ impl ClipboardContext {
 
     fn set(&mut self, data: &[ClipboardData]) -> ResultType<()> {
         let _lock = ARBOARD_MTX.lock().unwrap();
+        #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
+        let mut pb_lock = clipboard::platform::unix::macos::lock_pasteboard();
         self.inner.set_formats(data)?;
+        #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
+        pb_lock.clear_file_url_change_count();
         Ok(())
     }
 
@@ -733,6 +747,28 @@ impl ClipboardContext {
     #[cfg(feature = "unix-file-copy-paste")]
     fn try_empty_clipboard_files(&mut self, side: ClipboardSide) {
         let _lock = ARBOARD_MTX.lock().unwrap();
+        #[cfg(target_os = "macos")]
+        let _pb_lock = {
+            let mut pb_lock = clipboard::platform::unix::macos::lock_pasteboard();
+            if pb_lock.is_rustdesk_file_url_current() {
+                match self.inner.set_formats(&[
+                    ClipboardData::Text("".to_string()),
+                    ClipboardData::Special((
+                        RUSTDESK_CLIPBOARD_OWNER_FORMAT.to_owned(),
+                        side.get_owner_data(),
+                    )),
+                ]) {
+                    Ok(()) => {
+                        pb_lock.clear_file_url_change_count();
+                    }
+                    Err(e) => {
+                        log::error!("Failed to empty clipboard files: {}", e);
+                    }
+                }
+                return;
+            }
+            pb_lock
+        };
         if let Ok(data) = self.get_formats(&[ClipboardFormat::FileUrl]) {
             let urls = Self::get_file_urls_set_by_rustdesk(data, side);
             if !urls.is_empty() {

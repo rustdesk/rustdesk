@@ -61,3 +61,97 @@ lazy_static! {
 pub fn get_local_format(remote_id: i32) -> Option<String> {
     REMOTE_FORMAT_MAP.get(&remote_id).map(|s| s.clone())
 }
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) struct OwnedFileUrlChangeCount(Option<isize>);
+
+#[cfg(any(target_os = "macos", test))]
+impl OwnedFileUrlChangeCount {
+    pub(crate) const fn new() -> Self {
+        Self(None)
+    }
+
+    pub(crate) fn record(&mut self, change_count: isize) {
+        self.0 = Some(change_count);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    pub(crate) fn matches_with<F>(&mut self, read_current: F) -> bool
+    where
+        F: FnOnce() -> Option<isize>,
+    {
+        let Some(recorded) = self.0 else {
+            return false;
+        };
+        let Some(current) = read_current() else {
+            return false;
+        };
+        if current == recorded {
+            true
+        } else {
+            self.0 = None;
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OwnedFileUrlChangeCount;
+
+    #[test]
+    fn skips_pasteboard_read_until_change_count_is_recorded_and_clears_when_stale() {
+        let mut owned = OwnedFileUrlChangeCount::new();
+        let mut reads = 0;
+
+        assert!(!owned.matches_with(|| {
+            reads += 1;
+            Some(10)
+        }));
+        assert_eq!(reads, 0);
+
+        owned.record(0);
+        assert!(owned.matches_with(|| {
+            reads += 1;
+            Some(0)
+        }));
+        assert_eq!(reads, 1);
+
+        // Unavailable pasteboard count does not erase a recorded generation.
+        assert!(!owned.matches_with(|| {
+            reads += 1;
+            None
+        }));
+        assert_eq!(reads, 2);
+
+        assert!(!owned.matches_with(|| {
+            reads += 1;
+            Some(1)
+        }));
+        assert_eq!(reads, 3);
+
+        // Stale entry is cleared, so subsequent checks do not read the pasteboard.
+        assert!(!owned.matches_with(|| {
+            reads += 1;
+            Some(1)
+        }));
+        assert_eq!(reads, 3);
+    }
+
+    #[test]
+    fn clear_resets_recorded_change_count() {
+        let mut owned = OwnedFileUrlChangeCount::new();
+        owned.record(11);
+        owned.clear();
+
+        let mut reads = 0;
+        assert!(!owned.matches_with(|| {
+            reads += 1;
+            Some(11)
+        }));
+        assert_eq!(reads, 0);
+    }
+}

@@ -5,7 +5,8 @@ use super::{
 };
 use crate::{
     platform::unix::{
-        filetype::FileDescription, FILECONTENTS_FORMAT_NAME, FILEDESCRIPTORW_FORMAT_NAME,
+        filetype::FileDescription, OwnedFileUrlChangeCount, FILECONTENTS_FORMAT_NAME,
+        FILEDESCRIPTORW_FORMAT_NAME,
     },
     send_data, ClipboardFile, CliprdrError, CliprdrServiceContext, ProgressPercent,
 };
@@ -18,7 +19,7 @@ use std::{
     path::Path,
     sync::{
         mpsc::{channel, Receiver, RecvTimeoutError, Sender},
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
     },
     thread,
     time::Duration,
@@ -27,6 +28,8 @@ use std::{
 lazy_static::lazy_static! {
     static ref PASTE_OBSERVER_INFO: Arc<Mutex<Option<PasteObserverInfo>>> = Default::default();
 }
+static PASTEBOARD_STATE: Mutex<OwnedFileUrlChangeCount> =
+    Mutex::new(OwnedFileUrlChangeCount::new());
 
 pub const TEMP_FILE_PREFIX: &str = ".rustdesk_";
 
@@ -309,19 +312,22 @@ impl PasteboardContext {
             )]);
             let item = objc2_app_kit::NSPasteboardItem::new();
             item.setDataProvider_forTypes(&ProtocolObject::from_id(provider), &types);
+            let mut owned = PASTEBOARD_STATE.lock().unwrap();
             // Universal Clipboard would hand the placeholder to the user's other Macs, where it
             // replaces the file they copied.
-            self.pasteboard.prepareForNewContentsWithOptions(
+            let change_count = self.pasteboard.prepareForNewContentsWithOptions(
                 NSPasteboardContentsOptions::NSPasteboardContentsCurrentHostOnly,
             );
             if !self
                 .pasteboard
                 .writeObjects(&Id::cast(NSArray::from_vec(vec![item])))
             {
+                owned.clear();
                 return Err(CliprdrError::CommonError {
                     description: "failed to write objects".to_string(),
                 });
             }
+            owned.record(change_count);
         }
         Ok(())
     }
@@ -449,4 +455,118 @@ pub fn create_pasteboard_context() -> ResultType<Box<PasteboardContext>> {
     });
     context.init();
     Ok(context)
+}
+
+pub struct PasteboardLock(MutexGuard<'static, OwnedFileUrlChangeCount>);
+
+impl PasteboardLock {
+    pub fn is_rustdesk_file_url_current(&mut self) -> bool {
+        self.matches_pasteboard_with(|| {
+            autoreleasepool(|_| unsafe {
+                let pasteboard: Option<Id<NSPasteboard>> =
+                    msg_send_id![NSPasteboard::class(), generalPasteboard];
+                pasteboard.map(|pb| pb.changeCount())
+            })
+        })
+    }
+
+    pub fn clear_file_url_change_count(&mut self) {
+        self.0.clear();
+    }
+
+    fn matches_pasteboard_with<F>(&mut self, read_current: F) -> bool
+    where
+        F: FnOnce() -> Option<isize>,
+    {
+        self.0.matches_with(read_current)
+    }
+}
+
+pub fn lock_pasteboard() -> PasteboardLock {
+    PasteboardLock(PASTEBOARD_STATE.lock().unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2::msg_send;
+
+    #[test]
+    fn change_count_check_skips_lazy_provider_until_external_read() {
+        struct TempFileGuard(String);
+        impl Drop for TempFileGuard {
+            fn drop(&mut self) {
+                if let Err(e) = std::fs::remove_file(&self.0) {
+                    eprintln!("failed to remove temp file {}: {e}", self.0);
+                }
+            }
+        }
+
+        struct UniquePasteboardGuard(Id<NSPasteboard>);
+        impl Drop for UniquePasteboardGuard {
+            fn drop(&mut self) {
+                PASTEBOARD_STATE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                let _: () = unsafe { msg_send![&*self.0, releaseGlobally] };
+            }
+        }
+
+        let pasteboard: Option<Id<NSPasteboard>> =
+            unsafe { msg_send_id![NSPasteboard::class(), pasteboardWithUniqueName] };
+        let pasteboard = pasteboard.expect("failed to create unique pasteboard");
+        let _pb_guard = UniquePasteboardGuard(pasteboard.clone());
+        let (tx, rx) = channel();
+        let (tx_paste_task, rx_paste_task) = channel();
+        let context = PasteboardContext {
+            pasteboard: pasteboard.clone(),
+            observer: Arc::new(Mutex::new(PasteObserver::new())),
+            tx_handle: Some(ContextInfo {
+                tx,
+                handle: thread::spawn(|| {}),
+            }),
+            tx_remove_file: None,
+            remove_file_handle: None,
+            tx_paste_task,
+            paste_task: Arc::new(Mutex::new(PasteTask::new(rx_paste_task))),
+        };
+
+        let before_count = PasteboardContext::temp_files_count();
+        autoreleasepool(|_| {
+            context
+                .set_clipboard_item(context.tx_handle.as_ref().unwrap(), 9, 7)
+                .unwrap();
+        });
+
+        let tracked = {
+            let mut pb_lock = lock_pasteboard();
+            pb_lock.matches_pasteboard_with(|| Some(unsafe { pasteboard.changeCount() }))
+        };
+        assert!(tracked, "written lazy item should be tracked");
+        assert!(
+            rx.try_recv().is_err(),
+            "changeCount check must not invoke lazy file-url provider"
+        );
+        assert_eq!(PasteboardContext::temp_files_count(), before_count);
+
+        let url = unsafe { pasteboard.stringForType(NSPasteboardTypeFileURL) }
+            .expect("external read should resolve lazy file URL")
+            .to_string();
+        let task_info = rx
+            .try_recv()
+            .expect("external read should notify provider channel")
+            .expect("provider should create placeholder file");
+        let _guard = TempFileGuard(task_info.source_path.clone());
+
+        assert!(url.ends_with(&task_info.source_path));
+        assert!(Path::new(&task_info.source_path).exists());
+
+        let still_tracked = {
+            let mut pb_lock = lock_pasteboard();
+            pb_lock.clear_file_url_change_count();
+            pb_lock.matches_pasteboard_with(|| Some(unsafe { pasteboard.changeCount() }))
+        };
+        assert!(!still_tracked);
+    }
 }
