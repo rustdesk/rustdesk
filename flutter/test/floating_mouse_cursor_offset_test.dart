@@ -244,24 +244,26 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
-  testWidgets('iPad drag ignores a second finger in the margin',
-      (tester) async {
-    final ffi = await mountIpad(tester);
-    ffi.cursorModel.remoteRect = const Rect.fromLTWH(0, 75, 800, 450);
-    const origin = Offset(350, 180);
-    const drift = Offset(0, kTouchSlop + 2);
-    await ffi.cursorModel.move(mousePosition.dx, origin.dy);
-    final finger = await tester.startGesture(origin);
-    await tester.pump(kPressTimeout);
-    await finger.moveBy(drift);
-    final other = await tester.startGesture(displaced);
-    await other.moveBy(drift);
-    await other.up();
-    await finger.moveBy(const Offset(0, 2 * kPanSlop));
-    await finger.up();
-    await tester.pump(kDoubleTapTimeout);
-    expect(ffi.input.pressedAt, origin);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  for (final kind in [PointerDeviceKind.touch, PointerDeviceKind.stylus]) {
+    testWidgets('iPad finger drag ignores a ${kind.name} in the margin',
+        (tester) async {
+      final ffi = await mountIpad(tester);
+      ffi.cursorModel.remoteRect = const Rect.fromLTWH(0, 75, 800, 450);
+      const origin = Offset(350, 180);
+      const drift = Offset(0, kTouchSlop + 2);
+      await ffi.cursorModel.move(mousePosition.dx, origin.dy);
+      final finger = await tester.startGesture(origin);
+      await tester.pump(kPressTimeout);
+      await finger.moveBy(drift);
+      final other = await tester.startGesture(displaced, kind: kind);
+      await other.moveBy(drift);
+      await other.up();
+      await finger.moveBy(const Offset(0, 2 * kPanSlop));
+      await finger.up();
+      await tester.pump(kDoubleTapTimeout);
+      expect(ffi.input.pressedAt, origin);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
 
   testWidgets('iPad accepts a finger drag after a nearby mouse drag',
       (tester) async {
