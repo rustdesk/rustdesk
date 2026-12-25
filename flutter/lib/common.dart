@@ -1989,17 +1989,16 @@ Future<Offset?> _adjustRestoreMainWindowOffset(
         // window_size measures y from the top of the highest display.
         windowRect = windowRect.translate(0, screens.first.frame.top);
       }
-      if (titleBarOnly) {
-        // A window is moved by its title bar. After a display layout change
-        // the rest of it can still be on a display while the title bar is not.
-        // The frame is in physical pixels on Windows.
-        final scale =
-            isWindows ? screens.map((e) => e.scaleFactor).reduce(max) : 1.0;
-        windowRect = windowRect.topLeft &
-            Size(width, min(height, kDesktopRemoteTabBarHeight * scale));
-      }
       bool isVisible = false;
       for (final screen in screens) {
+        if (titleBarOnly) {
+          // A window is moved by its title bar. After a display layout change
+          // the rest of it can still be on a display while the title bar is
+          // not. The frame is in physical pixels on Windows.
+          final scale = isWindows ? screen.scaleFactor : 1.0;
+          windowRect = windowRect.topLeft &
+              Size(width, min(height, kDesktopRemoteTabBarHeight * scale));
+        }
         final intersection = windowRect.intersect(screen.visibleFrame);
         if (intersection.width >= 10.0 && intersection.height >= 10.0) {
           isVisible = true;
