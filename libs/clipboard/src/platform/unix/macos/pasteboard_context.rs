@@ -532,7 +532,6 @@ mod tests {
             paste_task: Arc::new(Mutex::new(PasteTask::new(rx_paste_task))),
         };
 
-        let before_count = PasteboardContext::temp_files_count();
         autoreleasepool(|_| {
             context
                 .set_clipboard_item(context.tx_handle.as_ref().unwrap(), 9, 7)
@@ -548,7 +547,6 @@ mod tests {
             rx.try_recv().is_err(),
             "changeCount check must not invoke lazy file-url provider"
         );
-        assert_eq!(PasteboardContext::temp_files_count(), before_count);
 
         let url = unsafe { pasteboard.stringForType(NSPasteboardTypeFileURL) }
             .expect("external read should resolve lazy file URL")

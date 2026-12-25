@@ -762,7 +762,12 @@ impl ClipboardContext {
                         pb_lock.clear_file_url_change_count();
                     }
                     Err(e) => {
-                        log::error!("Failed to empty clipboard files: {}", e);
+                        hbb_common::throttled_log!(
+                            Duration::from_secs(5),
+                            error,
+                            "Failed to empty clipboard files: {}",
+                            e
+                        );
                     }
                 }
                 return;

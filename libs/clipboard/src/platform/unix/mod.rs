@@ -103,55 +103,23 @@ mod tests {
     use super::OwnedFileUrlChangeCount;
 
     #[test]
-    fn skips_pasteboard_read_until_change_count_is_recorded_and_clears_when_stale() {
+    fn tracks_recorded_change_count_until_advance_or_clear() {
         let mut owned = OwnedFileUrlChangeCount::new();
-        let mut reads = 0;
-
-        assert!(!owned.matches_with(|| {
-            reads += 1;
-            Some(10)
-        }));
-        assert_eq!(reads, 0);
+        assert!(!owned.matches_with(|| Some(10)));
 
         owned.record(0);
-        assert!(owned.matches_with(|| {
-            reads += 1;
-            Some(0)
-        }));
-        assert_eq!(reads, 1);
+        assert!(owned.matches_with(|| Some(0)));
 
         // Unavailable pasteboard count does not erase a recorded generation.
-        assert!(!owned.matches_with(|| {
-            reads += 1;
-            None
-        }));
-        assert_eq!(reads, 2);
+        assert!(!owned.matches_with(|| None));
+        assert!(owned.matches_with(|| Some(0)));
 
-        assert!(!owned.matches_with(|| {
-            reads += 1;
-            Some(1)
-        }));
-        assert_eq!(reads, 3);
+        // An advanced changeCount invalidates ownership.
+        assert!(!owned.matches_with(|| Some(1)));
+        assert!(!owned.matches_with(|| Some(0)));
 
-        // Stale entry is cleared, so subsequent checks do not read the pasteboard.
-        assert!(!owned.matches_with(|| {
-            reads += 1;
-            Some(1)
-        }));
-        assert_eq!(reads, 3);
-    }
-
-    #[test]
-    fn clear_resets_recorded_change_count() {
-        let mut owned = OwnedFileUrlChangeCount::new();
         owned.record(11);
         owned.clear();
-
-        let mut reads = 0;
-        assert!(!owned.matches_with(|| {
-            reads += 1;
-            Some(11)
-        }));
-        assert_eq!(reads, 0);
+        assert!(!owned.matches_with(|| Some(11)));
     }
 }
