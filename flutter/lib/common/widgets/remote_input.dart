@@ -323,14 +323,14 @@ class _RawTouchGestureDetectorRegionState
   }
 
   // for mobiles
-  onLongPress() async {
+  onLongPress([LongPressStartDetails? details]) async {
     if (isNotTouchBasedDevice()) {
       return;
     }
     if (!ffi.ffiModel.isPeerMobile) {
       if (handleTouch) {
-        final isMoved = await ffi.cursorModel
-            .move(_cacheLongPressPosition.dx, _cacheLongPressPosition.dy);
+        final origin = details?.localPosition ?? _cacheLongPressPosition;
+        final isMoved = await ffi.cursorModel.move(origin.dx, origin.dy);
         if (!isMoved) {
           return;
         }
@@ -651,13 +651,18 @@ class _RawTouchGestureDetectorRegionState
         press = instance;
         instance
           ..onLongPressDown = (d) {
-            if (tapDevices?.contains(d.kind) == false && pan.pointerCount > 0) {
+            if (filterMouse &&
+                pan.pointerCount > 0 &&
+                d.kind == PointerDeviceKind.touch &&
+                (!tapDevices.contains(d.kind) ||
+                    _lastTapDownDetails?.kind == d.kind)) {
               return;
             }
             onLongPressDown(d);
           }
           ..onLongPressUp = onLongPressUp
-          ..onLongPress = onLongPress
+          ..onLongPressStart = filterMouse ? onLongPress : null
+          ..onLongPress = filterMouse ? null : onLongPress
           ..onLongPressMoveUpdate = onLongPressMoveUpdate;
       }),
       // Customized
