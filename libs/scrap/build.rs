@@ -280,26 +280,43 @@ fn build_macos_sck() {
 
     println!("cargo:rerun-if-changed={}", src_file.display());
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+    println!("cargo:rerun-if-env-changed=CC");
+    println!("cargo:rerun-if-env-changed=AR");
+    println!("cargo:rerun-if-env-changed=SDKROOT");
 
-    let mut clang = Command::new("clang");
+    let cc = env::var("CC").unwrap_or_else(|_| "clang".to_string());
+    let ar = env::var("AR").unwrap_or_else(|_| "ar".to_string());
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+
+    let mut clang = Command::new(&cc);
     clang.args(["-c", "-fobjc-arc", "-O2"]);
 
-    if let Ok(arch) = env::var("CARGO_CFG_TARGET_ARCH") {
-        let clang_arch = match arch.as_str() {
-            "aarch64" => Some("arm64"),
-            "x86_64" => Some("x86_64"),
-            _ => None,
-        };
-        if let Some(a) = clang_arch {
-            clang.args(["-arch", a]);
+    let clang_arch = match target_arch.as_str() {
+        "aarch64" => Some("arm64"),
+        "x86_64" => Some("x86_64"),
+        _ => None,
+    };
+    if let Some(a) = clang_arch {
+        clang.args(["-arch", a]);
+    }
+
+    if let Ok(sdkroot) = env::var("SDKROOT") {
+        if !sdkroot.is_empty() {
+            clang.args(["-isysroot", &sdkroot]);
         }
     }
 
-    if let Ok(deploy_target) = env::var("MACOSX_DEPLOYMENT_TARGET") {
-        if !deploy_target.is_empty() {
-            clang.arg(format!("-mmacosx-version-min={}", deploy_target));
-        }
-    }
+    let deploy_target = env::var("MACOSX_DEPLOYMENT_TARGET")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| {
+            if target_arch == "aarch64" {
+                "11.0".to_string()
+            } else {
+                "10.14".to_string()
+            }
+        });
+    clang.arg(format!("-mmacosx-version-min={}", deploy_target));
 
     let status = clang
         .arg(&src_file)
@@ -315,7 +332,7 @@ fn build_macos_sck() {
         );
     }
 
-    let ar_status = Command::new("ar")
+    let ar_status = Command::new(&ar)
         .args(["rcs"])
         .arg(&lib_file)
         .arg(&obj_file)

@@ -1,5 +1,7 @@
-use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use hbb_common::libc::c_void;
+use hbb_common::log;
 
 use super::config::Config;
 use super::frame::Frame;
@@ -13,8 +15,6 @@ type SckFrameCallback = unsafe extern "C" fn(
 );
 
 extern "C" {
-    fn scrap_sck_is_available() -> bool;
-
     fn scrap_sck_create(
         display_id: u32,
         width: usize,
@@ -50,7 +50,9 @@ unsafe extern "C" fn frame_trampoline<F: Fn(Frame) + 'static>(
         return;
     }
     let ctx = &*(user_data as *const CallbackContext<F>);
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    // Guard against unwinding across `extern "C"` in dev/unwind builds
+    // (release builds use `panic = "abort"` so panics abort there directly).
+    if catch_unwind(AssertUnwindSafe(|| {
         if let Some(frame) = Frame::from_sck_bgra(
             base_address,
             width,
@@ -61,7 +63,11 @@ unsafe extern "C" fn frame_trampoline<F: Fn(Frame) + 'static>(
         ) {
             (ctx.handler)(frame);
         }
-    }));
+    }))
+    .is_err()
+    {
+        log::error!("ScreenCaptureKit frame handler panicked");
+    }
 }
 
 pub fn is_disabled_by_env() -> bool {
@@ -71,10 +77,6 @@ pub fn is_disabled_by_env() -> bool {
             v == "1" || v.eq_ignore_ascii_case("true")
         })
         .unwrap_or(false)
-}
-
-pub fn is_available() -> bool {
-    unsafe { scrap_sck_is_available() }
 }
 
 pub struct SckCapturer {
@@ -112,6 +114,9 @@ impl SckCapturer {
                 height,
                 config.queue_length as i32,
                 config.cursor,
+                // SCStreamConfiguration.scalesToFit scales the captured display
+                // to the configured output width/height; Config.letterbox has no
+                // direct equivalent on ScreenCaptureKit.
                 true,
                 config.throttle,
                 frame_trampoline::<F>,

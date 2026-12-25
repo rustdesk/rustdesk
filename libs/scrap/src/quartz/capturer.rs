@@ -38,7 +38,7 @@ impl Capturer {
         config: Config,
         mut handler: F,
     ) -> Result<Capturer, CGError> {
-        if format == PixelFormat::Argb8888 && !sck::is_disabled_by_env() && sck::is_available() {
+        if format == PixelFormat::Argb8888 && !sck::is_disabled_by_env() {
             match SckCapturer::new(display.id(), width, height, &config, handler) {
                 Ok(sck_capturer) => {
                     log::info!(
@@ -135,9 +135,8 @@ impl Capturer {
     pub fn has_errored(&self) -> bool {
         match &self.backend {
             CaptureBackend::Sck(sck) => sck.has_errored(),
-            CaptureBackend::CgDisplayStream { stopped, .. } => {
-                stopped.lock().map(|g| *g).unwrap_or(false)
-            }
+            // Preserve existing CGDisplayStream behavior when SCK is disabled or fell back.
+            CaptureBackend::CgDisplayStream { .. } => false,
         }
     }
 }

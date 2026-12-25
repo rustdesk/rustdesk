@@ -37,6 +37,8 @@ enum {
     SCRAP_SCK_ERR_ADD_OUTPUT_FAILED = -6,
     SCRAP_SCK_ERR_START_TIMEOUT = -7,
     SCRAP_SCK_ERR_START_FAILED = -8,
+    SCRAP_SCK_ERR_MAIN_THREAD = -9,
+    SCRAP_SCK_ERR_EXCEPTION = -10,
 };
 
 #if SCRAP_HAS_SCK
@@ -80,6 +82,8 @@ API_AVAILABLE(macos(12.3))
 @property(nonatomic, strong) dispatch_queue_t sampleQueue;
 @property(nonatomic, assign) scrap_sck_frame_cb callback;
 @property(nonatomic, assign) void *userData;
+@property(nonatomic, assign) size_t expectedWidth;
+@property(nonatomic, assign) size_t expectedHeight;
 @end
 
 API_AVAILABLE(macos(12.3))
@@ -87,7 +91,9 @@ API_AVAILABLE(macos(12.3))
 
 - (instancetype)initWithCallback:(scrap_sck_frame_cb)callback
                         userData:(void *)userData
-                     sampleQueue:(dispatch_queue_t)sampleQueue {
+                     sampleQueue:(dispatch_queue_t)sampleQueue
+                   expectedWidth:(size_t)expectedWidth
+                  expectedHeight:(size_t)expectedHeight {
     self = [super init];
     if (self != nil) {
         atomic_init(&_stopped, false);
@@ -95,6 +101,8 @@ API_AVAILABLE(macos(12.3))
         _callback = callback;
         _userData = userData;
         _sampleQueue = sampleQueue;
+        _expectedWidth = expectedWidth;
+        _expectedHeight = expectedHeight;
     }
     return self;
 }
@@ -114,51 +122,60 @@ API_AVAILABLE(macos(12.3))
     }
 
     @autoreleasepool {
-        CFArrayRef attachments =
-            CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
-        if (attachments != NULL && CFArrayGetCount(attachments) > 0) {
-            CFDictionaryRef attachment =
-                (CFDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
-            NSString *statusKey = scrap_sck_frame_info_status_key();
-            if (attachment != NULL && statusKey != nil) {
-                NSNumber *statusNum = (__bridge NSNumber *)CFDictionaryGetValue(
-                    attachment, (__bridge const void *)statusKey);
-                if (statusNum != nil) {
-                    SCFrameStatus status =
-                        (SCFrameStatus)[statusNum integerValue];
-                    if (status != SCFrameStatusComplete &&
-                        status != SCFrameStatusStarted) {
-                        return;
+        @try {
+            CFArrayRef attachments =
+                CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+            if (attachments != NULL && CFArrayGetCount(attachments) > 0) {
+                CFDictionaryRef attachment =
+                    (CFDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
+                NSString *statusKey = scrap_sck_frame_info_status_key();
+                if (attachment != NULL && statusKey != nil) {
+                    NSNumber *statusNum = (__bridge NSNumber *)CFDictionaryGetValue(
+                        attachment, (__bridge const void *)statusKey);
+                    if (statusNum != nil) {
+                        SCFrameStatus status =
+                            (SCFrameStatus)[statusNum integerValue];
+                        if (status != SCFrameStatusComplete) {
+                            return;
+                        }
                     }
                 }
             }
+
+            CVImageBufferRef imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+            if (imageBuffer == NULL) {
+                return;
+            }
+
+            CVReturn lockResult =
+                CVPixelBufferLockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
+            if (lockResult != kCVReturnSuccess) {
+                return;
+            }
+
+            const uint8_t *baseAddress =
+                (const uint8_t *)CVPixelBufferGetBaseAddress(imageBuffer);
+            size_t width = CVPixelBufferGetWidth(imageBuffer);
+            size_t height = CVPixelBufferGetHeight(imageBuffer);
+            size_t bytesPerRow = CVPixelBufferGetBytesPerRow(imageBuffer);
+
+            if (width != _expectedWidth || height != _expectedHeight) {
+                // Display mode / HiDPI scale changed mid-stream: signal an error
+                // so the upper layer rebuilds the capturer at the new dimensions
+                // instead of silently cropping or padding.
+                atomic_store_explicit(&_streamErrored, true, memory_order_release);
+            } else if (baseAddress != NULL && width > 0 && height > 0 &&
+                       bytesPerRow >= width * 4 &&
+                       !atomic_load_explicit(&_stopped, memory_order_acquire) &&
+                       _callback != NULL) {
+                _callback(baseAddress, width, height, bytesPerRow, _userData);
+            }
+
+            CVPixelBufferUnlockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
+        } @catch (NSException *exception) {
+            atomic_store_explicit(&_streamErrored, true, memory_order_release);
+            NSLog(@"[scrap/sck] ObjC exception in sample callback: %@", exception);
         }
-
-        CVImageBufferRef imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
-        if (imageBuffer == NULL) {
-            return;
-        }
-
-        CVReturn lockResult =
-            CVPixelBufferLockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
-        if (lockResult != kCVReturnSuccess) {
-            return;
-        }
-
-        const uint8_t *baseAddress =
-            (const uint8_t *)CVPixelBufferGetBaseAddress(imageBuffer);
-        size_t width = CVPixelBufferGetWidth(imageBuffer);
-        size_t height = CVPixelBufferGetHeight(imageBuffer);
-        size_t bytesPerRow = CVPixelBufferGetBytesPerRow(imageBuffer);
-
-        if (baseAddress != NULL && width > 0 && height > 0 &&
-            bytesPerRow >= width * 4 &&
-            !atomic_load_explicit(&_stopped, memory_order_acquire) &&
-            _callback != NULL) {
-            _callback(baseAddress, width, height, bytesPerRow, _userData);
-        }
-
-        CVPixelBufferUnlockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
     }
 }
 
@@ -208,192 +225,213 @@ void *scrap_sck_create(
 
 #if SCRAP_HAS_SCK
     @autoreleasepool {
-        if (!scrap_sck_is_available()) {
-            return NULL;
-        }
-        if (callback == NULL || width == 0 || height == 0) {
-            if (out_error_code != NULL) {
-                *out_error_code = SCRAP_SCK_ERR_INVALID_ARGS;
-            }
-            return NULL;
-        }
-
-        if (@available(macOS 12.3, *)) {
-            Class shareableContentClass = NSClassFromString(@"SCShareableContent");
-            Class contentFilterClass = NSClassFromString(@"SCContentFilter");
-            Class streamConfigClass = NSClassFromString(@"SCStreamConfiguration");
-            Class streamClass = NSClassFromString(@"SCStream");
-            if (shareableContentClass == Nil || contentFilterClass == Nil ||
-                streamConfigClass == Nil || streamClass == Nil) {
-                return NULL;
-            }
-
-            __block SCShareableContent *shareableContent = nil;
-            __block NSError *contentError = nil;
-            dispatch_semaphore_t contentSem = dispatch_semaphore_create(0);
-
-            [shareableContentClass
-                getShareableContentExcludingDesktopWindows:NO
-                                       onScreenWindowsOnly:YES
-                                         completionHandler:^(
-                                             SCShareableContent *content,
-                                             NSError *error) {
-                                             shareableContent = content;
-                                             contentError = error;
-                                             dispatch_semaphore_signal(contentSem);
-                                         }];
-
-            dispatch_time_t contentTimeout =
-                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC));
-            if (dispatch_semaphore_wait(contentSem, contentTimeout) != 0) {
+        @try {
+            if ([NSThread isMainThread]) {
+                // Avoid blocking the UI/main thread with synchronous SCK semaphores
+                // (e.g. permission probes called from Flutter's platform thread).
                 if (out_error_code != NULL) {
-                    *out_error_code = SCRAP_SCK_ERR_CONTENT_TIMEOUT;
+                    *out_error_code = SCRAP_SCK_ERR_MAIN_THREAD;
                 }
                 return NULL;
             }
-
-            if (contentError != nil || shareableContent == nil) {
-                NSLog(@"[scrap/sck] getShareableContent failed: %@", contentError);
+            if (!scrap_sck_is_available()) {
+                return NULL;
+            }
+            if (callback == NULL || width == 0 || height == 0) {
                 if (out_error_code != NULL) {
-                    *out_error_code = SCRAP_SCK_ERR_CONTENT_FAILED;
+                    *out_error_code = SCRAP_SCK_ERR_INVALID_ARGS;
                 }
                 return NULL;
             }
 
-            SCDisplay *targetDisplay = nil;
-            for (SCDisplay *disp in shareableContent.displays) {
-                if (disp.displayID == display_id) {
-                    targetDisplay = disp;
-                    break;
+            if (@available(macOS 12.3, *)) {
+                Class shareableContentClass = NSClassFromString(@"SCShareableContent");
+                Class contentFilterClass = NSClassFromString(@"SCContentFilter");
+                Class streamConfigClass = NSClassFromString(@"SCStreamConfiguration");
+                Class streamClass = NSClassFromString(@"SCStream");
+                if (shareableContentClass == Nil || contentFilterClass == Nil ||
+                    streamConfigClass == Nil || streamClass == Nil) {
+                    return NULL;
                 }
-            }
-            if (targetDisplay == nil) {
-                NSLog(@"[scrap/sck] SCDisplay not found for display_id=%u",
-                      display_id);
-                if (out_error_code != NULL) {
-                    *out_error_code = SCRAP_SCK_ERR_DISPLAY_NOT_FOUND;
+
+                __block SCShareableContent *shareableContent = nil;
+                __block NSError *contentError = nil;
+                dispatch_semaphore_t contentSem = dispatch_semaphore_create(0);
+
+                // We capture the whole display via SCContentFilter(display:excludingWindows:[]),
+                // so onScreenWindowsOnly:YES avoids enumerating off-screen window metadata.
+                [shareableContentClass
+                    getShareableContentExcludingDesktopWindows:NO
+                                           onScreenWindowsOnly:YES
+                                             completionHandler:^(
+                                                 SCShareableContent *content,
+                                                 NSError *error) {
+                                                 shareableContent = content;
+                                                 contentError = error;
+                                                 dispatch_semaphore_signal(contentSem);
+                                             }];
+
+                dispatch_time_t contentTimeout =
+                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC));
+                if (dispatch_semaphore_wait(contentSem, contentTimeout) != 0) {
+                    if (out_error_code != NULL) {
+                        *out_error_code = SCRAP_SCK_ERR_CONTENT_TIMEOUT;
+                    }
+                    return NULL;
                 }
-                return NULL;
-            }
 
-            SCContentFilter *filter =
-                [[contentFilterClass alloc] initWithDisplay:targetDisplay
-                                           excludingWindows:@[]];
-
-            SCStreamConfiguration *config = [[streamConfigClass alloc] init];
-            config.width = width;
-            config.height = height;
-            config.pixelFormat = kCVPixelFormatType_32BGRA;
-            config.showsCursor = show_cursor ? YES : NO;
-            config.scalesToFit = scales_to_fit ? YES : NO;
-
-            int32_t clampedDepth = queue_depth;
-            if (clampedDepth < 2) {
-                clampedDepth = 3;
-            } else if (clampedDepth > 8) {
-                clampedDepth = 8;
-            }
-            config.queueDepth = clampedDepth;
-
-            if (min_frame_interval_sec > 0.0) {
-                config.minimumFrameInterval =
-                    CMTimeMakeWithSeconds(min_frame_interval_sec, 1000);
-            }
-
-            if (@available(macOS 13.0, *)) {
-                config.capturesAudio = NO;
-            }
-
-            dispatch_queue_attr_t queueAttr =
-                dispatch_queue_attr_make_with_qos_class(
-                    DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
-            dispatch_queue_t sampleQueue =
-                dispatch_queue_create("com.rustdesk.scrap.sck", queueAttr);
-            dispatch_queue_set_specific(sampleQueue, kScrapSckQueueKey,
-                                        kScrapSckQueueKey, NULL);
-
-            ScrapSckCapture *capture =
-                [[ScrapSckCapture alloc] initWithCallback:callback
-                                                 userData:user_data
-                                              sampleQueue:sampleQueue];
-
-            SCStream *stream = [[streamClass alloc] initWithFilter:filter
-                                                     configuration:config
-                                                          delegate:capture];
-            capture.stream = stream;
-
-            NSError *addOutputError = nil;
-            BOOL added = [stream addStreamOutput:capture
-                                            type:SCStreamOutputTypeScreen
-                              sampleHandlerQueue:sampleQueue
-                                           error:&addOutputError];
-            if (!added || addOutputError != nil) {
-                NSLog(@"[scrap/sck] addStreamOutput failed: %@", addOutputError);
-                if (out_error_code != NULL) {
-                    *out_error_code = SCRAP_SCK_ERR_ADD_OUTPUT_FAILED;
+                if (contentError != nil || shareableContent == nil) {
+                    NSLog(@"[scrap/sck] getShareableContent failed: %@", contentError);
+                    if (out_error_code != NULL) {
+                        *out_error_code = SCRAP_SCK_ERR_CONTENT_FAILED;
+                    }
+                    return NULL;
                 }
-                return NULL;
-            }
 
-            __block NSError *startError = nil;
-            dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
-            [stream startCaptureWithCompletionHandler:^(NSError *error) {
-                startError = error;
-                dispatch_semaphore_signal(startSem);
-            }];
+                SCDisplay *targetDisplay = nil;
+                for (SCDisplay *disp in shareableContent.displays) {
+                    if (disp.displayID == display_id) {
+                        targetDisplay = disp;
+                        break;
+                    }
+                }
+                if (targetDisplay == nil) {
+                    NSLog(@"[scrap/sck] SCDisplay not found for display_id=%u",
+                          display_id);
+                    if (out_error_code != NULL) {
+                        *out_error_code = SCRAP_SCK_ERR_DISPLAY_NOT_FOUND;
+                    }
+                    return NULL;
+                }
 
-            dispatch_time_t startTimeout =
-                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC));
-            if (dispatch_semaphore_wait(startSem, startTimeout) != 0) {
-                atomic_store_explicit(&capture->_stopped, true,
-                                      memory_order_release);
-                NSError *rmErr = nil;
-                [stream removeStreamOutput:capture
-                                      type:SCStreamOutputTypeScreen
-                                     error:&rmErr];
-                [stream stopCaptureWithCompletionHandler:^(NSError *err) {
-                    (void)err;
+                SCContentFilter *filter =
+                    [[contentFilterClass alloc] initWithDisplay:targetDisplay
+                                               excludingWindows:@[]];
+
+                SCStreamConfiguration *config = [[streamConfigClass alloc] init];
+                config.width = width;
+                config.height = height;
+                config.pixelFormat = kCVPixelFormatType_32BGRA;
+                config.showsCursor = show_cursor ? YES : NO;
+                config.scalesToFit = scales_to_fit ? YES : NO;
+
+                // Apple's documented SCStreamConfiguration.queueDepth range is 3..8.
+                int32_t clampedDepth = queue_depth;
+                if (clampedDepth < 3) {
+                    clampedDepth = 3;
+                } else if (clampedDepth > 8) {
+                    clampedDepth = 8;
+                }
+                config.queueDepth = clampedDepth;
+
+                if (min_frame_interval_sec > 0.0) {
+                    config.minimumFrameInterval =
+                        CMTimeMakeWithSeconds(min_frame_interval_sec, 1000000);
+                }
+
+                if (@available(macOS 13.0, *)) {
+                    config.capturesAudio = NO;
+                }
+
+                dispatch_queue_attr_t queueAttr =
+                    dispatch_queue_attr_make_with_qos_class(
+                        DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+                dispatch_queue_t sampleQueue =
+                    dispatch_queue_create("com.rustdesk.scrap.sck", queueAttr);
+                dispatch_queue_set_specific(sampleQueue, kScrapSckQueueKey,
+                                            kScrapSckQueueKey, NULL);
+
+                ScrapSckCapture *capture =
+                    [[ScrapSckCapture alloc] initWithCallback:callback
+                                                     userData:user_data
+                                                  sampleQueue:sampleQueue
+                                                expectedWidth:width
+                                               expectedHeight:height];
+
+                SCStream *stream = [[streamClass alloc] initWithFilter:filter
+                                                         configuration:config
+                                                              delegate:capture];
+                capture.stream = stream;
+
+                NSError *addOutputError = nil;
+                BOOL added = [stream addStreamOutput:capture
+                                                type:SCStreamOutputTypeScreen
+                                  sampleHandlerQueue:sampleQueue
+                                               error:&addOutputError];
+                if (!added || addOutputError != nil) {
+                    NSLog(@"[scrap/sck] addStreamOutput failed: %@", addOutputError);
+                    if (out_error_code != NULL) {
+                        *out_error_code = SCRAP_SCK_ERR_ADD_OUTPUT_FAILED;
+                    }
+                    return NULL;
+                }
+
+                __block NSError *startError = nil;
+                dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
+                [stream startCaptureWithCompletionHandler:^(NSError *error) {
+                    startError = error;
+                    dispatch_semaphore_signal(startSem);
                 }];
-                if (dispatch_get_specific(kScrapSckQueueKey) != kScrapSckQueueKey) {
-                    dispatch_sync(sampleQueue, ^{
-                    });
-                }
-                capture.callback = NULL;
-                capture.userData = NULL;
-                capture.stream = nil;
-                capture.sampleQueue = nil;
-                if (out_error_code != NULL) {
-                    *out_error_code = SCRAP_SCK_ERR_START_TIMEOUT;
-                }
-                return NULL;
-            }
 
-            if (startError != nil) {
-                NSLog(@"[scrap/sck] startCapture failed: %@", startError);
-                atomic_store_explicit(&capture->_stopped, true,
-                                      memory_order_release);
-                NSError *rmErr = nil;
-                [stream removeStreamOutput:capture
-                                      type:SCStreamOutputTypeScreen
-                                     error:&rmErr];
-                if (dispatch_get_specific(kScrapSckQueueKey) != kScrapSckQueueKey) {
-                    dispatch_sync(sampleQueue, ^{
-                    });
+                dispatch_time_t startTimeout =
+                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC));
+                if (dispatch_semaphore_wait(startSem, startTimeout) != 0) {
+                    atomic_store_explicit(&capture->_stopped, true,
+                                          memory_order_release);
+                    NSError *rmErr = nil;
+                    [stream removeStreamOutput:capture
+                                          type:SCStreamOutputTypeScreen
+                                         error:&rmErr];
+                    [stream stopCaptureWithCompletionHandler:^(NSError *err) {
+                        (void)err;
+                    }];
+                    if (dispatch_get_specific(kScrapSckQueueKey) != kScrapSckQueueKey) {
+                        dispatch_sync(sampleQueue, ^{
+                        });
+                    }
+                    capture.callback = NULL;
+                    capture.userData = NULL;
+                    capture.stream = nil;
+                    capture.sampleQueue = nil;
+                    if (out_error_code != NULL) {
+                        *out_error_code = SCRAP_SCK_ERR_START_TIMEOUT;
+                    }
+                    return NULL;
                 }
-                capture.callback = NULL;
-                capture.userData = NULL;
-                capture.stream = nil;
-                capture.sampleQueue = nil;
-                if (out_error_code != NULL) {
-                    *out_error_code = SCRAP_SCK_ERR_START_FAILED;
-                }
-                return NULL;
-            }
 
+                if (startError != nil) {
+                    NSLog(@"[scrap/sck] startCapture failed: %@", startError);
+                    atomic_store_explicit(&capture->_stopped, true,
+                                          memory_order_release);
+                    NSError *rmErr = nil;
+                    [stream removeStreamOutput:capture
+                                          type:SCStreamOutputTypeScreen
+                                         error:&rmErr];
+                    if (dispatch_get_specific(kScrapSckQueueKey) != kScrapSckQueueKey) {
+                        dispatch_sync(sampleQueue, ^{
+                        });
+                    }
+                    capture.callback = NULL;
+                    capture.userData = NULL;
+                    capture.stream = nil;
+                    capture.sampleQueue = nil;
+                    if (out_error_code != NULL) {
+                        *out_error_code = SCRAP_SCK_ERR_START_FAILED;
+                    }
+                    return NULL;
+                }
+
+                if (out_error_code != NULL) {
+                    *out_error_code = SCRAP_SCK_OK;
+                }
+                return (__bridge_retained void *)capture;
+            }
+        } @catch (NSException *exception) {
+            NSLog(@"[scrap/sck] ObjC exception in scrap_sck_create: %@", exception);
             if (out_error_code != NULL) {
-                *out_error_code = SCRAP_SCK_OK;
+                *out_error_code = SCRAP_SCK_ERR_EXCEPTION;
             }
-            return (__bridge_retained void *)capture;
+            return NULL;
         }
     }
 #else
@@ -431,42 +469,54 @@ void scrap_sck_stop_and_destroy(void *handle) {
 
 #if SCRAP_HAS_SCK
     @autoreleasepool {
-        if (@available(macOS 12.3, *)) {
-            ScrapSckCapture *capture =
-                (__bridge_transfer ScrapSckCapture *)handle;
-            atomic_store_explicit(&capture->_stopped, true, memory_order_release);
+        @try {
+            if (@available(macOS 12.3, *)) {
+                ScrapSckCapture *capture =
+                    (__bridge_transfer ScrapSckCapture *)handle;
+                atomic_store_explicit(&capture->_stopped, true, memory_order_release);
 
-            SCStream *stream = capture.stream;
-            if (stream != nil) {
-                dispatch_semaphore_t stopSem = dispatch_semaphore_create(0);
-                [stream stopCaptureWithCompletionHandler:^(NSError *error) {
-                    (void)error;
-                    dispatch_semaphore_signal(stopSem);
-                }];
+                SCStream *stream = capture.stream;
+                if (stream != nil) {
+                    if (!atomic_load_explicit(&capture->_streamErrored,
+                                              memory_order_acquire)) {
+                        dispatch_semaphore_t stopSem = dispatch_semaphore_create(0);
+                        [stream stopCaptureWithCompletionHandler:^(NSError *error) {
+                            (void)error;
+                            dispatch_semaphore_signal(stopSem);
+                        }];
 
-                dispatch_time_t stopTimeout =
-                    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC));
-                dispatch_semaphore_wait(stopSem, stopTimeout);
+                        dispatch_time_t stopTimeout =
+                            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC));
+                        if (dispatch_semaphore_wait(stopSem, stopTimeout) != 0) {
+                            NSLog(@"[scrap/sck] stopCapture timed out after 3s");
+                        }
+                    }
 
-                NSError *removeErr = nil;
-                [stream removeStreamOutput:capture
-                                      type:SCStreamOutputTypeScreen
-                                     error:&removeErr];
-                capture.stream = nil;
+                    NSError *removeErr = nil;
+                    [stream removeStreamOutput:capture
+                                          type:SCStreamOutputTypeScreen
+                                         error:&removeErr];
+                    capture.stream = nil;
+                }
+
+                // Drain any in-flight sample callback on sampleQueue so the caller
+                // can safely free user_data immediately after this function returns.
+                dispatch_queue_t queue = capture.sampleQueue;
+                if (queue != nil &&
+                    dispatch_get_specific(kScrapSckQueueKey) != kScrapSckQueueKey) {
+                    dispatch_sync(queue, ^{
+                    });
+                }
+
+                capture.callback = NULL;
+                capture.userData = NULL;
+                capture.sampleQueue = nil;
+            } else {
+                CFRelease(handle);
             }
-
-            // Drain any in-flight sample callback on sampleQueue so the caller
-            // can safely free user_data immediately after this function returns.
-            dispatch_queue_t queue = capture.sampleQueue;
-            if (queue != nil &&
-                dispatch_get_specific(kScrapSckQueueKey) != kScrapSckQueueKey) {
-                dispatch_sync(queue, ^{
-                });
-            }
-
-            capture.callback = NULL;
-            capture.userData = NULL;
-            capture.sampleQueue = nil;
+        } @catch (NSException *exception) {
+            NSLog(@"[scrap/sck] ObjC exception in scrap_sck_stop_and_destroy: %@",
+                  exception);
         }
     }
 #endif
