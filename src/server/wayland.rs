@@ -27,7 +27,10 @@ lazy_static::lazy_static! {
 
 pub fn init() {
     set_map_err(map_err_scrap);
-    scrap::wayland::pipewire::set_nobody_waits(no_remote_peer);
+    // Only a server process has peers to wait for; the whiteboard also asks the portal.
+    scrap::wayland::pipewire::set_nobody_waits(|| {
+        crate::common::is_server_running() && no_remote_peer()
+    });
 }
 
 fn no_remote_peer() -> bool {
