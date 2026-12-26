@@ -75,6 +75,15 @@ extern "C" {
         encoding: CFStringEncoding,
     ) -> Boolean;
 
+    fn CFStringCreateWithCString(
+        alloc: *const c_void,
+        cStr: *const c_char,
+        encoding: CFStringEncoding,
+    ) -> CFStringRef;
+    fn CFDictionaryGetValue(theDict: *const c_void, key: *const c_void) -> *const c_void;
+    fn CFBooleanGetValue(boolean: *const c_void) -> Boolean;
+    fn CGSessionCopyCurrentDictionary() -> *const c_void;
+
     fn CGEventPost(tapLocation: CGEventTapLocation, event: *mut MyCGEvent);
     // Actually return CFDataRef which is const here, but for coding convenience, return *mut c_void
     fn TISGetInputSourceProperty(source: TISInputSourceRef, property: *const c_void)
@@ -105,6 +114,45 @@ enum ScrollUnit {
     Line = 1,
 }
 // hack
+
+/// Whether this process belongs to the login session shown on the physical display.
+/// Returns `None` if the session state is not available.
+fn is_session_on_console() -> Option<bool> {
+    unsafe {
+        let session = CGSessionCopyCurrentDictionary();
+        if session.is_null() {
+            return None;
+        }
+        // `kCGSessionOnConsoleKey` is a `CFSTR()` macro, there is no symbol to link to.
+        let key = CFStringCreateWithCString(
+            std::ptr::null(),
+            b"kCGSSessionOnConsoleKey\0".as_ptr() as *const c_char,
+            kCFStringEncodingUTF8,
+        );
+        let mut on_console = None;
+        if !key.is_null() {
+            let value = CFDictionaryGetValue(session, key as *const c_void);
+            if !value.is_null() {
+                on_console = Some(CFBooleanGetValue(value) != 0);
+            }
+            CFRelease(key as *const c_void);
+        }
+        CFRelease(session);
+        on_console
+    }
+}
+
+/// Events posted at the HID tap go to the session on the physical display. If the user being
+/// controlled has been switched out (Fast User Switching), that is another user's session,
+/// so post into our own session instead.
+/// Queried for every event, because a stale value would send input to the wrong user.
+fn event_tap_location() -> CGEventTapLocation {
+    if is_session_on_console() == Some(false) {
+        CGEventTapLocation::Session
+    } else {
+        CGEventTapLocation::HID
+    }
+}
 
 /// The main struct for handling the event emitting
 pub struct Enigo {
@@ -184,7 +232,7 @@ impl Enigo {
         ) {
             event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, ENIGO_INPUT_EXTRA_VALUE);
         }
-        event.post(CGEventTapLocation::HID);
+        event.post(event_tap_location());
     }
 }
 
@@ -404,7 +452,7 @@ impl MouseControllable for Enigo {
                         scroll_direction,
                     );
 
-                    CGEventPost(CGEventTapLocation::HID, mouse_ev);
+                    CGEventPost(event_tap_location(), mouse_ev);
                     CFRelease(mouse_ev as *const std::ffi::c_void);
                 }
             }
@@ -430,7 +478,7 @@ impl MouseControllable for Enigo {
                         scroll_direction,
                     );
 
-                    CGEventPost(CGEventTapLocation::HID, mouse_ev);
+                    CGEventPost(event_tap_location(), mouse_ev);
                     CFRelease(mouse_ev as *const std::ffi::c_void);
                 }
             }
@@ -845,7 +893,7 @@ impl Enigo {
                         )
                     };
 
-                    CGEventPost(CGEventTapLocation::HID, mouse_ev);
+                    CGEventPost(event_tap_location(), mouse_ev);
                     CFRelease(mouse_ev as *const std::ffi::c_void);
                 }
             }
