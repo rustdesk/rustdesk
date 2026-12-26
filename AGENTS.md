@@ -145,6 +145,14 @@ Implications when adding any session-runtime feature (keyboard, clipboard, audio
 * Never restate what the code does; prefer clearer code instead.
 * If the code is self-explanatory, add no comment.
 
+### Fix the cause, not the symptom
+
+* Before writing a fix, find the code that makes the wrong decision, ask whether that step is needed at all, and state the cause in one sentence in the PR. Removing a wrong step beats correcting its result.
+* A retry, a delay, a fallback value or an extra check where the failure shows up only patches the symptom. Use one only when the cause cannot be fixed, and say so in the PR.
+* List everything that reaches the cause before saying how large the fix is, and check the fix against each.
+* Stop when the work does not converge: a second review round finds new problems in the same approach, the same objection comes back, or "Known limits" keeps growing. The approach is wrong: go back to the cause instead of patching the patch.
+* The smallest diff means the smallest one that removes the cause.
+
 ### Be minimally invasive
 
 * Prefer purely additive changes: layer new (`#[cfg]`-gated) blocks or new functions around existing code instead of restructuring it. The ideal diff for a fix adds lines and modifies/deletes none.
