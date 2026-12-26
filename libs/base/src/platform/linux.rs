@@ -227,6 +227,13 @@ pub fn is_active(sid: &str) -> bool {
 }
 
 pub fn is_active_and_seat0(sid: &str) -> bool {
+    // The service loop calls this every 500 ms. `loginctl show-session` makes logind serialise every
+    // session property (~2.5% CPU on logind), while logind already keeps STATE/SEAT in its state file.
+    if !sid.is_empty() && sid.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        if let Ok(state) = std::fs::read_to_string(format!("/run/systemd/sessions/{sid}")) {
+            return state.lines().any(|l| l == "STATE=active") && state.lines().any(|l| l == "SEAT=seat0");
+        }
+    }
     if let Ok(output) = run_loginctl(Some(vec!["show-session", sid])) {
         String::from_utf8_lossy(&output.stdout).contains("State=active")
             && String::from_utf8_lossy(&output.stdout).contains("Seat=seat0")
