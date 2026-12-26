@@ -11,6 +11,7 @@
 		<!--<PropertyRef Id="UpgradesFile" />-->
 
 		<PropertyRef Id="AddRemovePropertiesFile" />
+		<Property Id="MSIRESTARTMANAGERCONTROL" Secure="yes" />
 
 		<Media Id="1" Cabinet="cab1.cab" EmbedCab="yes" CompressionLevel="high" />
 		<!--$Media2Start$-->

@@ -65,6 +65,9 @@ Patch dialog sequence:
             <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="MyInstallDirDlg" Condition="LicenseAccepted = &quot;1&quot;" />
 
             <Publish Dialog="MyInstallDirDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" />
+            <!-- Restart Manager lists the service before the old MSI can stop it. Keep FilesInUse for other windows. -->
+            <Publish Dialog="MyInstallDirDlg" Control="Next" Property="MSIRESTARTMANAGERCONTROL" Value="Disable" Order="0"
+                     Condition="NOT Installed AND WIX_UPGRADE_DETECTED AND REBOOT ~&lt;&lt; &quot;R&quot; AND NOT MSIRESTARTMANAGERCONTROL" />
             <!-- Normalize INSTALLFOLDER_INNER before SetTargetPath and WixUIValidatePath run. -->
             <!-- UI case 1: already ends with \$(var.Product) but has no trailing slash, add the slash. -->
             <Publish Dialog="MyInstallDirDlg" Control="Next" Property="INSTALLFOLDER_INNER" Value="[INSTALLFOLDER_INNER]\" Order="1" Condition="INSTALLFOLDER_INNER AND INSTALLFOLDER_INNER ~&gt;&gt; &quot;\$(var.Product)&quot;" />
