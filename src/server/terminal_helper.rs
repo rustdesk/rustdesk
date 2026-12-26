@@ -995,6 +995,7 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
     let output_thread = thread::spawn(move || {
         let mut output_pipe = output_pipe;
         let mut buf = vec![0u8; 4096];
+        let mut failed = false;
         // Runs until EOF, so what the shell printed last is not cut off.
         loop {
             match pty_reader.read(&mut buf) {
@@ -1005,16 +1006,19 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
                 Ok(n) => {
                     if let Err(e) = output_pipe.write_all(&buf[..n]) {
                         log::error!("Output pipe write error: {}", e);
+                        failed = true;
                         break;
                     }
                     if let Err(e) = output_pipe.flush() {
                         log::error!("Output pipe flush error: {}", e);
+                        failed = true;
                         break;
                     }
                 }
                 Err(e) => {
                     if e.kind() != std::io::ErrorKind::WouldBlock {
                         log::error!("PTY read error: {}", e);
+                        failed = true;
                         break;
                     }
                     if exiting_clone.load(Ordering::SeqCst) {
@@ -1026,8 +1030,9 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
         }
         log::debug!("Output thread exiting");
         // Handed back so that the pipe closes only when this process ends: the service reads
-        // the exit code as soon as it sees the pipe closed.
-        output_pipe
+        // the exit code as soon as it sees the pipe closed. After a failure while the shell
+        // is still running, the pipe closes now: that is how the service learns of it.
+        (!failed || exiting_clone.load(Ordering::SeqCst)).then_some(output_pipe)
     });
 
     // Wait for child process to exit
@@ -1039,7 +1044,13 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
     // Closing the pseudoconsole is what ends the output with EOF. If nobody reads the output
     // any more, closing could block on it; the process exit releases it then.
     if !output_thread.is_finished() {
-        let master = pty_master.lock().ok().and_then(|mut master| master.take());
+        let master = pty_master
+            .lock()
+            .unwrap_or_else(|poisoned| {
+                log::error!("PTY master lock poisoned, closing it anyway");
+                poisoned.into_inner()
+            })
+            .take();
         drop(master);
     }
     let _output_pipe = output_thread.join();
