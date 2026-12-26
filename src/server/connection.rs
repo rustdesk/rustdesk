@@ -78,6 +78,8 @@ pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 #[cfg(target_os = "linux")]
 mod linux_terminal;
 mod trusted_devices;
+#[cfg(any(windows, all(test, not(any(target_os = "android", target_os = "ios")))))]
+mod windows_mouse;
 
 const FAILURE_IDX_ID_WHITELIST: usize = 2;
 // How long a rejection counts, so also how long a blocked address stays blocked. Longer
@@ -1382,6 +1384,8 @@ impl Connection<'_> {
         }
         #[cfg(target_os = "macos")]
         reset_input_ondisconn();
+        #[cfg(windows)]
+        let mut receiver = windows_mouse::InputReceiver::new(receiver);
         loop {
             match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
                 Ok(v) => match v {
