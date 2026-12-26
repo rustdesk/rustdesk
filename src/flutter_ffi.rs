@@ -1538,9 +1538,24 @@ pub fn main_handle_wayland_screencast_restore_token(_key: String, _value: String
             }
         }
     } else if _value == "clear" {
-        match crate::ipc::clear_wayland_screencast_restore_token(_key.clone()) {
+        let mut keys = vec![_key.clone()];
+        if _key == scrap::wayland::pipewire::RESTORE_TOKEN_CONF_KEY {
+            keys.push(scrap::wayland::pipewire::RDP_RESTORE_TOKEN_CONF_KEY.to_owned());
+        }
+        let old: Vec<(String, String)> = keys
+            .into_iter()
+            .map(|k| (k.clone(), get_local_option(k)))
+            .collect();
+        match crate::ipc::clear_wayland_screencast_restore_token(_key) {
             Ok(true) => {
-                set_local_option(_key, "".to_owned());
+                // Empty this process' copies too, but keep a token that is not the old one: without
+                // the service the server runs in this process, and a request approved right after
+                // the clear may have saved a new token by now.
+                for (k, v) in old {
+                    if !v.is_empty() && get_local_option(k.clone()) == v {
+                        set_local_option(k, "".to_owned());
+                    }
+                }
                 "".to_owned()
             }
             Ok(false) => "Failed to clear, please try again.".to_owned(),

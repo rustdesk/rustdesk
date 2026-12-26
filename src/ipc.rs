@@ -37,7 +37,7 @@ use crate::{
     privacy_mode::PrivacyModeState,
     rendezvous_mediator::RendezvousMediator,
     trusted_devices::authority,
-    ui_interface::{get_local_option, set_local_option},
+    ui_interface::get_local_option,
 };
 use bytes::Bytes;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1320,8 +1320,17 @@ async fn handle(data: Data, stream: &mut Connection) {
             }
         }
         Data::WaylandScreencastRestoreToken((key, value)) => {
+            // One setting clears the choice for both portals (see scrap's `RDP_RESTORE_TOKEN_CONF_KEY`).
+            #[cfg(target_os = "linux")]
+            let rdp_key = (key == scrap::wayland::pipewire::RESTORE_TOKEN_CONF_KEY)
+                .then(|| scrap::wayland::pipewire::RDP_RESTORE_TOKEN_CONF_KEY.to_owned());
             let v = if value == "get" {
                 let opt = get_local_option(key.clone());
+                #[cfg(target_os = "linux")]
+                let opt = match &rdp_key {
+                    Some(k) if opt.is_empty() => get_local_option(k.clone()),
+                    _ => opt,
+                };
                 #[cfg(not(target_os = "linux"))]
                 {
                     Some(opt)
@@ -1340,18 +1349,31 @@ async fn handle(data: Data, stream: &mut Connection) {
                     Some(v)
                 }
             } else if value == "clear" {
-                set_local_option(key.clone(), "".to_owned());
                 // The session slot is held while a portal request waits for the user, and this ipc
-                // listener runs on one thread: wait for the slot off it, then close what the
-                // request brings back.
+                // listener runs on one thread: wait for the slot off it. The tokens are cleared
+                // under the slot, after a pending request's Start response has saved its token.
                 #[cfg(target_os = "linux")]
-                allow_err!(
-                    hbb_common::tokio::task::spawn_blocking(
-                        scrap::wayland::pipewire::close_session
-                    )
+                {
+                    let clear_options: Vec<String> =
+                        std::iter::once(key.clone()).chain(rdp_key).collect();
+                    match hbb_common::tokio::task::spawn_blocking(move || {
+                        scrap::wayland::pipewire::close_session(&clear_options)
+                    })
                     .await
-                );
-                Some("".to_owned())
+                    {
+                        Ok(()) => Some("".to_owned()),
+                        Err(e) => {
+                            log::error!("Failed to clear the Wayland restore tokens: {}", e);
+                            // The caller takes anything but an empty value as a failure.
+                            Some("failed".to_owned())
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    crate::ui_interface::set_local_option(key.clone(), "".to_owned());
+                    Some("".to_owned())
+                }
             } else {
                 None
             };

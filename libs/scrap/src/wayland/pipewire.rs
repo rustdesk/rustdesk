@@ -68,9 +68,16 @@ impl PipewireDisplayOffsetCache {
     }
 }
 
-#[inline]
-pub fn close_session() {
-    let _ = RDP_SESSION_INFO.lock().unwrap().take();
+/// Closes the session and empties `clear_options` while the session slot is held: a request still
+/// waiting for the user has settled (its Start response saved its token), and none can start and
+/// read a token that is being cleared.
+pub fn close_session(clear_options: &[String]) {
+    let mut rdp_info = RDP_SESSION_INFO.lock().unwrap();
+    let _ = rdp_info.take();
+    for key in clear_options {
+        config::LocalConfig::set_option(key.clone(), "".to_owned());
+    }
+    // Still under the slot: a new request sets these up again.
     clear_wayland_displays_cache();
     HAS_POSITION_ATTR.store(false, Ordering::SeqCst);
 }
@@ -970,7 +977,7 @@ pub fn get_portal(conn: &SyncConnection) -> Proxy<&SyncConnection> {
     )
 }
 
-fn streams_from_response(response: OrgFreedesktopPortalRequestResponse) -> Vec<PwStreamInfo> {
+fn streams_from_response(response: &OrgFreedesktopPortalRequestResponse) -> Vec<PwStreamInfo> {
     (move || {
         Some(
             response
@@ -1055,7 +1062,10 @@ fn streams_from_response(response: OrgFreedesktopPortalRequestResponse) -> Vec<P
 
 static mut INIT: bool = false;
 const RESTORE_TOKEN: &str = "restore_token";
-const RESTORE_TOKEN_CONF_KEY: &str = "wayland-restore-token";
+pub const RESTORE_TOKEN_CONF_KEY: &str = "wayland-restore-token";
+// RemoteDesktop tokens live in another table of the portal's permission store, so they are kept
+// apart: a session without the service must not replace the token unattended access relies on.
+pub const RDP_RESTORE_TOKEN_CONF_KEY: &str = "wayland-rdp-restore-token";
 const PIPEWIRE_DISPLAY_OFFSET_CONF_KEY: &str = "wayland-pipewire-display-offset";
 
 pub fn has_restore_token() -> bool {
@@ -1107,9 +1117,17 @@ pub fn request_remote_desktop(
     );
 
     let mut is_support_restore_token = false;
-    if let Ok(version) = screencast_portal::version(&portal) {
-        if version >= 4 {
-            is_support_restore_token = true;
+    if is_server_running() {
+        if let Ok(version) = screencast_portal::version(&portal) {
+            if version >= 4 {
+                is_support_restore_token = true;
+            }
+        }
+    } else {
+        // RemoteDesktop supports restore_token and persist_mode from version 2.
+        match remote_desktop_portal::version(&portal) {
+            Ok(version) => is_support_restore_token = version >= 2,
+            Err(e) => warn!("RemoteDesktop portal version unknown, not persisting: {}", e),
         }
     }
 
@@ -1265,9 +1283,15 @@ fn on_create_session_response(
                 .select_sources(ses.clone(), args)
                 .map_err(|e| DBusError(dbus_stage_err("select-sources", &e)))?;
         } else {
-            // TODO: support persist_mode for remote_desktop_portal
             // https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html
-
+            // For a remote desktop session the choice is persisted in SelectDevices.
+            if is_support_restore_token {
+                let restore_token = config::LocalConfig::get_option(RDP_RESTORE_TOKEN_CONF_KEY);
+                if !restore_token.is_empty() {
+                    args.insert(RESTORE_TOKEN.to_string(), Variant(Box::new(restore_token)));
+                }
+                args.insert("persist_mode".to_string(), Variant(Box::new(2u32)));
+            }
             let select_devices_handle_token = "u2";
             args.insert(
                 "handle_token".to_string(),
@@ -1391,6 +1415,20 @@ fn on_select_sources_response(
     }
 }
 
+/// A token works once. If `Start` returns no new one, the user did not allow the choice to be
+/// remembered, and the used token is removed. A choice without a screen is not remembered either:
+/// the portal may bring it back without asking, and then every capture fails.
+fn save_rdp_restore_token(results: &PropMap, streams: &[PwStreamInfo]) {
+    let token = results
+        .get(RESTORE_TOKEN)
+        .and_then(|t| t.as_str())
+        .filter(|_| !streams.is_empty());
+    config::LocalConfig::set_option(
+        RDP_RESTORE_TOKEN_CONF_KEY.to_owned(),
+        token.unwrap_or_default().to_owned(),
+    );
+}
+
 fn on_start_response(
     fd: Arc<Mutex<Option<OwnedFd>>>,
     streams: Arc<Mutex<Vec<PwStreamInfo>>>,
@@ -1404,6 +1442,7 @@ fn on_start_response(
 ) -> Result<(), Box<dyn Error>> {
     move |r: OrgFreedesktopPortalRequestResponse, c, _| {
         let portal = get_portal(c);
+        let mut new_streams = streams_from_response(&r);
         // See `is_server_running()` to understand the following code.
         if is_server_running() {
             if is_support_restore_token {
@@ -1416,13 +1455,11 @@ fn on_start_response(
                     }
                 }
             }
+        } else if is_support_restore_token {
+            save_rdp_restore_token(&r.results, &new_streams);
         }
 
-        streams
-            .clone()
-            .lock()
-            .unwrap()
-            .append(&mut streams_from_response(r));
+        streams.clone().lock().unwrap().append(&mut new_streams);
         // Past this point the user has granted the request; anything that fails now is the
         // hand-over of the PipeWire fd, which is a different thing to go looking at.
         trace.waiting(PortalStage::OpenPipeWireRemote);
@@ -1486,7 +1523,7 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
 // Otherwise, we have to use remote_desktop_portal's input method.
 //
 // `screencast_portal` supports restore_token and persist_mode if the version is greater than or equal to 4.
-// `remote_desktop_portal` does not support restore_token and persist_mode.
+// `remote_desktop_portal` supports them from version 2.
 pub(crate) fn is_server_running() -> bool {
     let v = IS_SERVER_RUNNING.load(Ordering::SeqCst);
     if v > 0 {
