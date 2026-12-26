@@ -72,7 +72,7 @@ class _IgnoredMouseTouch extends TapDownDetails implements GestureArenaMember {
     binding.pointerRouter.addRoute(event.pointer, _onEvent);
   }
 
-  ValueChanged<Offset>? onClaim;
+  ValueChanged<TapDownDetails>? onClaim;
 
   void _onEvent(PointerEvent event) {
     if (event is! PointerUpEvent && event is! PointerCancelEvent) return;
@@ -85,7 +85,7 @@ class _IgnoredMouseTouch extends TapDownDetails implements GestureArenaMember {
   void acceptGesture(int pointer) {}
 
   @override
-  void rejectGesture(int pointer) => onClaim?.call(localPosition);
+  void rejectGesture(int pointer) => onClaim?.call(this);
 }
 
 class RawTouchGestureDetectorRegion extends StatefulWidget {
@@ -171,9 +171,11 @@ class _RawTouchGestureDetectorRegionState
             if (!ffiModel.isPeerMobile && inputModel.shouldIgnoreTouchDown) {
               tapDevices.remove(event.kind);
               holdDevices.remove(event.kind);
-              final touch = _IgnoredMouseTouch(
-                  event, (position) => _cacheLongPressPosition = position);
-              if (handleTouch) _lastTapDownDetails = touch;
+              final touch = _IgnoredMouseTouch(event, (claimed) {
+                _cacheLongPressPosition = claimed.localPosition;
+                if (handleTouch) _lastTapDownDetails = claimed;
+              });
+              if (handleTouch) _lastTapDownDetails ??= touch;
             } else {
               tapDevices.add(event.kind);
               holdDevices.add(event.kind);
@@ -605,6 +607,7 @@ class _RawTouchGestureDetectorRegionState
   makeGestures(BuildContext context,
       {Set<PointerDeviceKind>? tapDevices,
       Set<PointerDeviceKind>? holdDevices}) {
+    final filterMouse = tapDevices != null && !ffiModel.isPeerMobile;
     return <Type, GestureRecognizerFactory>{
       // Official
       TapGestureRecognizer:
@@ -630,6 +633,9 @@ class _RawTouchGestureDetectorRegionState
         instance
           ..onLongPressDown = onLongPressDown
           ..onLongPressUp = onLongPressUp
+          ..onLongPressStart = filterMouse
+              ? (details) => _cacheLongPressPosition = details.localPosition
+              : null
           ..onLongPress = onLongPress
           ..onLongPressMoveUpdate = onLongPressMoveUpdate;
       }),
@@ -654,7 +660,6 @@ class _RawTouchGestureDetectorRegionState
       CustomTouchGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
               () => CustomTouchGestureRecognizer(), (instance) {
-        final filterMouse = tapDevices != null && !ffiModel.isPeerMobile;
         instance
           // RawPointerMouseRegion already handles physical mouse drags.
           ..supportedDevices = filterMouse ? kTouchBasedDeviceKinds : null
