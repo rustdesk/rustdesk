@@ -729,6 +729,20 @@ class _GeneralState extends State<_General> {
         ).marginOnly(left: _kCheckBoxLeftMargin * 3),
       ));
     }
+    if (isWindows) {
+      children.add(
+        Padding(
+          padding: const EdgeInsets.only(left: _kContentHMargin),
+          child: ElevatedButton(
+            onPressed: () async {
+              await bind.mainCreateStartMenuShortcut();
+              showToast(translate('Successful'));
+            },
+            child: Text(translate('Create Start Menu shortcut')),
+          ),
+        ),
+      );
+    }
     return _Card(title: 'Other', children: children);
   }
 

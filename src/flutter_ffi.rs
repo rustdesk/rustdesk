@@ -2505,6 +2505,11 @@ pub fn main_create_shortcut(_id: String) {
     create_shortcut(_id);
 }
 
+pub fn main_create_start_menu_shortcut() {
+    #[cfg(windows)]
+    crate::platform::windows::create_start_menu_shortcut().ok();
+}
+
 pub fn cm_send_chat(conn_id: i32, msg: String) {
     #[cfg(not(any(target_os = "ios")))]
     crate::ui_cm_interface::send_chat(conn_id, msg);

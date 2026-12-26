@@ -156,6 +156,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Installation Path", ""),
         ("Create start menu shortcuts", ""),
         ("Create desktop icon", ""),
+        ("Create Start Menu shortcut", ""),
         ("agreement_tip", ""),
         ("Accept and Install", ""),
         ("End-user license agreement", ""),

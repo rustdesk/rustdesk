@@ -299,5 +299,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", "IP ব্ল্যাকলিস্টিং"),
         ("ip_blacklist_tip", "ব্লক করা IP ও CIDR সাবনেট হোয়াইটলিস্টে থাকলেও প্রবেশ করতে পারবে না।"),
         ("Use IP blacklisting", "IP ব্ল্যাকলিস্টিং ব্যবহার করুন"),
+
+        ("Create Start Menu shortcut", ""),
     ].iter().cloned().collect();
 }
+

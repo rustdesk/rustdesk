@@ -2415,6 +2415,56 @@ oLink.Save
     Ok(())
 }
 
+/// Creates a Start Menu shortcut to the main RustDesk executable in the current
+/// user's Start Menu\Programs folder. This ensures the app appears in Windows
+/// Search and the Start Menu app list even when the installer did not create one
+/// (e.g. portable mode, MSI installer, or the start-menu option was declined).
+pub fn create_start_menu_shortcut() -> ResultType<()> {
+    let exe = std::env::current_exe()?.to_str().unwrap_or("").to_owned();
+    if exe.is_empty() {
+        bail!("Failed to get current executable path");
+    }
+
+    let app_name = crate::get_app_name();
+    let working_dir = std::path::PathBuf::from(&exe)
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let shortcut_icon_location = get_shortcut_icon_location("", &exe);
+
+    let shortcut = write_vbs(
+        format!(
+            "
+Set oWS = WScript.CreateObject(\"WScript.Shell\")
+strPrograms = oWS.SpecialFolders(\"Programs\")
+Set objFSO = CreateObject(\"Scripting.FileSystemObject\")
+sLinkFile = objFSO.BuildPath(strPrograms, \"{app_name}\")
+If Not objFSO.FolderExists(sLinkFile) Then
+    objFSO.CreateFolder(sLinkFile)
+End If
+sLinkFile = objFSO.BuildPath(sLinkFile, \"{app_name}.lnk\")
+Set oLink = oWS.CreateShortcut(sLinkFile)
+    oLink.TargetPath = \"{exe}\"
+    oLink.WorkingDirectory = \"{working_dir}\"
+    oLink.Description = \"{app_name} Remote Desktop\"
+    {shortcut_icon_location}
+oLink.Save
+        "
+        ),
+        "start_menu_shortcut",
+    )?
+    .to_str()
+    .unwrap_or("")
+    .to_owned();
+    let result = std::process::Command::new("cscript")
+        .arg(&shortcut)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    allow_err!(std::fs::remove_file(shortcut));
+    result?;
+    Ok(())
+}
+
 pub fn enable_lowlevel_keyboard(hwnd: HWND) {
     let ret = unsafe { win32_enable_lowlevel_keyboard(hwnd) };
     if ret != 0 {
