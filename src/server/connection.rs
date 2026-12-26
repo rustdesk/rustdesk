@@ -537,6 +537,10 @@ impl Subscriber for ConnInner {
 
 const TEST_DELAY_TIMEOUT: Duration = Duration::from_secs(1);
 const SEC30: Duration = Duration::from_secs(30);
+/// How long after its first connection manager a terminal session may still get another one.
+const CM_REATTACH_WINDOW: Duration = Duration::from_secs(10);
+/// Replacements a terminal session gets in total.
+const CM_REATTACH_LIMIT: u32 = 3;
 const H1: Duration = Duration::from_secs(3600);
 const MILLI1: Duration = Duration::from_millis(1);
 const SEND_TIMEOUT_VIDEO: u64 = 12_000;
@@ -3055,11 +3059,36 @@ impl Connection<'_> {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn try_start_cm_ipc(&mut self) {
+        // The manager writes a file transfer's files and keeps a desktop session's permissions,
+        // so only a terminal session can move to another one without losing state.
+        let is_terminal = self.terminal;
         if let Some(p) = self.start_cm_ipc_para.take() {
             tokio::spawn(async move {
                 #[cfg(windows)]
                 let tx_from_cm_clone = p.tx_from_cm.clone();
-                if let Err(err) = start_ipc(p.rx_to_cm, p.tx_from_cm).await {
+                let mut rx_to_cm = p.rx_to_cm;
+                let mut link = CmLink::default();
+                let result = loop {
+                    let result = start_ipc(&mut rx_to_cm, p.tx_from_cm.clone(), &mut link).await;
+                    // The pipe broke although nobody ended the session: the connection manager
+                    // had just closed its idle window, or it died.
+                    match &result {
+                        Err(err)
+                            if cfg!(windows)
+                                && err.to_string() != "expected"
+                                && link.take_replacement(is_terminal, Instant::now()) =>
+                        {
+                            sleep(0.5).await;
+                            // The connection ended meanwhile: nothing left to show.
+                            if rx_to_cm.is_closed() {
+                                break result;
+                            }
+                            log::info!("reattaching to a connection manager after: {}", err);
+                        }
+                        _ => break result,
+                    }
+                };
+                if let Err(err) = result {
                     log::warn!("ipc to connection manager exit: {}", err);
                     // https://github.com/rustdesk/rustdesk-server-pro/discussions/382#discussioncomment-10525725, cm may start failed
                     #[cfg(windows)]
@@ -6736,11 +6765,65 @@ pub fn claim_pending_switch_sides_uuid(id: &str, uuid: &uuid::Uuid) -> bool {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// What one connection keeps across the connection managers it is attached to.
+#[derive(Default)]
+struct CmLink {
+    /// Replayed to a replacement so that it shows this peer.
+    login: Option<ipc::Data>,
+    /// When the first manager was attached.
+    first_attached: Option<Instant>,
+    /// Replacements so far. Never reset, so a manager that keeps dying ends the session.
+    replacements: u32,
+    /// The operator or the server ended the session; it must not come back.
+    closed: bool,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl CmLink {
+    fn sent_to_manager(&mut self, data: &ipc::Data) {
+        match data {
+            ipc::Data::Login { .. } => self.login = Some(data.clone()),
+            // The manager drops the pipe on these; that is not a lost manager.
+            ipc::Data::Close | ipc::Data::Disconnected => self.closed = true,
+            _ => {}
+        }
+    }
+
+    fn got_from_manager(&mut self, data: &ipc::Data) {
+        match data {
+            ipc::Data::Close => self.closed = true,
+            // The peer was accepted by click: a successor must not ask again.
+            ipc::Data::Authorize => {
+                if let Some(ipc::Data::Login { authorized, .. }) = self.login.as_mut() {
+                    *authorized = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether a session that lost its manager gets another one. Only a young terminal session:
+    /// the race this covers happens while a session attaches, and later on ending the `--cm`
+    /// process ends the session.
+    fn take_replacement(&mut self, is_terminal: bool, now: Instant) -> bool {
+        let young = self
+            .first_attached
+            .map_or(true, |at| now.duration_since(at) < CM_REATTACH_WINDOW);
+        let replace = is_terminal && !self.closed && young && self.replacements < CM_REATTACH_LIMIT;
+        if replace {
+            self.replacements += 1;
+        }
+        replace
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 // IPC bootstrap summary:
 // - Start CM when missing, then bridge bidirectional messages between this task and CM IPC.
 async fn start_ipc(
-    mut rx_to_cm: mpsc::UnboundedReceiver<ipc::Data>,
+    rx_to_cm: &mut mpsc::UnboundedReceiver<ipc::Data>,
     tx_from_cm: mpsc::UnboundedSender<ipc::Data>,
+    link: &mut CmLink,
 ) -> ResultType<()> {
     use hbb_common::anyhow::anyhow;
 
@@ -6803,6 +6886,10 @@ async fn start_ipc(
     }
 
     let mut stream = stream.ok_or(anyhow!("none stream"))?;
+    if let Some(data) = link.login.as_ref() {
+        stream.send(data).await?;
+    }
+    link.first_attached.get_or_insert_with(Instant::now);
     loop {
         tokio::select! {
             res = stream.next() => {
@@ -6811,6 +6898,7 @@ async fn start_ipc(
                         return Err(err.into());
                     }
                     Ok(Some(data)) => {
+                        link.got_from_manager(&data);
                         match data {
                             ipc::Data::ClickTime(_)=> {
                                 let ct = CLICK_TIME.load(Ordering::SeqCst);
@@ -6845,6 +6933,7 @@ async fn start_ipc(
             res = rx_to_cm.recv() => {
                 match res {
                     Some(data) => {
+                        link.sent_to_manager(&data);
                         if let Data::FS(ipc::FS::WriteBlock{id,
                             file_num,
                             data,
@@ -7579,6 +7668,30 @@ fn ip_white_black_list_entries(option: &str) -> Vec<String> {
 mod test {
     #[allow(unused)]
     use super::*;
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn only_a_young_terminal_session_moves_to_another_connection_manager() {
+        let start = Instant::now();
+        let soon = start + Duration::from_secs(9);
+        let mut link = CmLink::default();
+        link.first_attached = Some(start);
+        assert!(!link.take_replacement(false, soon));
+        assert!(!link.take_replacement(true, start + CM_REATTACH_WINDOW));
+        for _ in 0..CM_REATTACH_LIMIT {
+            assert!(link.take_replacement(true, soon));
+        }
+        assert!(!link.take_replacement(true, soon));
+
+        for end in [ipc::Data::Close, ipc::Data::Disconnected] {
+            let mut link = CmLink::default();
+            link.sent_to_manager(&end);
+            assert!(!link.take_replacement(true, start));
+        }
+        let mut link = CmLink::default();
+        link.got_from_manager(&ipc::Data::Close);
+        assert!(!link.take_replacement(true, start));
+    }
 
     // The registry is process-global and the harness runs tests in parallel threads, so every
     // test that admits connections holds this first; a poisoned lock is still a lock.

@@ -30,6 +30,15 @@ import '../../models/server_model.dart';
 /// are different widgets.
 bool _cmClosedByOperator = false;
 
+/// Set when the window closes itself because it has no session left. A session that
+/// attaches while it is closing was never shown to anyone, so nothing here may end it.
+bool _cmClosingIdle = false;
+
+void closeIdleCmWindow() {
+  _cmClosingIdle = true;
+  windowManager.close();
+}
+
 class DesktopServerPage extends StatefulWidget {
   const DesktopServerPage({Key? key}) : super(key: key);
 
@@ -66,7 +75,15 @@ class _DesktopServerPageState extends State<DesktopServerPage>
     // Other platforms keep the old behaviour exactly: the ambiguity this guards against is a
     // Linux session logout, which closes every window in the session.
     final byOperator = _cmClosedByOperator || !isLinux;
-    Future.wait([gFFI.serverModel.closeAll(byOperator: byOperator), gFFI.close()]).then((_) {
+    // On Windows the peer attaches a terminal session to the next connection manager once
+    // this one is gone; a close message would instead end it as if a person had asked for
+    // that. Other sessions cannot move, and must not stay without a window.
+    final leaveSessions = isWindows && _cmClosingIdle && !_cmClosedByOperator;
+    Future.wait([
+      gFFI.serverModel
+          .closeAll(byOperator: byOperator, keepTerminals: leaveSessions),
+      gFFI.close()
+    ]).then((_) {
       if (isMacOS) {
         RdPlatformChannel.instance.terminate();
       } else {
@@ -79,7 +96,7 @@ class _DesktopServerPageState extends State<DesktopServerPage>
 
   void onRemoveId(String id) {
     if (tabController.state.value.tabs.isEmpty) {
-      windowManager.close();
+      closeIdleCmWindow();
     }
   }
 
@@ -338,8 +355,7 @@ class ConnectionManagerState extends State<ConnectionManager>
     var tabController = gFFI.serverModel.tabController;
     final connLength = tabController.length;
     if (connLength <= 1) {
-      _cmClosedByOperator = true;
-      windowManager.close();
+      await _closeByOperator();
       return true;
     } else {
       final bool res;
@@ -352,11 +368,21 @@ class ConnectionManagerState extends State<ConnectionManager>
       if (res) {
         // After the dialog, never before it: an external close while it is open must not
         // inherit an intent the user had not expressed yet.
-        _cmClosedByOperator = true;
-        windowManager.close();
+        await _closeByOperator();
       }
       return res;
     }
+  }
+
+  Future<void> _closeByOperator() async {
+    _cmClosedByOperator = true;
+    // On Windows the process ends with the window, and a terminal whose pipe merely breaks
+    // moves to a new window: tell the server before closing.
+    if (isWindows) {
+      await gFFI.serverModel.closeAll(byOperator: true);
+      await Future.delayed(const Duration(milliseconds: 200));
+    }
+    windowManager.close();
   }
 }
 
@@ -1212,7 +1238,7 @@ class _CmControlPanel extends StatelessWidget {
   void handleClose() async {
     await bind.cmRemoveDisconnectedConnection(connId: client.id);
     if (await bind.cmGetClientsLength() == 0) {
-      windowManager.close();
+      closeIdleCmWindow();
     }
   }
 

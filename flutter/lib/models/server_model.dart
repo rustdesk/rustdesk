@@ -168,7 +168,7 @@ class ServerModel with ChangeNotifier {
             hideCmWindow();
             if (_zeroClientLengthCounter++ == 12) {
               // 6 second
-              windowManager.close();
+              desktop.closeIdleCmWindow();
             }
           } else {
             _zeroClientLengthCounter = 0;
@@ -737,10 +737,13 @@ class ServerModel with ChangeNotifier {
   /// `byOperator` false means the CM's window went away rather than a person asking for the
   /// peers to go. The sessions end either way; only the close reason differs, and with it
   /// whether the peer is allowed to reconnect. See `ipc::Data::CmWindowClosed`.
-  Future<void> closeAll({bool byOperator = true}) async {
-    await Future.wait(_clients.map((client) => byOperator
-        ? bind.cmCloseConnection(connId: client.id)
-        : bind.cmCloseConnectionWindow(connId: client.id)));
+  Future<void> closeAll(
+      {bool byOperator = true, bool keepTerminals = false}) async {
+    await Future.wait(_clients
+        .where((client) => !(keepTerminals && client.isTerminal))
+        .map((client) => byOperator
+            ? bind.cmCloseConnection(connId: client.id)
+            : bind.cmCloseConnectionWindow(connId: client.id)));
     _clients.clear();
     tabController.state.value.tabs.clear();
     if (isAndroid) androidUpdatekeepScreenOn();
