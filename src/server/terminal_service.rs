@@ -248,8 +248,11 @@ pub fn cleanup_inactive_services() {
                 log::info!("Cleaning up idle non-persistent service: {}", service_id);
             }
             // Remove persistent services with no active terminals after longer timeout
+            // A connection still holding a claim keeps it: replacing the service under it
+            // would leave that connection unable to read the output.
             else if svc.is_persistent
                 && svc.sessions.is_empty()
+                && !svc.has_live_claim()
                 && now.duration_since(svc.last_activity) > SERVICE_IDLE_TIMEOUT * 2
             {
                 to_remove.push(service_id.clone());
@@ -415,6 +418,13 @@ type OutputClaims = Arc<Mutex<Vec<Weak<()>>>>;
 /// be running: a peer does not notice a vanished client for a while. Only the newest live loop may
 /// read the output, otherwise an old one sends part of it into the dead link. The claim is released
 /// when its holder is dropped, so an older connection that is still there takes over again.
+impl PersistentTerminalService {
+    fn has_live_claim(&self) -> bool {
+        let claims = self.output_claims.lock().unwrap();
+        claims.iter().any(|c| c.strong_count() > 0)
+    }
+}
+
 fn claim_output(service_id: &str) -> OutputClaim {
     let claim = OutputClaim::default();
     if let Some(service) = get_service(service_id) {
@@ -2071,6 +2081,16 @@ impl TerminalServiceProxy {
             for terminal_id in closed_terminals {
                 let mut exit_code = 0;
 
+                // A newer connection may have reattached since this pass saw the shell end.
+                // The session is then its to close and report.
+                if let Some(session_arc) = sessions.get(&terminal_id) {
+                    let mut session = session_arc.lock().unwrap();
+                    if !owns_output(&claims, claim) {
+                        session.closed_message_sent = false;
+                        continue;
+                    }
+                }
+
                 if !self.is_persistent {
                     if let Some(session_arc) = sessions.remove(&terminal_id) {
                         service.lock().unwrap().sessions.remove(&terminal_id);
@@ -2129,9 +2149,41 @@ impl TerminalServiceProxy {
 #[cfg(test)]
 mod tests {
     use super::{
-        claim_output, get_or_create_service, get_service, owns_output, remove_service,
-        OutputBuffer, Utf8ChunkAccumulator, MAX_BUFFER_LINES,
+        claim_output, get_or_create_service, get_service, mpsc, owns_output, remove_service, Arc,
+        Mutex, OutputBuffer, OutputClaim, SessionState, SigwinchPhase, TerminalServiceProxy,
+        TerminalSession, Utf8ChunkAccumulator, MAX_BUFFER_LINES,
     };
+
+    #[test]
+    fn queued_output_goes_to_the_newest_connection_only() {
+        let id = "ts-output-read".to_owned();
+        get_or_create_service(id.clone(), true, false).unwrap();
+        let old = claim_output(&id);
+        let new = claim_output(&id);
+        let (tx, rx) = mpsc::sync_channel(4);
+        let mut session = TerminalSession::new(1, 24, 80);
+        session.output_rx = Some(rx);
+        session.state = SessionState::Active {
+            pending_buffer: None,
+            sigwinch: SigwinchPhase::Idle,
+        };
+        get_service(&id)
+            .unwrap()
+            .lock()
+            .unwrap()
+            .sessions
+            .insert(1, Arc::new(Mutex::new(session)));
+        let proxy = TerminalServiceProxy::new(id.clone(), None, None);
+        let read = |claim: &OutputClaim| proxy.read_outputs(claim).len();
+
+        tx.send(b"first".to_vec()).unwrap();
+        assert_eq!(read(&old), 0);
+        assert_eq!(read(&new), 1);
+        tx.send(b"second".to_vec()).unwrap();
+        drop(new);
+        assert_eq!(read(&old), 1);
+        remove_service(&id);
+    }
 
     #[test]
     fn only_the_newest_live_connection_reads_the_output() {
