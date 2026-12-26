@@ -1309,7 +1309,11 @@ impl<T: InvokeUiSession> Session<T> {
         }
     }
 
-    pub fn reconnect(&self, force_relay: bool) -> bool {
+    pub fn reconnect(&self, force_relay: bool) {
+        self.reconnect_with_outcome(force_relay);
+    }
+
+    pub(crate) fn reconnect_with_outcome(&self, force_relay: bool) -> bool {
         // 1. If current session is connecting, do not reconnect.
         // 2. If the connection is established, send `Data::Close`.
         // 3. If the connection is disconnected, do nothing.
