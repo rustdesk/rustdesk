@@ -2547,7 +2547,8 @@ impl Connection<'_> {
                         } else if let Some(old) = self.login_reads.iter_mut().find(|m| {
                             // The client answers the keepalive: keep only the last test delay.
                             m.has_test_delay() && msg_in.has_test_delay()
-                        }) {
+                        }).filter(|_| held + bytes.len() <= 1 << 20) {
+                            held += bytes.len();
                             *old = msg_in;
                             continue;
                         } else if self.login_reads.len() < 64 && held + bytes.len() <= 1 << 20 {
