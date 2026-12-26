@@ -172,7 +172,6 @@ class _RawTouchGestureDetectorRegionState
               tapDevices.remove(event.kind);
               holdDevices.remove(event.kind);
               final touch = _IgnoredMouseTouch(event, (claimed) {
-                _cacheLongPressPosition = claimed.localPosition;
                 if (handleTouch) _lastTapDownDetails = claimed;
               });
               if (handleTouch) _lastTapDownDetails ??= touch;
@@ -429,6 +428,12 @@ class _RawTouchGestureDetectorRegionState
     }
     if (handleTouch) {
       if (lastTapDownDetails != null) {
+        // Scale claims both contacts. Only a still-active touch can replace
+        // the original long-press position when a single finger resumes.
+        if (lastTapDownDetails is _IgnoredMouseTouch &&
+            lastTapDownDetails.onClaim != null) {
+          _cacheLongPressPosition = lastTapDownDetails.localPosition;
+        }
         final origin = lastTapDownDetails is _IgnoredMouseTouch
             ? _cacheLongPressPosition
             : lastTapDownDetails.localPosition;
@@ -523,7 +528,7 @@ class _RawTouchGestureDetectorRegionState
 
   // scale + pan event
   onTwoFingerScaleStart(ScaleStartDetails d) {
-    _lastTapDownDetails = null;
+    if (_lastTapDownDetails is! _IgnoredMouseTouch) _lastTapDownDetails = null;
     if (isNotTouchBasedDevice()) {
       return;
     }
