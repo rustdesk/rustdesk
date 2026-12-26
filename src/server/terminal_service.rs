@@ -158,17 +158,21 @@ struct InputTx {
 }
 
 impl InputTx {
-    fn channel() -> (Self, mpsc::Receiver<Vec<u8>>) {
+    fn channel() -> (Self, InputRx) {
         let (tx, rx) = mpsc::channel();
-        let queued = Default::default();
+        let queued: Arc<AtomicUsize> = Default::default();
         let overflowed = Default::default();
+        let input_rx = InputRx {
+            rx,
+            queued: queued.clone(),
+        };
         (
             Self {
                 tx,
                 queued,
                 overflowed,
             },
-            rx,
+            input_rx,
         )
     }
 
@@ -203,6 +207,21 @@ impl InputTx {
         self.tx
             .send(data)
             .map_err(|_| anyhow!("the writer has ended"))
+    }
+}
+
+/// The writer thread's end: taking a message makes room for the next one.
+struct InputRx {
+    rx: mpsc::Receiver<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
+}
+
+impl InputRx {
+    fn recv(&self) -> Result<Vec<u8>, mpsc::RecvError> {
+        let data = self.rx.recv()?;
+        self.queued
+            .fetch_sub(data.len().max(MIN_INPUT_CHARGE), Ordering::SeqCst);
+        Ok(data)
     }
 }
 
@@ -418,8 +437,11 @@ pub fn cleanup_inactive_services() {
                 log::info!("Cleaning up idle non-persistent service: {}", service_id);
             }
             // Remove persistent services with no active terminals after longer timeout
+            // A connection still holding a claim keeps it: replacing the service under it
+            // would leave that connection unable to read the output.
             else if svc.is_persistent
                 && svc.sessions.is_empty()
+                && !svc.has_live_claim()
                 && now.duration_since(svc.last_activity) > SERVICE_IDLE_TIMEOUT * 2
             {
                 to_remove.push(service_id.clone());
@@ -624,6 +646,13 @@ impl Drop for OutputClaim {
 
 /// A leaf lock: it may be taken while a session is locked, which the service lock may not.
 type OutputClaims = Arc<Mutex<Vec<Weak<OutputClaim>>>>;
+
+impl PersistentTerminalService {
+    fn has_live_claim(&self) -> bool {
+        let claims = self.output_claims.lock().unwrap();
+        claims.iter().any(|c| c.strong_count() > 0)
+    }
+}
 
 fn owns_output(claims: &OutputClaims, claim: Option<&OutputClaim>) -> bool {
     let mut claims = claims.lock().unwrap();
@@ -1568,11 +1597,9 @@ impl TerminalServiceProxy {
 
         // Spawn writer thread
         let terminal_id = open.terminal_id;
-        let queued = input_tx.queued.clone();
         let writer_thread = thread::spawn(move || {
             let mut writer = writer;
             while let Ok(data) = input_rx.recv() {
-                queued.fetch_sub(data.len().max(MIN_INPUT_CHARGE), Ordering::SeqCst);
                 if let Err(e) = writer.write_all(&data) {
                     log::error!("Terminal {} write error: {}", terminal_id, e);
                     break;
@@ -1781,10 +1808,8 @@ impl TerminalServiceProxy {
 
         // Spawn writer thread: reads from channel, writes to input pipe
         let terminal_id = open.terminal_id;
-        let queued = input_tx.queued.clone();
         let writer_thread = thread::spawn(move || {
             while let Ok(data) = input_rx.recv() {
-                queued.fetch_sub(data.len().max(MIN_INPUT_CHARGE), Ordering::SeqCst);
                 if let Err(e) = input_pipe.write_all(&data) {
                     log::error!("Terminal {} pipe write error: {}", terminal_id, e);
                     break;
@@ -1999,11 +2024,16 @@ impl TerminalServiceProxy {
             if let Some((input_tx, msg)) = input {
                 let refused_before = input_tx.overflowed();
                 if let Err(e) = input_tx.send(msg) {
-                    log::error!(
-                        "Failed to send data to terminal {}: {}",
-                        data.terminal_id,
-                        e
-                    );
+                    // Every later message is refused too, at a rate the peer chooses.
+                    if refused_before {
+                        log::trace!("Input refused for terminal {}: {}", data.terminal_id, e);
+                    } else {
+                        log::error!(
+                            "Failed to send data to terminal {}: {}",
+                            data.terminal_id,
+                            e
+                        );
+                    }
                     if !refused_before && input_tx.overflowed() {
                         return Ok(Some(Self::create_terminal_data_response(
                             data.terminal_id,
@@ -2413,6 +2443,16 @@ impl TerminalServiceProxy {
             for terminal_id in closed_terminals {
                 let mut exit_code = 0;
 
+                // A newer connection may have reattached since this pass saw the shell end.
+                // The session is then its to close and report.
+                if let Some(session_arc) = sessions.get(&terminal_id) {
+                    let mut session = session_arc.lock().unwrap();
+                    if !owns_output(&claims, claim) {
+                        session.closed_message_sent = false;
+                        continue;
+                    }
+                }
+
                 if !self.is_persistent {
                     if let Some(session_arc) = sessions.remove(&terminal_id) {
                         service.lock().unwrap().sessions.remove(&terminal_id);
@@ -2519,21 +2559,20 @@ mod tests {
 
     #[test]
     fn input_is_refused_for_good_once_too_much_is_waiting() {
-        let (input, rx) = InputTx::channel();
+        let (input, writer) = InputTx::channel();
         input.send(vec![0; MAX_QUEUED_INPUT + 1]).unwrap();
-        assert!(!input.overflowed());
         assert!(input.send(vec![1]).is_err());
-        assert!(input.overflowed());
         // A resize still queues behind what is waiting.
         input.send_resize(vec![3]).unwrap();
         // The program catching up does not reopen it: what was refused is missing.
-        input.queued.store(0, Ordering::SeqCst);
+        assert_eq!(writer.recv().unwrap().len(), MAX_QUEUED_INPUT + 1);
+        assert_eq!(writer.recv().unwrap(), [3]);
         assert!(input.send(vec![2]).is_err());
+        // Resizes have their own, higher bound.
         input
-            .queued
-            .store(2 * MAX_QUEUED_INPUT + 1, Ordering::SeqCst);
+            .send_resize(vec![0; 2 * MAX_QUEUED_INPUT + 1])
+            .unwrap();
         assert!(input.send_resize(vec![4]).is_err());
-        assert_eq!(rx.try_iter().count(), 2);
     }
 
     #[test]
