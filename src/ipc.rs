@@ -147,18 +147,21 @@ impl Drop for UserMainIpcScope {
     }
 }
 
-/// A root CLI command still has the caller's HOME under macOS `sudo` and Linux `sudo -E`. What it
-/// stores then replaces the caller's config file with a root-owned one that the caller's own
-/// processes cannot read. The process behind the main IPC stores the change itself, so the CLI
-/// must not keep a copy.
-fn is_root_cli_in_callers_home() -> bool {
+/// Whether this root CLI command would store into the profile of the user whose process answers the
+/// main IPC, as macOS `sudo` and Linux `sudo -E` keep the caller's HOME. That process stores the
+/// change itself; a second store from here would leave it a root-owned file it cannot read.
+fn is_root_cli_in_ipc_peer_profile() -> bool {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::os::unix::fs::MetadataExt;
-        return USE_USER_MAIN_IPC.with(|use_user_main| use_user_main.get())
-            && std::env::var_os("HOME")
-                .and_then(|home| std::fs::metadata(home).ok())
-                .map_or(false, |home| home.uid() != 0);
+        if !USE_USER_MAIN_IPC.with(|use_user_main| use_user_main.get()) {
+            return false;
+        }
+        let Ok(dir) = std::fs::metadata(Config::path("")) else {
+            return false;
+        };
+        return dir.uid() != 0
+            && user_main_ipc_server_uid().map_or(false, |server_uid| server_uid == dir.uid());
     }
     #[allow(unreachable_code)]
     false
@@ -1891,7 +1894,7 @@ pub fn update_temporary_password() -> ResultType<()> {
 }
 
 fn apply_permanent_password_storage_and_salt_payload(payload: Option<&str>) -> ResultType<()> {
-    if is_root_cli_in_callers_home() {
+    if is_root_cli_in_ipc_peer_profile() {
         return Ok(());
     }
     let Some(payload) = payload else {
@@ -2012,7 +2015,7 @@ pub fn set_unlock_pin(v: String, translate: bool) -> ResultType<()> {
             bail!("No more than {max_len} characters");
         }
     }
-    if is_root_cli_in_callers_home() {
+    if is_root_cli_in_ipc_peer_profile() {
         return set_config("unlock-pin", v);
     }
     Config::set_unlock_pin(&v);
@@ -2089,7 +2092,7 @@ pub fn get_id() -> String {
     // otherwise the empty id is adopted below and wipes the local one.
     if let Ok(Some(v)) = get_config("id") {
         if !v.is_empty() {
-            if is_root_cli_in_callers_home() {
+            if is_root_cli_in_ipc_peer_profile() {
                 return v;
             }
             // update salt also, so that next time reinstallation not causing first-time auto-login failure
@@ -2127,7 +2130,7 @@ fn remove_preserved_keys(options: &mut HashMap<String, String>) {
 }
 
 fn cache_ipc_options(options: HashMap<String, String>) {
-    if is_root_cli_in_callers_home() {
+    if is_root_cli_in_ipc_peer_profile() {
         return;
     }
     if crate::trusted_devices::config::uses_windows_host_profile() {
