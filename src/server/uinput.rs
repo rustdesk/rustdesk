@@ -1622,7 +1622,8 @@ mod mouce {
 
             self.emit(EV_ABS, ABS_X as c_int, x as c_int)?;
             self.emit(EV_ABS, ABS_Y as c_int, y as c_int)?;
-            self.syncronize()
+            // Sleeping after every absolute report delays button releases on high-polling mice.
+            self.emit(EV_SYN, SYN_REPORT, 0)
         }
 
         pub fn move_relative(&self, x_offset: i32, y_offset: i32) -> Result<()> {
