@@ -48,7 +48,7 @@ class MobileTextInputController extends ChangeNotifier {
 
   void resetContext() => notifyListeners();
 
-  void prepareArrow(String key, {bool modified = false}) {
+  void prepareToolbarKey(String key, {bool modified = false}) {
     final value = _ime.value;
     final caret = value.selection.extentOffset;
     final next = switch (key) {

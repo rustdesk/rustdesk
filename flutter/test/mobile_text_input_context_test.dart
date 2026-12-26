@@ -34,14 +34,19 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: platforms);
 
-  for (final composing in [false, true]) {
-    testWidgets('Left keeps the number layout active, composing=$composing',
+  for (final (key, composing) in [
+    ('VK_LEFT', true),
+    ('VK_LEFT', false),
+    ('VK_HOME', false),
+    ('VK_C', false),
+  ]) {
+    testWidgets('$key keeps the number layout active, composing=$composing',
         (tester) async {
       final input = InputFixture();
       await input.mount(tester);
       await input.type(tester, '12', composing: composing);
       final client = currentClient(tester);
-      input.controller.prepareArrow('VK_LEFT');
+      input.controller.prepareToolbarKey(key, modified: key == 'VK_C');
       await tester.pump();
       expect(currentClient(tester), client);
       if (composing) {
@@ -67,7 +72,7 @@ void main() {
     await input.mount(tester);
     await input.type(tester, 'teh', composing: true);
     final client = currentClient(tester);
-    input.controller.prepareArrow('VK_LEFT');
+    input.controller.prepareToolbarKey('VK_LEFT');
     await lateEdit(tester, client,
         insertion: true, replace: 'teh', text: 'the');
     expect(input.remoteText, 'teh');
@@ -82,8 +87,8 @@ void main() {
       ..platform = kPeerPlatformAndroid
       ..version = '1.5.5';
     final input = InputModel(WeakReference(session));
+    addTearDown(() => session.ffiModel.dispose());
     addTearDown(input.disposeRelativeMouseMode);
-    addTearDown(session.ffiModel.dispose);
     final editor = InputFixture();
     await editor.mount(tester);
     input.onBeforeMobileNavigation = editor.controller.resetSentContext;

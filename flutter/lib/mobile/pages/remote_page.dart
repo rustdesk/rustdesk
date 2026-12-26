@@ -551,7 +551,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
     if (text == ' ') return _mobileKey('VK_SPACE');
     void reset() {
-      if (!isAndroid || text.contains(_outsidePrintableAscii)) {
+      if (text.contains(_outsidePrintableAscii)) {
         _textController.resetContext();
       } else {
         _textController.clearHistory();
@@ -574,13 +574,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
-  void _toolbarArrow(String key) {
+  void _toolbarKey(String key) {
     if (!isMobile || !_mobileFocusNode.hasPrimaryFocus) {
       inputModel.inputKey(key);
       return;
     }
     if (!_mobileInputAllowed || gFFI.ffiModel.waitForFirstImage.value) return;
-    _textController.prepareArrow(key,
+    _textController.prepareToolbarKey(key,
         modified: inputModel.ctrl ||
             inputModel.alt ||
             inputModel.shift ||
@@ -949,7 +949,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           final chatKeyboardRequested =
               gFFI.chatModel.softKeyboardRequested.value;
           return KeyHelpTools(
-              onArrow: _toolbarArrow,
+              onKey: _toolbarKey,
               keyboardIsVisible: keyboardVisibilityController.isVisible &&
                   (_showEdit || chatKeyboardRequested),
               onModifiersChanged: () => setState(() {}),
@@ -1197,7 +1197,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 }
 
 class KeyHelpTools extends StatefulWidget {
-  final ValueChanged<String> onArrow;
+  final ValueChanged<String> onKey;
   final bool keyboardIsVisible;
   final bool showGestureHelp;
   final VoidCallback? onModifiersChanged;
@@ -1208,7 +1208,7 @@ class KeyHelpTools extends StatefulWidget {
   KeyHelpTools(
       {required this.keyboardIsVisible,
       required this.showGestureHelp,
-      required this.onArrow,
+      required this.onKey,
       this.onModifiersChanged});
 
   @override
@@ -1340,16 +1340,16 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
     final more = <Widget>[
       SizedBox(width: 9999),
       wrap('Esc', () {
-        inputModel.inputKey('VK_ESCAPE');
+        widget.onKey('VK_ESCAPE');
       }),
       wrap('Tab', () {
         inputModel.inputKey('VK_TAB');
       }),
       wrap('Home', () {
-        inputModel.inputKey('VK_HOME');
+        widget.onKey('VK_HOME');
       }),
       wrap('End', () {
-        inputModel.inputKey('VK_END');
+        widget.onKey('VK_END');
       }),
       wrap('Ins', () {
         inputModel.inputKey('VK_INSERT');
@@ -1387,25 +1387,25 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
       }),
       SizedBox(width: 9999),
       wrap('', () {
-        widget.onArrow('VK_LEFT');
+        widget.onKey('VK_LEFT');
       }, icon: Icons.keyboard_arrow_left),
       wrap('', () {
-        widget.onArrow('VK_UP');
+        widget.onKey('VK_UP');
       }, icon: Icons.keyboard_arrow_up),
       wrap('', () {
-        widget.onArrow('VK_DOWN');
+        widget.onKey('VK_DOWN');
       }, icon: Icons.keyboard_arrow_down),
       wrap('', () {
-        widget.onArrow('VK_RIGHT');
+        widget.onKey('VK_RIGHT');
       }, icon: Icons.keyboard_arrow_right),
       wrap(isMac ? 'Cmd+C' : 'Ctrl+C', () {
-        sendPrompt(isMac, 'VK_C');
+        sendPrompt(isMac, () => widget.onKey('VK_C'));
       }),
       wrap(isMac ? 'Cmd+V' : 'Ctrl+V', () {
-        sendPrompt(isMac, 'VK_V');
+        sendPrompt(isMac, () => inputModel.inputKey('VK_V'));
       }),
       wrap(isMac ? 'Cmd+S' : 'Ctrl+S', () {
-        sendPrompt(isMac, 'VK_S');
+        sendPrompt(isMac, () => inputModel.inputKey('VK_S'));
       }),
     ];
     final space = size.width > 320 ? 4.0 : 2.0;
@@ -1795,14 +1795,14 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
   );
 }
 
-void sendPrompt(bool isMac, String key) {
+void sendPrompt(bool isMac, VoidCallback send) {
   final old = isMac ? gFFI.inputModel.command : gFFI.inputModel.ctrl;
   if (isMac) {
     gFFI.inputModel.command = true;
   } else {
     gFFI.inputModel.ctrl = true;
   }
-  gFFI.inputModel.inputKey(key);
+  send();
   if (isMac) {
     gFFI.inputModel.command = old;
   } else {
