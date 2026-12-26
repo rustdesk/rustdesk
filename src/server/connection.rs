@@ -468,6 +468,7 @@ pub struct Connection<'a> {
     start_cm_ipc_para: Option<StartCmIpcPara>,
     auto_disconnect_timer: Option<(Instant, u64)>,
     authed_conn_id: Option<self::raii::AuthedConnID>,
+    login_reads: Vec<Message>,
     file_remove_log_control: FileRemoveLogControl,
     last_supported_encoding: Option<SupportedEncoding>,
     services_subed: bool,
@@ -703,6 +704,7 @@ impl Connection<'_> {
             }),
             auto_disconnect_timer: None,
             authed_conn_id: None,
+            login_reads: Vec::new(),
             file_remove_log_control: FileRemoveLogControl::new(id),
             last_supported_encoding: None,
             services_subed: false,
@@ -796,6 +798,17 @@ impl Connection<'_> {
 
         let mut manual_disconnect = false;
         loop {
+            if !conn.login_reads.is_empty() {
+                // What the peer sent while the login waited for displays.
+                last_recv_time = Instant::now();
+                let mut alive = true;
+                for msg in std::mem::take(&mut conn.login_reads) {
+                    alive = alive && conn.on_message(msg).await;
+                }
+                if !alive {
+                    break;
+                }
+            }
             tokio::select! {
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
 
@@ -2314,6 +2327,12 @@ impl Connection<'_> {
             try_activate_screen();
 
             let displays_on_login = match select_screen_msg {
+                #[cfg(target_os = "linux")]
+                Some(msg_out) => match self.wait_displays_on_login(msg_out).await {
+                    Some(res) => res,
+                    None => return false,
+                },
+                #[cfg(not(target_os = "linux"))]
                 Some(msg_out) => {
                     super::display_service::update_get_sync_displays_on_login_with_msg(
                         self.send(msg_out),
@@ -2493,6 +2512,89 @@ impl Connection<'_> {
                 *wait_session_id_confirm = true;
             }
         }
+    }
+
+    /// Like `update_get_sync_displays_on_login_with_msg`, but keeps reading the peer, because a
+    /// login blocked on the portal would not see it leave. `None` means it left.
+    #[cfg(target_os = "linux")]
+    async fn wait_displays_on_login(
+        &mut self,
+        msg: Message,
+    ) -> Option<ResultType<(Vec<DisplayInfo>, usize)>> {
+        let mut work = Box::pin(super::display_service::update_get_sync_displays_on_login());
+        let delay = super::wayland::is_inited_msg_delay_ms();
+        let late = tokio::time::sleep(std::time::Duration::from_millis(delay));
+        tokio::pin!(late);
+        // The client drops a connection that sends nothing for 30 s.
+        let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(10));
+        let mut msg = Some(msg);
+        // A peer that sends more than 64 messages or 1 MiB before its login finishes is cut.
+        let mut held = 0;
+        let mut last_read = Instant::now();
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut late, if msg.is_some() => {
+                    if let Some(msg) = msg.take() {
+                        self.send(msg).await;
+                    }
+                }
+                res = &mut work => return Some(res),
+                _ = keepalive.tick() => {
+                    // The client answers every test delay, like after the login.
+                    if last_read.elapsed() >= SEC30 {
+                        log::info!("login wait: nothing from the peer for 30 s");
+                        break;
+                    }
+                    let mut msg_out = Message::new();
+                    msg_out.set_test_delay(TestDelay::default());
+                    self.send(msg_out).await;
+                }
+                read = self.stream.next() => {
+                    if let Some(Ok(bytes)) = read {
+                        last_read = Instant::now();
+                        self.session_last_recv_time.as_ref().map(|t| *t.lock().unwrap() = Instant::now());
+                        let Ok(msg_in) = Message::parse_from_bytes(&bytes) else {
+                            log::trace!("login wait: dropped a message that does not parse");
+                            continue;
+                        };
+                        let close = matches!(&msg_in.union, Some(message::Union::Misc(m))
+                            if matches!(m.union, Some(misc::Union::CloseReason(_))));
+                        if close {
+                            raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
+                        } else if let Some(old) = self.login_reads.iter_mut().find(|m| {
+                            // The client answers the keepalive: keep only the last test delay.
+                            m.has_test_delay() && msg_in.has_test_delay()
+                        }) {
+                            *old = msg_in;
+                            continue;
+                        } else if self.login_reads.len() < 64 && held + bytes.len() <= 1 << 20 {
+                            held += bytes.len();
+                            self.login_reads.push(msg_in);
+                            continue;
+                        } else {
+                            log::warn!("login wait: the peer sent too much before its login finished");
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        // Without this id the portal wait sees no peer and ends the request.
+        self.authed_conn_id = None;
+        let done = async move {
+            if let Err(err) = work.await {
+                log::info!("displays on login, after the peer left: {err}");
+            }
+            super::wayland::clear_unused();
+        };
+        if super::wayland::nobody_waits() {
+            done.await;
+        } else {
+            // Another peer keeps the request open: this one does not wait for it.
+            tokio::spawn(done);
+        }
+        None
     }
 
     fn on_remote_authorized(&self) {
