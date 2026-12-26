@@ -452,6 +452,13 @@ pub fn session_reconnect(session_id: SessionID, force_relay: bool) {
     session_on_waiting_for_image_dialog_show(session_id);
 }
 
+pub fn session_reconnect_sync(session_id: SessionID, force_relay: bool) -> SyncReturn<bool> {
+    let replaced_round = sessions::get_session_by_session_id(&session_id)
+        .is_some_and(|session| session.reconnect_with_outcome(force_relay));
+    session_on_waiting_for_image_dialog_show(session_id);
+    SyncReturn(replaced_round)
+}
+
 pub fn session_toggle_option(session_id: SessionID, value: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         log::warn!("toggle option {}", &value);
@@ -2178,6 +2185,11 @@ pub fn session_send_pointer(session_id: SessionID, msg: String) {
         });
     }
     super::flutter::session_send_pointer(session_id, msg);
+}
+
+pub fn session_send_pointer_sync(session_id: SessionID, msg: String) -> SyncReturn<()> {
+    session_send_pointer(session_id, msg);
+    SyncReturn(())
 }
 
 pub fn session_send_mcp_mouse(session_id: SessionID, grant_id: String, msg: String) {

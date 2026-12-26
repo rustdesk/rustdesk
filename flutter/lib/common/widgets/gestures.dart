@@ -14,12 +14,19 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
   CustomTouchGestureRecognizer({
     Object? debugOwner,
     Set<PointerDeviceKind>? supportedDevices,
+    this.allowTrackpadPanZoom = true,
   }) : super(
           debugOwner: debugOwner,
           supportedDevices: supportedDevices,
         ) {
     _init();
   }
+
+  final bool allowTrackpadPanZoom;
+
+  @override
+  bool isPointerPanZoomAllowed(PointerPanZoomStartEvent event) =>
+      allowTrackpadPanZoom && super.isPointerPanZoomAllowed(event);
 
   // oneFingerPan
   GestureDragStartCallback? onOneFingerPanStart;

@@ -947,7 +947,14 @@ class FfiModel with ChangeNotifier {
       if (_restartReconnectDelayTimer == null) {
         parent.target?.inputModel.setRelativeMouseMode(false);
         _cancelPendingMonitorRestore();
-        bind.sessionReconnect(sessionId: sessionId, forceRelay: false);
+        if (isAndroid) {
+          if (bind.sessionReconnectSync(
+              sessionId: sessionId, forceRelay: false)) {
+            parent.target?.inputModel.resetMouseButtonsForReconnect();
+          }
+        } else {
+          bind.sessionReconnect(sessionId: sessionId, forceRelay: false);
+        }
         clearPermissions();
         // Retry once more after the silent window so restart reconnect attempts
         // are spaced by the empirical short cadence instead of only updating UI.
@@ -1135,7 +1142,14 @@ class FfiModel with ChangeNotifier {
     if (mcpWindowActive.value) {
       mcpPendingStatus = (state: 'connecting', message: null);
     }
-    bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
+    if (isAndroid) {
+      if (bind.sessionReconnectSync(
+          sessionId: sessionId, forceRelay: forceRelay)) {
+        parent.target?.inputModel.resetMouseButtonsForReconnect();
+      }
+    } else {
+      bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
+    }
     clearPermissions();
     dialogManager.dismissAll();
     dialogManager.showLoading(translate('Connecting...'),

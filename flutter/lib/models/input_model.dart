@@ -1729,9 +1729,18 @@ class InputModel {
     }
   }
 
+  bool get _deferAndroidPanStart =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      peerPlatform == kPeerPlatformAndroid;
+
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
     _lastScale = 1.0;
     _stopFling = true;
+    if (_deferAndroidPanStart) {
+      _trackpadLastDelta = Offset.zero;
+      return;
+    }
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
@@ -1762,7 +1771,8 @@ class InputModel {
       delta *= _trackpadAdjustMacToWin;
     }
     delta = _filterTrackpadDeltaAxis(delta);
-    _trackpadLastDelta = delta;
+    final deferAndroidPanStart = _deferAndroidPanStart;
+    if (!deferAndroidPanStart) _trackpadLastDelta = delta;
 
     var x = delta.dx.toInt();
     var y = delta.dy.toInt();
@@ -1783,8 +1793,21 @@ class InputModel {
     }
     if (x != 0 || y != 0) {
       if (peerPlatform == kPeerPlatformAndroid) {
+        final controlPosition = deferAndroidPanStart ? e.position + e.pan : null;
+        if (deferAndroidPanStart) {
+          // Android peers do not use this delta for flinging. Keep the last
+          // nonzero delta so a stationary update does not end a started pan.
+          // The Android embedder reports the original anchor in e.position.
+          if (_trackpadLastDelta == Offset.zero &&
+              !handlePointerEvent('touch', kMouseEventTypePanStart, e.position,
+                  controlPosition: controlPosition)) {
+            return;
+          }
+          _trackpadLastDelta = delta;
+        }
         handlePointerEvent('touch', kMouseEventTypePanUpdate,
-            Offset(x.toDouble(), y.toDouble()));
+            Offset(x.toDouble(), y.toDouble()),
+            controlPosition: controlPosition);
       } else {
         if (isViewCamera) return;
         bind.sessionSendMouse(
@@ -1867,6 +1890,10 @@ class InputModel {
   void onPointerPanZoomEnd(PointerPanZoomEndEvent e) {
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
+      if (_deferAndroidPanStart) {
+        if (_trackpadLastDelta == Offset.zero) return;
+        _trackpadLastDelta = Offset.zero;
+      }
       handlePointerEvent('touch', kMouseEventTypePanEnd, e.position);
       return;
     }
@@ -1961,8 +1988,14 @@ class InputModel {
       // In relative mouse mode, send button events without position.
       // Use _relativeMouse.enabled.value consistently with the guard above.
       if (_relativeMouse.enabled.value) {
-        _relativeMouse
-            .sendRelativeMouseButton(_getMouseEvent(e, _kMouseEventDown));
+        final event = _getMouseEvent(e, _kMouseEventDown);
+        final buttons = event['buttons'] as int;
+        if (isAndroid &&
+            keyboardPerm &&
+            mouseButtonsToPeer(buttons).isNotEmpty) {
+          _pressedMouseButtons |= buttons;
+        }
+        _relativeMouse.sendRelativeMouseButton(event);
       } else {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
         handleMouse(_getMouseEvent(e, _kMouseEventDown), canvasPosition);
@@ -1970,8 +2003,41 @@ class InputModel {
     }
   }
 
-  void onPointUpImage(PointerUpEvent e) {
+  void onPointCancelImage(PointerCancelEvent e) {
+    if (e.kind != ui.PointerDeviceKind.mouse) return;
+    _lastButtons = 0;
+    _releasePressedMouseButtons(_pressedMouseButtons);
+  }
+
+  void resetMouseButtonsForReconnect() {
+    // A reconnect can replace the sender while keeping this input model.
+    _lastButtons = 0;
+    _pressedMouseButtons = 0;
+  }
+
+  void _releasePressedMouseButtons(int buttons) {
+    // Release each tracked press even if the pointer left the canvas.
+    while (buttons != 0) {
+      final button = buttons & -buttons;
+      _pressedMouseButtons &= ~button;
+      buttons &= ~button;
+      bind.sessionSendMouse(
+          sessionId: sessionId,
+          msg: json.encode(modify({
+            'type': kMouseEventTypeUp,
+            'buttons': mouseButtonsToPeer(button),
+          })));
+    }
+  }
+
+  void onPointUpImage(PointerEvent e) {
     if (isDesktop) _queryOtherWindowCoords = false;
+    if (isAndroid && e.kind == ui.PointerDeviceKind.mouse) {
+      // Some mouse-up events repeat the previous button mask.
+      _getMouseEvent(e, _kMouseEventUp);
+      _releasePressedMouseButtons(_pressedMouseButtons & ~_lastButtons);
+      return;
+    }
     if (isViewOnly && !showMyCursor) return;
     if (isViewCamera) return;
 
@@ -2219,11 +2285,13 @@ class InputModel {
     return Offset(x, y);
   }
 
-  void handlePointerEvent(String kind, String type, Offset offset) {
+  bool handlePointerEvent(String kind, String type, Offset offset,
+      {Offset? controlPosition}) {
     double x = offset.dx;
     double y = offset.dy;
-    if (_checkPeerControlProtected(x, y)) {
-      return;
+    final position = controlPosition ?? offset;
+    if (_checkPeerControlProtected(position.dx, position.dy)) {
+      return false;
     }
     // Only touch events are handled for now. So we can just ignore buttons.
     // to-do: handle mouse events
@@ -2244,7 +2312,7 @@ class InputModel {
         type,
       );
       if (pos == null) {
-        return;
+        return false;
       }
       evtValue = {
         'x': pos.x.toInt(),
@@ -2253,9 +2321,15 @@ class InputModel {
     }
 
     final evt = PointerEventToRust(kind, type, evtValue).toJson();
-    if (isViewCamera) return;
-    bind.sessionSendPointer(
-        sessionId: sessionId, msg: json.encode(modify(evt)));
+    if (isViewCamera) return false;
+    final msg = json.encode(modify(evt));
+    if (_deferAndroidPanStart) {
+      // Native bridge workers can enqueue concurrent calls out of order.
+      bind.sessionSendPointerSync(sessionId: sessionId, msg: msg);
+    } else {
+      bind.sessionSendPointer(sessionId: sessionId, msg: msg);
+    }
+    return true;
   }
 
   bool _checkPeerControlProtected(double x, double y) {
@@ -2357,7 +2431,7 @@ class InputModel {
 
     if (buttons is int) {
       evt['buttons'] = mouseButtonsToPeer(buttons);
-      if ((isDesktop || isWebDesktop) &&
+      if ((isDesktop || isWebDesktop || isAndroid) &&
           type == kMouseEventTypeDown &&
           evt['buttons'] != '') {
         _pressedMouseButtons |= buttons;
@@ -2381,6 +2455,10 @@ class InputModel {
     bool moveCanvas = true,
     bool edgeScroll = false,
   }) {
+    if (isAndroid && evt['type'] == _kMouseEventUp) {
+      _releasePressedMouseButtons(_pressedMouseButtons & ~_lastButtons);
+      return null;
+    }
     final evtToPeer = processEventToPeer(evt, offset,
         onExit: onExit, moveCanvas: moveCanvas, edgeScroll: edgeScroll);
     if (evtToPeer != null) {
