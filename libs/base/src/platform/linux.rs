@@ -335,6 +335,10 @@ pub struct WaylandDisplayInfo {
 pub mod wayland_probe;
 #[cfg(feature = "wayland_probe")]
 pub use wayland_probe::{wayland_display_probe_child_main, WAYLAND_DISPLAY_PROBE_ARG};
+/// Live per-output SDR diffuse white (`reference_lum`) watcher via `wp_color_manager_v1` for
+/// DRM HDR -> SDR tone-mapping. Behind `wayland_probe` so non-DRM builds never compile it.
+#[cfg(feature = "wayland_probe")]
+pub mod wayland_color;
 
 // Retrieves information about all connected displays via the Wayland protocol.
 pub fn get_wayland_displays() -> ResultType<Vec<WaylandDisplayInfo>> {

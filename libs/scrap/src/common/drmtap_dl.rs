@@ -160,6 +160,10 @@ type FnPlaneRotation = unsafe extern "C" fn(*mut drmtap_ctx, *mut u32) -> c_int;
 /// the reduced fraction `*num / *den` of its current mode. 0 on success; `-ENODATA` for a CRTC
 /// with no mode; `-ENOENT` with none to pick; `-EINVAL` on a null argument.
 type FnCrtcRefresh = unsafe extern "C" fn(*mut drmtap_ctx, *mut u64, *mut u64) -> c_int;
+/// `drmtap_set_sdr_white`, added in libdrmtap 0.6.2 (ABI level 3): override the SDR diffuse white
+/// reference in nits (`0` = default 203, or `10..=10000`) used by HDR -> SDR tone-mapping on this
+/// context. Persists across frames; ignored on SDR scanouts.
+type FnSetSdrWhite = unsafe extern "C" fn(*mut drmtap_ctx, u32) -> c_int;
 type FnConvertDmabuf =
     unsafe extern "C" fn(*mut drmtap_ctx, *const drmtap_dmabuf_desc, *mut drmtap_frame_info) -> c_int;
 type FnGrabPacket = unsafe extern "C" fn(*mut drmtap_ctx, *mut drmtap_packet) -> c_int;
@@ -202,6 +206,9 @@ pub struct DrmtapLib {
     /// Optional: grab, release and convert of libdrmtap 0.6.0, all three or none. Absent means
     /// frames travel as one `drmtap_dmabuf_desc`, as before.
     pub packet: Option<(FnGrabPacket, FnPacketRelease, FnConvertPacket)>,
+    /// Optional: it only exists from libdrmtap 0.6.2 (ABI level 3). Absent means HDR -> SDR
+    /// tone-mapping keeps its 203-nit default.
+    pub set_sdr_white: Option<FnSetSdrWhite>,
     pub version: (c_int, c_int, c_int),
 }
 
@@ -254,6 +261,7 @@ impl DrmtapLib {
             plane_rotation: Some(plane_rotation),
             crtc_refresh: None,
             packet: None,
+            set_sdr_white: None,
             version: (0, 5, 8),
         }
     }
@@ -419,6 +427,11 @@ impl DrmtapLib {
                     *lib.get::<FnConvertPacket>(b"drmtap_convert_packet").ok()?,
                 ))
             })();
+            let set_sdr_white: Option<FnSetSdrWhite> = if abi_level >= 3 {
+                lib.get(b"drmtap_set_sdr_white").ok().map(|s| *s)
+            } else {
+                None
+            };
             // Log the load only now that every required symbol resolved: this fn still returns None on a missing one.
             let loaded_from = real
                 .as_ref()
@@ -478,6 +491,13 @@ impl DrmtapLib {
                      59.94 Hz panel is sampled as if it were 60."
                 );
             }
+            if (minor, patch) >= (6, 2) && set_sdr_white.is_none() {
+                log::warn!(
+                    "libdrmtap at {loaded_from} reports v{major}.{minor}.{patch} but is missing \
+                     drmtap_set_sdr_white: it is a stale or pre-release build. Check what the \
+                     soname symlink points at. HDR -> SDR tone-mapping stays at the 203-nit default."
+                );
+            }
             Some(DrmtapLib {
                 _lib: lib,
                 open,
@@ -496,9 +516,29 @@ impl DrmtapLib {
                 plane_rotation,
                 crtc_refresh,
                 packet,
+                set_sdr_white,
                 version: (major, minor, patch),
             })
         }
+    }
+
+    /// Apply SDR diffuse white (`0` = default 203, `10..=10000`) on a live context.
+    /// SAFETY: `ctx` must be a live `drmtap_ctx` owned by the caller on its owning thread.
+    pub(super) unsafe fn set_sdr_white(&self, ctx: *mut drmtap_ctx, nits: u32) -> bool {
+        let Some(f) = self.set_sdr_white else {
+            return false;
+        };
+        let rc = f(ctx, nits);
+        if rc < 0 {
+            hbb_common::throttled_log!(
+                std::time::Duration::from_secs(30),
+                warn,
+                "drmtap_set_sdr_white({nits}) failed: errno {}",
+                -rc
+            );
+            return false;
+        }
+        true
     }
 }
 

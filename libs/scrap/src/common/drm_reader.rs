@@ -805,6 +805,13 @@ impl DrmReader {
         }
     }
 
+    /// Set the SDR diffuse white reference in nits (`0` = default 203, or `10..=10000`) for
+    /// CPU-mapped HDR -> SDR tone-mapping on this reader context.
+    pub fn set_sdr_white(&mut self, nits: u32) -> bool {
+        // SAFETY: self.ctx is a live drmtap_ctx owned by this reader.
+        unsafe { self.lib.set_sdr_white(self.ctx, nits) }
+    }
+
     pub fn displays(&mut self) -> Vec<DisplaySnapshot> {
         // SAFETY: ctx valid; raw is a zeroed, correctly-sized array; count is clamped to the buffer before indexing.
         unsafe {
