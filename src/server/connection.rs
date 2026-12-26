@@ -2503,15 +2503,14 @@ impl Connection<'_> {
         &mut self,
         msg: Message,
     ) -> Option<ResultType<(Vec<DisplayInfo>, usize)>> {
-        let work = super::display_service::update_get_sync_displays_on_login();
-        tokio::pin!(work);
+        let mut work = Box::pin(super::display_service::update_get_sync_displays_on_login());
         let delay = super::wayland::is_inited_msg_delay_ms();
         let late = tokio::time::sleep(std::time::Duration::from_millis(delay));
         tokio::pin!(late);
         // The client drops a connection that sends nothing for 30 s.
         let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(10));
         let mut msg = Some(msg);
-        // Bytes held in login_reads: past 64 messages or 1 MiB the peer waits, as on master.
+        // A peer that sends more than 64 messages or 1 MiB before its login finishes is cut.
         let mut held = 0;
         loop {
             tokio::select! {
@@ -2527,7 +2526,7 @@ impl Connection<'_> {
                     msg_out.set_test_delay(TestDelay::default());
                     self.send(msg_out).await;
                 }
-                read = self.stream.next(), if self.login_reads.len() < 64 && held < 1 << 20 => {
+                read = self.stream.next() => {
                     if let Some(Ok(bytes)) = read {
                         self.session_last_recv_time.as_ref().map(|t| *t.lock().unwrap() = Instant::now());
                         let Ok(msg_in) = Message::parse_from_bytes(&bytes) else {
@@ -2536,19 +2535,36 @@ impl Connection<'_> {
                         };
                         let close = matches!(&msg_in.union, Some(message::Union::Misc(m))
                             if matches!(m.union, Some(misc::Union::CloseReason(_))));
-                        if !close {
+                        if close {
+                            raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
+                        } else if let Some(old) = self.login_reads.iter_mut().find(|m| {
+                            // The client answers the keepalive: keep only the last test delay.
+                            m.has_test_delay() && msg_in.has_test_delay()
+                        }) {
+                            *old = msg_in;
+                            continue;
+                        } else if self.login_reads.len() < 64 && held + bytes.len() <= 1 << 20 {
                             held += bytes.len();
                             self.login_reads.push(msg_in);
                             continue;
+                        } else {
+                            log::warn!("login wait: the peer sent too much before its login finished");
                         }
-                        raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
                     }
                     // Without this id the portal wait sees no peer and ends the request.
                     self.authed_conn_id = None;
-                    if let Err(err) = work.await {
-                        log::info!("displays on login, after the peer left: {err}");
+                    let done = async move {
+                        if let Err(err) = work.await {
+                            log::info!("displays on login, after the peer left: {err}");
+                        }
+                        super::wayland::clear_unused();
+                    };
+                    if super::wayland::nobody_waits() {
+                        done.await;
+                    } else {
+                        // Another peer keeps the request open: this one does not wait for it.
+                        tokio::spawn(done);
                     }
-                    super::wayland::clear_unused();
                     return None;
                 }
             }
