@@ -41,14 +41,6 @@ pub(super) fn nobody_waits() -> bool {
             .any(|c| matches!(c.conn_type, AuthConnType::Remote | AuthConnType::ViewCamera))
 }
 
-fn no_remote_peer() -> bool {
-    !AUTHED_CONNS
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|c| c.conn_type == AuthConnType::Remote)
-}
-
 pub(super) fn increment_active_display_count() -> usize {
     let mut count = ACTIVE_DISPLAY_COUNT.write().unwrap();
     *count += 1;
@@ -724,7 +716,13 @@ pub(super) async fn get_displays_and_primary() -> ResultType<(Vec<DisplayInfo>, 
 pub(super) fn clear_unused() {
     // Held until the capture is freed: a video service counts itself before it takes a capturer.
     let count = ACTIVE_DISPLAY_COUNT.write().unwrap();
-    if *count == 0 && no_remote_peer() {
+    if *count == 0
+        && !AUTHED_CONNS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.conn_type == AuthConnType::Remote)
+    {
         clear();
     }
 }
@@ -778,7 +776,12 @@ pub(super) fn try_close_portal_session() {
         .name("portal-session-close".into())
         .spawn(|| {
             // The drop counted before this thread ran: count again.
-            if no_remote_peer() {
+            if !AUTHED_CONNS
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.conn_type == AuthConnType::Remote)
+            {
                 scrap::wayland::pipewire::try_close_session();
             }
         }) {
