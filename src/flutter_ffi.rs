@@ -892,6 +892,22 @@ pub fn session_mcp_remote_action(
     "Not supported".into()
 }
 
+#[allow(unused_variables)]
+pub fn session_add_mcp_terminal(
+    session_id: SessionID,
+    grant_id: String,
+    terminal_session_id: SessionID,
+) -> SyncReturn<String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return SyncReturn(crate::flutter_mcp::add_terminal_session(
+        session_id,
+        &grant_id,
+        terminal_session_id,
+    ));
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    SyncReturn("Not supported".into())
+}
+
 // chat_client_mode
 pub fn session_send_chat(session_id: SessionID, text: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {

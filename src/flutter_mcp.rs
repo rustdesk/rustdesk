@@ -435,6 +435,62 @@ pub fn remote_action(session_id: SessionID, grant_id: &str, action: &str) -> Str
     String::new()
 }
 
+/// Adds a terminal-only connection for `run_command` to the peer of
+/// `session_id`. It logs in like that session, so the agent never sees the
+/// password. Neither the connection nor the peer's terminal service is shared
+/// with a terminal window of the human, which would end with the command.
+pub fn add_terminal_session(
+    session_id: SessionID,
+    grant_id: &str,
+    terminal_session_id: SessionID,
+) -> String {
+    let Some(session) = crate::flutter::sessions::get_session_by_session_id(&session_id) else {
+        return "The session was closed.".into();
+    };
+    let (id, peer_relay, conn_token, login_method) = {
+        let owner = session.ui_handler.mcp.owner.read().unwrap();
+        if !owner.accepts(Some(grant_id)) {
+            return "Control changed; the command was cancelled.".into();
+        }
+        let lc = session.lc.read().unwrap();
+        let Some(pi) = lc.peer_info.as_ref() else {
+            return "The session is not ready.".into();
+        };
+        if pi.platform == crate::common::PLATFORM_ANDROID {
+            return "Android peers have no terminal.".into();
+        }
+        if hbb_common::get_version_number(&pi.version) < hbb_common::get_version_number("1.4.1")
+        {
+            return "Running commands needs RustDesk 1.4.1 or newer on the remote side.".into();
+        }
+        (
+            lc.get_id().to_owned(),
+            lc.peer_relay,
+            lc.get_conn_token(),
+            lc.get_login_method(),
+        )
+    };
+    let conn_type = hbb_common::rendezvous_proto::ConnType::TERMINAL;
+    let terminal = crate::flutter::FlutterSession::default();
+    {
+        let mut lc = terminal.lc.write().unwrap();
+        lc.initialize(
+            id,
+            conn_type,
+            None,
+            peer_relay,
+            None,
+            None,
+            conn_token,
+            login_method,
+        );
+        lc.mcp_terminal = true;
+        lc.is_terminal_admin = false;
+    }
+    crate::flutter::sessions::insert_session(terminal_session_id, conn_type, terminal);
+    String::new()
+}
+
 pub fn with_human_input(session_id: SessionID, send: impl FnOnce()) {
     with_human_session(session_id, |_| send());
 }

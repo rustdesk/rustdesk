@@ -2342,10 +2342,15 @@ pub mod sessions {
 
     #[inline]
     pub fn insert_session(session_id: SessionID, conn_type: ConnType, session: FlutterSession) {
+        let mut peer_key = session.get_id();
+        if session.lc.read().unwrap().mcp_terminal {
+            // Nothing else may join the connection of an MCP command.
+            peer_key = format!("{peer_key}/{session_id}");
+        }
         SESSIONS
             .write()
             .unwrap()
-            .entry((session.get_id(), conn_type))
+            .entry((peer_key, conn_type))
             .or_insert_with(|| {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if crate::flutter_mcp::enabled() {

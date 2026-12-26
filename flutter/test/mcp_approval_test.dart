@@ -10,6 +10,7 @@ import 'package:flutter_hbb/mcp/mcp_backend.dart';
 import 'package:flutter_hbb/mcp/mcp_dispatcher.dart';
 import 'package:flutter_hbb/mcp/mcp_manager.dart';
 import 'package:flutter_hbb/mcp/mcp_remote_window.dart';
+import 'package:flutter_hbb/mcp/mcp_terminal.dart';
 import 'package:flutter_hbb/mcp/mcp_utils.dart';
 import 'package:flutter_hbb/main.dart' show kWindowId;
 import 'package:flutter_hbb/models/model.dart';
@@ -70,6 +71,47 @@ class _Binding extends Fake implements RustdeskImpl {
   String sessionGetAgentControl({required UuidValue sessionId, dynamic hint}) =>
       grant;
 
+  @override
+  Future<String> sessionGetPlatform(
+          {required UuidValue sessionId,
+          required bool isRemote,
+          dynamic hint}) async =>
+      kPeerPlatformWindows;
+
+  final terminal = StreamController<EventToUI>.broadcast(sync: true);
+  int terminalInputs = 0;
+
+  @override
+  String sessionAddMcpTerminal(
+          {required UuidValue sessionId,
+          required String grantId,
+          required UuidValue terminalSessionId,
+          dynamic hint}) =>
+      '';
+
+  @override
+  Stream<EventToUI> sessionStart(
+          {required UuidValue sessionId, required String id, dynamic hint}) =>
+      terminal.stream;
+
+  @override
+  Future<void> sessionSendTerminalInput(
+          {required UuidValue sessionId,
+          required int terminalId,
+          required String data,
+          dynamic hint}) async =>
+      terminalInputs++;
+
+  @override
+  Future<void> sessionCloseTerminal(
+      {required UuidValue sessionId,
+      required int terminalId,
+      dynamic hint}) async {}
+
+  @override
+  Future<void> sessionClose(
+      {required UuidValue sessionId, dynamic hint}) async {}
+
   final replies = <(int, String)>[];
 
   @override
@@ -96,7 +138,9 @@ class _Session extends Fake implements FFI {
 
 class _Backend extends RustDeskMcpBackend {
   _Backend(Future<bool?> Function(String) approveConnect)
-      : super(approveConnect: approveConnect);
+      : super(
+            approveConnect: approveConnect,
+            approveCommand: (_, __, ___) async => false);
 
   int listings = 0;
   bool openedMeanwhile = false;
@@ -111,7 +155,10 @@ class _Backend extends RustDeskMcpBackend {
 }
 
 class _HumanSession extends RustDeskMcpBackend {
-  _HumanSession() : super(approveConnect: (_) async => false);
+  _HumanSession()
+      : super(
+            approveConnect: (_) async => false,
+            approveCommand: (_, __, ___) async => false);
 
   @override
   Future<List<Map<String, dynamic>>> listSessions() async => [
@@ -207,7 +254,12 @@ void main() {
             ? 'a tab reused by the window stays under human control'
             : 'the launched tab receives initial control', () async {
       binding.options[kOptionOpenNewConnInTabs] = 'Y';
-      final backend = RustDeskMcpBackend(approveConnect: (_) async => true);
+      final backend = RustDeskMcpBackend(
+          approveConnect: (_) async => true,
+          approveCommand: (_, command, ended) async {
+            if (command == 'wait') await ended;
+            return false;
+          });
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       const windows = MethodChannel('mixin.one/flutter_multi_window');
@@ -258,6 +310,23 @@ void main() {
         expect(binding.grant, isNotEmpty);
         expect((await backend.listAgentSessions()).single['session_id'],
             binding.tab);
+        // Without approval no terminal is opened: _Binding has none.
+        expect(
+            await backend.runCommand(binding.tab, 'dir', timeoutMs: 1000), {
+          'job_id': 'j1',
+          'state': 'failed',
+          'output': '',
+          'message': 'The user denied the command.',
+        });
+        // Stopping one that waits for approval withdraws the question.
+        expect((await backend.runCommand(binding.tab, 'wait'))['state'],
+            'waiting_for_approval');
+        expect((await backend.commandOutput('j2', stop: true))['state'],
+            'stopped');
+        expect(
+            (await backend.runCommand(binding.tab, 'dir',
+                timeoutMs: 1000))['message'],
+            'The user denied the command.');
         // View Mode, or the remote side turned off keyboard and mouse.
         inputAllowed = false;
         await expectLater(backend.pressKey(binding.tab, 'a', const []),
@@ -268,6 +337,48 @@ void main() {
       }
     });
   }
+
+  group('a command', () {
+    McpCommandJob start() {
+      binding.grant = 'grant';
+      binding.terminalInputs = 0;
+      final job = McpCommandJob(
+          'j1', _Session().sessionId, '123', 'grant', 'dir',
+          windows: true)
+        ..start();
+      addTearDown(() => job.stop('Test ended.'));
+      return job;
+    }
+
+    void send(Map<String, Object> response) =>
+        binding.terminal.add(EventToUI.event(
+            jsonEncode({'name': 'terminal_response', ...response})));
+    const opened = {'type': 'opened', 'terminal_id': 1, 'success': true};
+
+    test('is not sent when control ended while the terminal opened', () {
+      final job = start();
+      binding.grant = '';
+      send(opened);
+      expect(job.state, 'stopped');
+      expect(binding.terminalInputs, 0);
+    });
+
+    test('fails on a terminal error, which has no terminal id', () {
+      final job = start();
+      send(opened);
+      expect((job.state, binding.terminalInputs), ('running', 1));
+      send({'type': 'error', 'terminal_id': 0, 'message': 'no pty'});
+      expect(job.state, 'failed');
+      expect(job.message, contains('no pty'));
+    });
+
+    test('fails when the shell exits before running it', () {
+      final job = start();
+      send(opened);
+      send({'type': 'closed', 'terminal_id': 1, 'exit_code': 0});
+      expect(job.state, 'failed');
+    });
+  });
 
   testWidgets(
       'closing the last session keeps the main window a connect prompt reopened',

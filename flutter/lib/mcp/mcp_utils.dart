@@ -18,6 +18,11 @@ const String mcpUnverifiedMessage =
     'direct IP address, or a server without a key), so the agent may not use '
     'it. Connect through an ID server with a key.';
 
+/// Whether [evt] reports a connection that RustDesk did not verify. A command
+/// uses a connection of its own, which has to be verified like its session.
+bool mcpIsUnverifiedConnection(Map<String, dynamic> evt) =>
+    evt['name'] == 'connection_ready' && evt['secure'] != 'true';
+
 final List<RegExp> _kMcpDirectAddress = [
   RegExp(
       r'^(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(:\d+)?$'),
