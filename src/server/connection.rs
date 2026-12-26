@@ -3083,7 +3083,12 @@ impl Connection<'_> {
                             if rx_to_cm.is_closed() {
                                 break result;
                             }
-                            log::info!("reattaching to a connection manager after: {}", err);
+                            hbb_common::throttled_log!(
+                                Duration::from_secs(10),
+                                info,
+                                "reattaching to a connection manager after: {}",
+                                err
+                            );
                         }
                         _ => break result,
                     }
