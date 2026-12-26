@@ -1925,6 +1925,10 @@ class InputModel {
     return dt >= 0 && dt < kTouchAfterMouseWindowMs;
   }
 
+  bool get shouldIgnoreTouchDown =>
+      isPhysicalMouse.value &&
+      _shouldIgnoreTouchAfterMouse(DateTime.now().millisecondsSinceEpoch);
+
   void onPointDownImage(PointerDownEvent e) {
     debugPrint("onPointDownImage ${e.kind}");
     _stopFling = true;

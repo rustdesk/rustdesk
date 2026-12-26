@@ -8,17 +8,21 @@ import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 class _FfiModel extends Fake implements FfiModel {
   @override
-  bool get touchMode => false;
+  bool touchMode = false;
 
   @override
   late VirtualMouseMode virtualMouseMode = VirtualMouseMode(this);
 
   @override
   bool get isPeerAndroid => false;
+
+  @override
+  bool get isPeerMobile => false;
 
   @override
   Rect? displaysRect() => null;
@@ -35,6 +39,29 @@ class _Canvas extends Fake implements CanvasModel {
 class _Input extends Fake implements InputModel {
   final mouseOffsets = <Offset>[];
   final clicks = <(String, MouseButtons)>[];
+  final cursor = _Cursor();
+  Offset? pressedAt;
+
+  @override
+  bool shouldIgnoreTouchDown = false;
+
+  @override
+  final relativeMouseMode = false.obs;
+
+  @override
+  bool shouldIgnoreTouchTap(Offset pos) => false;
+
+  @override
+  Future<void> tapDown(MouseButtons button) => sendMouse('down', button);
+
+  @override
+  Future<void> tapUp(MouseButtons button) => sendMouse('up', button);
+
+  @override
+  Future<void> tap(MouseButtons button) async {
+    await tapDown(button);
+    await tapUp(button);
+  }
 
   @override
   bool get keyboardPerm => true;
@@ -43,8 +70,10 @@ class _Input extends Fake implements InputModel {
   bool get isViewCamera => false;
 
   @override
-  Future<void> sendMouse(String type, MouseButtons button) async =>
-      clicks.add((type, button));
+  Future<void> sendMouse(String type, MouseButtons button) async {
+    if (type == 'down') pressedAt = cursor.moves.lastOrNull;
+    clicks.add((type, button));
+  }
 
   @override
   Map<String, dynamic>? handleMouse(
@@ -60,11 +89,34 @@ class _Input extends Fake implements InputModel {
 }
 
 class _Cursor extends Fake implements CursorModel {
-  @override
-  bool isInRemoteRect(Offset offset) => false;
+  Rect remoteRect = Rect.zero;
+  final moves = <Offset>[];
 
   @override
-  Future<bool> move(double x, double y) async => false;
+  bool shouldBlock(double x, double y) => false;
+
+  @override
+  void trySetRemoteWindowCoords() {}
+
+  @override
+  void clearRemoteWindowCoords() {}
+
+  @override
+  Future<void> updatePan(
+      Offset delta, Offset localPosition, bool touchMode) async {
+    if (touchMode) moves.add(moves.last + delta);
+  }
+
+  @override
+  bool isInRemoteRect(Offset offset) => remoteRect.contains(offset);
+
+  @override
+  Future<bool> move(double x, double y) async {
+    final position = Offset(x, y);
+    if (!isInRemoteRect(position)) return false;
+    moves.add(position);
+    return true;
+  }
 
   @override
   set blockEvents(bool v) {}
@@ -87,7 +139,7 @@ class _Cursor extends Fake implements CursorModel {
 
 class _Ffi extends Fake implements FFI {
   @override
-  final ffiModel = _FfiModel();
+  final _FfiModel ffiModel = _FfiModel();
 
   @override
   final canvasModel = _Canvas();
@@ -98,13 +150,88 @@ class _Ffi extends Fake implements FFI {
   final input = _Input();
 
   @override
-  final cursorModel = _Cursor();
+  _Cursor get cursorModel => input.cursor;
 }
 
 void main() {
   // The cursor model is a ChangeNotifier in production, but a fake here, so the
   // provider check that asks for ChangeNotifierProvider would reject it.
   Provider.debugCheckInvalidValueType = null;
+
+  const mousePosition = Offset(112, 42);
+  const quickDelay = Duration(milliseconds: 125);
+  // #14515 recorded a touch 537 ms after mouse down, 494 px away.
+  const displaced = Offset(606, 42);
+  const loggedDelay = Duration(milliseconds: 537);
+  const filterWindow = Duration(milliseconds: 700);
+  const step = Offset(0, kTouchSlop + 2);
+  const leftClick = [('down', MouseButtons.left), ('up', MouseButtons.left)];
+
+  Future<_Ffi> afterMouseClick(WidgetTester tester, Duration delay) async {
+    final ffi = _Ffi();
+    ffi.ffiModel.touchMode = true;
+    ffi.cursorModel.remoteRect = Rect.largest;
+    await tester.pumpWidget(RawTouchGestureDetectorRegion(
+        ffi: ffi, child: const ColoredBox(color: Colors.black)));
+    await tester.tapAt(mousePosition, kind: PointerDeviceKind.mouse);
+    await tester.pump(delay);
+    ffi.input.shouldIgnoreTouchDown = true;
+    return ffi;
+  }
+
+  testWidgets('iPad ignores a mouse echo that lifts after the filter expires',
+      (tester) async {
+    final ffi = await afterMouseClick(tester, loggedDelay);
+    final echo = await tester.startGesture(displaced);
+    await tester.pump(filterWindow - loggedDelay + kPressTimeout);
+    ffi.input.shouldIgnoreTouchDown = false;
+    await echo.up();
+    await tester.pump(kDoubleTapTimeout);
+    expect(ffi.input.clicks, isEmpty);
+    expect(ffi.cursorModel.moves, isEmpty);
+
+    await tester.dragFrom(mousePosition, step * 2, touchSlopY: step.dy);
+    await tester.pump(kDoubleTapTimeout);
+    expect(ffi.input.pressedAt, mousePosition);
+    expect(ffi.cursorModel.moves, isNot(contains(displaced)));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('iPad ignores a drifting echo and accepts the next tap',
+      (tester) async {
+    final ffi = await afterMouseClick(tester, quickDelay);
+    // Drift past tap slop without reaching the pan threshold.
+    await tester.dragFrom(displaced, const Offset(0, 24), touchSlopY: step.dy);
+    ffi.input.shouldIgnoreTouchDown = false;
+    await tester.pump(kDoubleTapTimeout);
+    expect(ffi.input.clicks, isEmpty);
+
+    await tester.tapAt(mousePosition);
+    await tester.pump(kDoubleTapTimeout);
+    expect(ffi.input.clicks, leftClick);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('iPad drags from the finger when a stationary echo lifts first',
+      (tester) async {
+    final ffi = await afterMouseClick(tester, loggedDelay);
+    const origin = Offset(350, 42);
+    final echo = TestPointer(2);
+    final finger = TestPointer(3);
+    final send = tester.binding.handlePointerEvent;
+    send(echo.down(displaced));
+    send(finger.down(origin));
+    send(echo.up());
+    await tester.pump(kPressTimeout);
+    send(finger.move(origin + step));
+    await tester.pump();
+
+    // Flutter can deliver a final synthetic move and up in one packet.
+    final last = finger.move(origin.translate(0, 2 * kPanSlop));
+    send(last.copyWith(synthesized: true));
+    send(finger.up());
+    await tester.pump(kDoubleTapTimeout);
+    expect(ffi.input.clicks, leftClick);
+    expect(ffi.input.pressedAt, origin);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('cancelling a double-tap hold releases left', (tester) async {
     final wasMobile = isMobile;
