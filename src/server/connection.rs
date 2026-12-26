@@ -2511,6 +2511,8 @@ impl Connection<'_> {
         // The client drops a connection that sends nothing for 30 s.
         let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(10));
         let mut msg = Some(msg);
+        // Bytes held in login_reads: past 64 messages or 1 MiB the peer waits, as on master.
+        let mut held = 0;
         loop {
             tokio::select! {
                 biased;
@@ -2525,16 +2527,17 @@ impl Connection<'_> {
                     msg_out.set_test_delay(TestDelay::default());
                     self.send(msg_out).await;
                 }
-                read = self.stream.next(), if self.login_reads.len() < 64 => {
+                read = self.stream.next(), if self.login_reads.len() < 64 && held < 1 << 20 => {
                     if let Some(Ok(bytes)) = read {
                         self.session_last_recv_time.as_ref().map(|t| *t.lock().unwrap() = Instant::now());
                         let Ok(msg_in) = Message::parse_from_bytes(&bytes) else {
-                            log::debug!("login wait: dropped a message that does not parse");
+                            log::trace!("login wait: dropped a message that does not parse");
                             continue;
                         };
                         let close = matches!(&msg_in.union, Some(message::Union::Misc(m))
                             if matches!(m.union, Some(misc::Union::CloseReason(_))));
                         if !close {
+                            held += bytes.len();
                             self.login_reads.push(msg_in);
                             continue;
                         }
