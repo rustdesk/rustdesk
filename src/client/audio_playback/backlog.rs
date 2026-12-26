@@ -28,8 +28,13 @@ impl PlaybackBacklog {
         self.track_gap(queued, needed, reserve);
         let previous = std::mem::replace(&mut self.previous_spare, spare);
         let refill = queued > previous;
-        let over_budget = spare >= budget + packet;
+        let threshold = budget + packet;
+        let over_budget = spare >= threshold;
         self.observe(spare, needed, refill && !over_budget);
+        // One capture block can span several callbacks. Don't count its tail as sustained backlog.
+        if self.min_spare < threshold && spare - self.min_spare >= budget {
+            self.observed = 0;
+        }
         if self.observed < self.rate || !refill || !over_budget || previous < budget {
             return 0;
         }
