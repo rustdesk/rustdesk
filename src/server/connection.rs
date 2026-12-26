@@ -598,7 +598,7 @@ impl Connection<'_> {
         let _raii_id = raii::ConnectionID::new(id);
         let _raii_control_permissions_id =
             raii::ControlPermissionsID::new(id, &control_permissions);
-        let salt = Config::get_effective_permanent_password_salt();
+        let salt = crate::trusted_devices::config::login_salt();
         let hash = Hash {
             salt,
             challenge: Config::get_auto_password(6),
@@ -2834,8 +2834,7 @@ impl Connection<'_> {
             };
             // Strictly check storage usability before auth so malformed encrypted/hash storage
             // cannot fall back to being accepted as legacy plaintext.
-            let (local_storage, local_salt) =
-                Config::get_local_permanent_password_storage_and_salt();
+            let (local_storage, local_salt) = crate::trusted_devices::config::login_password();
             if !local_storage.is_empty() {
                 if local_permanent_password_storage_is_usable_for_auth(&local_storage, &local_salt)
                     && self.validate_password_storage(&local_storage)

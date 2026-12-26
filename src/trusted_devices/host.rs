@@ -50,7 +50,7 @@ pub async fn begin(
     let legacy = proof.legacy;
     let supports_v2 = proof.supports_v2;
     let settings = super::config::update(move || {
-        let settings = super::config::snapshot()?;
+        let settings = super::config::login_snapshot()?;
         if !settings.enabled || settings.totp.is_empty() {
             return Ok(None);
         }
