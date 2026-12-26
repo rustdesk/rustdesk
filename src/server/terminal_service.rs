@@ -23,8 +23,8 @@ use super::terminal_helper::{
     configure_utf8_shell_command, create_named_pipe_server, encode_helper_message,
     encode_resize_message, is_helper_process_running, launch_terminal_helper_with_token,
     wait_for_pipe_connection, HelperProcessGuard, OwnedHandle, SendableHandle, WinCloseHandle,
-    WinTerminateProcess, WinWaitForSingleObject, MSG_TYPE_DATA, PIPE_CONNECTION_TIMEOUT_MS,
-    WIN_WAIT_OBJECT_0,
+    WinGetExitCodeProcess, WinTerminateProcess, WinWaitForSingleObject, MSG_TYPE_DATA,
+    PIPE_CONNECTION_TIMEOUT_MS, WIN_WAIT_OBJECT_0,
 };
 
 const MAX_OUTPUT_BUFFER_SIZE: usize = 1024 * 1024; // 1MB per terminal
@@ -2024,6 +2024,20 @@ impl TerminalServiceProxy {
             }
         }
 
+        // In helper mode there is no child here: the helper exits with its shell's exit code.
+        // Its output pipe closes a moment before the process ends, hence the short wait.
+        #[cfg(target_os = "windows")]
+        let helper_exit_code = |session: &TerminalSession| -> Option<i32> {
+            let handle = session.helper_process_handle.as_ref()?.as_raw();
+            let mut code = 0u32;
+            let exited = unsafe {
+                WinWaitForSingleObject(handle, 1000) == WIN_WAIT_OBJECT_0
+                    && WinGetExitCodeProcess(handle, &mut code).is_ok()
+            };
+            // A helper that has not ended is about to be terminated, not a clean exit.
+            Some(if exited { code as i32 } else { -1 })
+        };
+
         // Clean up closed terminals (requires service lock briefly)
         if !closed_terminals.is_empty() {
             let mut sessions = service.lock().unwrap().sessions.clone();
@@ -2034,6 +2048,10 @@ impl TerminalServiceProxy {
                     if let Some(session_arc) = sessions.remove(&terminal_id) {
                         service.lock().unwrap().sessions.remove(&terminal_id);
                         let mut session = session_arc.lock().unwrap();
+                        #[cfg(target_os = "windows")]
+                        if let Some(code) = helper_exit_code(&session) {
+                            exit_code = code;
+                        }
                         // Take the child and add to zombie reaper
                         if let Some(mut child) = session.child.take() {
                             // Try to get exit code if available
@@ -2048,6 +2066,10 @@ impl TerminalServiceProxy {
                     // if the closed message has been sent (shell has exited).
                     if let Some(session_arc) = sessions.get(&terminal_id) {
                         let mut session = session_arc.lock().unwrap();
+                        #[cfg(target_os = "windows")]
+                        if let Some(code) = helper_exit_code(&session) {
+                            exit_code = code;
+                        }
                         if let Some(mut child) = session.child.take() {
                             // Try to get exit code if available
                             if let Ok(Some(status)) = child.try_wait() {

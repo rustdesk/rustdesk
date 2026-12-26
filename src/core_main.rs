@@ -722,6 +722,9 @@ pub fn core_main() -> Option<CoreMainAction> {
                 let helper_args: Vec<String> = args[1..].to_vec();
                 if let Err(e) = crate::server::terminal_helper::run_terminal_helper(&helper_args) {
                     log::error!("Terminal helper failed: {}", e);
+                    log::logger().flush();
+                    // A shell that never started is not a clean exit.
+                    std::process::exit(1);
                 }
             }
             return None;

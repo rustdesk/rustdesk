@@ -883,8 +883,10 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
         .try_clone_reader()
         .context("Failed to get PTY reader")?;
 
-    // Wrap pty_pair.master in Arc<Mutex> for sharing with input thread (for resize).
-    let pty_master: Arc<Mutex<Box<dyn MasterPty + Send>>> = Arc::new(Mutex::new(pty_pair.master));
+    // Shared with the input thread (for resize). An Option so that the pseudoconsole can be
+    // closed when the shell exits, while that thread is still blocked on the input pipe.
+    let pty_master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>> =
+        Arc::new(Mutex::new(Some(pty_pair.master)));
 
     let exiting = Arc::new(AtomicBool::new(false));
 
@@ -967,12 +969,14 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
                         let cols = u16::from_le_bytes([payload_buf[2], payload_buf[3]]);
                         log::debug!("Resize: {}x{}", cols, rows);
                         if let Ok(master) = pty_master_clone.lock() {
-                            let _ = master.resize(PtySize {
-                                rows,
-                                cols,
-                                pixel_width: 0,
-                                pixel_height: 0,
-                            });
+                            if let Some(master) = master.as_ref() {
+                                let _ = master.resize(PtySize {
+                                    rows,
+                                    cols,
+                                    pixel_width: 0,
+                                    pixel_height: 0,
+                                });
+                            }
                         }
                     }
                 }
@@ -991,10 +995,8 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
     let output_thread = thread::spawn(move || {
         let mut output_pipe = output_pipe;
         let mut buf = vec![0u8; 4096];
+        // Runs until EOF, so what the shell printed last is not cut off.
         loop {
-            if exiting_clone.load(Ordering::SeqCst) {
-                break;
-            }
             match pty_reader.read(&mut buf) {
                 Ok(0) => {
                     log::debug!("PTY EOF");
@@ -1015,11 +1017,17 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
                         log::error!("PTY read error: {}", e);
                         break;
                     }
+                    if exiting_clone.load(Ordering::SeqCst) {
+                        break;
+                    }
                     thread::sleep(Duration::from_millis(10));
                 }
             }
         }
         log::debug!("Output thread exiting");
+        // Handed back so that the pipe closes only when this process ends: the service reads
+        // the exit code as soon as it sees the pipe closed.
+        output_pipe
     });
 
     // Wait for child process to exit
@@ -1028,15 +1036,22 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
 
     exiting.store(true, Ordering::SeqCst);
 
-    // Wait for threads
-    let _ = input_thread.join();
-    let _ = output_thread.join();
+    // Closing the pseudoconsole is what ends the output with EOF. If nobody reads the output
+    // any more, closing could block on it; the process exit releases it then.
+    if !output_thread.is_finished() {
+        let master = pty_master.lock().ok().and_then(|mut master| master.take());
+        drop(master);
+    }
+    let _output_pipe = output_thread.join();
 
-    // pty_master will be dropped here, releasing PTY resources
-    drop(pty_master);
+    // The input thread is not joined: it reads until the service closes the input pipe, and
+    // the service only does that once this process has ended.
+    drop(input_thread);
 
     log::info!("Terminal helper exiting");
-    Ok(())
+    log::logger().flush();
+    // The service reports this process's exit code as the terminal's.
+    std::process::exit(exit_status.map_or(1, |status| status.exit_code() as i32));
 }
 
 /// Read exactly `buf.len()` bytes from reader.
