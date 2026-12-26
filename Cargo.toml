@@ -262,12 +262,14 @@ tungstenite = { git = "https://github.com/rustdesk-org/tungstenite-rs", rev = "e
 # whole backlog behind itself while a short lost tail still comes back at once. A DATA chunk
 # received again is listed in the SACK, which never happened - the sender widens its reordering
 # window on that - and the SACK keeps to the MTU too, the lowest gap blocks first.
+# webrtc-dtls: the default cipher suites are the two AES-GCM ones, which the releases with WebRTC
+# so far (1.5.0 to 1.5.5) have in their defaults too.
 # Pinned by rev, not branch: a fork branch can be rewritten out from under the lockfile.
 # webrtc: SettingEngine cannot reach the ICE agent's max_binding_requests, which decides how
 # long the answerer keeps checking a pair that has not answered yet.
-webrtc = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
-webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
-webrtc-sctp = { git = "https://github.com/rustdesk-org/webrtc", rev = "e4e17990ea8342192d7164d3a8cadc48ef083d5b" }
+webrtc = { git = "https://github.com/rustdesk-org/webrtc", rev = "2ebecbb46a80b0c9117e95071da773fb05276425" }
+webrtc-util = { git = "https://github.com/rustdesk-org/webrtc", rev = "2ebecbb46a80b0c9117e95071da773fb05276425" }
+webrtc-sctp = { git = "https://github.com/rustdesk-org/webrtc", rev = "2ebecbb46a80b0c9117e95071da773fb05276425" }
 # The published 2.1.2 plus one commit: its event callback panicked, which aborts the process, on a
 # path that is not UTF-8 (NFS or FUSE volumes can hold one) under the paste observer's watch of `/`.
 fsevent = { git = "https://github.com/rustdesk-org/fsevent-rust", rev = "c491027a537da2b968aaaebf670ae533a4230c40" }
