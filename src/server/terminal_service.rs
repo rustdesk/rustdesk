@@ -11,7 +11,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
-        Arc, Mutex,
+        Arc, Mutex, Weak,
     },
     thread,
     time::{Duration, Instant},
@@ -400,14 +400,46 @@ pub fn new(
         sp: GenericService::new(service_id.clone(), false),
         user_token,
     };
-    GenericService::run(&svc.clone(), move |sp| run(sp, service_id.clone()));
+    let claim = claim_output(&service_id);
+    GenericService::run(&svc.clone(), move |sp| run(sp, service_id.clone(), &claim));
     svc.sp
 }
 
-fn run(sp: TerminalService, service_id: String) -> ResultType<()> {
+/// Held by one connection's service loop for as long as the connection lasts.
+type OutputClaim = Arc<()>;
+
+/// A leaf lock: it may be taken while a session is locked, which the service lock may not.
+type OutputClaims = Arc<Mutex<Vec<Weak<()>>>>;
+
+/// Every connection runs its own loop over the service's sessions, and the previous one may still
+/// be running: a peer does not notice a vanished client for a while. Only the newest live loop may
+/// read the output, otherwise an old one sends part of it into the dead link. The claim is released
+/// when its holder is dropped, so an older connection that is still there takes over again.
+fn claim_output(service_id: &str) -> OutputClaim {
+    let claim = OutputClaim::default();
+    if let Some(service) = get_service(service_id) {
+        // Appended under the service lock, so connections setting up at once are ordered by it.
+        let service = service.lock().unwrap();
+        let mut claims = service.output_claims.lock().unwrap();
+        // Pruned here too: `owns_output` only runs while there are terminals.
+        claims.retain(|c| c.strong_count() > 0);
+        claims.push(Arc::downgrade(&claim));
+    }
+    claim
+}
+
+fn owns_output(claims: &OutputClaims, claim: &OutputClaim) -> bool {
+    let mut claims = claims.lock().unwrap();
+    claims.retain(|c| c.strong_count() > 0);
+    claims
+        .last()
+        .is_some_and(|newest| std::ptr::eq(newest.as_ptr(), Arc::as_ptr(claim)))
+}
+
+fn run(sp: TerminalService, service_id: String, claim: &OutputClaim) -> ResultType<()> {
     while sp.ok() {
         let responses = TerminalServiceProxy::new(service_id.clone(), None, sp.user_token.clone())
-            .read_outputs();
+            .read_outputs(claim);
         for response in responses {
             let mut msg_out = Message::new();
             msg_out.set_terminal_response(response);
@@ -897,6 +929,8 @@ pub struct PersistentTerminalService {
     pub is_persistent: bool,
     needs_session_sync: bool,
     is_specified_user: bool,
+    /// Service loops of the connections attached to this service, newest last; see `claim_output`.
+    output_claims: OutputClaims,
 }
 
 impl PersistentTerminalService {
@@ -909,6 +943,7 @@ impl PersistentTerminalService {
             is_persistent,
             needs_session_sync: false,
             is_specified_user,
+            output_claims: Default::default(),
         }
     }
 
@@ -1841,7 +1876,7 @@ impl TerminalServiceProxy {
         response
     }
 
-    pub fn read_outputs(&self) -> Vec<TerminalResponse> {
+    fn read_outputs(&self, claim: &OutputClaim) -> Vec<TerminalResponse> {
         let service = match get_service(&self.service_id) {
             Some(s) => s,
             None => {
@@ -1861,10 +1896,16 @@ impl TerminalServiceProxy {
 
         let mut responses = Vec::new();
         let mut closed_terminals = Vec::new();
+        let claims = service.lock().unwrap().output_claims.clone();
 
         // Process each session with its own lock
         for (terminal_id, session_arc) in sessions {
             if let Ok(mut session) = session_arc.try_lock() {
+                // Checked under the session lock: a newer connection claims the output before
+                // it opens the terminal, so what it puts there cannot be taken from here.
+                if !owns_output(&claims, claim) {
+                    break;
+                }
                 // Check if the session has ended (reader thread finished or child exited).
                 // On Linux, the PTY reader thread may not return EOF when the shell exits
                 // (the cloned master fd keeps the read side open), so we also poll the child
@@ -2087,7 +2128,36 @@ impl TerminalServiceProxy {
 
 #[cfg(test)]
 mod tests {
-    use super::{OutputBuffer, Utf8ChunkAccumulator, MAX_BUFFER_LINES};
+    use super::{
+        claim_output, get_or_create_service, get_service, owns_output, remove_service,
+        OutputBuffer, Utf8ChunkAccumulator, MAX_BUFFER_LINES,
+    };
+
+    #[test]
+    fn only_the_newest_live_connection_reads_the_output() {
+        let id = "ts-output-claim".to_owned();
+        get_or_create_service(id.clone(), true, false).unwrap();
+        let claims = get_service(&id)
+            .unwrap()
+            .lock()
+            .unwrap()
+            .output_claims
+            .clone();
+        let old = claim_output(&id);
+        assert!(owns_output(&claims, &old));
+        let new = claim_output(&id);
+        assert!(owns_output(&claims, &new));
+        assert!(!owns_output(&claims, &old));
+        drop(new);
+        assert!(owns_output(&claims, &old));
+        // Gone connections leave nothing behind, with or without terminals.
+        for _ in 0..100 {
+            drop(claim_output(&id));
+        }
+        let _newest = claim_output(&id);
+        assert_eq!(claims.lock().unwrap().len(), 2);
+        remove_service(&id);
+    }
 
     #[test]
     fn utf8_chunk_accumulator_buffers_leading_split_multibyte_output() {
