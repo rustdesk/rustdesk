@@ -20,6 +20,14 @@ pub trait Service: Send + Sync {
 pub trait Subscriber: Default + Send + Sync + 'static {
     fn id(&self) -> i32;
     fn send(&mut self, msg: Arc<Message>);
+    /// Bytes of terminal data accepted by `send` and not yet written to the peer.
+    fn terminal_backlog(&self) -> usize {
+        0
+    }
+    /// Messages received from the peer so far.
+    fn received(&self) -> usize {
+        0
+    }
 }
 
 #[derive(Default)]
@@ -186,6 +194,23 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
     #[inline]
     pub fn has_subscribes(&self) -> bool {
         self.0.read().unwrap().has_subscribes()
+    }
+
+    /// Messages received from the subscribers so far.
+    pub fn received(&self) -> usize {
+        let inner = self.0.read().unwrap();
+        inner.subscribes.values().map(|s| s.received()).sum()
+    }
+
+    /// The largest terminal backlog among the subscribers.
+    pub fn terminal_backlog(&self) -> usize {
+        let inner = self.0.read().unwrap();
+        inner
+            .subscribes
+            .values()
+            .map(|s| s.terminal_backlog())
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn snapshot<F>(&self, callback: F) -> ResultType<()>

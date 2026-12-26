@@ -269,6 +269,24 @@ pub struct ConnInner {
     id: i32,
     tx: Option<Sender>,
     tx_video: Option<Sender>,
+    /// Terminal data queued on `tx` and not yet written to the stream; shared by clones.
+    terminal_queued: Arc<std::sync::atomic::AtomicUsize>,
+    /// Messages received from the peer; shared by clones.
+    received: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Terminal output is highly compressible, so a small message can hold a full round of output.
+/// Charging each at least this much also bounds how much uncompressed output can be queued.
+const MIN_TERMINAL_CHARGE: usize = 4 * 1024;
+
+fn terminal_data_len(msg: &Message) -> usize {
+    match &msg.union {
+        Some(message::Union::TerminalResponse(response)) => match &response.union {
+            Some(terminal_response::Union::Data(data)) => data.data.len().max(MIN_TERMINAL_CHARGE),
+            _ => 0,
+        },
+        _ => 0,
+    }
 }
 
 struct InputMouse {
@@ -503,7 +521,13 @@ pub struct Connection<'a> {
 
 impl ConnInner {
     pub fn new(id: i32, tx: Option<Sender>, tx_video: Option<Sender>) -> Self {
-        Self { id, tx, tx_video }
+        Self {
+            id,
+            tx,
+            tx_video,
+            terminal_queued: Default::default(),
+            received: Default::default(),
+        }
     }
 }
 
@@ -530,8 +554,20 @@ impl Subscriber for ConnInner {
             self.tx.as_mut()
         };
         tx.map(|tx| {
+            let len = terminal_data_len(&msg);
+            if len > 0 {
+                self.terminal_queued.fetch_add(len, Ordering::SeqCst);
+            }
             allow_err!(tx.send((Instant::now(), msg)));
         });
+    }
+
+    fn terminal_backlog(&self) -> usize {
+        self.terminal_queued.load(Ordering::SeqCst)
+    }
+
+    fn received(&self) -> usize {
+        self.received.load(Ordering::SeqCst)
     }
 }
 
@@ -625,6 +661,8 @@ impl Connection<'_> {
                 id,
                 tx: Some(tx),
                 tx_video: Some(tx_video),
+                terminal_queued: Default::default(),
+                received: Default::default(),
             },
             require_2fa: crate::auth_2fa::get_2fa(None),
             awaiting_2fa: false,
@@ -1118,6 +1156,7 @@ impl Connection<'_> {
                             },
                             Ok(bytes) => {
                                 last_recv_time = Instant::now();
+                                conn.inner.received.fetch_add(1, Ordering::SeqCst);
                                 conn.session_last_recv_time.as_mut().map(|t| *t.lock().unwrap() = Instant::now());
                                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
                                     if !conn.on_message(msg_in).await {
@@ -1234,6 +1273,10 @@ impl Connection<'_> {
                     if let Err(err) = conn.stream.send(msg).await {
                         conn.on_close(&err.to_string(), true).await;
                         break;
+                    }
+                    let sent = terminal_data_len(msg);
+                    if sent > 0 {
+                        conn.inner.terminal_queued.fetch_sub(sent, Ordering::SeqCst);
                     }
                 },
                 Some(data) = rx_from_authed.recv() => {

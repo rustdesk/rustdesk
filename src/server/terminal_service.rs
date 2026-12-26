@@ -9,8 +9,8 @@ use std::{
     io::{Read, Write},
     ops::{Deref, DerefMut},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc::{self, Receiver},
         Arc, Mutex, Weak,
     },
     thread,
@@ -35,7 +35,176 @@ const CHANNEL_BUFFER_SIZE: usize = 500; // Channel buffer size. Max per-message 
 const COMPRESS_THRESHOLD: usize = 512; // Compress terminal data larger than this
                                        // Default max bytes for reconnection buffer replay.
 const DEFAULT_RECONNECT_BUFFER_BYTES: usize = 8 * 1024;
+/// Chunks of up to 4 KiB a reader may be ahead. A keystroke's effect (Ctrl+C) shows only after
+/// them, so this is kept small.
+const OUTPUT_CHANNEL_SIZE: usize = 64;
+/// Newest output kept beside a full channel while no client is attached.
+const MAX_TAIL_BYTES: usize = 64 * 1024;
+/// Input waiting for a program to read it, beyond which more is refused.
+const MAX_QUEUED_INPUT: usize = 16 * 1024 * 1024;
+/// Each waiting message counts as at least this much, so that tiny ones are bounded too.
+const MIN_INPUT_CHARGE: usize = 64;
 const MAX_SIGWINCH_PHASE_ATTEMPTS: u8 = 3; // Max attempts per SIGWINCH phase before giving up
+
+// Output flow control: a program waits for a slow client instead of losing output.
+/// Bytes of terminal data queued on the connection before the channels are left to fill.
+const MAX_TERMINAL_BACKLOG: usize = 64 * 1024;
+/// Most that one terminal adds to the connection queue per round. It bounds how long another
+/// terminal's echo waits behind a flood on a slow link.
+const MAX_DRAIN_BYTES: usize = 32 * 1024;
+/// How long a connection that got the output back may hold the programs without a sign of life.
+const TAKEOVER_GRACE: Duration = Duration::from_secs(2);
+/// Silence after which a peer is taken to be gone: twice what RustDesk itself waits for a message
+/// before it drops a peer, a check that cannot run while a send to the peer is stuck.
+const SILENT_PEER_GRACE: Duration = Duration::from_secs(60);
+/// Shown in a terminal whose input had to be refused.
+const INPUT_REFUSED_NOTICE: &str = "\r\n[RustDesk: the program is not reading its input. No more \
+    input is accepted; close this terminal and open a new one.]\r\n";
+/// After the shell ends, a background job may keep writing. `closed` waits no longer than this
+/// for the output to fall quiet; while every read round is still full it waits for
+/// `EXIT_DRAIN_BYTES` instead, which is well above what the shell itself can have left behind.
+const EXIT_DRAIN_LIMIT: Duration = Duration::from_secs(2);
+const EXIT_DRAIN_BYTES: usize = 1024 * 1024;
+/// A reader idle this long after its shell exited has nothing left to deliver.
+const READER_QUIET_MS: u64 = 100;
+
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// What a reader thread and the service loop tell each other.
+#[derive(Debug, Clone, Default)]
+struct Flow {
+    /// Live service loops of the connections: while there is one, the channel will be drained.
+    consumers: Arc<AtomicUsize>,
+    /// When the reader last had output in hand; it goes quiet once blocked on an empty PTY.
+    reader_progress: Arc<AtomicU64>,
+    /// Output newer than everything in the channel.
+    tail: Arc<Mutex<Tail>>,
+}
+
+/// The newest output that did not fit in a full channel while nothing was draining it.
+#[derive(Debug, Default)]
+struct Tail {
+    chunks: VecDeque<Vec<u8>>,
+    bytes: usize,
+}
+
+impl Tail {
+    fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    /// Adds a chunk and returns how many bytes of older output made room for it.
+    fn push(&mut self, data: Vec<u8>) -> usize {
+        self.bytes += data.len();
+        self.chunks.push_back(data);
+        let mut lost = 0;
+        while self.bytes > MAX_TAIL_BYTES {
+            let Some(old) = self.chunks.pop_front() else {
+                break;
+            };
+            self.bytes -= old.len();
+            lost += old.len();
+        }
+        lost
+    }
+
+    fn drain(&mut self) -> impl Iterator<Item = Vec<u8>> + '_ {
+        self.bytes = 0;
+        self.chunks.drain(..)
+    }
+}
+
+/// Whether the peer of a service loop still takes part: it sends messages, or output queued for
+/// it leaves. A vanished one does neither once the buffers towards it are full. A live one on a
+/// slow link can be late with its replies, but keeps taking output.
+struct PeerActivity {
+    received: usize,
+    backlog: usize,
+    at: Instant,
+}
+
+impl PeerActivity {
+    fn new(now: Instant) -> Self {
+        Self {
+            received: 0,
+            backlog: 0,
+            at: now,
+        }
+    }
+
+    fn alive(&mut self, received: usize, backlog: usize, now: Instant) -> bool {
+        if received != self.received || backlog < self.backlog {
+            self.at = now;
+        }
+        self.received = received;
+        self.backlog = backlog;
+        now.duration_since(self.at) < SILENT_PEER_GRACE
+    }
+}
+
+/// The way to a terminal's writer thread. Sending never blocks: the connection task sends input,
+/// and it is also what delivers the output a program may be waiting to get rid of before it
+/// reads more input.
+#[derive(Clone)]
+struct InputTx {
+    tx: mpsc::Sender<Vec<u8>>,
+    /// Bytes sent and not yet taken by the writer thread.
+    queued: Arc<AtomicUsize>,
+    /// Set for good once input had to be refused.
+    overflowed: Arc<AtomicBool>,
+}
+
+impl InputTx {
+    fn channel() -> (Self, mpsc::Receiver<Vec<u8>>) {
+        let (tx, rx) = mpsc::channel();
+        let queued = Default::default();
+        let overflowed = Default::default();
+        (
+            Self {
+                tx,
+                queued,
+                overflowed,
+            },
+            rx,
+        )
+    }
+
+    fn overflowed(&self) -> bool {
+        self.overflowed.load(Ordering::SeqCst)
+    }
+
+    fn send(&self, data: Vec<u8>) -> Result<()> {
+        if self.queued.load(Ordering::SeqCst) > MAX_QUEUED_INPUT {
+            self.overflowed.store(true, Ordering::SeqCst);
+        }
+        // Taking later input after refusing some would hand the program a command with a hole.
+        if self.overflowed() {
+            return Err(anyhow!("too much input is waiting to be read"));
+        }
+        self.push(data)
+    }
+
+    /// A resize is not input: it is queued behind refused input too, so that it applies once the
+    /// program reads again. The higher limit only bounds the memory.
+    #[cfg(any(target_os = "windows", test))]
+    fn send_resize(&self, data: Vec<u8>) -> Result<()> {
+        if self.queued.load(Ordering::SeqCst) > 2 * MAX_QUEUED_INPUT {
+            return Err(anyhow!("too much input is waiting to be read"));
+        }
+        self.push(data)
+    }
+
+    fn push(&self, data: Vec<u8>) -> Result<()> {
+        self.queued
+            .fetch_add(data.len().max(MIN_INPUT_CHARGE), Ordering::SeqCst);
+        self.tx
+            .send(data)
+            .map_err(|_| anyhow!("the writer has ended"))
+    }
+}
 
 /// Two-phase SIGWINCH trigger for TUI app redraw on reconnection.
 ///
@@ -200,14 +369,15 @@ fn get_or_create_service(
 
 /// Remove a service from the global registry
 fn remove_service(service_id: &str) {
-    let mut services = TERMINAL_SERVICES.lock().unwrap();
-    if let Some(service) = services.remove(service_id) {
+    let removed = TERMINAL_SERVICES.lock().unwrap().remove(service_id);
+    if let Some(service) = removed {
         log::info!("Removed service: {}", service_id);
-        // Close all terminals in the service
+        // Close all terminals in the service. `stop` joins the PTY threads, so it runs without
+        // the registry lock and apart for each: a writer stuck on a program that does not read
+        // must not hang the other terminals.
         let sessions = service.lock().unwrap().sessions.clone();
-        for (_, session) in sessions.iter() {
-            let mut session = session.lock().unwrap();
-            session.stop();
+        for session in sessions.into_values() {
+            thread::spawn(move || session.lock().unwrap().stop());
         }
     }
 }
@@ -401,52 +571,156 @@ pub fn new(
         user_token,
     };
     let claim = claim_output(&service_id);
-    GenericService::run(&svc.clone(), move |sp| run(sp, service_id.clone(), &claim));
+    GenericService::run(&svc.clone(), move |sp| {
+        run(sp, service_id.clone(), claim.as_ref())
+    });
     svc.sp
 }
-
-/// Held by one connection's service loop for as long as the connection lasts.
-type OutputClaim = Arc<()>;
-
-/// A leaf lock: it may be taken while a session is locked, which the service lock may not.
-type OutputClaims = Arc<Mutex<Vec<Weak<()>>>>;
 
 /// Every connection runs its own loop over the service's sessions, and the previous one may still
 /// be running: a peer does not notice a vanished client for a while. Only the newest live loop may
 /// read the output, otherwise an old one sends part of it into the dead link. The claim is released
 /// when its holder is dropped, so an older connection that is still there takes over again.
-fn claim_output(service_id: &str) -> OutputClaim {
-    let claim = OutputClaim::default();
-    if let Some(service) = get_service(service_id) {
-        // Appended under the service lock, so connections setting up at once are ordered by it.
-        let service = service.lock().unwrap();
-        let mut claims = service.output_claims.lock().unwrap();
-        // Pruned here too: `owns_output` only runs while there are terminals.
-        claims.retain(|c| c.strong_count() > 0);
-        claims.push(Arc::downgrade(&claim));
-    }
-    claim
+fn claim_output(service_id: &str) -> Option<Arc<OutputClaim>> {
+    let service = get_service(service_id)?;
+    let service = service.lock().unwrap();
+    service.consumers.fetch_add(1, Ordering::SeqCst);
+    let claim = Arc::new(OutputClaim {
+        consumers: service.consumers.clone(),
+        draining: AtomicBool::new(true),
+    });
+    let mut claims = service.output_claims.lock().unwrap();
+    // Pruned here too: `owns_output` only runs while there are terminals.
+    claims.retain(|c| c.strong_count() > 0);
+    claims.push(Arc::downgrade(&claim));
+    drop(claims);
+    Some(claim)
 }
 
-fn owns_output(claims: &OutputClaims, claim: &OutputClaim) -> bool {
+/// Held by one connection's service loop for as long as the connection lasts.
+struct OutputClaim {
+    consumers: Arc<AtomicUsize>,
+    /// Whether this loop counts in `consumers`, i.e. holds the programs when it falls behind.
+    draining: AtomicBool,
+}
+
+impl OutputClaim {
+    fn set_draining(&self, draining: bool) {
+        if self.draining.swap(draining, Ordering::SeqCst) != draining {
+            if draining {
+                self.consumers.fetch_add(1, Ordering::SeqCst);
+            } else {
+                self.consumers.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+impl Drop for OutputClaim {
+    fn drop(&mut self) {
+        self.set_draining(false);
+    }
+}
+
+/// A leaf lock: it may be taken while a session is locked, which the service lock may not.
+type OutputClaims = Arc<Mutex<Vec<Weak<OutputClaim>>>>;
+
+fn owns_output(claims: &OutputClaims, claim: Option<&OutputClaim>) -> bool {
     let mut claims = claims.lock().unwrap();
     claims.retain(|c| c.strong_count() > 0);
-    claims
-        .last()
-        .is_some_and(|newest| std::ptr::eq(newest.as_ptr(), Arc::as_ptr(claim)))
+    match (claims.last(), claim) {
+        (Some(newest), Some(claim)) => std::ptr::eq(newest.as_ptr(), claim),
+        _ => false,
+    }
 }
 
-fn run(sp: TerminalService, service_id: String, claim: &OutputClaim) -> ResultType<()> {
+fn run(
+    sp: TerminalService,
+    service_id: String,
+    claim: Option<&Arc<OutputClaim>>,
+) -> ResultType<()> {
+    let claim = claim.map(Arc::as_ref);
+    let mut superseded = false;
+    // Set when the output is this loop's again: when, and the count of messages its peer had
+    // sent by then.
+    let mut takeover = None;
+    let mut activity = PeerActivity::new(Instant::now());
+    let mut holding = true;
     while sp.ok() {
-        let responses = TerminalServiceProxy::new(service_id.clone(), None, sp.user_token.clone())
-            .read_outputs(claim);
+        let Some(service) = get_service(&service_id) else {
+            thread::sleep(Duration::from_millis(30));
+            continue;
+        };
+        let claims = service.lock().unwrap().output_claims.clone();
+        if !owns_output(&claims, claim) {
+            superseded = true;
+            takeover = None;
+            if let Some(claim) = claim {
+                claim.set_draining(false);
+            }
+            thread::sleep(Duration::from_millis(30));
+            continue;
+        }
+        // A vanished peer looks connected until it times out. Taking the output back, wait for
+        // a sign of life (a live peer answers the delay probe every second), and stop holding
+        // the programs for a peer that shows none.
+        if superseded {
+            let heard = sp.received();
+            let (since, heard_then) = *takeover.get_or_insert_with(|| {
+                if let Some(claim) = claim {
+                    claim.set_draining(true);
+                }
+                (Instant::now(), heard)
+            });
+            if heard == heard_then {
+                if since.elapsed() >= TAKEOVER_GRACE {
+                    if let Some(claim) = claim {
+                        claim.set_draining(false);
+                    }
+                }
+                thread::sleep(Duration::from_millis(30));
+                continue;
+            }
+            superseded = false;
+            if let Some(claim) = claim {
+                claim.set_draining(true);
+            }
+        }
+        // A vanished client must not hold the programs until a send to it times out.
+        let backlog = sp.terminal_backlog();
+        let alive = activity.alive(sp.received(), backlog, Instant::now());
+        if let Some(claim) = claim {
+            claim.set_draining(alive);
+        }
+        if alive != holding {
+            holding = alive;
+            log::info!(
+                "Terminal service {}: {}",
+                service_id,
+                if alive {
+                    "the peer is back"
+                } else {
+                    "the peer is silent, programs no longer wait for it"
+                }
+            );
+        }
+        // The connection has not caught up. Leaving the channels full holds the readers,
+        // then the PTYs, then the programs; draining would only queue without bound.
+        if backlog > MAX_TERMINAL_BACKLOG {
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let (responses, more) =
+            TerminalServiceProxy::new(service_id.clone(), None, sp.user_token.clone())
+                .read_outputs(claim);
         for response in responses {
             let mut msg_out = Message::new();
             msg_out.set_terminal_response(response);
             sp.send(msg_out);
         }
 
-        thread::sleep(Duration::from_millis(30)); // Read at ~33fps for responsive terminal
+        // Read at ~33fps for responsive terminal; at once while a terminal has more waiting.
+        thread::sleep(Duration::from_millis(if more { 2 } else { 30 }));
     }
 
     // Clean up non-persistent service when loop exits
@@ -705,52 +979,52 @@ impl Utf8ChunkAccumulator {
     }
 }
 
-/// Try to send data through the output channel with rate-limited drop logging.
-/// Returns `true` if the caller should break out of the read loop (channel disconnected).
+/// Send data through the output channel, waiting for room while the channel is being drained.
+/// With nothing draining it (the client is away) the output goes to the tail, so that the program
+/// keeps running. Returns `true` if the caller should break out of the read loop.
 fn try_send_output(
     output_tx: &mpsc::SyncSender<Vec<u8>>,
-    data: Vec<u8>,
+    flow: &Flow,
+    exiting: &AtomicBool,
+    mut data: Vec<u8>,
     terminal_id: i32,
     label: &str,
-    drop_count: &mut u64,
-    last_drop_warn: &mut Instant,
 ) -> bool {
-    match output_tx.try_send(data) {
-        Ok(_) => {
-            if *drop_count > 0 {
-                log::trace!(
-                    "Terminal {}{} output channel recovered, dropped {} chunks since last report",
-                    terminal_id,
-                    label,
-                    *drop_count
-                );
-                *drop_count = 0;
+    loop {
+        flow.reader_progress.store(now_ms(), Ordering::SeqCst);
+        {
+            let mut tail = flow.tail.lock().unwrap();
+            if tail.is_empty() {
+                match output_tx.try_send(data) {
+                    Ok(()) => return false,
+                    Err(mpsc::TrySendError::Full(back)) => data = back,
+                    Err(mpsc::TrySendError::Disconnected(_)) => {
+                        log::debug!(
+                            "Terminal {}{} output channel disconnected",
+                            terminal_id,
+                            label
+                        );
+                        return true;
+                    }
+                }
             }
-            false
-        }
-        Err(mpsc::TrySendError::Full(_)) => {
-            *drop_count += 1;
-            if last_drop_warn.elapsed() >= Duration::from_secs(5) {
-                log::trace!(
-                    "Terminal {}{} output channel full, dropped {} chunks in last {:?}",
-                    terminal_id,
-                    label,
-                    *drop_count,
-                    last_drop_warn.elapsed()
-                );
-                *drop_count = 0;
-                *last_drop_warn = Instant::now();
+            if flow.consumers.load(Ordering::SeqCst) == 0 {
+                let lost = tail.push(data);
+                if lost > 0 {
+                    log::trace!(
+                        "Terminal {}{}: dropped {} bytes of output nobody was reading",
+                        terminal_id,
+                        label,
+                        lost
+                    );
+                }
+                return false;
             }
-            false
         }
-        Err(mpsc::TrySendError::Disconnected(_)) => {
-            log::debug!(
-                "Terminal {}{} output channel disconnected",
-                terminal_id,
-                label
-            );
-            true
+        if exiting.load(Ordering::SeqCst) {
+            return true;
         }
+        thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -760,7 +1034,7 @@ pub struct TerminalSession {
     pty_pair: Option<portable_pty::PtyPair>,
     child: Option<Box<dyn Child + std::marker::Send + Sync>>,
     // Channel for sending input to the writer thread
-    input_tx: Option<SyncSender<Vec<u8>>>,
+    input_tx: Option<InputTx>,
     // Channel for receiving output from the reader thread
     output_rx: Option<Receiver<Vec<u8>>>,
     exiting: Arc<AtomicBool>,
@@ -776,6 +1050,11 @@ pub struct TerminalSession {
     closed_message_sent: bool,
     // Session state machine for reconnection handling
     state: SessionState,
+    flow: Flow,
+    /// When the shell was first seen to have exited.
+    exited_at: Option<Instant>,
+    /// Output bytes read since then.
+    exit_drained: usize,
     // Helper mode: PTY is managed by helper process, communication via message protocol
     #[cfg(target_os = "windows")]
     is_helper_mode: bool,
@@ -803,6 +1082,9 @@ impl TerminalSession {
             cols,
             closed_message_sent: false,
             state: SessionState::Closed,
+            flow: Flow::default(),
+            exited_at: None,
+            exit_drained: 0,
             #[cfg(target_os = "windows")]
             is_helper_mode: false,
             #[cfg(target_os = "windows")]
@@ -931,6 +1213,8 @@ pub struct PersistentTerminalService {
     is_specified_user: bool,
     /// Service loops of the connections attached to this service, newest last; see `claim_output`.
     output_claims: OutputClaims,
+    /// Shared with this service's sessions; see `Flow::consumers`.
+    consumers: Arc<AtomicUsize>,
 }
 
 impl PersistentTerminalService {
@@ -944,6 +1228,7 @@ impl PersistentTerminalService {
             needs_session_sync: false,
             is_specified_user,
             output_claims: Default::default(),
+            consumers: Default::default(),
         }
     }
 
@@ -1074,9 +1359,7 @@ impl TerminalServiceProxy {
                     .cloned();
                 self.handle_data(session, data)
             }
-            Some(terminal_action::Union::Close(close)) => {
-                self.handle_close(&mut service.lock().unwrap(), close)
-            }
+            Some(terminal_action::Union::Close(close)) => self.handle_close(&service, close),
             _ => Ok(None),
         }
     }
@@ -1129,10 +1412,13 @@ impl TerminalServiceProxy {
                 .get_recent(DEFAULT_RECONNECT_BUFFER_BYTES);
             let mut reconnect_backlog = Vec::new();
             if let Some(output_rx) = &session.output_rx {
+                let mut tail = session.flow.tail.lock().unwrap();
                 // Cap reconnect-time drain so a chatty PTY cannot keep OpenTerminal
                 // inside this loop indefinitely. Remaining output is drained by read_outputs().
                 for _ in 0..CHANNEL_BUFFER_SIZE {
                     let Ok(data) = output_rx.try_recv() else {
+                        // What did not fit in the channel belongs to the replay too.
+                        reconnect_backlog.extend(tail.drain());
                         break;
                     };
                     reconnect_backlog.push(data);
@@ -1203,6 +1489,7 @@ impl TerminalServiceProxy {
         );
         let mut session =
             TerminalSession::new(open.terminal_id, open.rows as u16, open.cols as u16);
+        session.flow.consumers = service.consumers.clone();
 
         let pty_size = PtySize {
             rows: open.rows as u16,
@@ -1276,14 +1563,16 @@ impl TerminalServiceProxy {
         session.pid = child.process_id().unwrap_or(0) as u32;
 
         // Create channels for input/output
-        let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(CHANNEL_BUFFER_SIZE);
-        let (output_tx, output_rx) = mpsc::sync_channel::<Vec<u8>>(CHANNEL_BUFFER_SIZE);
+        let (input_tx, input_rx) = InputTx::channel();
+        let (output_tx, output_rx) = mpsc::sync_channel::<Vec<u8>>(OUTPUT_CHANNEL_SIZE);
 
         // Spawn writer thread
         let terminal_id = open.terminal_id;
+        let queued = input_tx.queued.clone();
         let writer_thread = thread::spawn(move || {
             let mut writer = writer;
             while let Ok(data) = input_rx.recv() {
+                queued.fetch_sub(data.len().max(MIN_INPUT_CHARGE), Ordering::SeqCst);
                 if let Err(e) = writer.write_all(&data) {
                     log::error!("Terminal {} write error: {}", terminal_id, e);
                     break;
@@ -1296,15 +1585,13 @@ impl TerminalServiceProxy {
         });
 
         let exiting = session.exiting.clone();
+        let flow = session.flow.clone();
         // Spawn reader thread
         let terminal_id = open.terminal_id;
         let reader_thread = thread::spawn(move || {
             let mut reader = reader;
             let mut buf = vec![0u8; 4096];
             let mut utf8_chunks = Utf8ChunkAccumulator::default();
-            let mut drop_count: u64 = 0;
-            // Initialize to > 5s ago so the first drop triggers a warning immediately.
-            let mut last_drop_warn = Instant::now() - Duration::from_secs(6);
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) => {
@@ -1312,14 +1599,8 @@ impl TerminalServiceProxy {
                         // This branch can be reached when the child process exits on macOS.
                         // But not on Linux and Windows in my tests.
                         if let Some(data) = utf8_chunks.finish() {
-                            let _ = try_send_output(
-                                &output_tx,
-                                data,
-                                terminal_id,
-                                "",
-                                &mut drop_count,
-                                &mut last_drop_warn,
-                            );
+                            let _ =
+                                try_send_output(&output_tx, &flow, &exiting, data, terminal_id, "");
                         }
                         break;
                     }
@@ -1330,21 +1611,9 @@ impl TerminalServiceProxy {
                         let Some(data) = utf8_chunks.push_chunk(buf[..n].to_vec()) else {
                             continue;
                         };
-                        // Use try_send to avoid blocking the reader thread when channel is full.
-                        // During disconnect, the run loop (sp.ok()) stops and read_outputs() is
-                        // no longer called, so the channel won't be drained. Blocking send would
-                        // deadlock the reader thread in that case.
-                        // Note: data produced during disconnect may be lost if channel fills up,
-                        // since output_buffer is only updated in read_outputs(). The buffer will
-                        // contain history from before the disconnect, not data produced after it.
-                        if try_send_output(
-                            &output_tx,
-                            data,
-                            terminal_id,
-                            "",
-                            &mut drop_count,
-                            &mut last_drop_warn,
-                        ) {
+                        // Waits for room while the channel is drained, which holds the program back. It never
+                        // waits with nobody draining (client away): the reader thread would be stuck for good.
+                        if try_send_output(&output_tx, &flow, &exiting, data, terminal_id, "") {
                             break;
                         }
                     }
@@ -1424,6 +1693,7 @@ impl TerminalServiceProxy {
 
         let mut session =
             TerminalSession::new(open.terminal_id, open.rows as u16, open.cols as u16);
+        session.flow.consumers = service.consumers.clone();
 
         // Generate unique pipe names for this terminal
         let pipe_id = uuid::Uuid::new_v4();
@@ -1506,13 +1776,15 @@ impl TerminalServiceProxy {
         session.pid = helper_pid;
 
         // Create channels for input/output (same as direct PTY mode)
-        let (input_tx, input_rx) = mpsc::sync_channel::<Vec<u8>>(CHANNEL_BUFFER_SIZE);
-        let (output_tx, output_rx) = mpsc::sync_channel::<Vec<u8>>(CHANNEL_BUFFER_SIZE);
+        let (input_tx, input_rx) = InputTx::channel();
+        let (output_tx, output_rx) = mpsc::sync_channel::<Vec<u8>>(OUTPUT_CHANNEL_SIZE);
 
         // Spawn writer thread: reads from channel, writes to input pipe
         let terminal_id = open.terminal_id;
+        let queued = input_tx.queued.clone();
         let writer_thread = thread::spawn(move || {
             while let Ok(data) = input_rx.recv() {
+                queued.fetch_sub(data.len().max(MIN_INPUT_CHARGE), Ordering::SeqCst);
                 if let Err(e) = input_pipe.write_all(&data) {
                     log::error!("Terminal {} pipe write error: {}", terminal_id, e);
                     break;
@@ -1533,24 +1805,22 @@ impl TerminalServiceProxy {
         // performed synchronously. The WouldBlock handling below is defensive but may
         // not be triggered in practice since File::read() blocks until data is available.
         let exiting = session.exiting.clone();
+        let flow = session.flow.clone();
         let terminal_id = open.terminal_id;
         let reader_thread = thread::spawn(move || {
             let mut buf = vec![0u8; 4096];
             let mut utf8_chunks = Utf8ChunkAccumulator::default();
-            let mut drop_count: u64 = 0;
-            // Initialize to > 5s ago so the first drop triggers a warning immediately.
-            let mut last_drop_warn = Instant::now() - Duration::from_secs(6);
             loop {
                 match output_pipe.read(&mut buf) {
                     Ok(0) => {
                         if let Some(data) = utf8_chunks.finish() {
                             let _ = try_send_output(
                                 &output_tx,
+                                &flow,
+                                &exiting,
                                 data,
                                 terminal_id,
                                 " (helper)",
-                                &mut drop_count,
-                                &mut last_drop_warn,
                             );
                         }
                         // EOF - helper process exited
@@ -1564,14 +1834,14 @@ impl TerminalServiceProxy {
                         let Some(data) = utf8_chunks.push_chunk(buf[..n].to_vec()) else {
                             continue;
                         };
-                        // Use try_send to avoid blocking the reader thread (same as direct PTY mode)
+                        // Same flow control as in direct PTY mode.
                         if try_send_output(
                             &output_tx,
+                            &flow,
+                            &exiting,
                             data,
                             terminal_id,
                             " (helper)",
-                            &mut drop_count,
-                            &mut last_drop_warn,
                         ) {
                             break;
                         }
@@ -1660,7 +1930,7 @@ impl TerminalServiceProxy {
                     // Helper mode: send resize command via message protocol
                     if let Some(input_tx) = &session.input_tx {
                         let msg = encode_resize_message(resize.rows as u16, resize.cols as u16);
-                        if let Err(e) = input_tx.send(msg) {
+                        if let Err(e) = input_tx.send_resize(msg) {
                             log::error!("Failed to send resize to helper: {}", e);
                         }
                     } else {
@@ -1702,6 +1972,9 @@ impl TerminalServiceProxy {
         session: Option<Arc<Mutex<TerminalSession>>>,
         data: &TerminalData,
     ) -> Result<Option<TerminalResponse>> {
+        if data.data.is_empty() {
+            return Ok(None);
+        }
         if let Some(session_arc) = session {
             let input = {
                 let mut session = session_arc.lock().unwrap();
@@ -1724,13 +1997,19 @@ impl TerminalServiceProxy {
             };
 
             if let Some((input_tx, msg)) = input {
-                // Send outside the session lock; SyncSender::send can block when full.
+                let refused_before = input_tx.overflowed();
                 if let Err(e) = input_tx.send(msg) {
                     log::error!(
                         "Failed to send data to terminal {}: {}",
                         data.terminal_id,
                         e
                     );
+                    if !refused_before && input_tx.overflowed() {
+                        return Ok(Some(Self::create_terminal_data_response(
+                            data.terminal_id,
+                            INPUT_REFUSED_NOTICE.as_bytes().to_vec(),
+                        )));
+                    }
                 }
             }
         }
@@ -1740,18 +2019,29 @@ impl TerminalServiceProxy {
 
     fn handle_close(
         &self,
-        service: &mut PersistentTerminalService,
+        service: &Arc<Mutex<PersistentTerminalService>>,
         close: &CloseTerminal,
     ) -> Result<Option<TerminalResponse>> {
         let mut response = TerminalResponse::new();
 
-        // Always close and remove the terminal
-        if let Some(session_arc) = service.sessions.remove(&close.terminal_id) {
+        // Always close and remove the terminal. The service is locked only to take it out:
+        // ending a session can take seconds, and the loop that drains the others needs that lock.
+        let removed = service.lock().unwrap().sessions.remove(&close.terminal_id);
+        if let Some(session_arc) = removed {
             let mut session = session_arc.lock().unwrap();
             let exit_code = if let Some(mut child) = session.child.take() {
-                child.kill()?;
+                // It may have just exited, before `closed` went out for it.
+                let code = match child.try_wait() {
+                    Ok(Some(status)) => status.exit_code() as i32,
+                    _ => {
+                        if let Err(e) = child.kill() {
+                            log::warn!("Failed to kill terminal {}: {}", close.terminal_id, e);
+                        }
+                        -1 // -1 indicates forced termination
+                    }
+                };
                 add_to_reaper(child);
-                -1 // -1 indicates forced termination
+                code
             } else {
                 0
             };
@@ -1760,6 +2050,10 @@ impl TerminalServiceProxy {
             closed.terminal_id = close.terminal_id;
             closed.exit_code = exit_code;
             response.set_closed(closed);
+            drop(session);
+            // Ending a session can take seconds: not on the connection's task, and not left to
+            // `drop`, since the drain loop may hold the last reference.
+            thread::spawn(move || session_arc.lock().unwrap().stop());
             Ok(Some(response))
         } else {
             Ok(None)
@@ -1776,7 +2070,7 @@ impl TerminalServiceProxy {
         rows: u16,
         cols: u16,
         pty_pair: &Option<portable_pty::PtyPair>,
-        input_tx: &Option<SyncSender<Vec<u8>>>,
+        input_tx: &Option<InputTx>,
         _is_helper_mode: bool,
         action: &SigwinchAction,
     ) -> bool {
@@ -1817,7 +2111,7 @@ impl TerminalServiceProxy {
                     None => return false,
                 };
                 let msg = encode_resize_message(target_rows, cols);
-                if let Err(e) = input_tx.try_send(msg) {
+                if let Err(e) = input_tx.send_resize(msg) {
                     log::warn!(
                         "Terminal {} SIGWINCH {} via helper failed: {}",
                         terminal_id,
@@ -1876,11 +2170,12 @@ impl TerminalServiceProxy {
         response
     }
 
-    fn read_outputs(&self, claim: &OutputClaim) -> Vec<TerminalResponse> {
+    /// Also tells whether some terminal has output left for the next round.
+    fn read_outputs(&self, claim: Option<&OutputClaim>) -> (Vec<TerminalResponse>, bool) {
         let service = match get_service(&self.service_id) {
             Some(s) => s,
             None => {
-                return vec![];
+                return (vec![], false);
             }
         };
 
@@ -1896,6 +2191,8 @@ impl TerminalServiceProxy {
 
         let mut responses = Vec::new();
         let mut closed_terminals = Vec::new();
+        let mut more = false;
+        let mut redraw_pending = false;
         let claims = service.lock().unwrap().output_claims.clone();
 
         // Process each session with its own lock
@@ -1911,17 +2208,32 @@ impl TerminalServiceProxy {
                 // (the cloned master fd keeps the read side open), so we also poll the child
                 // process via try_wait() as a fallback detection mechanism.
                 let mut should_send_closed = false;
+                // Set when something keeps writing after the shell ended.
+                let mut close_anyway = false;
                 if !session.closed_message_sent {
                     if let Some(thread) = &session.reader_thread {
                         if thread.is_finished() {
                             should_send_closed = true;
                         }
                     }
+                    // The shell can exit while its last output is still on the way through the
+                    // PTY or waiting for room; closing then would cut it off.
+                    let reader_quiet = now_ms()
+                        .saturating_sub(session.flow.reader_progress.load(Ordering::SeqCst))
+                        >= READER_QUIET_MS;
                     if !should_send_closed {
                         if let Some(child) = &mut session.child {
                             match child.try_wait() {
                                 Ok(Some(_)) => {
-                                    should_send_closed = true;
+                                    // Quiet must be measured from the exit too: the shell can
+                                    // print its last line after a silence, just before exiting.
+                                    let exited =
+                                        *session.exited_at.get_or_insert_with(Instant::now);
+                                    let since = exited.elapsed();
+                                    should_send_closed = since >= EXIT_DRAIN_LIMIT
+                                        || (reader_quiet
+                                            && since.as_millis() as u64 >= READER_QUIET_MS);
+                                    close_anyway = session.exit_drained >= EXIT_DRAIN_BYTES;
                                 }
                                 Ok(None) => {} // still running
                                 Err(e) => {
@@ -1930,15 +2242,6 @@ impl TerminalServiceProxy {
                             }
                         }
                     }
-                    if should_send_closed {
-                        session.closed_message_sent = true;
-                    }
-                }
-                // It's Ok to put the closed message here.
-                // Because the `reader_thread` is joined in `stop()`,
-                // and `stop()` is called before the session is dropped.
-                if should_send_closed {
-                    closed_terminals.push(terminal_id);
                 }
 
                 // Always drain the output channel regardless of session state.
@@ -1948,12 +2251,38 @@ impl TerminalServiceProxy {
                 // is not called, so channel data produced after disconnect may be lost.
                 let mut has_activity = false;
                 let mut received_data = Vec::new();
+                let mut drained = 0;
                 if let Some(output_rx) = &session.output_rx {
-                    // Try to read all available data
-                    while let Ok(data) = output_rx.try_recv() {
+                    let mut tail = session.flow.tail.lock().unwrap();
+                    while drained < MAX_DRAIN_BYTES {
+                        let Ok(data) = output_rx.try_recv() else {
+                            // What did not fit in the channel comes after what was in it.
+                            for data in tail.drain() {
+                                has_activity = true;
+                                drained += data.len();
+                                received_data.push(data);
+                            }
+                            break;
+                        };
                         has_activity = true;
+                        drained += data.len();
                         received_data.push(data);
                     }
+                }
+                if session.exited_at.is_some() {
+                    session.exit_drained += drained;
+                }
+                // `closed` must not overtake output that is still in the channel.
+                // Many small reads fill the channel long before they reach the byte limit.
+                let full_round = drained >= MAX_DRAIN_BYTES || received_data.len() >= 16;
+                if full_round && !close_anyway {
+                    more = true;
+                } else if should_send_closed || close_anyway {
+                    // It's Ok to put the closed message here.
+                    // Because the `reader_thread` is joined in `stop()`,
+                    // and `stop()` is called before the session is dropped.
+                    session.closed_message_sent = true;
+                    closed_terminals.push(terminal_id);
                 }
 
                 // Update buffer (always buffer for reconnection support)
@@ -2058,12 +2387,25 @@ impl TerminalServiceProxy {
                     }
                 }
 
-                // Send real-time data after historical buffer
-                for data in received_data {
+                redraw_pending |= matches!(
+                    session.state,
+                    SessionState::Active {
+                        sigwinch: SigwinchPhase::Restore { .. },
+                        ..
+                    }
+                );
+
+                // Send real-time data after historical buffer, as one message per round: small
+                // reads would otherwise become thousands of messages that compress poorly.
+                if !received_data.is_empty() {
+                    let data = received_data.concat();
                     responses.push(Self::create_terminal_data_response(terminal_id, data));
                 }
             }
         }
+
+        // Removed sessions are dropped on their own thread: that joins their threads.
+        let mut retired = Vec::new();
 
         // Clean up closed terminals (requires service lock briefly)
         if !closed_terminals.is_empty() {
@@ -2083,6 +2425,8 @@ impl TerminalServiceProxy {
                             }
                             add_to_reaper(child);
                         }
+                        drop(session);
+                        retired.push(session_arc);
                     }
                 } else {
                     // For persistent sessions, clear the child reference and remove the session
@@ -2099,7 +2443,7 @@ impl TerminalServiceProxy {
                         if session.closed_message_sent {
                             // Shell has exited, remove the dead session
                             drop(session);
-                            sessions.remove(&terminal_id);
+                            retired.extend(sessions.remove(&terminal_id));
                             service.lock().unwrap().sessions.remove(&terminal_id);
                         }
                     }
@@ -2114,7 +2458,12 @@ impl TerminalServiceProxy {
             }
         }
 
-        responses
+        if !retired.is_empty() {
+            thread::spawn(move || drop(retired));
+        }
+
+        // The two redraw resizes must stay apart, so no shortened sleep between them.
+        (responses, more && !redraw_pending)
     }
 
     /// Cleanup when connection drops
@@ -2128,10 +2477,79 @@ impl TerminalServiceProxy {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        claim_output, get_or_create_service, get_service, owns_output, remove_service,
-        OutputBuffer, Utf8ChunkAccumulator, MAX_BUFFER_LINES,
-    };
+    use super::*;
+
+    #[test]
+    fn tail_keeps_the_newest_output_within_its_limit() {
+        let mut tail = Tail::default();
+        assert_eq!(tail.push(vec![1; MAX_TAIL_BYTES]), 0);
+        assert_eq!(tail.push(vec![2; 10]), MAX_TAIL_BYTES);
+        assert_eq!(tail.drain().collect::<Vec<_>>(), [vec![2; 10]]);
+        assert!(tail.is_empty());
+    }
+
+    #[test]
+    fn a_reader_waits_for_room_only_while_a_connection_drains() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let flow = Flow::default();
+        let exiting = AtomicBool::new(false);
+        // Nobody drains: the reader goes on, and what does not fit is kept.
+        for i in 0..3u8 {
+            assert!(!try_send_output(&tx, &flow, &exiting, vec![i], 1, ""));
+        }
+        assert_eq!(rx.try_recv().unwrap(), [0]);
+        let kept: Vec<_> = flow.tail.lock().unwrap().drain().collect();
+        assert_eq!(kept, [vec![1], vec![2]]);
+
+        // Somebody drains: a full channel holds the reader until there is room.
+        flow.consumers.store(1, Ordering::SeqCst);
+        tx.send(vec![3]).unwrap();
+        let reader = {
+            let (tx, flow) = (tx.clone(), flow.clone());
+            thread::spawn(move || {
+                try_send_output(&tx, &flow, &AtomicBool::new(false), vec![4], 1, "")
+            })
+        };
+        thread::sleep(Duration::from_millis(50));
+        assert!(!reader.is_finished());
+        assert_eq!(rx.recv().unwrap(), [3]);
+        assert!(!reader.join().unwrap());
+        assert_eq!(rx.recv().unwrap(), [4]);
+    }
+
+    #[test]
+    fn input_is_refused_for_good_once_too_much_is_waiting() {
+        let (input, rx) = InputTx::channel();
+        input.send(vec![0; MAX_QUEUED_INPUT + 1]).unwrap();
+        assert!(!input.overflowed());
+        assert!(input.send(vec![1]).is_err());
+        assert!(input.overflowed());
+        // A resize still queues behind what is waiting.
+        input.send_resize(vec![3]).unwrap();
+        // The program catching up does not reopen it: what was refused is missing.
+        input.queued.store(0, Ordering::SeqCst);
+        assert!(input.send(vec![2]).is_err());
+        input
+            .queued
+            .store(2 * MAX_QUEUED_INPUT + 1, Ordering::SeqCst);
+        assert!(input.send_resize(vec![4]).is_err());
+        assert_eq!(rx.try_iter().count(), 2);
+    }
+
+    #[test]
+    fn a_peer_is_gone_only_when_it_neither_sends_nor_takes_output() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut peer = PeerActivity::new(start);
+        let grace = SILENT_PEER_GRACE.as_secs();
+        assert!(peer.alive(1, 0, at(0)));
+        assert!(peer.alive(1, 100_000, at(grace - 1)));
+        // Quiet, but output still leaves: a slow link delays the replies.
+        assert!(peer.alive(1, 90_000, at(2 * grace - 1)));
+        assert!(peer.alive(1, 90_000, at(3 * grace - 2)));
+        assert!(!peer.alive(1, 90_000, at(3 * grace - 1)));
+        assert!(peer.alive(2, 90_000, at(4 * grace)));
+    }
 
     #[test]
     fn only_the_newest_live_connection_reads_the_output() {
@@ -2144,12 +2562,12 @@ mod tests {
             .output_claims
             .clone();
         let old = claim_output(&id);
-        assert!(owns_output(&claims, &old));
+        assert!(owns_output(&claims, old.as_deref()));
         let new = claim_output(&id);
-        assert!(owns_output(&claims, &new));
-        assert!(!owns_output(&claims, &old));
+        assert!(owns_output(&claims, new.as_deref()));
+        assert!(!owns_output(&claims, old.as_deref()));
         drop(new);
-        assert!(owns_output(&claims, &old));
+        assert!(owns_output(&claims, old.as_deref()));
         // Gone connections leave nothing behind, with or without terminals.
         for _ in 0..100 {
             drop(claim_output(&id));
