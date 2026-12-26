@@ -19,6 +19,27 @@ use windows::Win32::{
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 const MESSAGE: &[u8] = b"ipc-regression";
 
+#[tokio::test]
+async fn windows_cm_accepts_the_expected_user_and_session() {
+    timeout(TEST_TIMEOUT, async {
+        let owner = crate::platform::windows::current_process_user_sid_string().unwrap();
+        let session = crate::platform::windows::get_current_process_session_id().unwrap();
+        let (path, mut incoming) = listener(super::cm::listener_security_attributes().unwrap());
+        let client = super::open_pipe(&path).unwrap();
+        let server = crate::ipc::Connection::new(incoming.next().await.unwrap().unwrap());
+
+        super::cm::ensure_server(&client, session, &owner).unwrap();
+        assert!(super::cm::ensure_server(&client, session.wrapping_add(1), &owner).is_err());
+        assert!(super::cm::ensure_server(&client, session, "S-1-1-0").is_err());
+        super::cm::verify_client(&server).await.unwrap();
+
+        let (path, _incoming) = listener(super::listener_security_attributes().unwrap());
+        assert!(super::connect(&path, super::cm::POSTFIX).await.is_err());
+    })
+    .await
+    .expect("Windows CM authentication test timed out");
+}
+
 fn listener(attributes: SecurityAttributes) -> (String, Incoming) {
     let path = parity_tokio_ipc::dummy_endpoint();
     let mut endpoint = Endpoint::new(path.clone());
@@ -130,6 +151,10 @@ async fn windows_ipc_allows_client_communication() {
         let mut reply = vec![0u8; MESSAGE.len()];
         client.read_exact(&mut reply).await.unwrap();
         assert_eq!(reply, MESSAGE);
+        let server = crate::ipc::Connection::new(server);
+        assert!(crate::ipc::ipc_auth::authorize_windows_main_ipc_connection(
+            &server, ""
+        ));
         assert!(super::connect(&path, "").await.is_ok());
     })
     .await

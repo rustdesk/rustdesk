@@ -1,7 +1,11 @@
 // https://learn.microsoft.com/en-us/windows/win32/secgloss/security-glossary
 
 use super::{read_token_user_buffer, wide_string, ResultType};
-use hbb_common::{anyhow::anyhow, bail};
+use base::platform::windows::RAIIHandle;
+use hbb_common::{
+    anyhow::{anyhow, Context},
+    bail,
+};
 use std::{
     fs,
     os::windows::{ffi::OsStrExt, fs::MetadataExt},
@@ -10,7 +14,7 @@ use std::{
 use windows::{
     core::{PCWSTR, PWSTR},
     Win32::{
-        Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL},
+        Foundation::{LocalFree, HANDLE, HLOCAL},
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSidToSidW, GetNamedSecurityInfoW,
@@ -20,7 +24,12 @@ use windows::{
             ACE_FLAGS, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, NO_INHERITANCE,
             OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY, TOKEN_USER,
         },
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
+        System::{
+            RemoteDesktop::WTSQueryUserToken,
+            Threading::{
+                GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        },
     },
 };
 
@@ -192,46 +201,51 @@ pub fn set_path_permission(dir: &Path, access_mask: u32) -> ResultType<()> {
 /// - Official SID-to-string API (`ConvertSidToStringSidW`):
 ///   https://learn.microsoft.com/en-us/windows/win32/api/sddl/nf-sddl-convertsidtostringsidw
 pub(crate) fn current_process_user_sid_string() -> ResultType<String> {
-    let mut token = HANDLE::default();
-    let result = (|| -> ResultType<String> {
-        unsafe {
-            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
-                .map_err(|e| anyhow!("Failed to open current process token: {}", e))?;
-        }
+    process_token_user_sid_string(unsafe { GetCurrentProcess() })
+}
 
-        let buffer = unsafe { read_token_user_buffer(token, "current process")? };
-        let token_user: TOKEN_USER =
-            unsafe { std::ptr::read_unaligned(buffer.as_ptr() as *const TOKEN_USER) };
-        if token_user.User.Sid.0.is_null() {
-            bail!("Token SID is null");
-        }
+pub(crate) fn process_user_sid_string(pid: u32) -> ResultType<String> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .with_context(|| format!("Failed to open IPC peer process {pid}"))?;
+    let _process = RAIIHandle(process.0.cast());
+    process_token_user_sid_string(process)
+}
 
-        let mut sid_string_ptr = PWSTR::null();
-        unsafe {
-            ConvertSidToStringSidW(token_user.User.Sid, &mut sid_string_ptr).map_err(|e| {
-                anyhow!(
-                    "ConvertSidToStringSidW failed for current process token SID: {}",
-                    e
-                )
-            })?;
-        }
-        if sid_string_ptr.is_null() {
-            bail!("ConvertSidToStringSidW returned null SID string pointer");
-        }
-        let _sid_string_guard = LocalAllocGuard(sid_string_ptr.0 as *mut std::ffi::c_void);
-        unsafe {
-            sid_string_ptr
-                .to_string()
-                .map_err(|e| anyhow!("Failed to decode SID string as UTF-16: {}", e))
-        }
-    })();
-
-    if !token.is_invalid() {
-        unsafe {
-            let _ = CloseHandle(token);
-        }
+pub(crate) fn ipc_session_user_sid_string(session_id: u32) -> ResultType<String> {
+    if !super::is_root() {
+        return current_process_user_sid_string();
     }
-    result
+    let mut token = HANDLE::default();
+    unsafe { WTSQueryUserToken(session_id, &mut token) }
+        .with_context(|| format!("Failed to get logged-on user token for session {session_id}"))?;
+    let _token = RAIIHandle(token.0.cast());
+    token_user_sid_string(token)
+}
+
+fn process_token_user_sid_string(process: HANDLE) -> ResultType<String> {
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }
+        .context("Failed to open process token")?;
+    let _token = RAIIHandle(token.0.cast());
+    token_user_sid_string(token)
+}
+
+fn token_user_sid_string(token: HANDLE) -> ResultType<String> {
+    let buffer = unsafe { read_token_user_buffer(token, "IPC process identity")? };
+    let token_user: TOKEN_USER =
+        unsafe { std::ptr::read_unaligned(buffer.as_ptr() as *const TOKEN_USER) };
+    if token_user.User.Sid.0.is_null() {
+        bail!("Token SID is null");
+    }
+
+    let mut sid = PWSTR::null();
+    unsafe { ConvertSidToStringSidW(token_user.User.Sid, &mut sid) }
+        .context("Failed to convert token SID to a string")?;
+    if sid.is_null() {
+        bail!("ConvertSidToStringSidW returned null SID string pointer");
+    }
+    let _sid_guard = LocalAllocGuard(sid.0.cast());
+    Ok(unsafe { sid.to_string() }.context("Failed to decode SID string as UTF-16")?)
 }
 
 #[derive(Debug)]

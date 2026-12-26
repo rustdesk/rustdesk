@@ -22,9 +22,9 @@ use std::{
 use super::terminal_helper::{
     configure_utf8_shell_command, create_named_pipe_server, encode_helper_message,
     encode_resize_message, is_helper_process_running, launch_terminal_helper_with_token,
-    wait_for_pipe_connection, HelperProcessGuard, OwnedHandle, SendableHandle, WinCloseHandle,
-    WinTerminateProcess, WinWaitForSingleObject, MSG_TYPE_DATA, PIPE_CONNECTION_TIMEOUT_MS,
-    WIN_WAIT_OBJECT_0,
+    verify_pipe_client_process, wait_for_pipe_connection, HelperProcessGuard, OwnedHandle,
+    SendableHandle, WinCloseHandle, WinTerminateProcess, WinWaitForSingleObject, MSG_TYPE_DATA,
+    PIPE_CONNECTION_TIMEOUT_MS, WIN_WAIT_OBJECT_0,
 };
 
 const MAX_OUTPUT_BUFFER_SIZE: usize = 1024 * 1024; // 1MB per terminal
@@ -1445,11 +1445,13 @@ impl TerminalServiceProxy {
             &input_pipe_name,
             PIPE_CONNECTION_TIMEOUT_MS,
         )?;
+        verify_pipe_client_process(&input_pipe, helper_pid)?;
         let mut output_pipe = wait_for_pipe_connection(
             output_pipe_handle,
             &output_pipe_name,
             PIPE_CONNECTION_TIMEOUT_MS,
         )?;
+        verify_pipe_client_process(&output_pipe, helper_pid)?;
 
         // Check if helper process is still running after pipe connection
         // This provides early detection if helper crashed during startup
