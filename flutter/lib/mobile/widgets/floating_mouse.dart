@@ -299,16 +299,23 @@ class _FloatingMouseState extends State<FloatingMouse> {
   }
 
   void _updateBlockedRect() {
+    if (_lastBlockedRect != null) {
+      _cursorModel.removeBlockedRect(_lastBlockedRect!);
+      _lastBlockedRect = null;
+    }
+    // Not for the small mouse, which takes its own touches: a rect that appears
+    // when it shrinks drops a canvas tap still waiting for a double tap.
+    if (!_isExpanded) return;
     final context = _mouseWidgetKey.currentContext;
     if (context == null) return;
     final renderBox = context.findRenderObject() as RenderBox?;
     if (renderBox == null || !renderBox.attached) return;
 
-    final newRect = renderBox.localToGlobal(Offset.zero) & renderBox.size;
-
-    if (_lastBlockedRect != null) {
-      _cursorModel.removeBlockedRect(_lastBlockedRect!);
-    }
+    // CursorModel.shouldBlock() gets positions inside the canvas, which this
+    // widget covers: window coordinates are off by the safe area insets.
+    final newRect = renderBox.localToGlobal(Offset.zero,
+            ancestor: this.context.findRenderObject()) &
+        renderBox.size;
     _cursorModel.addBlockedRect(newRect);
     _lastBlockedRect = newRect;
   }
@@ -374,7 +381,9 @@ class _FloatingMouseState extends State<FloatingMouse> {
     Offset newPosition = _position + delta;
     double minX = 0;
     double minY = 0;
-    double maxX = size.width - mouseWidth;
+    // The canvas is narrower than the window beside a display cutout.
+    final insets = MediaQueryData.fromView(View.of(context)).padding.horizontal;
+    double maxX = size.width - insets - mouseWidth;
     double maxY = size.height - mouseHeight;
     newPosition = Offset(
       newPosition.dx.clamp(minX, maxX),
@@ -517,7 +526,9 @@ class _FloatingMouseState extends State<FloatingMouse> {
   }
 
   void _handlePointerDown(PointerDownEvent event) {
-    _resetCollapseTimer();
+    // Shrinking under a finger loses the release of the button it holds. The
+    // timer starts again when the finger is lifted.
+    _collapseTimer?.cancel();
     if (_isScrolling) return;
     if (_containsPosition(_scrollWheelUpKey, event.position) ||
         _containsPosition(_scrollWheelDownKey, event.position)) {
@@ -548,7 +559,7 @@ class _FloatingMouseState extends State<FloatingMouse> {
   }
 
   void _handlePointerMove(PointerMoveEvent event) {
-    _resetCollapseTimer();
+    _collapseTimer?.cancel();
     if (!_isScrolling || _scrollCenter == null || _lastSnappedAngle == null) {
       return;
     }
@@ -592,6 +603,10 @@ class _FloatingMouseState extends State<FloatingMouse> {
 
   @override
   Widget build(BuildContext context) {
+    // The mouse shrinks, grows, hides and changes scale without being moved.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _updateBlockedRect();
+    });
     if (!_isInitialized) {
       return const Offstage();
     }
