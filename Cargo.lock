@@ -5044,7 +5044,7 @@ dependencies = [
 [[package]]
 name = "nokhwa"
 version = "0.10.7"
-source = "git+https://github.com/rustdesk-org/nokhwa.git?branch=fix_from_raw_parts#f149b074d081004920495f04444503a2379ca795"
+source = "git+https://github.com/rustdesk-org/nokhwa.git?branch=fix_from_raw_parts#d48ab68e60a3640b62930e335e728fabc73e4afb"
 dependencies = [
  "flume",
  "image 0.25.1",
@@ -5059,7 +5059,7 @@ dependencies = [
 [[package]]
 name = "nokhwa-bindings-linux"
 version = "0.1.1"
-source = "git+https://github.com/rustdesk-org/nokhwa.git?branch=fix_from_raw_parts#f149b074d081004920495f04444503a2379ca795"
+source = "git+https://github.com/rustdesk-org/nokhwa.git?branch=fix_from_raw_parts#d48ab68e60a3640b62930e335e728fabc73e4afb"
 dependencies = [
  "nokhwa-core",
  "v4l",
@@ -5068,7 +5068,7 @@ dependencies = [
 [[package]]
 name = "nokhwa-bindings-macos"
 version = "0.2.2"
-source = "git+https://github.com/rustdesk-org/nokhwa.git?branch=fix_from_raw_parts#f149b074d081004920495f04444503a2379ca795"
+source = "git+https://github.com/rustdesk-org/nokhwa.git?branch=fix_from_raw_parts#d48ab68e60a3640b62930e335e728fabc73e4afb"
 dependencies = [
  "block",
  "cocoa-foundation",
@@ -5084,7 +5084,7 @@ dependencies = [
 [[package]]
 name = "nokhwa-bindings-windows"
 version = "0.4.2"
-source = "git+https://github.com/rustdesk-org/nokhwa.git?branch=fix_from_raw_parts#f149b074d081004920495f04444503a2379ca795"
+source = "git+https://github.com/rustdesk-org/nokhwa.git?branch=fix_from_raw_parts#d48ab68e60a3640b62930e335e728fabc73e4afb"
 dependencies = [
  "dlopen",
  "lazy_static",
@@ -5096,7 +5096,7 @@ dependencies = [
 [[package]]
 name = "nokhwa-core"
 version = "0.1.5"
-source = "git+https://github.com/rustdesk-org/nokhwa.git?branch=fix_from_raw_parts#f149b074d081004920495f04444503a2379ca795"
+source = "git+https://github.com/rustdesk-org/nokhwa.git?branch=fix_from_raw_parts#d48ab68e60a3640b62930e335e728fabc73e4afb"
 dependencies = [
  "bytes",
  "image 0.25.1",
