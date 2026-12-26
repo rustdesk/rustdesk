@@ -615,7 +615,6 @@ class _RawTouchGestureDetectorRegionState
       // The listener sees both contacts before pan consumes the release.
       // Long press retains its primary ID even after movement cancels it.
       if (!kTouchBasedDeviceKinds.contains(event.kind) ||
-          lastDeviceKind != event.kind ||
           pan.pointerCount != 2) {
         return;
       }
@@ -624,7 +623,8 @@ class _RawTouchGestureDetectorRegionState
       if (event.kind != tap.kind) {
         // A pen can replace the long-press position while the finger stays down.
         _cacheLongPressPosition = tap.localPosition;
-      } else if (event.pointer != press.primaryPointer) {
+      } else if (lastDeviceKind == event.kind &&
+          event.pointer != press.primaryPointer) {
         _cacheLongPressPosition =
             press.initialPosition?.local ?? tap.localPosition;
       }
