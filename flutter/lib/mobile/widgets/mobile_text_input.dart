@@ -57,6 +57,7 @@ class MobileTextInputController extends ChangeNotifier {
       _ => -1,
     };
     if (modified ||
+        !_ime.forwardComposing ||
         !_ime.composing ||
         !value.selection.isCollapsed ||
         next < MobileImeInput.boundary.length ||
@@ -77,16 +78,13 @@ class MobileTextInputController extends ChangeNotifier {
   }
 
   void clearHistory() {
-    // Android restarts the IME anyway if the composing span changes. In that
-    // case keep the new client ID so pending suggestions cannot cross the reset.
-    if (kIsWeb ||
-        defaultTargetPlatform != TargetPlatform.android ||
-        _ime.composing) {
+    // Reject pending candidates from the previous caret position.
+    if (kIsWeb || _ime.composing) {
       resetContext();
       return;
     }
     if (_ime.value == MobileImeInput.initialValue) return;
-    // Keep Gboard on the current number or symbol page.
+    // Reattaching would switch the keyboard back to letters.
     _ime.reset();
     if (_connection?.attached == true) _connection!.setEditingState(_ime.value);
   }

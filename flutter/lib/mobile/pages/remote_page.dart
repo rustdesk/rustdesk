@@ -551,7 +551,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
     if (text == ' ') return _mobileKey('VK_SPACE');
     void reset() {
-      if (text.contains(_outsidePrintableAscii)) {
+      if (!isAndroid || text.contains(_outsidePrintableAscii)) {
         _textController.resetContext();
       } else {
         _textController.clearHistory();
@@ -575,7 +575,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _toolbarArrow(String key) {
-    if (!isAndroid || !_mobileFocusNode.hasPrimaryFocus) {
+    if (!isMobile || !_mobileFocusNode.hasPrimaryFocus) {
       inputModel.inputKey(key);
       return;
     }
