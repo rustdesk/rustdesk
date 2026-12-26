@@ -82,6 +82,18 @@ void main() {
     expect(output, ['你好', '你好']);
   }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
+  // The Windows embedder of Flutter 3.32+ refuses a text input client without it,
+  // and typed characters have no other way into the terminal.
+  testWidgets('text input names its view', (tester) async {
+    final controller = TerminalController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_terminalHarness(terminal, controller));
+    await tester.tap(find.byType(TerminalView));
+    await tester.pump(kDoubleTapTimeout);
+
+    expect(tester.testTextInput.setClientArgs?['viewId'], tester.view.viewId);
+  });
+
   testWidgets('Linux Ctrl+V is not paste', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     try {
