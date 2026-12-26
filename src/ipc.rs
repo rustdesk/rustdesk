@@ -147,6 +147,23 @@ impl Drop for UserMainIpcScope {
     }
 }
 
+/// A root CLI command still has the caller's HOME under macOS `sudo` and Linux `sudo -E`. What it
+/// stores then replaces the caller's config file with a root-owned one that the caller's own
+/// processes cannot read. The process behind the main IPC stores the change itself, so the CLI
+/// must not keep a copy.
+fn is_root_cli_in_callers_home() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        return USE_USER_MAIN_IPC.with(|use_user_main| use_user_main.get())
+            && std::env::var_os("HOME")
+                .and_then(|home| std::fs::metadata(home).ok())
+                .map_or(false, |home| home.uid() != 0);
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
 #[inline]
 pub async fn connect_service(ms_timeout: u64) -> ResultType<ConnectionTmpl<ConnClient>> {
     connect(ms_timeout, crate::POSTFIX_SERVICE).await
@@ -1874,6 +1891,9 @@ pub fn update_temporary_password() -> ResultType<()> {
 }
 
 fn apply_permanent_password_storage_and_salt_payload(payload: Option<&str>) -> ResultType<()> {
+    if is_root_cli_in_callers_home() {
+        return Ok(());
+    }
     let Some(payload) = payload else {
         return Ok(());
     };
@@ -1992,6 +2012,9 @@ pub fn set_unlock_pin(v: String, translate: bool) -> ResultType<()> {
             bail!("No more than {max_len} characters");
         }
     }
+    if is_root_cli_in_callers_home() {
+        return set_config("unlock-pin", v);
+    }
     Config::set_unlock_pin(&v);
     set_config("unlock-pin", v)
 }
@@ -2066,6 +2089,9 @@ pub fn get_id() -> String {
     // otherwise the empty id is adopted below and wipes the local one.
     if let Ok(Some(v)) = get_config("id") {
         if !v.is_empty() {
+            if is_root_cli_in_callers_home() {
+                return v;
+            }
             // update salt also, so that next time reinstallation not causing first-time auto-login failure
             if let Ok(Some(v2)) = get_config("salt") {
                 Config::set_salt(&v2);
@@ -2101,6 +2127,9 @@ fn remove_preserved_keys(options: &mut HashMap<String, String>) {
 }
 
 fn cache_ipc_options(options: HashMap<String, String>) {
+    if is_root_cli_in_callers_home() {
+        return;
+    }
     if crate::trusted_devices::config::uses_windows_host_profile() {
         Config::set_options_preserving_keys(options, keys::IPC_PRESERVED_KEYS);
     } else {
