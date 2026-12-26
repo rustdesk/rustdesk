@@ -88,6 +88,10 @@ pub fn set_nobody_waits(f: fn() -> bool) {
     *NOBODY_WAITS.lock().unwrap() = Some(f);
 }
 
+fn nobody_waits() -> bool {
+    NOBODY_WAITS.lock().unwrap().map_or(false, |f| f())
+}
+
 pub fn try_close_session() {
     let mut rdp_info = RDP_SESSION_INFO.lock().unwrap();
     let mut close = false;
@@ -1090,6 +1094,10 @@ pub fn request_remote_desktop(
             INIT = true;
         }
     }
+    // A login that queued behind a request whose peers all left does not ask again.
+    if nobody_waits() {
+        bail!(stage_err(PortalStage::CreateSession.as_str(), "ended", ""));
+    }
     let conn =
         SyncConnection::new_session().map_err(|e| anyhow!(dbus_stage_err("session-bus", &e)))?;
     let portal = get_portal(&conn);
@@ -1163,7 +1171,7 @@ pub fn request_remote_desktop(
         }
 
         // Returning drops `conn`, and the portal closes the dialog of a caller that left the bus.
-        if NOBODY_WAITS.lock().unwrap().map_or(false, |f| f()) {
+        if nobody_waits() {
             bail!(stage_err(trace_res.waiting_stage().as_str(), "ended", ""));
         }
     }

@@ -2512,6 +2512,7 @@ impl Connection<'_> {
         let mut msg = Some(msg);
         // A peer that sends more than 64 messages or 1 MiB before its login finishes is cut.
         let mut held = 0;
+        let mut last_read = Instant::now();
         loop {
             tokio::select! {
                 biased;
@@ -2522,12 +2523,18 @@ impl Connection<'_> {
                 }
                 res = &mut work => return Some(res),
                 _ = keepalive.tick() => {
+                    // The client answers every test delay, like after the login.
+                    if last_read.elapsed() >= SEC30 {
+                        log::info!("login wait: nothing from the peer for 30 s");
+                        break;
+                    }
                     let mut msg_out = Message::new();
                     msg_out.set_test_delay(TestDelay::default());
                     self.send(msg_out).await;
                 }
                 read = self.stream.next() => {
                     if let Some(Ok(bytes)) = read {
+                        last_read = Instant::now();
                         self.session_last_recv_time.as_ref().map(|t| *t.lock().unwrap() = Instant::now());
                         let Ok(msg_in) = Message::parse_from_bytes(&bytes) else {
                             log::trace!("login wait: dropped a message that does not parse");
@@ -2551,24 +2558,25 @@ impl Connection<'_> {
                             log::warn!("login wait: the peer sent too much before its login finished");
                         }
                     }
-                    // Without this id the portal wait sees no peer and ends the request.
-                    self.authed_conn_id = None;
-                    let done = async move {
-                        if let Err(err) = work.await {
-                            log::info!("displays on login, after the peer left: {err}");
-                        }
-                        super::wayland::clear_unused();
-                    };
-                    if super::wayland::nobody_waits() {
-                        done.await;
-                    } else {
-                        // Another peer keeps the request open: this one does not wait for it.
-                        tokio::spawn(done);
-                    }
-                    return None;
+                    break;
                 }
             }
         }
+        // Without this id the portal wait sees no peer and ends the request.
+        self.authed_conn_id = None;
+        let done = async move {
+            if let Err(err) = work.await {
+                log::info!("displays on login, after the peer left: {err}");
+            }
+            super::wayland::clear_unused();
+        };
+        if super::wayland::nobody_waits() {
+            done.await;
+        } else {
+            // Another peer keeps the request open: this one does not wait for it.
+            tokio::spawn(done);
+        }
+        None
     }
 
     fn on_remote_authorized(&self) {

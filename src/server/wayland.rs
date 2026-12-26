@@ -712,17 +712,11 @@ pub(super) async fn get_displays_and_primary() -> ResultType<(Vec<DisplayInfo>, 
     .map_err(|err| anyhow::anyhow!("Wayland display info task failed: {err}"))?
 }
 
-/// Frees a capture that no video service will take over.
+/// Frees a capture that no video service or waiting peer will take over.
 pub(super) fn clear_unused() {
     // Held until the capture is freed: a video service counts itself before it takes a capturer.
     let count = ACTIVE_DISPLAY_COUNT.write().unwrap();
-    if *count == 0
-        && !AUTHED_CONNS
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|c| c.conn_type == AuthConnType::Remote)
-    {
+    if *count == 0 && nobody_waits() {
         clear();
     }
 }
@@ -775,12 +769,13 @@ pub(super) fn try_close_portal_session() {
     match std::thread::Builder::new()
         .name("portal-session-close".into())
         .spawn(|| {
-            // The drop counted before this thread ran: count again.
+            // The drop counted before this thread ran: count again. A camera view waits for the
+            // portal too, see `nobody_waits`.
             if !AUTHED_CONNS
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|c| c.conn_type == AuthConnType::Remote)
+                .any(|c| matches!(c.conn_type, AuthConnType::Remote | AuthConnType::ViewCamera))
             {
                 scrap::wayland::pipewire::try_close_session();
             }
