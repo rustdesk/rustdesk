@@ -287,15 +287,30 @@ def view_console_audits(url, token, operator=None,
     )
 
 
+def disconnect(url, token, audit_guid):
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        response = requests.post(
+            f"{url}/api/audits/disconnect", headers=headers, json={"audit_guid": audit_guid}, timeout=15
+        )
+    except requests.RequestException as exc:
+        raise SystemExit(f"Error: {exc}")
+    result = check_response(response)
+    if not isinstance(result, dict) or result.get("succ") is not True:
+        raise SystemExit("Error: The server did not confirm the disconnect")
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description="Audits manager")
     parser.add_argument(
         "command",
-        choices=["view-conn", "view-file", "view-alarm", "view-console"],
+        choices=["view-conn", "view-file", "view-alarm", "view-console", "disconnect"],
         help="Command to execute",
     )
     parser.add_argument("--url", required=True, help="URL of the API")
     parser.add_argument("--token", required=True, help="Bearer token for authentication")
+    parser.add_argument("--audit-guid", "--guid", help="GUID of a running connection from view-conn (required for disconnect)")
 
     # Pagination parameters
     parser.add_argument("--page-size", type=int, default=10, help="Number of records per page (default: 10)")
@@ -368,6 +383,12 @@ def main():
             args.created_at,
             args.days_ago
         )
+        print(json.dumps(result, indent=2))
+
+    elif args.command == "disconnect":
+        if not args.audit_guid:
+            parser.error("--audit-guid is required for disconnect")
+        result = disconnect(args.url, args.token, args.audit_guid)
         print(json.dumps(result, indent=2))
 
 
