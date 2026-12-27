@@ -111,6 +111,7 @@ pub struct Enigo {
     event_source: Option<CGEventSource>,
     double_click_interval: u32,
     last_click_time: Option<std::time::Instant>,
+    last_absolute_move: Option<(std::time::Instant, (i32, i32))>,
     multiple_click: i64,
     mouse_event_number: i64,
     ignore_flags: bool,
@@ -119,6 +120,18 @@ pub struct Enigo {
 }
 
 impl Enigo {
+    // Quartz queues posted moves. NSEvent can still report the previous
+    // position when a touch client immediately follows a move with down/up.
+    fn button_location(&self, now: std::time::Instant, current: (i32, i32)) -> (i32, i32) {
+        // Only bridge the immediate move/click burst. A later click should
+        // follow the live cursor, including any intervening local movement.
+        const BURST: std::time::Duration = std::time::Duration::from_millis(16);
+        match self.last_absolute_move {
+            Some((sent, target)) if now.duration_since(sent) < BURST => target,
+            _ => current,
+        }
+    }
+
     /// Set if ignore flags when posting events.
     pub fn set_ignore_flags(&mut self, ignore: bool) {
         self.ignore_flags = ignore;
@@ -211,6 +224,7 @@ impl Default for Enigo {
             multiple_click: 1,
             mouse_event_number: 0,
             last_click_time: None,
+            last_absolute_move: None,
             ignore_flags: false,
             flags: CGEventFlags::CGEventFlagNull,
             char_to_vkey_map: Default::default(),
@@ -290,7 +304,7 @@ impl MouseControllable for Enigo {
             }
         }
         self.last_click_time = Some(now);
-        let (current_x, current_y) = Self::mouse_location();
+        let (current_x, current_y) = self.button_location(now, Self::mouse_location());
         let (button, event_type, btn_value) = match button {
             MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseDown, None),
             MouseButton::Middle => (CGMouseButton::Center, CGEventType::OtherMouseDown, None),
@@ -338,7 +352,8 @@ impl MouseControllable for Enigo {
     }
 
     fn mouse_up(&mut self, button: MouseButton) {
-        let (current_x, current_y) = Self::mouse_location();
+        let (current_x, current_y) =
+            self.button_location(std::time::Instant::now(), Self::mouse_location());
         let (button, event_type, btn_value) = match button {
             MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseUp, None),
             MouseButton::Middle => (CGMouseButton::Center, CGEventType::OtherMouseUp, None),
@@ -581,6 +596,7 @@ impl Enigo {
     /// (MOUSE_EVENT_DELTA_X/Y) directly from CGEvent to calculate movementX/Y.
     /// Without setting these fields, the browser sees zero movement.
     fn mouse_move_to_impl(&mut self, x: i32, y: i32, delta: Option<(i32, i32)>) {
+        self.last_absolute_move = None;
         let pressed = Self::pressed_buttons();
 
         // Determine event type and corresponding mouse button based on pressed buttons.
@@ -617,6 +633,9 @@ impl Enigo {
                     );
                 }
                 self.post(event, None);
+                if delta.is_none() {
+                    self.last_absolute_move = Some((std::time::Instant::now(), (x, y)));
+                }
             }
         }
     }
@@ -959,3 +978,20 @@ fn get_map(name: &str, layout: *const u8) -> Map<char, CGKeyCode> {
     map
 }
 unsafe impl Send for Enigo {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tap_uses_the_posted_move_until_the_system_cursor_catches_up() {
+        let mut en = Enigo::default();
+        let old = (280, 493);
+        let target = (756, 493);
+        let now = std::time::Instant::now();
+        en.last_absolute_move = Some((now, target));
+        assert_eq!(en.button_location(now, old), target);
+        let later = now + std::time::Duration::from_secs(1);
+        assert_eq!(en.button_location(later, old), old);
+    }
+}
