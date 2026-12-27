@@ -1728,13 +1728,8 @@ class InputModel {
     if (isPhysicalMouse.value) {
       if (!_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
-        final previousButtons = _lastButtons;
-        final sent = handleMouse(
-            _getMouseEvent(e, _kMouseEventMove), canvasPosition,
+        handleMouse(_getMouseEvent(e, _kMouseEventMove), canvasPosition,
             edgeScroll: useEdgeScroll);
-        if (isIOS && e.buttons == 0 && sent == null) {
-          _lastButtons = previousButtons;
-        }
       }
     }
   }
@@ -2368,7 +2363,7 @@ class InputModel {
 
     if (buttons is int) {
       evt['buttons'] = mouseButtonsToPeer(buttons);
-      if ((isDesktop || isWebDesktop) &&
+      if ((isDesktop || isWebDesktop || isIOS) &&
           type == kMouseEventTypeDown &&
           evt['buttons'] != '') {
         _pressedMouseButtons |= buttons;
@@ -2392,11 +2387,16 @@ class InputModel {
     bool moveCanvas = true,
     bool edgeScroll = false,
   }) {
+    final buttons = evt['buttons'];
+    final iosMouseUp = isIOS && evt['type'] == _kMouseEventUp && buttons is int;
     final evtToPeer = processEventToPeer(evt, offset,
         onExit: onExit, moveCanvas: moveCanvas, edgeScroll: edgeScroll);
     if (evtToPeer != null) {
+      if (iosMouseUp) _pressedMouseButtons &= ~buttons;
       bind.sessionSendMouse(
           sessionId: sessionId, msg: json.encode(modify(evtToPeer)));
+    } else if (iosMouseUp) {
+      _lastButtons |= _pressedMouseButtons & buttons;
     }
     return evtToPeer;
   }
