@@ -52,7 +52,12 @@ class _PrinterScaleState extends State<PrinterScale> {
   }
 
   void _save() {
-    if (_field.text != _percent) _field.text = _percent;
+    if (_field.text != _percent) {
+      _field.value = TextEditingValue(
+        text: _percent,
+        selection: TextSelection.collapsed(offset: _percent.length),
+      );
+    }
     final value = _mode == _custom ? _percent : _mode;
     widget.onChanged?.call(value);
     bind.mainSetLocalOption(key: kKeyPrinterScale, value: value);
@@ -85,6 +90,7 @@ class _PrinterScaleState extends State<PrinterScale> {
 
   Widget _percentage(bool editable) {
     return Focus(
+      skipTraversal: true,
       onKeyEvent: (_, event) {
         if (!editable || event is KeyUpEvent) return KeyEventResult.ignored;
         final key = event.logicalKey;

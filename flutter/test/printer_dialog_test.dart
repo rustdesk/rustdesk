@@ -112,9 +112,12 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();
     expect(binding.options[kKeyPrinterScale], '89');
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pump();
+    expect(binding.options[kKeyPrinterScale], '8');
     await tester.tap(find.byIcon(Icons.arrow_drop_up));
     await tester.pump();
-    expect(binding.options[kKeyPrinterScale], '90');
+    expect(binding.options[kKeyPrinterScale], '9');
     expect(mainGetLocalBoolOptionSync(kKeyPrinterSave), isFalse);
     await tester.tap(find.text('save-settings-tip'));
     await tester.pump();
@@ -125,7 +128,7 @@ void main() {
     expect(mainGetLocalBoolOptionSync(kKeyPrinterSave), isTrue);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('Actual size overrides an editable default after cancellation',
       (tester) async {
