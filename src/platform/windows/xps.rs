@@ -22,6 +22,8 @@ use windows::{
 const XPS_UNITS_PER_INCH: f32 = 96.0;
 const TENTHS_MM_PER_INCH: f32 = 254.0;
 const TENTHS_PER_MM: f32 = 10.0;
+const ACTUAL_SIZE_PERCENT: u16 = 100;
+const MAX_SCALE_PERCENT: u16 = 1000;
 
 struct Apartment;
 
@@ -31,10 +33,19 @@ impl Drop for Apartment {
     }
 }
 
-pub(super) fn prepare(name: &str, data: Vec<u8>, fit: bool) -> ResultType<Vec<u8>> {
-    if !fit {
-        return Ok(data);
-    }
+pub(super) fn prepare(name: &str, data: Vec<u8>, scale: &str) -> ResultType<Vec<u8>> {
+    let custom = match scale {
+        "" => return Ok(data),
+        "fit" => None,
+        value => match parse_percent(value)? {
+            ACTUAL_SIZE_PERCENT => return Ok(data),
+            percent => Some(percent),
+        },
+    };
+    prepare_scaled(name, data, custom)
+}
+
+fn prepare_scaled(name: &str, data: Vec<u8>, custom: Option<u16>) -> ResultType<Vec<u8>> {
     let hr = unsafe { Com::CoInitializeEx(None, Com::COINIT_MULTITHREADED) };
     let _apartment = if hr == RPC_E_CHANGED_MODE {
         None
@@ -59,6 +70,11 @@ pub(super) fn prepare(name: &str, data: Vec<u8>, fit: bool) -> ResultType<Vec<u8
             let page = unsafe { pages.GetAt(i)?.GetPage() }?;
             page_number += 1;
             let size = unsafe { page.GetPageDimensions() }?;
+            if let Some(percent) = custom {
+                transform_page(&factory, &page, &custom_matrix(size, percent))?;
+                changed = true;
+                continue;
+            }
             let key = (size.width.to_bits(), size.height.to_bits());
             let area = match areas.entry(key) {
                 Entry::Occupied(entry) => *entry.get(),
@@ -75,6 +91,24 @@ pub(super) fn prepare(name: &str, data: Vec<u8>, fit: bool) -> ResultType<Vec<u8
     }
     drop(data);
     write_package(&package)
+}
+
+fn parse_percent(value: &str) -> ResultType<u16> {
+    match value.parse::<u16>() {
+        Ok(percent @ 1..=MAX_SCALE_PERCENT) => Ok(percent),
+        _ => bail!("Invalid print scale: {value}"),
+    }
+}
+
+fn custom_matrix(page: XPS_SIZE, percent: u16) -> XPS_MATRIX {
+    let scale = percent as f32 / ACTUAL_SIZE_PERCENT as f32;
+    XPS_MATRIX {
+        m11: scale,
+        m22: scale,
+        m31: (page.width - page.width * scale) / 2.0,
+        m32: (page.height - page.height * scale) / 2.0,
+        ..Default::default()
+    }
 }
 
 fn paper_length(units: f32) -> ResultType<i16> {
@@ -246,47 +280,4 @@ fn write_package(package: &IXpsOMPackage) -> ResultType<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a4_edge_marks_fit_inside_the_printable_area() {
-        let page = XPS_SIZE {
-            width: 793.76,
-            height: 1122.56,
-        };
-        let area = area_from_caps(page, [2480, 150, 2180, 300], [3508, 150, 3207, 300]).unwrap();
-        let fit = fit_matrix(page, area).unwrap();
-        let pixel = XPS_UNITS_PER_INCH / 300.0;
-        assert_eq!(fit.m11, fit.m22);
-        assert!(fit.m31 >= 150.0 * pixel && fit.m32 >= 150.0 * pixel);
-        assert!(fit.m31 + page.width * fit.m11 <= 2330.0 * pixel);
-        assert!(fit.m32 + page.height * fit.m22 <= 3357.0 * pixel);
-    }
-
-    #[test]
-    fn landscape_centers_between_unequal_hardware_margins() {
-        let page = XPS_SIZE {
-            width: 1122.56,
-            height: 793.76,
-        };
-        let area = area_from_caps(page, [7016, 70, 6646, 600], [4961, 70, 4821, 600]).unwrap();
-        let fit = fit_matrix(page, area).unwrap();
-        let pixel = XPS_UNITS_PER_INCH / 600.0;
-        let right = page.width - fit.m31 - fit.m11 * page.width;
-        let bottom = page.height - fit.m32 - fit.m22 * page.height;
-        assert!((fit.m31 - 70.0 * pixel).abs() < pixel);
-        assert!((right - 300.0 * pixel).abs() < pixel);
-        assert!((fit.m32 - bottom).abs() < pixel);
-    }
-
-    #[test]
-    fn borderless_output_keeps_the_original_page() {
-        let page = XPS_SIZE {
-            width: 793.76,
-            height: 1122.56,
-        };
-        let printable = area_from_caps(page, [2480, 0, 2480, 300], [3508, 0, 3508, 300]).unwrap();
-        assert!(fit_matrix(page, printable).is_none());
-    }
-}
+mod tests;

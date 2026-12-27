@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
+import 'package:flutter_hbb/common/widgets/printer_scale.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mcp/mcp_utils.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
@@ -685,6 +686,7 @@ class FfiModel with ChangeNotifier {
               ),
             ],
           ),
+          const PrinterScale().marginOnly(top: 8),
           Row(
             children: [
               Obx(() => Checkbox(

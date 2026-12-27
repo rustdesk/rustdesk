@@ -2291,10 +2291,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                                 .write()
                                                 .unwrap()
                                                 .remove(&d.id);
-                                            let fit = LocalConfig::get_bool_option(
-                                                keys::OPTION_PRINTER_FIT_TO_PAGE,
+                                            let scale = LocalConfig::get_option(
+                                                keys::OPTION_PRINTER_SCALE,
                                             );
-                                            let ui = fit.then(|| self.handler.ui_handler.clone());
+                                            let ui = (!scale.is_empty())
+                                                .then(|| self.handler.ui_handler.clone());
                                             // Spawn a new thread to handle the print job.
                                             // Or print job will block the ui thread.
                                             std::thread::spawn(move || {
@@ -2302,7 +2303,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                                     crate::platform::send_raw_data_to_printer(
                                                         printer_name,
                                                         data,
-                                                        fit,
+                                                        &scale,
                                                     )
                                                 {
                                                     log::error!("Print job error: {}", e);

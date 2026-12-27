@@ -849,5 +849,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("mcp-server-tip", ""),
         ("An MCP client wants to connect to {} and take initial control. Your input is blocked until you take over. Allow?", ""),
         ("Fit to printable area", "Yazdırılabilir alana sığdır"),
+        ("Actual size", "Gerçek boyut"),
     ].iter().cloned().collect();
 }
