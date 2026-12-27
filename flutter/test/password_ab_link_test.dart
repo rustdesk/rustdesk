@@ -52,6 +52,39 @@ class _Binding extends Fake implements RustdeskImpl {
   String mainGetPeerSync({required String id, dynamic hint}) => '{"info":{}}';
 }
 
+class _RustHttpBinding extends _Binding {
+  // Mirror the single response per URL in Rust's ASYNC_HTTP_STATUS.
+  final _status = <String, String>{};
+
+  @override
+  Future<bool> mainGetProxyStatus({dynamic hint}) async => true;
+
+  @override
+  Future<void> mainHttpRequest(
+      {required String url,
+      required String method,
+      String? body,
+      required String header,
+      dynamic hint}) async {
+    final first = _status.isEmpty;
+    _status[url] = ' ';
+    final uri = Uri.parse(url);
+    final password = first ? 'old' : 'new';
+    final entry = uri.path.endsWith('/peers')
+        ? '{"id":"${uri.queryParameters['id']}"}'
+        : '{"name":"Support","guid":"a","info":{"password":"$password"}}';
+    Future.delayed(Duration(seconds: first ? 7 : 2), () {
+      _status[url] = jsonEncode(
+          {'body': '{"data":[$entry]}', 'headers': {}, 'status_code': 200});
+    });
+  }
+
+  @override
+  Future<String?> mainGetHttpStatus(
+          {required String url, dynamic hint}) async =>
+      _status[url];
+}
+
 void main() {
   test('explicit passwords and approval take precedence over password-ab', () {
     for (final option in ['password=provided', 'request-approval=true']) {
@@ -144,5 +177,22 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
       expect(sessions, hasLength(1));
     }, () => MockClient(slowResponse));
+  });
+
+  testWidgets('a second lookup cannot use a timed-out book response',
+      (tester) async {
+    isTest = true;
+    platformFFI.setBindingForTesting(_RustHttpBinding());
+    await initGlobalFFI();
+    final lookup = gFFI.abModel.getSharedPasswordForLink;
+    final first = lookup('Support', '123456789');
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 6));
+    expect(await first, isNull);
+
+    final second = lookup('Support', '234567890');
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    expect(await second, 'new');
   });
 }

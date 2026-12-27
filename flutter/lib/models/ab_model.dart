@@ -840,9 +840,12 @@ class AbModel {
     _peerIdUpdateListeners.remove(key);
   }
 
+  late final _passwordAbRequests = <Uri, Completer<void>>{};
+
   Future<String?> getSharedPasswordForLink(String name, String id) async {
     // A timeout stops waiting, but an in-flight request can still complete.
     var timedOut = false;
+    late final token = bind.mainGetLocalOption(key: 'access_token');
 
     Future<Map<String, dynamic>?> findEntry(
         String path, String field, String value,
@@ -859,7 +862,24 @@ class AbModel {
           if (ab != null) 'ab': ab,
           field: value,
         });
-        final resp = await http.post(uri, headers: headers);
+        // Rust HTTP stores one result per URL. A timed-out lookup must keep
+        // its URL until the underlying request finishes polling.
+        if (!isWeb) {
+          while (_passwordAbRequests.containsKey(uri)) {
+            await _passwordAbRequests[uri]!.future;
+            if (timedOut ||
+                token != bind.mainGetLocalOption(key: 'access_token')) {
+              return null;
+            }
+          }
+          _passwordAbRequests[uri] = Completer<void>();
+        }
+        final http.Response resp;
+        try {
+          resp = await http.post(uri, headers: headers);
+        } finally {
+          if (!isWeb) _passwordAbRequests.remove(uri)!.complete();
+        }
         if (timedOut || resp.statusCode != 200) return null;
         final json =
             _jsonDecodeRespMap(decode_http_response(resp), resp.statusCode);
@@ -895,7 +915,6 @@ class AbModel {
       if (name.isEmpty || bind.isDisableAb() || bind.isDisableAccount()) {
         return null;
       }
-      final token = bind.mainGetLocalOption(key: 'access_token');
       if (token.isEmpty) return null;
       final peerId = await bind.mainHandleRelayId(id: id);
       if (timedOut || peerId.isEmpty) return null;
