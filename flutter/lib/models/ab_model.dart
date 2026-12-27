@@ -864,21 +864,28 @@ class AbModel {
         });
         // Rust HTTP stores one result per URL. A timed-out lookup must keep
         // its URL until the underlying request finishes polling.
+        Completer<void>? completer;
         if (!isWeb) {
-          while (_passwordAbRequests.containsKey(uri)) {
-            await _passwordAbRequests[uri]!.future;
+          var pending = _passwordAbRequests[uri];
+          while (pending != null) {
+            await pending.future;
             if (timedOut ||
                 token != bind.mainGetLocalOption(key: 'access_token')) {
               return null;
             }
+            pending = _passwordAbRequests[uri];
           }
-          _passwordAbRequests[uri] = Completer<void>();
+          completer = Completer<void>();
+          _passwordAbRequests[uri] = completer;
         }
         final http.Response resp;
         try {
           resp = await http.post(uri, headers: headers);
         } finally {
-          if (!isWeb) _passwordAbRequests.remove(uri)!.complete();
+          if (completer != null) {
+            _passwordAbRequests.remove(uri);
+            completer.complete();
+          }
         }
         if (timedOut || resp.statusCode != 200) return null;
         final json =
