@@ -2398,8 +2398,10 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   }
   if (type == UriLinkType.invite && id != null) {
     if (isAndroid) {
+      final inviteAndroidId =
+          id.split('@').first.split('?').first;
       gFFI.serverModel.handleAndroidInviteLink(
-        androidId: id,
+        androidId: inviteAndroidId,
         controllerId: inviteControllerId,
         nonce: inviteNonce,
         expiresMs: inviteExpiresMs,
@@ -2470,6 +2472,8 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
               password: password, forceRelay: forceRelay);
         });
         break;
+      case UriLinkType.invite:
+        break;
     }
 
     return true;
@@ -2483,8 +2487,9 @@ String buildAndroidInviteLink({
   required int expiresMs,
   String? controllerId,
   String? nonce,
-  String scope = 'remote',
   String? server,
+  String? key,
+  String scope = 'remote',
 }) {
   nonce ??= const Uuid().v4().replaceAll('-', '');
   final params = <String, String>{
@@ -2494,6 +2499,9 @@ String buildAndroidInviteLink({
   };
   if (controllerId != null && controllerId.isNotEmpty) {
     params['controller'] = controllerId;
+  }
+  if (key != null && key.isNotEmpty) {
+    params['key'] = key;
   }
   if (server != null && server.isNotEmpty) {
     params['server'] = server;
@@ -2603,9 +2611,44 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
 
   var key = queryParameters["key"];
   if (id != null) {
+    if (command == '--invite') {
+      final server = queryParameters["server"];
+      if (server != null && server.isNotEmpty) {
+        id = "$id@$server";
+      }
+    }
     if (key != null) {
       id = "$id?key=$key";
     }
+  }
+
+  if (command == '--invite' && id != null) {
+    if (isAndroid) {
+      gFFI.serverModel.handleAndroidInviteLink(
+        androidId: id,
+        controllerId: queryParameters['controller'],
+        nonce: queryParameters['nonce'],
+        expiresMs: int.tryParse(queryParameters['expires'] ?? ''),
+        scope: queryParameters['scope'],
+        server: queryParameters['server'],
+      );
+    } else if (isMobile) {
+      connect(
+        Get.context!,
+        id,
+        loginMethod: 'android-invite:${queryParameters['nonce'] ?? ''}',
+        forceRelay: queryParameters['relay'] != null,
+      );
+    } else {
+      Future.delayed(Duration.zero, () {
+        rustDeskWinManager.newRemoteDesktop(
+          id,
+          loginMethod: 'android-invite:${queryParameters['nonce'] ?? ''}',
+          forceRelay: queryParameters['relay'] != null,
+        );
+      });
+    }
+    return null;
   }
 
   if (isMobile && id != null) {

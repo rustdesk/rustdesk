@@ -78,7 +78,7 @@ void main() {
     expect(uri.path, '/123456789');
     expect(uri.queryParameters['controller'], '987654321');
     expect(uri.queryParameters['scope'], 'remote');
-    expect(uri.queryParameters['nonce'].length, greaterThanOrEqualTo(16));
+    expect(uri.queryParameters['nonce']!.length, greaterThanOrEqualTo(16));
 
     final args = urlLinkToCmdArgs(uri);
     expect(args?.first, '--invite');
@@ -97,10 +97,14 @@ void main() {
       expiresMs: 1893456000000,
       nonce: nonce,
       scope: 'remote',
+      server: 'example.com',
+      key: 'test-key',
     );
     final uri = Uri.parse(link);
     expect(uri.queryParameters['controller'], isNull);
     expect(uri.queryParameters['nonce'], nonce);
+    expect(uri.queryParameters['server'], 'example.com');
+    expect(uri.queryParameters['key'], 'test-key');
     expect(urlLinkToCmdArgs(uri), containsAllInOrder([
       '--invite',
       '123456789',

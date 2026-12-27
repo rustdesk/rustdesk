@@ -2053,8 +2053,7 @@ impl Connection<'_> {
         self.authorized = true;
         self.unauthorized_id = None;
         #[cfg(target_os = "android")]
-        if android_invite_allows(&self.lr) {
-            Config::set_option(keys::OPTION_ANDROID_INVITE.to_owned(), String::new());
+        if crate::platform::android::consume_android_invite(&self.lr) {
         }
         // One-time means gone once it has let a peer in, not once that peer
         // leaves. This session's later logins come in on the password the
@@ -2563,7 +2562,7 @@ impl Connection<'_> {
             name,
             avatar: self.lr.avatar.clone(),
             #[cfg(target_os = "android")]
-            android_invite: android_invite_allows(&self.lr),
+            android_invite: crate::platform::android::claim_android_invite(&self.lr),
             #[cfg(not(target_os = "android"))]
             android_invite: false,
             authorized,
@@ -3244,7 +3243,7 @@ impl Connection<'_> {
                     && is_logon();
 
             #[cfg(target_os = "android")]
-            if android_invite_allows(&lr) {
+            if crate::platform::android::claim_android_invite(&lr) {
                 self.try_start_cm(lr.my_id, lr.my_name, false);
                 return true;
             }
@@ -7508,52 +7507,6 @@ fn id_whitelist_allows(id_whitelist: &[String], my_id: &str) -> bool {
         .any(|x| wildcard_match(x, my_id) || wildcard_match(x, bare_id))
 }
 
-fn bare_peer_id(id: &str) -> &str {
-    id.split('@').next().unwrap_or(id)
-}
-
-#[cfg(any(target_os = "android", test))]
-fn android_invite_allows(lr: &LoginRequest) -> bool {
-    let raw = Config::get_option(keys::OPTION_ANDROID_INVITE);
-    let Ok(invite) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return false;
-    };
-    let controller_id = invite
-        .get("controller_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let Some(android_id) = invite.get("android_id").and_then(|v| v.as_str()) else {
-        return false;
-    };
-    let Some(expires_ms) = invite.get("expires_ms").and_then(|v| v.as_i64()) else {
-        return false;
-    };
-    let Some(nonce) = invite.get("nonce").and_then(|v| v.as_str()) else {
-        return false;
-    };
-    let Some(scope) = invite.get("scope").and_then(|v| v.as_str()) else {
-        return false;
-    };
-    if android_id.is_empty()
-        || nonce.len() < 16
-        || scope != "remote"
-        || expires_ms <= get_time()
-    {
-        return false;
-    }
-    if lr.union.is_some() {
-        return false;
-    }
-    if lr.android_invite_nonce.is_empty()
-        || lr.android_invite_nonce != nonce
-    {
-        return false;
-    }
-    (controller_id.is_empty()
-        || bare_peer_id(controller_id) == bare_peer_id(&lr.my_id))
-        && bare_peer_id(android_id) == bare_peer_id(&Config::get_id())
-}
-
 // Drop `keys` whose last failure (`.0`, in minutes) is at least `window` old. A backwards
 // clock gives a negative age and keeps the entry, so it never widens access.
 fn decay_stale_failures(
@@ -7660,14 +7613,42 @@ mod test {
         let mut lr = LoginRequest::new();
         lr.my_id = "987654321".to_owned();
         lr.android_invite_nonce = nonce.to_owned();
-        assert!(android_invite_allows(&lr));
+        assert!(crate::platform::android::claim_android_invite(&lr));
+        assert!(crate::platform::android::consume_android_invite(&lr));
+
+        Config::set_option(
+            keys::OPTION_ANDROID_INVITE.to_owned(),
+            serde_json::json!({
+                "android_id": "123456789",
+                "expires_ms": get_time() + 60_000,
+                "nonce": nonce,
+                "scope": "remote",
+            })
+            .to_string(),
+        );
+        let mut first = lr.clone();
+        first.my_id = "987654321".to_owned();
+        assert!(crate::platform::android::claim_android_invite(&first));
+        let mut second = lr.clone();
+        second.my_id = "111111111".to_owned();
+        assert!(!crate::platform::android::claim_android_invite(&second));
 
         lr.android_invite_nonce = "wrong-nonce".to_owned();
-        assert!(!android_invite_allows(&lr));
+        assert!(!crate::platform::android::claim_android_invite(&lr));
 
+        Config::set_option(
+            keys::OPTION_ANDROID_INVITE.to_owned(),
+            serde_json::json!({
+                "android_id": "123456789",
+                "expires_ms": get_time() + 60_000,
+                "nonce": nonce,
+                "scope": "remote",
+            })
+            .to_string(),
+        );
         lr.android_invite_nonce = nonce.to_owned();
         lr.set_file_transfer(FileTransfer::new());
-        assert!(!android_invite_allows(&lr));
+        assert!(!crate::platform::android::claim_android_invite(&lr));
 
         Config::set_option(keys::OPTION_ANDROID_INVITE.to_owned(), String::new());
         Config::set_id(&old_id);

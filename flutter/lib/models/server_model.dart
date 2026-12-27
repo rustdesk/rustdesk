@@ -722,6 +722,8 @@ class ServerModel with ChangeNotifier {
       expiresMs: expiresMs,
       nonce: nonce,
       scope: 'remote',
+      server: bind.mainGetOptionSync(key: 'custom-rendezvous-server'),
+      key: bind.mainGetOptionSync(key: 'key'),
     );
     await Clipboard.setData(ClipboardData(text: link));
     showToast(translate('Copied'));
