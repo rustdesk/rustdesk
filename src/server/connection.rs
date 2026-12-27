@@ -2576,12 +2576,12 @@ impl Connection<'_> {
             name,
             avatar: self.lr.avatar.clone(),
             #[cfg(target_os = "android")]
-            android_invite: crate::platform::android::claim_android_invite(&self.lr),
+            android_invite: self.android_invite_claimed,
             #[cfg(not(target_os = "android"))]
             android_invite: false,
             #[cfg(target_os = "android")]
-            android_invite_nonce: if crate::platform::android::claim_android_invite(&self.lr) {
-                self.lr.android_invite_nonce.clone()
+            android_invite_nonce: if self.android_invite_claimed {
+                self.android_invite_nonce.clone()
             } else {
                 String::new()
             },
@@ -3076,9 +3076,11 @@ impl Connection<'_> {
     async fn handle_login_request_without_validation(&mut self, lr: &LoginRequest) {
         #[cfg(target_os = "android")]
         {
-            self.android_invite_nonce = lr.android_invite_nonce.clone();
-            self.android_invite_claimed = !lr.android_invite_nonce.is_empty()
-                && crate::platform::android::claim_android_invite(lr);
+            if self.android_invite_claimed {
+                // Keep the original nonce and claim across authentication retries.
+            } else if !lr.android_invite_nonce.is_empty() {
+                self.android_invite_nonce = lr.android_invite_nonce.clone();
+            }
         }
         self.lr = lr.clone();
         self.peer_argb = crate::str2color(&format!("{}{}", &lr.my_id, &lr.my_platform), 0xff);
@@ -3150,6 +3152,16 @@ impl Connection<'_> {
             self.reset_session_scope_for_login();
             if !self.check_id_whitelist().await {
                 return false;
+            }
+            #[cfg(target_os = "android")]
+            if !self.android_invite_claimed
+                && !self.android_invite_nonce.is_empty()
+            {
+                let mut invite_lr = lr.clone();
+                invite_lr.android_invite_nonce =
+                    self.android_invite_nonce.clone();
+                self.android_invite_claimed =
+                    crate::platform::android::claim_android_invite(&invite_lr);
             }
             match lr.union {
                 Some(login_request::Union::FileTransfer(ft)) => {
@@ -3269,12 +3281,6 @@ impl Connection<'_> {
             let allow_logon_screen_password =
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
-
-            #[cfg(target_os = "android")]
-            if crate::platform::android::claim_android_invite(&lr) {
-                self.try_start_cm(lr.my_id, lr.my_name, false);
-                return true;
-            }
 
             if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
@@ -7664,6 +7670,23 @@ mod test {
 
         lr.android_invite_nonce = "wrong-nonce".to_owned();
         assert!(!crate::platform::android::claim_android_invite(&lr));
+
+        LocalConfig::set_option(
+            keys::OPTION_ANDROID_INVITE.to_owned(),
+            serde_json::json!({
+                "controller_id": "987654321",
+                "android_id": "123456789",
+                "expires_ms": get_time() + 60_000,
+                "nonce": nonce,
+                "scope": "remote",
+            })
+            .to_string(),
+        );
+        lr.android_invite_nonce = nonce.to_owned();
+        lr.my_id = "111111111".to_owned();
+        assert!(!crate::platform::android::claim_android_invite(&lr));
+        lr.my_id = "987654321".to_owned();
+        assert!(crate::platform::android::claim_android_invite(&lr));
 
         LocalConfig::set_option(
             keys::OPTION_ANDROID_INVITE.to_owned(),
