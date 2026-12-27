@@ -69,18 +69,21 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    final percentage = find.byWidgetPredicate(
+        (w) => w is TextField && w.keyboardType == TextInputType.number);
     await open();
     expect(find.text('Actual size'), findsOneWidget);
-    expect(find.text('100'), findsOneWidget);
+    expect(percentage, findsNothing);
     await select('Fit to printable area');
-    expect(find.text('Auto'), findsOneWidget);
+    expect(percentage, findsNothing);
     expect(binding.options[kKeyPrinterScale], 'fit');
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     await open();
-    expect(find.text('Auto'), findsOneWidget);
+    expect(find.text('Fit to printable area'), findsOneWidget);
     await select('Custom');
-    await tester.enterText(find.byType(TextField).last, '90');
+    expect(find.text('%'), findsOneWidget);
+    await tester.enterText(percentage, '90');
     await tester.pump();
     expect(binding.options[kKeyPrinterScale], '90');
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
@@ -93,6 +96,8 @@ void main() {
     await tester.tap(find.text('save-settings-tip'));
     await tester.pump();
     await select('Actual size');
+    expect(percentage, findsNothing);
+    expect(find.text('%'), findsNothing);
     expect(binding.options[kKeyPrinterScale], '');
     expect(mainGetLocalBoolOptionSync(kKeyPrinterSave), isTrue);
     await tester.tap(find.text('Cancel'));

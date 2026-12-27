@@ -31,7 +31,7 @@ class _PrinterScaleState extends State<PrinterScale> {
     final value = bind.mainGetLocalOption(key: kKeyPrinterScale);
     _mode = value == _fit || value == _actual ? value : _custom;
     if (_mode == _custom) _percent = value;
-    _field.text = _display;
+    _field.text = _percent;
   }
 
   @override
@@ -40,13 +40,8 @@ class _PrinterScaleState extends State<PrinterScale> {
     super.dispose();
   }
 
-  String get _display {
-    if (_mode == _fit) return translate('Auto');
-    return _mode == _actual ? _fullSize : _percent;
-  }
-
   void _save() {
-    if (_field.text != _display) _field.text = _display;
+    if (_field.text != _percent) _field.text = _percent;
     bind.mainSetLocalOption(
         key: kKeyPrinterScale, value: _mode == _custom ? _percent : _mode);
   }
@@ -87,7 +82,7 @@ class _PrinterScaleState extends State<PrinterScale> {
         return KeyEventResult.handled;
       },
       onFocusChange: (focused) {
-        if (!focused && _field.text.isEmpty) _field.text = _display;
+        if (!focused && _field.text.isEmpty) _field.text = _percent;
       },
       child: TextField(
         controller: _field,
@@ -103,7 +98,7 @@ class _PrinterScaleState extends State<PrinterScale> {
         onChanged: _setPercent,
         decoration: InputDecoration(
           isDense: true,
-          suffixText: _mode == _fit ? null : '%',
+          suffixText: '%',
           suffixIconConstraints:
               const BoxConstraints.tightFor(width: _arrowWidth),
           suffixIcon: editable
@@ -144,12 +139,14 @@ class _PrinterScaleState extends State<PrinterScale> {
           },
         ),
       ),
-      const SizedBox(width: 10),
-      SizedBox(
-        width: _fieldWidth,
-        height: _fieldHeight,
-        child: _percentage(enabled && _mode == _custom),
-      ),
+      if (_mode == _custom) ...[
+        const SizedBox(width: 10),
+        SizedBox(
+          width: _fieldWidth,
+          height: _fieldHeight,
+          child: _percentage(enabled),
+        ),
+      ],
     ]);
   }
 }
