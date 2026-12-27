@@ -1728,8 +1728,13 @@ class InputModel {
     if (isPhysicalMouse.value) {
       if (!_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
-        handleMouse(_getMouseEvent(e, _kMouseEventMove), canvasPosition,
+        final previousButtons = _lastButtons;
+        final sent = handleMouse(
+            _getMouseEvent(e, _kMouseEventMove), canvasPosition,
             edgeScroll: useEdgeScroll);
+        if (isIOS && e.buttons == 0 && sent == null) {
+          _lastButtons = previousButtons;
+        }
       }
     }
   }
