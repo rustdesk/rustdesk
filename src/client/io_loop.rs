@@ -2294,7 +2294,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                             let scale = LocalConfig::get_option(
                                                 keys::OPTION_PRINTER_SCALE,
                                             );
-                                            let ui = (!scale.is_empty())
+                                            let ui = crate::platform::should_scale_print(&scale)
                                                 .then(|| self.handler.ui_handler.clone());
                                             // Spawn a new thread to handle the print job.
                                             // Or print job will block the ui thread.

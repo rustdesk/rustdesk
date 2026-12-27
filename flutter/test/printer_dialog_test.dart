@@ -7,16 +7,23 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Binding extends Fake implements RustdeskImpl {
+  _Binding(this.defaultScale);
+
+  final String defaultScale;
   final options = <String, String>{};
 
   @override
   String mainGetLocalOption({required String key, dynamic hint}) =>
-      options[key] ?? '';
+      options[key] ?? (key == kKeyPrinterScale ? defaultScale : '');
 
   @override
   Future<void> mainSetLocalOption(
       {required String key, required String value, dynamic hint}) async {
-    options[key] = value;
+    if (value.isEmpty || (key == kKeyPrinterScale && value == defaultScale)) {
+      options.remove(key);
+    } else {
+      options[key] = value;
+    }
   }
 
   @override
@@ -43,45 +50,49 @@ class _Binding extends Fake implements RustdeskImpl {
   bool isDisableGroupPanel({dynamic hint}) => false;
 }
 
+Future<_Binding> _mount(WidgetTester tester, {String defaultScale = ''}) async {
+  isTest = true;
+  final binding = _Binding(defaultScale);
+  platformFFI.setBindingForTesting(binding);
+  await initGlobalFFI();
+  await tester.pumpWidget(MaterialApp(
+    theme: MyTheme.lightTheme,
+    navigatorKey: globalKey,
+    home: const Scaffold(),
+  ));
+  return binding;
+}
+
+Future<void> _open(WidgetTester tester, int id) async {
+  final receive = gFFI.ffiModel.startEventListener(gFFI.sessionId, 'peer');
+  await receive({'name': 'printer_request', 'id': id, 'path': 'page-$id.xps'});
+  await tester.pumpAndSettle();
+}
+
+Future<void> _select(WidgetTester tester, String mode) async {
+  await tester.tap(find.byType(DropdownMenu<String>).last);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(mode).last);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('print scale persists immediately without saving the printer',
       (tester) async {
-    isTest = true;
-    final binding = _Binding();
-    platformFFI.setBindingForTesting(binding);
-    await initGlobalFFI();
-    await tester.pumpWidget(MaterialApp(
-      theme: MyTheme.lightTheme,
-      navigatorKey: globalKey,
-      home: const Scaffold(),
-    ));
-
-    final receive = gFFI.ffiModel.startEventListener(gFFI.sessionId, 'peer');
-    Future<void> open() async {
-      await receive({'name': 'printer_request', 'id': 1, 'path': 'page.xps'});
-      await tester.pumpAndSettle();
-    }
-
-    Future<void> select(String mode) async {
-      await tester.tap(find.byType(DropdownMenu<String>));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(mode).last);
-      await tester.pumpAndSettle();
-    }
-
+    final binding = await _mount(tester);
     final percentage = find.byWidgetPredicate(
         (w) => w is TextField && w.keyboardType == TextInputType.number);
-    await open();
+    await _open(tester, 1);
     expect(find.text('Actual size'), findsOneWidget);
     expect(percentage, findsNothing);
-    await select('Fit to printable area');
+    await _select(tester, 'Fit to printable area');
     expect(percentage, findsNothing);
     expect(binding.options[kKeyPrinterScale], 'fit');
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
-    await open();
+    await _open(tester, 2);
     expect(find.text('Fit to printable area'), findsOneWidget);
-    await select('Custom');
+    await _select(tester, 'Custom');
     expect(find.text('%'), findsOneWidget);
     await tester.enterText(percentage, '90');
     await tester.pump();
@@ -95,11 +106,25 @@ void main() {
     expect(mainGetLocalBoolOptionSync(kKeyPrinterSave), isFalse);
     await tester.tap(find.text('save-settings-tip'));
     await tester.pump();
-    await select('Actual size');
+    await _select(tester, 'Actual size');
     expect(percentage, findsNothing);
     expect(find.text('%'), findsNothing);
-    expect(binding.options[kKeyPrinterScale], '');
+    expect(binding.options[kKeyPrinterScale], 'actual');
     expect(mainGetLocalBoolOptionSync(kKeyPrinterSave), isTrue);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Actual size overrides an editable default after cancellation',
+      (tester) async {
+    await _mount(tester, defaultScale: 'fit');
+    await _open(tester, 1);
+    expect(find.text('Fit to printable area'), findsOneWidget);
+    await _select(tester, 'Actual size');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await _open(tester, 2);
+    expect(find.text('Actual size'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
   });

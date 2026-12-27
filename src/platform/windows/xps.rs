@@ -34,14 +34,18 @@ impl Drop for Apartment {
     }
 }
 
+pub(crate) fn should_scale_print(scale: &str) -> bool {
+    !matches!(scale, "" | "actual") && scale.parse() != Ok(ACTUAL_SIZE_PERCENT)
+}
+
 pub(super) fn prepare(name: &str, data: Vec<u8>, scale: &str) -> ResultType<Vec<u8>> {
-    let custom = match scale {
-        "" => return Ok(data),
-        "fit" => None,
-        value => match parse_percent(value)? {
-            ACTUAL_SIZE_PERCENT => return Ok(data),
-            percent => Some(percent),
-        },
+    if !should_scale_print(scale) {
+        return Ok(data);
+    }
+    let custom = if scale == "fit" {
+        None
+    } else {
+        Some(parse_percent(scale)?)
     };
     prepare_scaled(name, data, custom)
 }

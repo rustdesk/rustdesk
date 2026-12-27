@@ -67,8 +67,9 @@ fn custom_scale_centers_the_page_at_the_requested_percentage() {
 
 #[test]
 fn actual_size_passes_the_original_job_through() {
-    for scale in ["", "100"] {
+    for scale in ["", "actual", "100"] {
         let job = vec![1, 2, 3];
         assert_eq!(prepare("", job.clone(), scale).unwrap(), job);
+        assert!(!should_scale_print(scale), "{scale}");
     }
 }

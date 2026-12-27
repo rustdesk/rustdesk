@@ -15,7 +15,7 @@ class PrinterScale extends StatefulWidget {
 
 class _PrinterScaleState extends State<PrinterScale> {
   static const _fit = 'fit';
-  static const _actual = '';
+  static const _actual = 'actual';
   static const _custom = 'custom';
   static const _fullSize = '100';
   static const _fieldHeight = 42.0;
@@ -29,8 +29,11 @@ class _PrinterScaleState extends State<PrinterScale> {
   void initState() {
     super.initState();
     final value = bind.mainGetLocalOption(key: kKeyPrinterScale);
-    _mode = value == _fit || value == _actual ? value : _custom;
-    if (_mode == _custom) _percent = value;
+    _mode = value.isEmpty ? _actual : value;
+    if (_mode != _fit && _mode != _actual) {
+      _mode = _custom;
+      _percent = value;
+    }
     _field.text = _percent;
   }
 
