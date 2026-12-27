@@ -2312,10 +2312,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                                 {
                                                     log::error!("Print job error: {}", e);
                                                     if let Some(ui) = ui {
+                                                        let title = crate::lang::translate(
+                                                            "Printer".into(),
+                                                        );
                                                         ui.msgbox(
                                                             "custom-error-printer",
-                                                            "Printer",
-                                                            &e.to_string(),
+                                                            &title,
+                                                            &format!("{title}: {e}"),
                                                             "",
                                                             false,
                                                         );
