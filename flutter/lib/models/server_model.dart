@@ -671,6 +671,8 @@ class ServerModel with ChangeNotifier {
         close();
       }
 
+      final canSubmit =
+          approveMode != 'password' || client.androidInvite;
       return CustomAlertDialog(
         title:
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
@@ -701,7 +703,7 @@ class ServerModel with ChangeNotifier {
           if (approveMode != 'password' || client.androidInvite)
             dialogButton("Accept", onPressed: submit),
         ],
-        onSubmit: submit,
+        onSubmit: canSubmit ? submit : null,
         onCancel: cancel,
       );
     }, tag: getLoginDialogTag(client.id));
@@ -784,9 +786,11 @@ class ServerModel with ChangeNotifier {
           try {
             final stored =
                 jsonDecode(storedInvite) as Map<String, dynamic>;
+            final storedNonce = stored['nonce'] as String?;
             final claimedController =
                 stored['controller_id'] as String?;
-            if (claimedController != null &&
+            if (storedNonce == nonce &&
+                claimedController != null &&
                 claimedController.isNotEmpty) {
               preservedControllerId = claimedController;
             }

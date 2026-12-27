@@ -364,7 +364,9 @@ pub enum Data {
         peer_id: String,
         name: String,
         avatar: String,
+        #[serde(default)]
         android_invite: bool,
+        #[serde(default)]
         android_invite_nonce: String,
         authorized: bool,
         port_forward: String,

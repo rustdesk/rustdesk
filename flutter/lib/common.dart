@@ -2624,9 +2624,12 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
 
   if (command == '--invite' && id != null) {
     List<String> args = ['--invite', id];
-    for (final name in ['controller', 'nonce', 'expires', 'scope', 'server', 'key']) {
+    for (final name in ['controller', 'nonce', 'expires', 'scope', 'server']) {
       final value = queryParameters[name];
       if (value != null) args.addAll(['--$name', value]);
+    }
+    if (queryParameters.containsKey('relay')) {
+      args.add('--relay');
     }
     return args;
   }

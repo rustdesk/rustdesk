@@ -112,4 +112,13 @@ void main() {
       nonce,
     ]));
   });
+
+  test('Android invite links preserve relay', () {
+    final uri = Uri.parse(
+      'rustdesk://invite/123456789'
+      '?nonce=0123456789abcdef0123456789abcdef'
+      '&expires=1893456000000&scope=remote&relay=true',
+    );
+    expect(urlLinkToCmdArgs(uri), contains('--relay'));
+  });
 }

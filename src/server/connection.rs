@@ -447,6 +447,8 @@ pub struct Connection<'a> {
     server_audit_file: String,
     controlled_context: Option<ControlledContext>,
     lr: LoginRequest,
+    #[cfg(target_os = "android")]
+    android_invite_nonce: String,
     // Authentication retries may update credentials, but not the requested session scope.
     // A digest, so no peer-controlled strings are retained.
     login_scope: Option<[u8; 32]>,
@@ -680,6 +682,8 @@ impl Connection<'_> {
             server_audit_file: "".to_owned(),
             controlled_context,
             lr: Default::default(),
+            #[cfg(target_os = "android")]
+            android_invite_nonce: String::new(),
             login_scope: None,
             peer_argb: 0u32,
             session_last_recv_time: None,
@@ -2049,12 +2053,18 @@ impl Connection<'_> {
         if !self.check_trusted_device().await {
             return false;
         }
+        #[cfg(target_os = "android")]
+        if !self.android_invite_nonce.is_empty() {
+            let mut invite_lr = self.lr.clone();
+            invite_lr.android_invite_nonce = self.android_invite_nonce.clone();
+            if !crate::platform::android::consume_android_invite(&invite_lr) {
+                self.send_login_error("Invite expired or already used").await;
+                return false;
+            }
+        }
         self.lr.trusted_device_v2_token.clear();
         self.authorized = true;
         self.unauthorized_id = None;
-        #[cfg(target_os = "android")]
-        if crate::platform::android::consume_android_invite(&self.lr) {
-        }
         // One-time means gone once it has let a peer in, not once that peer
         // leaves. This session's later logins come in on the password the
         // session remembers, so they are not affected.
@@ -3060,6 +3070,10 @@ impl Connection<'_> {
     }
 
     async fn handle_login_request_without_validation(&mut self, lr: &LoginRequest) {
+        #[cfg(target_os = "android")]
+        if !lr.android_invite_nonce.is_empty() {
+            self.android_invite_nonce = lr.android_invite_nonce.clone();
+        }
         self.lr = lr.clone();
         self.peer_argb = crate::str2color(&format!("{}{}", &lr.my_id, &lr.my_platform), 0xff);
         if let Some(o) = lr.option.as_ref() {
