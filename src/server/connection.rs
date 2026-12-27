@@ -449,6 +449,8 @@ pub struct Connection<'a> {
     lr: LoginRequest,
     #[cfg(target_os = "android")]
     android_invite_nonce: String,
+    #[cfg(target_os = "android")]
+    android_invite_claimed: bool,
     // Authentication retries may update credentials, but not the requested session scope.
     // A digest, so no peer-controlled strings are retained.
     login_scope: Option<[u8; 32]>,
@@ -684,6 +686,8 @@ impl Connection<'_> {
             lr: Default::default(),
             #[cfg(target_os = "android")]
             android_invite_nonce: String::new(),
+            #[cfg(target_os = "android")]
+            android_invite_claimed: false,
             login_scope: None,
             peer_argb: 0u32,
             session_last_recv_time: None,
@@ -2054,7 +2058,7 @@ impl Connection<'_> {
             return false;
         }
         #[cfg(target_os = "android")]
-        if !self.android_invite_nonce.is_empty() {
+        if self.android_invite_claimed {
             let mut invite_lr = self.lr.clone();
             invite_lr.android_invite_nonce = self.android_invite_nonce.clone();
             if !crate::platform::android::consume_android_invite(&invite_lr) {
@@ -3071,8 +3075,10 @@ impl Connection<'_> {
 
     async fn handle_login_request_without_validation(&mut self, lr: &LoginRequest) {
         #[cfg(target_os = "android")]
-        if !lr.android_invite_nonce.is_empty() {
+        {
             self.android_invite_nonce = lr.android_invite_nonce.clone();
+            self.android_invite_claimed = !lr.android_invite_nonce.is_empty()
+                && crate::platform::android::claim_android_invite(lr);
         }
         self.lr = lr.clone();
         self.peer_argb = crate::str2color(&format!("{}{}", &lr.my_id, &lr.my_platform), 0xff);
