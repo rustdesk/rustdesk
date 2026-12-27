@@ -37,6 +37,8 @@ use crate::{
     server::{check_zombie, new as new_server, ConnectionMeta, ServerPtr},
 };
 
+mod seal_state;
+
 type Message = RendezvousMessage;
 
 const FAST_RETRY_TIMEOUT: u64 = 3_000;
@@ -434,6 +436,13 @@ impl RendezvousMediator {
             host_prefix: Self::get_host_prefix(&host),
             keep_alive: crate::DEFAULT_KEEP_ALIVE,
         };
+        let key = crate::get_key(true).await;
+        let mut seal = seal_state::SealState::new(
+            &key,
+            crate::using_public_server(),
+            seal_state::kept_unanswered(&key),
+            seal_state::device_key,
+        );
 
         let mut timer = crate::rustdesk_interval(interval(crate::TIMER_OUT));
         const MIN_REG_TIMEOUT: i64 = 3_000;
@@ -481,8 +490,23 @@ impl RendezvousMediator {
                 n = socket.next() => {
                     match n {
                         Some(Ok((bytes, _))) => {
+                            if let Some(again) = seal.on_cookie(&bytes, &mut socket, &addr).await? {
+                                // A hello that went again with a cookie waits for its welcome from then.
+                                if again && seal.awaits_welcome() {
+                                    last_register_sent = Some(Instant::now());
+                                }
+                                continue;
+                            }
+                            let Some((bytes, sealed)) = seal.open(bytes) else { continue };
                             if let Ok(msg) = Message::parse_from_bytes(&bytes) {
-                                rz.handle_resp(msg.union, Sink::Framed(&mut socket, &addr), &server, &mut update_latency).await?;
+                                if sealed && bytes.is_empty() {
+                                    seal.remember();
+                                    rz.register_peer(seal.round_sink(&mut socket, &addr)).await?;
+                                    last_register_sent = Some(Instant::now());
+                                } else if seal.on_message(sealed, &msg.union) {
+                                    seal.remember();
+                                    rz.handle_resp(msg.union, seal.reply_sink(&mut socket, &addr, sealed), &server, &mut update_latency).await?;
+                                }
                             } else {
                                 log::debug!("Non-protobuf message bytes received: {:?}", bytes);
                             }
@@ -508,6 +532,11 @@ impl RendezvousMediator {
                     let now = Some(Instant::now());
                     let expired = last_register_resp.map(|x| x.elapsed().as_millis() as i64 >= REG_INTERVAL).unwrap_or(true);
                     let timeout = last_register_sent.map(|x| x.elapsed().as_millis() as i64 >= reg_timeout).unwrap_or(false);
+                    // A hello alone waits a tick for its welcome, not a registration's timeout, and
+                    // one that goes unanswered is no registration that failed, however late the tick.
+                    let hello_sent = last_register_sent.filter(|_| seal.awaits_welcome());
+                    let hello_unanswered = hello_sent.map(|x| x.elapsed().as_millis() as i64 >= seal_state::HELLO_TIMEOUT).unwrap_or(false);
+                    let timeout = timeout && hello_sent.is_none();
                     // temporarily disable exponential backoff for android before we add wakeup trigger to force connect in android
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if crate::using_public_server() { // only turn on this for public server, may help DDNS self-hosting user.
@@ -515,7 +544,9 @@ impl RendezvousMediator {
                             reg_timeout += MIN_REG_TIMEOUT;
                         }
                     }
-                    if timeout || (last_register_sent.is_none() && expired) {
+                    if timeout || hello_unanswered || (last_register_sent.is_none() && expired) {
+                        seal.on_round(timeout || hello_unanswered);
+                        seal.refresh().await;
                         if timeout {
                             fails += 1;
                             if fails >= MAX_FAILS2 {
@@ -528,6 +559,7 @@ impl RendezvousMediator {
                                         socket = s;
                                         rz.addr = new_addr.clone();
                                         addr = new_addr;
+                                        seal.on_rebind();
                                     }
                                     last_dns_check = Instant::now();
                                 }
@@ -536,8 +568,15 @@ impl RendezvousMediator {
                                 old_latency = 0;
                             }
                         }
-                        rz.register_peer(Sink::Framed(&mut socket, &addr)).await?;
+                        match seal.opening_hello() {
+                            Some(hello) => socket.send_bytes(hello.into(), addr.to_owned()).await?,
+                            None => rz.register_peer(seal.round_sink(&mut socket, &addr)).await?,
+                        }
                         last_register_sent = now;
+                        // A hello's wait runs from when it left, which a rebind may have put off.
+                        if seal.awaits_welcome() {
+                            last_register_sent = Some(Instant::now());
+                        }
                     }
                 }
             }
@@ -600,9 +639,9 @@ impl RendezvousMediator {
             Some(rendezvous_message::Union::PunchHole(ph)) => {
                 let rz = self.clone();
                 let server = server.clone();
-                tokio::spawn(async move {
+                tokio::spawn(seal_state::answering(&sink, async move {
                     allow_err!(rz.handle_punch_hole(ph, server).await);
-                });
+                }));
             }
             Some(rendezvous_message::Union::RequestRelay(rr)) => {
                 let rz = self.clone();
@@ -1273,7 +1312,7 @@ impl RendezvousMediator {
         let mut msg_out = Message::new();
         msg_out.set_punch_hole_sent(msg_punch);
         let (socket, addr) = new_direct_udp_for(&self.host).await?;
-        let data = msg_out.write_to_bytes()?;
+        let data = seal_state::seal_one_shot(msg_out.write_to_bytes()?)?;
         socket.send_to(&data, addr).await?;
         // The reply is out, and with it the answer and the v6 address: declined is the listen
         // alone, and the socket goes at once - a declined request is not worth one kept for its
@@ -1492,6 +1531,17 @@ async fn direct_server(server: ServerPtr) {
 enum Sink<'a> {
     Framed(&'a mut FramedSocket, &'a TargetAddr<'a>),
     Stream(&'a mut Stream),
+    Sealed(
+        &'a mut FramedSocket,
+        &'a TargetAddr<'a>,
+        &'a mut hbb_common::udp_seal::ClientSeal,
+        bool,
+    ),
+    Probe(
+        &'a mut FramedSocket,
+        &'a TargetAddr<'a>,
+        &'a mut hbb_common::udp_seal::ClientSeal,
+    ),
 }
 
 impl Sink<'_> {
@@ -1499,6 +1549,24 @@ impl Sink<'_> {
         match self {
             Sink::Framed(socket, addr) => socket.send(msg, addr.to_owned()).await,
             Sink::Stream(stream) => stream.send(msg).await,
+            Sink::Sealed(socket, addr, seal, rehello) => {
+                for bytes in seal_state::seal_round(seal, msg, rehello, seal_state::device_key)? {
+                    socket.send_bytes(bytes.into(), addr.to_owned()).await?;
+                }
+                Ok(())
+            }
+            Sink::Probe(socket, addr, seal) => {
+                socket.send(msg, addr.to_owned()).await?;
+                // The registration is out: a hello that cannot follow it costs only the probe.
+                let probed = match seal_state::probe(seal) {
+                    Ok(hello) => socket.send_bytes(hello.into(), addr.to_owned()).await,
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = probed {
+                    log::trace!("no seal probe went with the registration: {}", err);
+                }
+                Ok(())
+            }
         }
     }
 }
