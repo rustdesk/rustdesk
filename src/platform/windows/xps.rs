@@ -20,6 +20,7 @@ use windows::{
 };
 
 const XPS_UNITS_PER_INCH: f32 = 96.0;
+const POINTS_PER_INCH: f32 = 72.0;
 const TENTHS_MM_PER_INCH: f32 = 254.0;
 const TENTHS_PER_MM: f32 = 10.0;
 const ACTUAL_SIZE_PERCENT: u16 = 100;
@@ -183,8 +184,8 @@ fn printable_axis(extent: f32, caps: [i32; 4]) -> ResultType<(f32, f32)> {
         bail!("Invalid printer dimensions: {caps:?}");
     }
     let pixel = XPS_UNITS_PER_INCH / dpi as f32;
-    // DEVMODE rounds to tenths of a millimeter and GDI reports whole pixels.
-    let precision = XPS_UNITS_PER_INCH / TENTHS_MM_PER_INCH + pixel;
+    // A document may round the paper to whole points and GDI to whole pixels.
+    let precision = XPS_UNITS_PER_INCH / POINTS_PER_INCH + pixel;
     if (physical as f32 * pixel - extent).abs() > precision {
         bail!("The printer did not accept the XPS paper size");
     }

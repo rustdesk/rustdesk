@@ -16,6 +16,17 @@ fn a4_edge_marks_fit_inside_the_printable_area() {
 }
 
 #[test]
+fn rounded_a4_matches_a4_but_not_letter() {
+    // A 595 x 842 point page and a driver reporting 8.27 x 11.69 inches at 600 dpi.
+    let page = XPS_SIZE {
+        width: 595.0 * XPS_UNITS_PER_INCH / POINTS_PER_INCH,
+        height: 842.0 * XPS_UNITS_PER_INCH / POINTS_PER_INCH,
+    };
+    assert!(area_from_caps(page, [4962, 70, 4822, 600], [7014, 70, 6644, 600]).is_ok());
+    assert!(area_from_caps(page, [5100, 70, 4960, 600], [6600, 70, 6230, 600]).is_err());
+}
+
+#[test]
 fn landscape_centers_between_unequal_hardware_margins() {
     let page = XPS_SIZE {
         width: 1122.56,
