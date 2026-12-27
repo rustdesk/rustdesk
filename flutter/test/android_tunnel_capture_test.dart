@@ -27,6 +27,16 @@ class _Session extends Fake implements FFI {
 }
 
 void main() {
+  test('Android invite expiry is positive and capped at ten minutes', () {
+    const nowMs = 1000000;
+    expect(isAndroidInviteExpiryValid(nowMs - 1, nowMs), isFalse);
+    expect(isAndroidInviteExpiryValid(nowMs + 1, nowMs), isTrue);
+    expect(isAndroidInviteExpiryValid(nowMs + 10 * 60 * 1000, nowMs),
+        isTrue);
+    expect(isAndroidInviteExpiryValid(nowMs + 10 * 60 * 1000 + 1, nowMs),
+        isFalse);
+  });
+
   test('Android invite prompt identifies only controller ID and device name',
       () {
     final client = Client(1, false, false, false, 'Nikita mac',

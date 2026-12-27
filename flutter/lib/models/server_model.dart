@@ -32,6 +32,9 @@ String androidInviteRequestDescription(Client client) =>
     'Device: ${client.name}\n'
     'Requested: screen sharing and remote input control.';
 
+bool isAndroidInviteExpiryValid(int expiresMs, int nowMs) =>
+    expiresMs > nowMs && expiresMs <= nowMs + 10 * 60 * 1000;
+
 class ServerModel with ChangeNotifier {
   bool _isStart = false; // Android MainService status
   bool _mediaOk = false;
@@ -708,7 +711,7 @@ class ServerModel with ChangeNotifier {
     final nonce = const Uuid().v4().replaceAll('-', '');
     final expiresMs =
         DateTime.now().add(const Duration(minutes: 10)).millisecondsSinceEpoch;
-    await bind.mainSetOption(
+    await bind.mainSetLocalOption(
       key: kOptionAndroidInvite,
       value: jsonEncode({
         'android_id': androidId,
@@ -746,7 +749,7 @@ class ServerModel with ChangeNotifier {
         nonce != null &&
         nonce.length >= 16 &&
         expiresMs != null &&
-        expiresMs > nowMs &&
+        isAndroidInviteExpiryValid(expiresMs, nowMs) &&
         scope == 'remote';
     if (!valid) {
       showToast(translate('Failed'));
@@ -755,7 +758,13 @@ class ServerModel with ChangeNotifier {
 
     await parent.target?.dialogManager.show<void>((setState, close, context) {
       submit() async {
-        await bind.mainSetOption(
+        if (!isAndroidInviteExpiryValid(
+            expiresMs!, DateTime.now().millisecondsSinceEpoch)) {
+          showToast(translate('Failed'));
+          close();
+          return;
+        }
+        await bind.mainSetLocalOption(
           key: kOptionAndroidInvite,
           value: jsonEncode({
             'controller_id': controllerId,
@@ -766,7 +775,15 @@ class ServerModel with ChangeNotifier {
           }),
         );
         if (_isStart) {
-          await parent.target?.invokeMethod('start_capture');
+          final started =
+              await parent.target?.invokeMethodWithResult<bool>('start_capture');
+          if (started != true) {
+            await bind.mainSetLocalOption(
+                key: kOptionAndroidInvite, value: "");
+            showToast(translate('Failed'));
+            close();
+            return;
+          }
         } else {
           await startService();
         }
@@ -832,7 +849,7 @@ class ServerModel with ChangeNotifier {
     } else {
       bind.cmLoginRes(connId: client.id, res: res);
       if (client.androidInvite) {
-        bind.mainSetOption(key: kOptionAndroidInvite, value: "");
+        bind.mainSetLocalOption(key: kOptionAndroidInvite, value: "");
       }
       parent.target?.invokeMethod("cancel_notification", client.id);
       final index = _clients.indexOf(client);

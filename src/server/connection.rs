@@ -7596,10 +7596,11 @@ mod test {
     #[test]
     fn android_invite_requires_matching_nonce_android_id_and_scope() {
         use base::message_proto::{FileTransfer, LoginRequest};
+        use hbb_common::config::LocalConfig;
         let old_id = Config::get_id();
         Config::set_id("123456789");
         let nonce = "0123456789abcdef0123456789abcdef";
-        Config::set_option(
+        LocalConfig::set_option(
             keys::OPTION_ANDROID_INVITE.to_owned(),
             serde_json::json!({
                 "android_id": "123456789",
@@ -7616,7 +7617,7 @@ mod test {
         assert!(crate::platform::android::claim_android_invite(&lr));
         assert!(crate::platform::android::consume_android_invite(&lr));
 
-        Config::set_option(
+        LocalConfig::set_option(
             keys::OPTION_ANDROID_INVITE.to_owned(),
             serde_json::json!({
                 "android_id": "123456789",
@@ -7636,7 +7637,7 @@ mod test {
         lr.android_invite_nonce = "wrong-nonce".to_owned();
         assert!(!crate::platform::android::claim_android_invite(&lr));
 
-        Config::set_option(
+        LocalConfig::set_option(
             keys::OPTION_ANDROID_INVITE.to_owned(),
             serde_json::json!({
                 "android_id": "123456789",
@@ -7650,7 +7651,7 @@ mod test {
         lr.set_file_transfer(FileTransfer::new());
         assert!(!crate::platform::android::claim_android_invite(&lr));
 
-        Config::set_option(keys::OPTION_ANDROID_INVITE.to_owned(), String::new());
+        LocalConfig::set_option(keys::OPTION_ANDROID_INVITE.to_owned(), String::new());
         Config::set_id(&old_id);
     }
 
