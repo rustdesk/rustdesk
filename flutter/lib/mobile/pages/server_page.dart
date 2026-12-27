@@ -825,11 +825,11 @@ class ConnectionManager extends StatelessWidget {
   Widget _buildNewConnectionHint(ServerModel serverModel, Client client) {
     return Row(mainAxisAlignment: MainAxisAlignment.end, children: [
       TextButton(
-          child: Text(translate("Dismiss")),
+          child: Text(translate(client.androidInvite ? "Deny" : "Dismiss")),
           onPressed: () {
             serverModel.sendLoginResponse(client, false);
           }).marginOnly(right: 15),
-      if (serverModel.approveMode != 'password')
+      if (serverModel.approveMode != 'password' || client.androidInvite)
         ElevatedButton.icon(
             icon: const Icon(Icons.check),
             label: Text(translate("Accept")),

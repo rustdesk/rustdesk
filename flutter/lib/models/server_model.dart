@@ -27,6 +27,11 @@ const kUseTemporaryPassword = "use-temporary-password";
 const kUsePermanentPassword = "use-permanent-password";
 const kUseBothPasswords = "use-both-passwords";
 
+String androidInviteRequestDescription(Client client) =>
+    'RustDesk ID: ${client.peerId}\n'
+    'Device: ${client.name}\n'
+    'Requested: screen sharing and remote input control.';
+
 class ServerModel with ChangeNotifier {
   bool _isStart = false; // Android MainService status
   bool _mediaOk = false;
@@ -617,6 +622,9 @@ class ServerModel with ChangeNotifier {
       'android_new_connection_tip',
       () => sendLoginResponse(client, false),
       () => sendLoginResponse(client, true),
+      denyLabel: 'Deny',
+      extraContent:
+          client.androidInvite ? androidInviteRequestDescription(client) : null,
     );
   }
 
@@ -637,7 +645,8 @@ class ServerModel with ChangeNotifier {
   }
 
   showClientDialog(Client client, String title, String contentTitle,
-      String content, VoidCallback onCancel, VoidCallback onSubmit) {
+      String content, VoidCallback onCancel, VoidCallback onSubmit,
+      {String? denyLabel, String? extraContent}) {
     parent.target?.dialogManager.show((setState, close, context) {
       cancel() {
         onCancel();
@@ -662,6 +671,11 @@ class ServerModel with ChangeNotifier {
           children: [
             Text(translate(contentTitle)),
             ClientInfo(client),
+            if (extraContent != null)
+              Text(
+                extraContent,
+                style: Theme.of(globalKey.currentContext!).textTheme.bodyMedium,
+              ),
             Text(
               translate(content),
               style: Theme.of(globalKey.currentContext!).textTheme.bodyMedium,
@@ -669,8 +683,9 @@ class ServerModel with ChangeNotifier {
           ],
         ),
         actions: [
-          dialogButton("Dismiss", onPressed: cancel, isOutline: true),
-          if (approveMode != 'password')
+          dialogButton(denyLabel ?? "Dismiss",
+              onPressed: cancel, isOutline: true),
+          if (approveMode != 'password' || denyLabel == 'Deny')
             dialogButton("Accept", onPressed: submit),
         ],
         onSubmit: submit,
@@ -693,16 +708,23 @@ class ServerModel with ChangeNotifier {
     final nonce = const Uuid().v4().replaceAll('-', '');
     final expiresMs =
         DateTime.now().add(const Duration(minutes: 10)).millisecondsSinceEpoch;
-    await handleAndroidInviteLink(
-      androidId: androidId,
-      nonce: nonce,
-      expiresMs: expiresMs,
-      scope: 'remote',
-      onAccepted: (link) async {
-        await Clipboard.setData(ClipboardData(text: link));
-        showToast(translate('Copied'));
-      },
+    await bind.mainSetOption(
+      key: kOptionAndroidInvite,
+      value: jsonEncode({
+        'android_id': androidId,
+        'expires_ms': expiresMs,
+        'nonce': nonce,
+        'scope': 'remote',
+      }),
     );
+    final link = buildAndroidInviteLink(
+      androidId: androidId,
+      expiresMs: expiresMs,
+      nonce: nonce,
+      scope: 'remote',
+    );
+    await Clipboard.setData(ClipboardData(text: link));
+    showToast(translate('Copied'));
   }
 
   Future<void> handleAndroidInviteLink({
@@ -807,6 +829,9 @@ class ServerModel with ChangeNotifier {
       notifyListeners();
     } else {
       bind.cmLoginRes(connId: client.id, res: res);
+      if (client.androidInvite) {
+        bind.mainSetOption(key: kOptionAndroidInvite, value: "");
+      }
       parent.target?.invokeMethod("cancel_notification", client.id);
       final index = _clients.indexOf(client);
       tabController.remove(index);
@@ -928,6 +953,7 @@ class Client {
   String name = "";
   String avatar = "";
   String peerId = ""; // peer user's id,show at app
+  bool androidInvite = false;
   bool keyboard = false;
   bool clipboard = false;
   bool audio = false;
@@ -957,6 +983,7 @@ class Client {
     name = json['name'];
     avatar = json['avatar'] ?? '';
     peerId = json['peer_id'];
+    androidInvite = json['android_invite'] ?? false;
     keyboard = json['keyboard'];
     clipboard = json['clipboard'];
     audio = json['audio'];

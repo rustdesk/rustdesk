@@ -2052,6 +2052,10 @@ impl Connection<'_> {
         self.lr.trusted_device_v2_token.clear();
         self.authorized = true;
         self.unauthorized_id = None;
+        #[cfg(target_os = "android")]
+        if android_invite_allows(&self.lr) {
+            Config::set_option(keys::OPTION_ANDROID_INVITE.to_owned(), String::new());
+        }
         // One-time means gone once it has let a peer in, not once that peer
         // leaves. This session's later logins come in on the password the
         // session remembers, so they are not affected.
@@ -2558,6 +2562,10 @@ impl Connection<'_> {
             peer_id,
             name,
             avatar: self.lr.avatar.clone(),
+            #[cfg(target_os = "android")]
+            android_invite: android_invite_allows(&self.lr),
+            #[cfg(not(target_os = "android"))]
+            android_invite: false,
             authorized,
             keyboard: self.keyboard,
             clipboard: self.clipboard,
@@ -3237,11 +3245,7 @@ impl Connection<'_> {
 
             #[cfg(target_os = "android")]
             if android_invite_allows(&lr) {
-                Config::set_option(keys::OPTION_ANDROID_INVITE.to_owned(), String::new());
-                if !self.send_logon_response_and_keep_alive().await {
-                    return false;
-                }
-                self.try_start_cm(lr.my_id, lr.my_name, self.authorized);
+                self.try_start_cm(lr.my_id, lr.my_name, false);
                 return true;
             }
 

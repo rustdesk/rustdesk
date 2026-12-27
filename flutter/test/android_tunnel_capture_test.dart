@@ -27,6 +27,17 @@ class _Session extends Fake implements FFI {
 }
 
 void main() {
+  test('Android invite prompt identifies only controller ID and device name',
+      () {
+    final client = Client(1, false, false, false, 'Nikita mac',
+        '987654321', true, true, true)
+      ..androidInvite = true;
+    final text = androidInviteRequestDescription(client);
+    expect(text, contains('RustDesk ID: 987654321'));
+    expect(text, contains('Device: Nikita mac'));
+    expect(text, contains('screen sharing and remote input control'));
+  });
+
   test('accepting a desktop session requests capture but a TCP tunnel does not',
       () {
     isTest = true;

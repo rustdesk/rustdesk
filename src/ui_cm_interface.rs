@@ -138,6 +138,7 @@ pub struct Client {
     pub name: String,
     pub avatar: String,
     pub peer_id: String,
+    pub android_invite: bool,
     pub keyboard: bool,
     pub clipboard: bool,
     pub audio: bool,
@@ -227,6 +228,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
         peer_id: String,
         name: String,
         avatar: String,
+        android_invite: bool,
         authorized: bool,
         keyboard: bool,
         clipboard: bool,
@@ -250,6 +252,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             name: name.clone(),
             avatar,
             peer_id: peer_id.clone(),
+            android_invite,
             keyboard,
             clipboard,
             audio,
@@ -562,9 +565,9 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                         }
                         Ok(Some(data)) => {
                             match data {
-                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, peer_id, name, avatar, authorized, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, restart, recording, block_input, privacy_mode, from_switch} => {
+                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, peer_id, name, avatar, android_invite, authorized, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, restart, recording, block_input, privacy_mode, from_switch} => {
                                     log::debug!("conn_id: {}", id);
-                                    self.cm.add_connection(id, is_file_transfer, is_view_camera, is_terminal, port_forward, peer_id, name, avatar, authorized, keyboard, clipboard, audio, file, restart, recording, block_input, privacy_mode, from_switch, self.tx.clone());
+                                    self.cm.add_connection(id, is_file_transfer, is_view_camera, is_terminal, port_forward, peer_id, name, avatar, android_invite, authorized, keyboard, clipboard, audio, file, restart, recording, block_input, privacy_mode, from_switch, self.tx.clone());
                                     self.conn_id = id;
                                     #[cfg(target_os = "windows")]
                                     {
@@ -916,6 +919,7 @@ pub async fn start_listen<T: InvokeUiCM>(
                 peer_id,
                 name,
                 avatar,
+                android_invite,
                 authorized,
                 keyboard,
                 clipboard,
@@ -938,6 +942,7 @@ pub async fn start_listen<T: InvokeUiCM>(
                     peer_id,
                     name,
                     avatar,
+                    android_invite,
                     authorized,
                     keyboard,
                     clipboard,
