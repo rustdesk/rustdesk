@@ -686,6 +686,85 @@ class ServerModel with ChangeNotifier {
     });
   }
 
+  Future<void> handleAndroidInviteLink({
+    required String androidId,
+    String? controllerId,
+    String? nonce,
+    int? expiresMs,
+    String? scope,
+    String? server,
+  }) async {
+    if (!isAndroid) return;
+    final localId = await bind.mainGetMyId();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final valid = androidId == localId &&
+        controllerId != null &&
+        controllerId.isNotEmpty &&
+        nonce != null &&
+        nonce.length >= 16 &&
+        expiresMs != null &&
+        expiresMs > nowMs &&
+        scope == 'remote';
+    if (!valid) {
+      showToast(translate('Failed'));
+      return;
+    }
+
+    await parent.target?.dialogManager.show<void>((setState, close, context) {
+      submit() async {
+        await bind.mainSetOption(
+          key: kOptionAndroidInvite,
+          value: jsonEncode({
+            'controller_id': controllerId,
+            'android_id': androidId,
+            'expires_ms': expiresMs,
+            'nonce': nonce,
+            'scope': scope,
+          }),
+        );
+        if (_isStart) {
+          await parent.target?.invokeMethod('start_capture');
+        } else {
+          await startService();
+        }
+        close();
+      }
+
+      final serverHint =
+          server == null || server.isEmpty ? '' : '\nServer: $server';
+      return CustomAlertDialog(
+        title: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(translate('Do you accept?')),
+            IconButton(onPressed: close, icon: const Icon(Icons.close)),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Controller: $controllerId$serverHint',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              translate("android_new_connection_tip"),
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ],
+        ),
+        actions: [
+          dialogButton('Dismiss', onPressed: close, isOutline: true),
+          dialogButton('Accept', onPressed: submit),
+        ],
+        onSubmit: submit,
+        onCancel: close,
+      );
+    });
+  }
+
   void sendLoginResponse(Client client, bool res) async {
     if (res) {
       bind.cmLoginRes(connId: client.id, res: res);

@@ -3235,6 +3235,16 @@ impl Connection<'_> {
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
+            #[cfg(target_os = "android")]
+            if android_invite_allows(&lr) {
+                Config::set_option(keys::OPTION_ANDROID_INVITE.to_owned(), String::new());
+                if !self.send_logon_response_and_keep_alive().await {
+                    return false;
+                }
+                self.try_start_cm(lr.my_id, lr.my_name, self.authorized);
+                return true;
+            }
+
             if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
             {
@@ -7492,6 +7502,46 @@ fn id_whitelist_allows(id_whitelist: &[String], my_id: &str) -> bool {
     id_whitelist
         .iter()
         .any(|x| wildcard_match(x, my_id) || wildcard_match(x, bare_id))
+}
+
+fn bare_peer_id(id: &str) -> &str {
+    id.split('@').next().unwrap_or(id)
+}
+
+#[cfg(target_os = "android")]
+fn android_invite_allows(lr: &LoginRequest) -> bool {
+    let raw = Config::get_option(keys::OPTION_ANDROID_INVITE);
+    let Ok(invite) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let Some(controller_id) = invite.get("controller_id").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let Some(android_id) = invite.get("android_id").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let Some(expires_ms) = invite.get("expires_ms").and_then(|v| v.as_i64()) else {
+        return false;
+    };
+    let Some(nonce) = invite.get("nonce").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let Some(scope) = invite.get("scope").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    if controller_id.is_empty()
+        || android_id.is_empty()
+        || nonce.len() < 16
+        || scope != "remote"
+        || expires_ms <= get_time()
+    {
+        return false;
+    }
+    if lr.union.is_some() {
+        return false;
+    }
+    bare_peer_id(controller_id) == bare_peer_id(&lr.my_id)
+        && bare_peer_id(android_id) == bare_peer_id(&Config::get_id())
 }
 
 // Drop `keys` whose last failure (`.0`, in minutes) is at least `window` old. A backwards

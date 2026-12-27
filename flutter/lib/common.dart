@@ -2264,6 +2264,7 @@ enum UriLinkType {
   portForward,
   rdp,
   terminal,
+  invite,
 }
 
 setEnvTerminalAdmin() {
@@ -2303,10 +2304,20 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   String? id;
   String? password;
   String? switchUuid;
+  String? inviteControllerId;
+  String? inviteNonce;
+  String? inviteScope;
+  String? inviteServer;
+  int? inviteExpiresMs;
   bool? forceRelay;
   var loginMethod = '';
   for (int i = 0; i < args.length; i++) {
     switch (args[i]) {
+      case '--invite':
+        type = UriLinkType.invite;
+        id = args[i + 1];
+        i++;
+        break;
       case '--connect':
       case '--play':
         type = UriLinkType.remoteDesktop;
@@ -2358,12 +2369,45 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
       case '--relay':
         forceRelay = true;
         break;
+      case '--controller':
+        inviteControllerId = args[i + 1];
+        i++;
+        break;
+      case '--nonce':
+        inviteNonce = args[i + 1];
+        i++;
+        break;
+      case '--expires':
+        inviteExpiresMs = int.tryParse(args[i + 1]);
+        i++;
+        break;
+      case '--scope':
+        inviteScope = args[i + 1];
+        i++;
+        break;
+      case '--server':
+        inviteServer = args[i + 1];
+        i++;
+        break;
       default:
         break;
     }
   }
   if (loginMethod == 'request-approval') {
     password = null;
+  }
+  if (type == UriLinkType.invite && id != null) {
+    if (isAndroid) {
+      gFFI.serverModel.handleAndroidInviteLink(
+        androidId: id,
+        controllerId: inviteControllerId,
+        nonce: inviteNonce,
+        expiresMs: inviteExpiresMs,
+        scope: inviteScope,
+        server: inviteServer,
+      );
+    }
+    return true;
   }
   if (type != null && id != null) {
     switch (type) {
@@ -2417,6 +2461,31 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   }
 
   return false;
+}
+
+String buildAndroidInviteLink({
+  required String androidId,
+  required String controllerId,
+  required int expiresMs,
+  String scope = 'remote',
+  String? server,
+}) {
+  final nonce = const Uuid().v4().replaceAll('-', '');
+  final params = <String, String>{
+    'controller': controllerId,
+    'nonce': nonce,
+    'expires': expiresMs.toString(),
+    'scope': scope,
+  };
+  if (server != null && server.isNotEmpty) {
+    params['server'] = server;
+  }
+  return Uri(
+    scheme: 'rustdesk',
+    host: 'invite',
+    path: '/$androidId',
+    queryParameters: params,
+  ).toString();
 }
 
 List<String>? urlLinkToCmdArgs(Uri uri) {
@@ -2483,6 +2552,11 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
           showToast(translate(ok ? 'Successful' : 'Failed'));
         });
       }
+    }
+  } else if (uri.authority == "invite") {
+    command = '--invite';
+    if (uri.path.length > 1) {
+      id = uri.path.substring(1);
     }
   } else if (options.contains(uri.authority)) {
     command = '--${uri.authority}';
@@ -2552,6 +2626,12 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     args.add(command);
     args.add(id);
     var param = queryParameters;
+    if (command == '--invite') {
+      for (final name in ['controller', 'nonce', 'expires', 'scope', 'server']) {
+        final value = param[name];
+        if (value != null) args.addAll(['--$name', value]);
+      }
+    }
     String? password = param["password"];
     if (password != null) args.addAll(['--password', password]);
     if (requestApproval) args.add('--request-approval');

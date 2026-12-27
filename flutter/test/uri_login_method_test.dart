@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart' show listenUniLinks, urlLinkToCmdArgs;
+import 'package:flutter_hbb/common.dart'
+    show buildAndroidInviteLink, listenUniLinks, urlLinkToCmdArgs;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -62,5 +63,30 @@ void main() {
       expect(urlLinkToCmdArgs(Uri.parse('rustdesk://123456789?$query')),
           ['--connect', '123456789', '--request-approval']);
     }
+  });
+
+  test('Android invite links preserve host and scope', () {
+    final link = buildAndroidInviteLink(
+      androidId: '123456789',
+      controllerId: '987654321',
+      expiresMs: 1893456000000,
+      scope: 'remote',
+      server: 'example.com',
+    );
+    final uri = Uri.parse(link);
+    expect(uri.authority, 'invite');
+    expect(uri.path, '/123456789');
+    expect(uri.queryParameters['controller'], '987654321');
+    expect(uri.queryParameters['scope'], 'remote');
+    expect(uri.queryParameters['nonce'].length, greaterThanOrEqualTo(16));
+
+    final args = urlLinkToCmdArgs(uri);
+    expect(args?.first, '--invite');
+    expect(args, containsAllInOrder([
+      '--invite',
+      '123456789',
+      '--controller',
+      '987654321',
+    ]));
   });
 }

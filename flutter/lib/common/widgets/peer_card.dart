@@ -596,6 +596,9 @@ abstract class BasePeerCard extends StatelessWidget {
         !isTcpTunnelingMenuHidden()) {
       menuItems.add(_rdpAction(context, peer.id));
     }
+    if (peer.platform == kPeerPlatformAndroid) {
+      menuItems.add(_androidInviteAction(context));
+    }
     menuItems.add(MenuEntryDivider<String>());
     menuItems.add(_requestApprovalAction(context));
     // menuItems.add(await _openNewConnInOptAction(peer.id));
@@ -633,6 +636,32 @@ abstract class BasePeerCard extends StatelessWidget {
           isTerminal: isTerminal || isTerminalRunAsAdmin,
           loginMethod: loginMethod,
         );
+      },
+      padding: menuPadding,
+      dismissOnClicked: true,
+    );
+  }
+
+  MenuEntryBase<String> _androidInviteAction(BuildContext context) {
+    return MenuEntryButton<String>(
+      childBuilder: (style) => Text(
+        translate('Copy to clipboard'),
+        style: style,
+      ),
+      proc: () async {
+        final controllerId = await bind.mainGetMyId();
+        final expiresMs =
+            DateTime.now().add(const Duration(minutes: 10)).millisecondsSinceEpoch;
+        final server =
+            bind.mainGetOptionSync(key: 'custom-rendezvous-server');
+        final link = buildAndroidInviteLink(
+          androidId: peer.id,
+          controllerId: controllerId,
+          expiresMs: expiresMs,
+          server: server,
+        );
+        await Clipboard.setData(ClipboardData(text: link));
+        showToast(translate('Copied'));
       },
       padding: menuPadding,
       dismissOnClicked: true,

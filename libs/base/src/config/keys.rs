@@ -61,6 +61,7 @@ pub const OPTION_DIRECT_ACCESS_PORT: &str = "direct-access-port";
 pub const OPTION_WHITELIST: &str = "whitelist";
 pub const OPTION_IP_BLACKLIST: &str = "ip-blacklist";
 pub const OPTION_ID_WHITELIST: &str = "id-whitelist";
+pub const OPTION_ANDROID_INVITE: &str = "android-invite";
 pub const OPTION_ALLOW_AUTO_DISCONNECT: &str = "allow-auto-disconnect";
 pub const OPTION_AUTO_DISCONNECT_TIMEOUT: &str = "auto-disconnect-timeout";
 pub const OPTION_ALLOW_ONLY_CONN_WINDOW_OPEN: &str = "allow-only-conn-window-open";
