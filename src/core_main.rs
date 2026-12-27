@@ -400,6 +400,8 @@ pub fn core_main() -> Option<CoreMainAction> {
             crate::start_os_service();
             return None;
         } else if args[0] == "--server" {
+            #[cfg(windows)]
+            crate::platform::windows::prepare_server_start();
             log::info!("start --server with user {}", crate::username());
             #[cfg(target_os = "linux")]
             {
