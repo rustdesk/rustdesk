@@ -2499,6 +2499,20 @@ pub mod sessions {
                 options.remove(option);
             }
         }
+
+        #[test]
+        fn first_pending_print_confirmation_wins() {
+            let session = FlutterSession::default();
+            let (tx, rx) = mpsc::unbounded_channel();
+            *session.sender.write().unwrap() = Some(tx);
+            for (name, scale) in [("A", "90"), ("B", "actual")] {
+                let printer = (name.into(), scale.into());
+                session.printer_response_with_scale(1, "page.xps".into(), printer);
+            }
+            let job = session.printer_jobs.write().unwrap().remove(&1);
+            assert_eq!(job, Some(("A".into(), "90".into())));
+            assert_eq!(rx.len(), 1);
+        }
     }
 }
 

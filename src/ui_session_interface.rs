@@ -28,7 +28,7 @@ use rdev::{Event, EventType::*, KeyCode};
 #[cfg(all(feature = "vram", feature = "flutter"))]
 use std::ffi::c_void;
 use std::{
-    collections::HashMap,
+    collections::{hash_map::Entry, HashMap},
     ops::{Deref, DerefMut},
     str::FromStr,
     sync::{
@@ -1690,7 +1690,11 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn printer_response_with_scale(&self, id: i32, path: String, printer: (String, String)) {
-        self.printer_jobs.write().unwrap().insert(id, printer);
+        // Multiple display windows can confirm the same print job.
+        match self.printer_jobs.write().unwrap().entry(id) {
+            Entry::Occupied(_) => return,
+            Entry::Vacant(entry) => entry.insert(printer),
+        };
         let to = std::env::temp_dir().join(format!("rustdesk_printer_{id}"));
         self.send(Data::SendFiles((
             id,
