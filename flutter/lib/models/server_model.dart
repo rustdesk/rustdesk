@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/mobile/pages/settings_page.dart';
@@ -9,6 +10,7 @@ import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
+import 'package:uuid/uuid.dart';
 
 import '../common.dart';
 import '../common/formatter/id_formatter.dart';
@@ -686,6 +688,23 @@ class ServerModel with ChangeNotifier {
     });
   }
 
+  Future<void> createAndroidInviteLink() async {
+    final androidId = await bind.mainGetMyId();
+    final nonce = const Uuid().v4().replaceAll('-', '');
+    final expiresMs =
+        DateTime.now().add(const Duration(minutes: 10)).millisecondsSinceEpoch;
+    await handleAndroidInviteLink(
+      androidId: androidId,
+      nonce: nonce,
+      expiresMs: expiresMs,
+      scope: 'remote',
+      onAccepted: (link) async {
+        await Clipboard.setData(ClipboardData(text: link));
+        showToast(translate('Copied'));
+      },
+    );
+  }
+
   Future<void> handleAndroidInviteLink({
     required String androidId,
     String? controllerId,
@@ -693,13 +712,13 @@ class ServerModel with ChangeNotifier {
     int? expiresMs,
     String? scope,
     String? server,
+    Future<void> Function(String link)? onAccepted,
   }) async {
     if (!isAndroid) return;
     final localId = await bind.mainGetMyId();
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final valid = androidId == localId &&
-        controllerId != null &&
-        controllerId.isNotEmpty &&
+        (controllerId == null || controllerId.isNotEmpty) &&
         nonce != null &&
         nonce.length >= 16 &&
         expiresMs != null &&
@@ -726,6 +745,16 @@ class ServerModel with ChangeNotifier {
           await parent.target?.invokeMethod('start_capture');
         } else {
           await startService();
+        }
+        if (onAccepted != null) {
+          await onAccepted(buildAndroidInviteLink(
+            androidId: androidId,
+            controllerId: controllerId,
+            expiresMs: expiresMs!,
+            nonce: nonce,
+            scope: scope!,
+            server: server,
+          ));
         }
         close();
       }

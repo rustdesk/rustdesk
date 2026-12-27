@@ -5,12 +5,21 @@ pub(super) enum LoginMethod {
     #[default]
     Automatic,
     RequestApproval,
+    AndroidInvite,
 }
 
 impl LoginConfigHandler {
     pub(crate) fn set_login_method(&mut self, method: &str) -> bool {
         self.login_method = match method {
             "request-approval" => LoginMethod::RequestApproval,
+            method if method.starts_with("android-invite:") => {
+                let nonce = method.strip_prefix("android-invite:").unwrap_or_default();
+                if nonce.len() < 16 {
+                    return false;
+                }
+                self.android_invite_nonce = nonce.to_owned();
+                LoginMethod::AndroidInvite
+            }
             _ => return false,
         };
         true
@@ -24,6 +33,7 @@ impl LoginConfigHandler {
         match self.login_method {
             LoginMethod::Automatic => "",
             LoginMethod::RequestApproval => "request-approval",
+            LoginMethod::AndroidInvite => "android-invite",
         }
     }
 }
@@ -55,6 +65,16 @@ mod tests {
             .login_request()
             .password
             .to_vec()
+    }
+
+    #[test]
+    fn android_invite_nonce_is_sent_in_login_request() {
+        let mut lc = client::LoginConfigHandler::default();
+        let nonce = "0123456789abcdef0123456789abcdef";
+        assert!(lc.set_login_method(&format!("android-invite:{nonce}")));
+        let request = lc.create_login_msg(String::new(), String::new(), vec![1; 32]);
+        assert_eq!(request.login_request().android_invite_nonce, nonce);
+        assert!(request.login_request().password.is_empty());
     }
 
     #[test]

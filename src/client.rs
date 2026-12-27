@@ -2855,6 +2855,7 @@ pub struct LoginConfigHandler {
     password: Vec<u8>, // remember password for reconnect
     pub remember: bool,
     login_method: login_method::LoginMethod,
+    android_invite_nonce: String,
     config: PeerConfig,
     pub port_forward: (String, i32),
     /// This login's `multiplex`, filled with `port_forward` under the turn
@@ -3882,6 +3883,7 @@ impl LoginConfigHandler {
             my_id,
             my_name: display_name,
             my_platform,
+            android_invite_nonce: self.android_invite_nonce.clone(),
             option: self.get_option_message(true).into(),
             session_id: self.session_id,
             version: crate::VERSION.to_string(),

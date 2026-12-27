@@ -89,4 +89,23 @@ void main() {
       '987654321',
     ]));
   });
+
+  test('Android-created invite links do not require controller ID', () {
+    final nonce = '0123456789abcdef0123456789abcdef';
+    final link = buildAndroidInviteLink(
+      androidId: '123456789',
+      expiresMs: 1893456000000,
+      nonce: nonce,
+      scope: 'remote',
+    );
+    final uri = Uri.parse(link);
+    expect(uri.queryParameters['controller'], isNull);
+    expect(uri.queryParameters['nonce'], nonce);
+    expect(urlLinkToCmdArgs(uri), containsAllInOrder([
+      '--invite',
+      '123456789',
+      '--nonce',
+      nonce,
+    ]));
+  });
 }

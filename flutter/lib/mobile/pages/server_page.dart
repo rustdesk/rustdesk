@@ -62,6 +62,10 @@ class _DropDownAction extends StatelessWidget {
           final isAllowNumericOneTimePassword =
               gFFI.serverModel.allowNumericOneTimePassword;
           return [
+            PopupMenuItem(
+              value: "createAndroidInvite",
+              child: Text(translate("Copy to clipboard")),
+            ),
             if (!isChangeIdDisabled())
               PopupMenuItem(
                 enabled: gFFI.serverModel.connectStatus > 0,
@@ -133,7 +137,9 @@ class _DropDownAction extends StatelessWidget {
           ];
         },
         onSelected: (value) async {
-          if (value == "changeID") {
+          if (value == "createAndroidInvite") {
+            await gFFI.serverModel.createAndroidInviteLink();
+          } else if (value == "changeID") {
             changeIdDialog();
           } else if (value == "setPermanentPassword") {
             setPasswordDialog();

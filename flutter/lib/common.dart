@@ -2406,6 +2406,21 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
         scope: inviteScope,
         server: inviteServer,
       );
+    } else if (isMobile) {
+      connect(
+        Get.context!,
+        id,
+        loginMethod: 'android-invite:${inviteNonce ?? ''}',
+        forceRelay: forceRelay,
+      );
+    } else {
+      Future.delayed(Duration.zero, () {
+        rustDeskWinManager.newRemoteDesktop(
+          id!,
+          loginMethod: 'android-invite:${inviteNonce ?? ''}',
+          forceRelay: forceRelay,
+        );
+      });
     }
     return true;
   }
@@ -2465,18 +2480,21 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
 
 String buildAndroidInviteLink({
   required String androidId,
-  required String controllerId,
   required int expiresMs,
+  String? controllerId,
+  String? nonce,
   String scope = 'remote',
   String? server,
 }) {
-  final nonce = const Uuid().v4().replaceAll('-', '');
+  nonce ??= const Uuid().v4().replaceAll('-', '');
   final params = <String, String>{
-    'controller': controllerId,
     'nonce': nonce,
     'expires': expiresMs.toString(),
     'scope': scope,
   };
+  if (controllerId != null && controllerId.isNotEmpty) {
+    params['controller'] = controllerId;
+  }
   if (server != null && server.isNotEmpty) {
     params['server'] = server;
   }
