@@ -2525,7 +2525,11 @@ impl Connection<'_> {
                 _ = keepalive.tick() => {
                     // The client answers every test delay, like after the login.
                     if last_read.elapsed() >= SEC30 {
-                        log::info!("login wait: nothing from the peer for 30 s");
+                        hbb_common::throttled_log!(
+                            std::time::Duration::from_secs(60),
+                            info,
+                            "login wait: nothing from the peer for 30 s"
+                        );
                         break;
                     }
                     let mut msg_out = Message::new();
@@ -2556,7 +2560,11 @@ impl Connection<'_> {
                             self.login_reads.push(msg_in);
                             continue;
                         } else {
-                            log::warn!("login wait: the peer sent too much before its login finished");
+                            hbb_common::throttled_log!(
+                                std::time::Duration::from_secs(60),
+                                warn,
+                                "login wait: the peer sent too much before its login finished"
+                            );
                         }
                     }
                     break;
@@ -2567,7 +2575,7 @@ impl Connection<'_> {
         self.authed_conn_id = None;
         let done = async move {
             if let Err(err) = work.await {
-                log::info!("displays on login, after the peer left: {err}");
+                log::trace!("displays on login, after the peer left: {err}");
             }
             super::wayland::clear_unused();
         };
