@@ -1268,6 +1268,7 @@ jobs:
           cargo test --locked --release --lib --features "$FEATURES"
           # Opt-in, and its macOS tests run nowhere else.
           cargo test --locked --release -p clipboard --features unix-file-copy-paste
+          cargo test --locked --release -p enigo --lib
 
       - name: create unsigned dmg
         if: env.UPLOAD_ARTIFACT == 'true'
