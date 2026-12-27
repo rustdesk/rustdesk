@@ -1421,6 +1421,11 @@ class InputModel {
     // Check update event type and set buttons to be sent.
     int buttons = _lastButtons;
     if (type == _kMouseEventMove) {
+      // On iPad a hover may already have released the button. The synthesized
+      // final move still carries the old buttons and must not press again.
+      if (isIOS && evt.synthesized && _lastButtons == 0 && evt.buttons != 0) {
+        return getMouseEventMove();
+      }
       // flutter may emit move event if one button is pressed and another button
       // is pressing or releasing.
       if (evt.buttons != _lastButtons) {
@@ -1980,6 +1985,7 @@ class InputModel {
     }
 
     if (e.kind != ui.PointerDeviceKind.mouse) return;
+    if (isIOS && _lastButtons == 0) return;
     if (isPhysicalMouse.value) {
       // In relative mouse mode, send button events without position.
       // Use _relativeMouse.enabled.value consistently with the guard above.
