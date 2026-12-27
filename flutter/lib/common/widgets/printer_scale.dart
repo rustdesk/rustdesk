@@ -133,25 +133,18 @@ class _PrinterScaleState extends State<PrinterScale> {
   @override
   Widget build(BuildContext context) {
     final enabled = widget.enabled && !isOptionFixed(kKeyPrinterScale);
-    return Row(children: [
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Expanded(
-        child: DropdownMenu<String>(
-          expandedInsets: EdgeInsets.zero,
-          requestFocusOnTap: false,
-          inputDecorationTheme: Theme.of(context).inputDecorationTheme.copyWith(
-                constraints:
-                    const BoxConstraints.tightFor(height: _fieldHeight),
-              ),
-          dropdownMenuEntries: [
-            DropdownMenuEntry(
-                value: _fit, label: translate('Fit to printable area')),
-            DropdownMenuEntry(value: _actual, label: translate('Actual size')),
-            DropdownMenuEntry(value: _custom, label: translate('Custom')),
+        child: ComboBox(
+          initialKey: _mode,
+          keys: const [_fit, _actual, _custom],
+          values: [
+            translate('Fit to printable area'),
+            translate('Actual size'),
+            translate('Custom'),
           ],
-          initialSelection: _mode,
           enabled: enabled,
-          onSelected: (mode) {
-            if (mode == null) return;
+          onChanged: (mode) {
             setState(() => _mode = mode);
             _save();
           },

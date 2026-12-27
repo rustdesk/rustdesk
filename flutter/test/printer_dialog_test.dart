@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/printer_scale.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -67,10 +68,12 @@ Future<_Binding> _mount(WidgetTester tester, {String defaultScale = ''}) async {
   final binding = _Binding(defaultScale);
   platformFFI.setBindingForTesting(binding);
   await initGlobalFFI();
+  final overlay = OverlayKeyState();
+  gFFI.dialogManager.setOverlayState(overlay);
   await tester.pumpWidget(MaterialApp(
     theme: MyTheme.lightTheme,
     navigatorKey: globalKey,
-    home: const Scaffold(),
+    home: Scaffold(body: Overlay(key: overlay.key)),
   ));
   return binding;
 }
@@ -82,13 +85,41 @@ Future<void> _open(WidgetTester tester, int id) async {
 }
 
 Future<void> _select(WidgetTester tester, String mode) async {
-  await tester.tap(find.byType(DropdownMenu<String>).last);
+  await tester.tap(find.byType(PrinterScale).last);
   await tester.pumpAndSettle();
   await tester.tap(find.text(mode).last);
   await tester.pumpAndSettle();
 }
 
 void main() {
+  testWidgets('dismissing a highlighted scale keeps the confirmed choice',
+      (tester) async {
+    final binding = await _mount(tester, defaultScale: 'actual');
+    await _open(tester, 1);
+    final title = tester.getCenter(find.text('Incoming Print Job'));
+    const maxTabs = 12;
+    for (var i = 0; i < maxTabs; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      if (FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<PrinterScale>() !=
+          null) break;
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect(find.text('Fit to printable area'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    await tester.tapAt(title);
+    await tester.pumpAndSettle();
+    expect(find.text('Actual size'), findsOneWidget);
+    expect(find.text('Fit to printable area'), findsNothing);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(binding.confirmed[1], 'actual');
+    expect(binding.options, isNot(contains(kKeyPrinterScale)));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('print scale persists immediately without saving the printer',
       (tester) async {
     final binding = await _mount(tester);
