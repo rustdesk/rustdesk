@@ -2285,15 +2285,19 @@ impl<T: InvokeUiSession> Remote<T> {
                                         );
                                         #[cfg(target_os = "windows")]
                                         if let Some(data) = printer_data {
-                                            let printer_name = self
+                                            let Some((printer_name, scale)) = self
                                                 .handler
-                                                .printer_names
+                                                .printer_jobs
                                                 .write()
                                                 .unwrap()
-                                                .remove(&d.id);
-                                            let scale = LocalConfig::get_option(
-                                                keys::OPTION_PRINTER_SCALE,
-                                            );
+                                                .remove(&d.id)
+                                            else {
+                                                log::error!(
+                                                    "Missing settings for print job {}",
+                                                    d.id
+                                                );
+                                                return true;
+                                            };
                                             let ui = crate::platform::should_scale_print(&scale)
                                                 .then(|| self.handler.ui_handler.clone());
                                             // Spawn a new thread to handle the print job.
@@ -2301,7 +2305,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                             std::thread::spawn(move || {
                                                 if let Err(e) =
                                                     crate::platform::send_raw_data_to_printer(
-                                                        printer_name,
+                                                        Some(printer_name),
                                                         data,
                                                         &scale,
                                                     )

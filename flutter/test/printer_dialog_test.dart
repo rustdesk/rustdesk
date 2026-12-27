@@ -11,6 +11,7 @@ class _Binding extends Fake implements RustdeskImpl {
 
   final String defaultScale;
   final options = <String, String>{};
+  final confirmed = <int, String>{};
 
   @override
   String mainGetLocalOption({required String key, dynamic hint}) =>
@@ -24,6 +25,17 @@ class _Binding extends Fake implements RustdeskImpl {
     } else {
       options[key] = value;
     }
+  }
+
+  @override
+  Future<void> sessionPrinterResponse(
+      {required SessionID sessionId,
+      required int id,
+      required String path,
+      required String printerName,
+      required String scale,
+      dynamic hint}) async {
+    confirmed[id] = scale;
   }
 
   @override
@@ -127,5 +139,21 @@ void main() {
     expect(find.text('Actual size'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('each confirmation submits its own scale', (tester) async {
+    final binding = await _mount(tester, defaultScale: '89');
+    await _open(tester, 1);
+    await tester.tap(find.byIcon(Icons.arrow_drop_up));
+    await tester.pumpAndSettle();
+    await _open(tester, 2);
+    await _select(tester, 'Fit to printable area');
+    await tester.tap(find.text('Cancel').last);
+    await tester.pumpAndSettle();
+    expect(find.text('90'), findsOneWidget);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(binding.confirmed, {1: '90'});
+    expect(binding.options[kKeyPrinterScale], 'fit');
   });
 }

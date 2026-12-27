@@ -6,8 +6,15 @@ import 'package:flutter_hbb/models/platform_model.dart';
 
 class PrinterScale extends StatefulWidget {
   final bool enabled;
+  final String? initialValue;
+  final ValueChanged<String>? onChanged;
 
-  const PrinterScale({super.key, this.enabled = true});
+  const PrinterScale({
+    super.key,
+    this.enabled = true,
+    this.initialValue,
+    this.onChanged,
+  });
 
   @override
   State<PrinterScale> createState() => _PrinterScaleState();
@@ -28,7 +35,8 @@ class _PrinterScaleState extends State<PrinterScale> {
   @override
   void initState() {
     super.initState();
-    final value = bind.mainGetLocalOption(key: kKeyPrinterScale);
+    final value =
+        widget.initialValue ?? bind.mainGetLocalOption(key: kKeyPrinterScale);
     _mode = value.isEmpty ? _actual : value;
     if (_mode != _fit && _mode != _actual) {
       _mode = _custom;
@@ -45,8 +53,9 @@ class _PrinterScaleState extends State<PrinterScale> {
 
   void _save() {
     if (_field.text != _percent) _field.text = _percent;
-    bind.mainSetLocalOption(
-        key: kKeyPrinterScale, value: _mode == _custom ? _percent : _mode);
+    final value = _mode == _custom ? _percent : _mode;
+    widget.onChanged?.call(value);
+    bind.mainSetLocalOption(key: kKeyPrinterScale, value: value);
   }
 
   bool _valid(int? value) =>
