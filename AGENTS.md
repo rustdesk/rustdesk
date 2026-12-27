@@ -235,6 +235,14 @@ Peers of different versions still connect to each other, and unattended hosts ar
 * A change to what one peer sends to another is blocking until the PR shows how older receivers handle it. An older peer that would lose data or fail silently needs a version gate, even when the PR lists it under "Known limits".
 * Treat growth across review rounds as a finding: if the latest commits add more state than the original fix, say so instead of asking for more handling.
 
+## Claims in reports
+
+These rules apply to every report: a reply, a PR description, a review.
+
+* Before stating the impact, cost, size or frequency of anything, check it: list the call sites and say who is affected, in which state, and what changes from what to what. Code that everyone runs through is not the same as a change everyone sees.
+* Mark every such claim as measured, read in the code (with the location), or not checked. Give no estimate without a basis.
+* Reasons for not fixing something, and items left for someone else to decide, need the same checking as the main result.
+
 ## Localization (`src/lang/*.rs`)
 
 Each file is a `HashMap<key, translation>`. Layout:
