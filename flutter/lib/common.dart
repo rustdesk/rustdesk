@@ -2399,7 +2399,7 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
             isRDP: type == UriLinkType.rdp,
             forceRelay: forceRelay,
             password: password,
-            isSharedPassword: password != null);
+            isSharedPassword: password?.isNotEmpty ?? false);
       }));
       return true;
     }
@@ -2572,7 +2572,7 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
           isTerminal: command == '--terminal' || command == '--terminal-admin',
           forceRelay: queryParameters['relay'] != null,
           password: password,
-          isSharedPassword: password != null);
+          isSharedPassword: password?.isNotEmpty ?? false);
     }));
     return null;
   }
