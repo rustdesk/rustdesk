@@ -2413,7 +2413,7 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
         Get.context!,
         id,
         loginMethod: 'android-invite:${inviteNonce ?? ''}',
-        forceRelay: forceRelay,
+        forceRelay: forceRelay ?? false,
       );
     } else {
       Future.delayed(Duration.zero, () {
@@ -2623,32 +2623,12 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
   }
 
   if (command == '--invite' && id != null) {
-    if (isAndroid) {
-      gFFI.serverModel.handleAndroidInviteLink(
-        androidId: id,
-        controllerId: queryParameters['controller'],
-        nonce: queryParameters['nonce'],
-        expiresMs: int.tryParse(queryParameters['expires'] ?? ''),
-        scope: queryParameters['scope'],
-        server: queryParameters['server'],
-      );
-    } else if (isMobile) {
-      connect(
-        Get.context!,
-        id,
-        loginMethod: 'android-invite:${queryParameters['nonce'] ?? ''}',
-        forceRelay: queryParameters['relay'] != null,
-      );
-    } else {
-      Future.delayed(Duration.zero, () {
-        rustDeskWinManager.newRemoteDesktop(
-          id,
-          loginMethod: 'android-invite:${queryParameters['nonce'] ?? ''}',
-          forceRelay: queryParameters['relay'] != null,
-        );
-      });
+    List<String> args = ['--invite', id];
+    for (final name in ['controller', 'nonce', 'expires', 'scope', 'server', 'key']) {
+      final value = queryParameters[name];
+      if (value != null) args.addAll(['--$name', value]);
     }
-    return null;
+    return args;
   }
 
   if (isMobile && id != null) {

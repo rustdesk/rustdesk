@@ -84,7 +84,7 @@ void main() {
     expect(args?.first, '--invite');
     expect(args, containsAllInOrder([
       '--invite',
-      '123456789',
+      '123456789@example.com',
       '--controller',
       '987654321',
     ]));
@@ -107,7 +107,7 @@ void main() {
     expect(uri.queryParameters['key'], 'test-key');
     expect(urlLinkToCmdArgs(uri), containsAllInOrder([
       '--invite',
-      '123456789',
+      '123456789@example.com?key=test-key',
       '--nonce',
       nonce,
     ]));

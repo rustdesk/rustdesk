@@ -37,6 +37,19 @@ void main() {
         isFalse);
   });
 
+  test('Android invite deny clears only the matching nonce', () {
+    expect(
+      shouldClearAndroidInvite(
+          '{"nonce":"same-nonce","android_id":"123"}', 'same-nonce'),
+      isTrue,
+    );
+    expect(
+      shouldClearAndroidInvite(
+          '{"nonce":"other-nonce","android_id":"123"}', 'same-nonce'),
+      isFalse,
+    );
+  });
+
   test('Android invite prompt identifies only controller ID and device name',
       () {
     final client = Client(1, false, false, false, 'Nikita mac',

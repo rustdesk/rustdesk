@@ -2565,6 +2565,14 @@ impl Connection<'_> {
             android_invite: crate::platform::android::claim_android_invite(&self.lr),
             #[cfg(not(target_os = "android"))]
             android_invite: false,
+            #[cfg(target_os = "android")]
+            android_invite_nonce: if crate::platform::android::claim_android_invite(&self.lr) {
+                self.lr.android_invite_nonce.clone()
+            } else {
+                String::new()
+            },
+            #[cfg(not(target_os = "android"))]
+            android_invite_nonce: String::new(),
             authorized,
             keyboard: self.keyboard,
             clipboard: self.clipboard,

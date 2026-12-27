@@ -35,6 +35,16 @@ String androidInviteRequestDescription(Client client) =>
 bool isAndroidInviteExpiryValid(int expiresMs, int nowMs) =>
     expiresMs > nowMs && expiresMs <= nowMs + 10 * 60 * 1000;
 
+bool shouldClearAndroidInvite(String storedInvite, String nonce) {
+  if (storedInvite.isEmpty || nonce.isEmpty) return false;
+  try {
+    final stored = jsonDecode(storedInvite) as Map<String, dynamic>;
+    return stored['nonce'] == nonce;
+  } catch (_) {
+    return false;
+  }
+}
+
 class ServerModel with ChangeNotifier {
   bool _isStart = false; // Android MainService status
   bool _mediaOk = false;
@@ -688,7 +698,7 @@ class ServerModel with ChangeNotifier {
         actions: [
           dialogButton(denyLabel ?? "Dismiss",
               onPressed: cancel, isOutline: true),
-          if (approveMode != 'password' || denyLabel == 'Deny')
+          if (approveMode != 'password' || client.androidInvite)
             dialogButton("Accept", onPressed: submit),
         ],
         onSubmit: submit,
@@ -707,6 +717,10 @@ class ServerModel with ChangeNotifier {
   }
 
   Future<void> createAndroidInviteLink() async {
+    if (!_isStart) {
+      showToast(translate('Failed'));
+      return;
+    }
     final androidId = await bind.mainGetMyId();
     final nonce = const Uuid().v4().replaceAll('-', '');
     final expiresMs =
@@ -764,10 +778,24 @@ class ServerModel with ChangeNotifier {
           close();
           return;
         }
+        var preservedControllerId = controllerId;
+        final storedInvite = bind.mainGetLocalOption(key: kOptionAndroidInvite);
+        if (storedInvite.isNotEmpty) {
+          try {
+            final stored =
+                jsonDecode(storedInvite) as Map<String, dynamic>;
+            final claimedController =
+                stored['controller_id'] as String?;
+            if (claimedController != null &&
+                claimedController.isNotEmpty) {
+              preservedControllerId = claimedController;
+            }
+          } catch (_) {}
+        }
         await bind.mainSetLocalOption(
           key: kOptionAndroidInvite,
           value: jsonEncode({
-            'controller_id': controllerId,
+            'controller_id': preservedControllerId,
             'android_id': androidId,
             'expires_ms': expiresMs,
             'nonce': nonce,
@@ -849,7 +877,13 @@ class ServerModel with ChangeNotifier {
     } else {
       bind.cmLoginRes(connId: client.id, res: res);
       if (client.androidInvite) {
-        bind.mainSetLocalOption(key: kOptionAndroidInvite, value: "");
+        final storedInvite =
+            bind.mainGetLocalOption(key: kOptionAndroidInvite);
+        if (shouldClearAndroidInvite(
+            storedInvite, client.androidInviteNonce)) {
+          bind.mainSetLocalOption(
+              key: kOptionAndroidInvite, value: "");
+        }
       }
       parent.target?.invokeMethod("cancel_notification", client.id);
       final index = _clients.indexOf(client);
@@ -973,6 +1007,7 @@ class Client {
   String avatar = "";
   String peerId = ""; // peer user's id,show at app
   bool androidInvite = false;
+  String androidInviteNonce = "";
   bool keyboard = false;
   bool clipboard = false;
   bool audio = false;
@@ -1003,6 +1038,7 @@ class Client {
     avatar = json['avatar'] ?? '';
     peerId = json['peer_id'];
     androidInvite = json['android_invite'] ?? false;
+    androidInviteNonce = json['android_invite_nonce'] ?? '';
     keyboard = json['keyboard'];
     clipboard = json['clipboard'];
     audio = json['audio'];

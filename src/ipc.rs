@@ -365,6 +365,7 @@ pub enum Data {
         name: String,
         avatar: String,
         android_invite: bool,
+        android_invite_nonce: String,
         authorized: bool,
         port_forward: String,
         keyboard: bool,
