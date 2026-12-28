@@ -1590,6 +1590,7 @@ pub async fn change_id_shared_(id: String, old_id: String) -> &'static str {
     let rendezvous_servers = crate::ipc::get_rendezvous_servers(1_000).await;
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let rendezvous_servers = Config::get_rendezvous_servers();
+    let key = crate::get_key(false).await;
 
     let mut futs = Vec::new();
     let err: Arc<Mutex<&str>> = Default::default();
@@ -1598,8 +1599,9 @@ pub async fn change_id_shared_(id: String, old_id: String) -> &'static str {
         let id = id.to_owned();
         let uuid = uuid.clone();
         let old_id = old_id.clone();
+        let key = key.clone();
         futs.push(tokio::spawn(async move {
-            let tmp = check_id(rendezvous_server, old_id, id, uuid).await;
+            let tmp = check_id(rendezvous_server, old_id, id, uuid, key).await;
             if !tmp.is_empty() {
                 *err.lock().unwrap() = tmp;
             }
@@ -1624,6 +1626,7 @@ async fn check_id(
     old_id: String,
     id: String,
     uuid: Bytes,
+    key: String,
 ) -> &'static str {
     if let Ok(mut socket) = hbb_common::socket_client::connect_tcp(
         crate::check_port(rendezvous_server, RENDEZVOUS_PORT),
@@ -1631,6 +1634,10 @@ async fn check_id(
     )
     .await
     {
+        if let Err(err) = crate::secure_tcp_required(&mut socket, &key).await {
+            log::error!("Failed to change id: {err}");
+            return "server_not_support";
+        }
         let mut msg_out = Message::new();
         msg_out.set_register_pk(RegisterPk {
             old_id,
@@ -1778,6 +1785,7 @@ pub fn is_remote_modify_enabled_by_control_permissions() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::validate_windows_service_video_save_directory;
+    use hbb_common::tokio;
 
     #[test]
     fn validate_service_video_save_directory() {
@@ -1801,5 +1809,25 @@ mod tests {
             None
         );
         assert_eq!(validate_windows_service_video_save_directory("  "), None);
+    }
+
+    #[tokio::test]
+    async fn check_id_refuses_a_server_without_the_exchange() {
+        let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
+            .await
+            .unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let sent = tokio::spawn(async move {
+            let (stream, addr) = listener.accept().await.unwrap();
+            let mut stream = hbb_common::tcp::FramedStream::from(stream, addr);
+            let mut msg = super::Message::new();
+            msg.set_register_pk_response(Default::default());
+            stream.send(&msg).await.unwrap();
+            matches!(stream.next_timeout(2000).await, Some(Ok(_)))
+        });
+        let key = hbb_common::config::RS_PUB_KEY.to_owned();
+        let res = super::check_id(host, "old".into(), "new".into(), "uuid".into(), key).await;
+        assert_eq!(res, "server_not_support");
+        assert!(!sent.await.unwrap());
     }
 }
