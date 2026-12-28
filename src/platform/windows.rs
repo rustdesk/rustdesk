@@ -2406,12 +2406,18 @@ oLink.Save
     .to_str()
     .unwrap_or("")
     .to_owned();
-    let result = std::process::Command::new("cscript")
+    let output = std::process::Command::new("cscript")
         .arg(&shortcut)
         .creation_flags(CREATE_NO_WINDOW)
         .output();
     allow_err!(std::fs::remove_file(shortcut));
-    result?;
+    let output = output?;
+    if !output.status.success() {
+        bail!(
+            "Failed to create Start Menu shortcut: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     Ok(())
 }
 
@@ -2456,12 +2462,18 @@ oLink.Save
     .to_str()
     .unwrap_or("")
     .to_owned();
-    let result = std::process::Command::new("cscript")
+    let output = std::process::Command::new("cscript")
         .arg(&shortcut)
         .creation_flags(CREATE_NO_WINDOW)
         .output();
     allow_err!(std::fs::remove_file(shortcut));
-    result?;
+    let output = output?;
+    if !output.status.success() {
+        bail!(
+            "Failed to create Start Menu shortcut: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     Ok(())
 }
 
