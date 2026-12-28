@@ -2420,7 +2420,14 @@ oLink.Save
 /// Search and the Start Menu app list even when the installer did not create one
 /// (e.g. portable mode, MSI installer, or the start-menu option was declined).
 pub fn create_start_menu_shortcut() -> ResultType<()> {
-    let exe = std::env::current_exe()?.to_str().unwrap_or("").to_owned();
+    let mut exe = std::env::current_exe()?.to_str().unwrap_or("").to_owned();
+    // Portable builds are launched via a launcher executable whose filename
+    // encodes the server settings; preserve it when creating the shortcut.
+    if let Ok(portable_exe) = std::env::var(PORTABLE_APPNAME_RUNTIME_ENV_KEY) {
+        if !portable_exe.is_empty() {
+            exe = portable_exe;
+        }
+    }
     if exe.is_empty() {
         bail!("Failed to get current executable path");
     }
