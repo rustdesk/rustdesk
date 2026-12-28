@@ -2347,6 +2347,7 @@ impl Connection<'_> {
                                     #[cfg(all(target_os = "linux", feature = "drm"))]
                                     if crate::platform::linux::is_login_screen_wayland()
                                         && crate::platform::linux::drm_capture_enabled()
+                                        && !crate::platform::linux::display_server_forced_x11()
                                     {
                                         return crate::platform::linux::drm_login_resolutions(d);
                                     }

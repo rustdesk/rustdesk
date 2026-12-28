@@ -1178,7 +1178,7 @@ const SERVER_COMPOSITOR_ENV_KEYS: [&str; 4] = [
     "DBUS_SESSION_BUS_ADDRESS",
 ];
 
-fn display_server_forced_x11() -> bool {
+pub(crate) fn display_server_forced_x11() -> bool {
     std::env::var("RUSTDESK_FORCED_DISPLAY_SERVER").as_deref() == Ok(DISPLAY_SERVER_X11)
 }
 
