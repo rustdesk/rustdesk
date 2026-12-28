@@ -1448,7 +1448,7 @@ class InputModel {
       }
     }
     _lastButtons = hasStaleButtonsOnMouseUp ? 0 : evt.buttons;
-    if (isDesktop && _relativeMouse.enabled.value && type == _kMouseEventUp) {
+    if ((isDesktop || isIOS) && _relativeMouse.enabled.value && type == _kMouseEventUp) {
       // A relative up can finish a press sent before the mode switch.
       _pressedMouseButtons &= ~buttons;
     }
