@@ -890,8 +890,9 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
 
     // Thread: Read from input pipe, parse messages, write data to PTY or handle control commands
     let exiting_clone = exiting.clone();
-    let pty_master_clone = pty_master.clone();
-    let input_thread = thread::spawn(move || {
+    // Weak: this thread is still blocked on the input pipe when the PTY has to be closed.
+    let pty_master_clone = Arc::downgrade(&pty_master);
+    thread::spawn(move || {
         let mut input_pipe = input_pipe;
         let mut header_buf = [0u8; MSG_HEADER_SIZE];
         let mut payload_buf = vec![0u8; 4096];
@@ -966,13 +967,15 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
                         let rows = u16::from_le_bytes([payload_buf[0], payload_buf[1]]);
                         let cols = u16::from_le_bytes([payload_buf[2], payload_buf[3]]);
                         log::debug!("Resize: {}x{}", cols, rows);
-                        if let Ok(master) = pty_master_clone.lock() {
-                            let _ = master.resize(PtySize {
-                                rows,
-                                cols,
-                                pixel_width: 0,
-                                pixel_height: 0,
-                            });
+                        if let Some(master) = pty_master_clone.upgrade() {
+                            if let Ok(master) = master.lock() {
+                                let _ = master.resize(PtySize {
+                                    rows,
+                                    cols,
+                                    pixel_width: 0,
+                                    pixel_height: 0,
+                                });
+                            }
                         }
                     }
                 }
@@ -987,14 +990,11 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
     });
 
     // Thread: Read from PTY, write to output pipe
-    let exiting_clone = exiting.clone();
     let output_thread = thread::spawn(move || {
         let mut output_pipe = output_pipe;
         let mut buf = vec![0u8; 4096];
+        // Not until `exiting`: the last output of the shell is still to be read then.
         loop {
-            if exiting_clone.load(Ordering::SeqCst) {
-                break;
-            }
             match pty_reader.read(&mut buf) {
                 Ok(0) => {
                     log::debug!("PTY EOF");
@@ -1020,6 +1020,7 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
             }
         }
         log::debug!("Output thread exiting");
+        output_pipe
     });
 
     // Wait for child process to exit
@@ -1028,15 +1029,17 @@ pub fn run_terminal_helper(args: &[String]) -> Result<()> {
 
     exiting.store(true, Ordering::SeqCst);
 
-    // Wait for threads
-    let _ = input_thread.join();
-    let _ = output_thread.join();
-
-    // pty_master will be dropped here, releasing PTY resources
+    // Closing the PTY is what ends the output, after the last of it has been read.
     drop(pty_master);
+    // The pipe stays open until this process ends, so that the service finds the exit code when the
+    // output ends.
+    let _output_pipe = output_thread.join();
 
+    // The input thread is not joined: it reads until the service closes the input pipe, and the
+    // service does that only when this process has ended.
     log::info!("Terminal helper exiting");
-    Ok(())
+    // The service takes the exit code of this process for the one of the shell.
+    std::process::exit(exit_status.map_or(1, |status| status.exit_code() as i32))
 }
 
 /// Read exactly `buf.len()` bytes from reader.
