@@ -3483,6 +3483,17 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("did not complete the key exchange"));
+
+        #[cfg(not(target_os = "ios"))]
+        {
+            let host = rendezvous_stub(serve).await;
+            let registering =
+                crate::RendezvousMediator::start_tcp(crate::server::new_for_test(), host).await;
+            assert!(registering
+                .unwrap_err()
+                .to_string()
+                .contains("did not complete the key exchange"));
+        }
     }
 
     #[tokio::test]
