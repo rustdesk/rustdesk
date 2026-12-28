@@ -40,6 +40,47 @@ pub struct Displays {
 // `kscreen-doctor -o` is known to hang when:
 // 1. On Archlinux, Both GNOME and KDE Plasma are installed.
 // 2. Run this command in a GNOME session.
+fn spawn_reader<R: std::io::Read + Send + 'static>(
+    mut pipe: R,
+) -> std::thread::JoinHandle<std::io::Result<Vec<u8>>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        pipe.read_to_end(&mut buf)?;
+        Ok(buf)
+    })
+}
+
+fn collect_reader(
+    handle: Option<std::thread::JoinHandle<std::io::Result<Vec<u8>>>>,
+    label: &str,
+    stream: &str,
+) -> Option<Vec<u8>> {
+    let Some(handle) = handle else {
+        return Some(Vec::new());
+    };
+    match handle.join() {
+        Ok(Ok(buf)) => Some(buf),
+        Ok(Err(err)) => {
+            warn!("Failed to read {} of '{}': {}", stream, label, err);
+            None
+        }
+        Err(_) => {
+            warn!("Reader thread for {} of '{}' panicked", stream, label);
+            None
+        }
+    }
+}
+
+fn finish_readers(
+    out: Option<std::thread::JoinHandle<std::io::Result<Vec<u8>>>>,
+    err: Option<std::thread::JoinHandle<std::io::Result<Vec<u8>>>>,
+    label: &str,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    let stdout = collect_reader(out, label, "stdout")?;
+    let stderr = collect_reader(err, label, "stderr")?;
+    Some((stdout, stderr))
+}
+
 fn run_with_timeout(
     program: &str,
     args: &[&str],
@@ -47,42 +88,15 @@ fn run_with_timeout(
     label: &str,
     report_failure: bool,
 ) -> Option<Output> {
-    use std::io::Read;
-
     let mut child = Command::new(program)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
-    let read_pipe = |pipe: Option<std::process::ChildStdout>| {
-        pipe.map(|mut pipe| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = pipe.read_to_end(&mut buf);
-                buf
-            })
-        })
-    };
-    let read_err_pipe = |pipe: Option<std::process::ChildStderr>| {
-        pipe.map(|mut pipe| {
-            std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = pipe.read_to_end(&mut buf);
-                buf
-            })
-        })
-    };
     // Drain both pipes while the child runs; otherwise a full pipe blocks it until the timeout.
-    let out_reader = read_pipe(child.stdout.take());
-    let err_reader = read_err_pipe(child.stderr.take());
-    let collect = |out: Option<std::thread::JoinHandle<Vec<u8>>>,
-                   err: Option<std::thread::JoinHandle<Vec<u8>>>| {
-        (
-            out.map_or_else(Vec::new, |h| h.join().unwrap_or_default()),
-            err.map_or_else(Vec::new, |h| h.join().unwrap_or_default()),
-        )
-    };
+    let out_reader = child.stdout.take().map(spawn_reader);
+    let err_reader = child.stderr.take().map(spawn_reader);
 
     let start = Instant::now();
     loop {
@@ -97,7 +111,7 @@ fn run_with_timeout(
             if let Err(e) = child.wait() {
                 warn!("Failed to wait for child process for '{}': {}", label, e);
             }
-            let _ = collect(out_reader, err_reader);
+            let _ = finish_readers(out_reader, err_reader, label);
             return None;
         }
         std::thread::sleep(Duration::from_millis(30));
@@ -105,12 +119,13 @@ fn run_with_timeout(
 
     let status = match child.wait() {
         Ok(status) => status,
-        Err(_) => {
-            let _ = collect(out_reader, err_reader);
+        Err(err) => {
+            warn!("Failed to wait for child process for '{}': {}", label, err);
+            let _ = finish_readers(out_reader, err_reader, label);
             return None;
         }
     };
-    let (stdout, stderr) = collect(out_reader, err_reader);
+    let (stdout, stderr) = finish_readers(out_reader, err_reader, label)?;
     let output = Output {
         status,
         stdout,
