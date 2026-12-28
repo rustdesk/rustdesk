@@ -2,8 +2,14 @@ use hbb_common::regex::Regex;
 use lazy_static::lazy_static;
 use std::sync::Mutex;
 use std::{
+    io::{ErrorKind, Read},
+    os::unix::io::AsRawFd,
     process::{Command, Output, Stdio},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 use tracing::warn;
@@ -41,52 +47,94 @@ pub struct Displays {
 // `kscreen-doctor -o` is known to hang when:
 // 1. On Archlinux, Both GNOME and KDE Plasma are installed.
 // 2. Run this command in a GNOME session.
-fn spawn_reader<R: std::io::Read + Send + 'static>(
-    mut pipe: R,
-) -> std::thread::JoinHandle<std::io::Result<Vec<u8>>> {
-    std::thread::spawn(move || {
+struct Reader {
+    stop: Arc<AtomicBool>,
+    handle: JoinHandle<std::io::Result<Vec<u8>>>,
+}
+
+fn spawn_reader<R: Read + AsRawFd + Send + 'static>(mut pipe: R, label: &str) -> Reader {
+    let fd = pipe.as_raw_fd();
+    unsafe {
+        let flags = hbb_common::libc::fcntl(fd, hbb_common::libc::F_GETFL);
+        if flags < 0 {
+            warn!(
+                "Failed to query pipe flags for '{}': {}",
+                label,
+                std::io::Error::last_os_error()
+            );
+        } else if hbb_common::libc::fcntl(
+            fd,
+            hbb_common::libc::F_SETFL,
+            flags | hbb_common::libc::O_NONBLOCK,
+        ) < 0
+        {
+            warn!(
+                "Failed to set pipe nonblocking for '{}': {}",
+                label,
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop.clone();
+    // The nonblocking reader polls `stop`, so a timed-out collector can always join it and
+    // close the pipe instead of leaking a thread and descriptor behind a surviving writer.
+    let handle = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        pipe.read_to_end(&mut buf)?;
+        let mut chunk = [0u8; 8192];
+        loop {
+            if stop_flag.load(Ordering::Acquire) {
+                break;
+            }
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => return Err(err),
+            }
+        }
         Ok(buf)
-    })
+    });
+    Reader { stop, handle }
 }
 
 fn collect_reader(
-    handle: Option<std::thread::JoinHandle<std::io::Result<Vec<u8>>>>,
+    reader: Option<Reader>,
     label: &str,
     stream: &str,
     deadline: Instant,
 ) -> Option<Vec<u8>> {
-    let Some(mut handle) = handle else {
+    let Some(reader) = reader else {
         return Some(Vec::new());
     };
-    loop {
-        if handle.is_finished() {
-            return match handle.join() {
-                Ok(Ok(buf)) => Some(buf),
-                Ok(Err(err)) => {
-                    warn!("Failed to read {} of '{}': {}", stream, label, err);
-                    None
-                }
-                Err(_) => {
-                    warn!("Reader thread for {} of '{}' panicked", stream, label);
-                    None
-                }
-            };
-        }
+    while !reader.handle.is_finished() {
         if Instant::now() >= deadline {
-            // A process that escaped the group can still hold the write end. Detach the reader
-            // instead of blocking the display-cache lock forever.
+            reader.stop.store(true, Ordering::Release);
+            let _ = reader.handle.join();
             warn!("Timed out collecting {} of '{}'", stream, label);
             return None;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    match reader.handle.join() {
+        Ok(Ok(buf)) => Some(buf),
+        Ok(Err(err)) => {
+            warn!("Failed to read {} of '{}': {}", stream, label, err);
+            None
+        }
+        Err(_) => {
+            warn!("Reader thread for {} of '{}' panicked", stream, label);
+            None
+        }
+    }
 }
 
 fn finish_readers(
-    out: Option<std::thread::JoinHandle<std::io::Result<Vec<u8>>>>,
-    err: Option<std::thread::JoinHandle<std::io::Result<Vec<u8>>>>,
+    out: Option<Reader>,
+    err: Option<Reader>,
     label: &str,
 ) -> Option<(Vec<u8>, Vec<u8>)> {
     let deadline = Instant::now() + READER_DRAIN_TIMEOUT;
@@ -122,13 +170,14 @@ fn run_with_timeout(
         }
     };
     // Drain both pipes while the child runs; otherwise a full pipe blocks it until the timeout.
-    let out_reader = child.stdout.take().map(spawn_reader);
-    let err_reader = child.stderr.take().map(spawn_reader);
+    let out_reader = child.stdout.take().map(|pipe| spawn_reader(pipe, label));
+    let err_reader = child.stderr.take().map(|pipe| spawn_reader(pipe, label));
 
     let start = Instant::now();
     loop {
         if let Ok(Some(_)) = child.try_wait() {
-            kill_group();
+            // The leader is already reaped here, so its numeric PGID may have been reused by an
+            // unrelated process group. Leave surviving writers to the bounded reader timeout.
             break;
         }
         if start.elapsed() >= timeout {
