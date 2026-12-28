@@ -1556,7 +1556,7 @@ pub fn start_os_service() {
         }
         desktop.refresh(&uinput_fallback);
         #[cfg(feature = "drm")]
-        if drm_capture_enabled() && is_greeter_context(&desktop) {
+        if drm_capture_enabled() && is_greeter_login(&desktop, display_server_forced_x11()) {
             clear_service_compositor_env();
         }
         update_active_user_lookup_cache(&desktop);
