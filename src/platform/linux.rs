@@ -1209,7 +1209,7 @@ fn try_start_server_(desktop: Option<&Desktop>) -> ResultType<Option<Child>> {
 
             append_audio_latency_envs(&mut envs, |key| std::env::var(key).ok());
             #[cfg(feature = "drm")]
-            if desktop.is_login_wayland() && drm_capture_enabled() {
+            if drm_capture_enabled() && (desktop.is_login_wayland() || desktop.is_tty_greeter()) {
                 envs.push((ENV_DRM_CAPTURE, "Y".to_owned()));
             }
 
@@ -2584,6 +2584,21 @@ pub fn resolutions(name: &str) -> Vec<Resolution> {
     v
 }
 
+/// Resolutions for a DRM Wayland login screen come from the DRM display itself: X11/xrandr is
+/// not available there, and its stale environment must not stall the login handshake.
+#[cfg(feature = "drm")]
+pub fn drm_login_resolutions(display: &DisplayInfo) -> Vec<Resolution> {
+    if display.width > 0 && display.height > 0 {
+        vec![Resolution {
+            width: display.width,
+            height: display.height,
+            ..Default::default()
+        }]
+    } else {
+        vec![]
+    }
+}
+
 pub fn current_resolution(name: &str) -> ResultType<Resolution> {
     let xrandr_output = run_cmds("xrandr --query | tr -s ' '")?;
     let re = Regex::new(&get_xrandr_conn_pat(name))?;
@@ -2725,6 +2740,19 @@ mod desktop {
             self.protocol == DISPLAY_SERVER_WAYLAND
         }
 
+        #[cfg(feature = "drm")]
+        #[inline]
+        pub fn is_tty_greeter(&self) -> bool {
+            self.tty_greeter
+        }
+
+        fn clear_compositor_env(&mut self) {
+            self.display.clear();
+            self.xauth.clear();
+            self.wl_display.clear();
+            self.dbus.clear();
+        }
+
         pub(super) fn take_uinput_restart(
             &self,
             input: &mut uinput_session::SessionChanges,
@@ -2791,10 +2819,7 @@ mod desktop {
                 && super::has_wayland_socket(&self.uid)
             {
                 self.protocol = DISPLAY_SERVER_WAYLAND.to_owned();
-                self.display.clear();
-                self.xauth.clear();
-                self.wl_display.clear();
-                self.dbus.clear();
+                self.clear_compositor_env();
             }
         }
 
@@ -3181,12 +3206,14 @@ mod desktop {
                     // `Type=tty` names no display server, and the fallback above read this
                     // service's own environment: only a compositor socket makes it Wayland.
                     self.protocol = DISPLAY_SERVER_X11.to_owned();
+                    // The compositor socket may not exist yet; never carry the previous user's
+                    // X11/Wayland/session-bus variables into a greeter `--server` meanwhile.
+                    self.clear_compositor_env();
                 }
                 self.adopt_wayland_tty_greeter();
             }
             if self.is_login_wayland() {
-                self.display = "".to_owned();
-                self.xauth = "".to_owned();
+                self.clear_compositor_env();
                 // Resolve HOME even on this path. Upstream returned without it because nothing then
                 // consumed a login-Wayland Desktop, but the drm build starts a `--server` as the
                 // greeter uid here, and a child with no HOME has nowhere to put its config. The
@@ -3205,6 +3232,12 @@ mod desktop {
                 if super::drm_capture_enabled() {
                     self.get_home();
                 }
+                return;
+            }
+
+            #[cfg(feature = "drm")]
+            if super::drm_capture_enabled() && self.tty_greeter {
+                self.get_home();
                 return;
             }
 
@@ -3319,6 +3352,41 @@ mod desktop {
             let greeter = session("0", "gdm", DISPLAY_SERVER_WAYLAND);
             assert_eq!(greeter.root_server_session(), Some(""));
             assert!(greeter.uses_service_environment());
+        }
+
+        #[test]
+        fn greeter_drops_previous_users_compositor_env() {
+            let mut desktop = Desktop {
+                display: ":0".into(),
+                xauth: "/home/carlos/.Xauthority".into(),
+                wl_display: "wayland-1".into(),
+                dbus: "unix:path=/run/user/1000/bus".into(),
+                ..Desktop::default()
+            };
+            desktop.clear_compositor_env();
+            assert!(desktop.display.is_empty());
+            assert!(desktop.xauth.is_empty());
+            assert!(desktop.wl_display.is_empty());
+            assert!(desktop.dbus.is_empty());
+        }
+
+        #[cfg(feature = "drm")]
+        #[test]
+        fn drm_login_resolutions_use_display_size_without_xrandr() {
+            let display = DisplayInfo {
+                width: 1600,
+                height: 900,
+                ..Default::default()
+            };
+            assert_eq!(
+                drm_login_resolutions(&display),
+                vec![Resolution {
+                    width: 1600,
+                    height: 900,
+                    ..Default::default()
+                }]
+            );
+            assert!(drm_login_resolutions(&DisplayInfo::default()).is_empty());
         }
     }
 }
