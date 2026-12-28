@@ -18,6 +18,7 @@ static MISSING_LOGICAL_SIZE_WARNED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(1000);
+const READER_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 // drm builds only: an unnamed-endpoint failure there forks the probe child, and the pollers
 // turn every few hundred milliseconds. Every other failure is one cheap in-process error.
@@ -54,20 +55,32 @@ fn collect_reader(
     handle: Option<std::thread::JoinHandle<std::io::Result<Vec<u8>>>>,
     label: &str,
     stream: &str,
+    deadline: Instant,
 ) -> Option<Vec<u8>> {
-    let Some(handle) = handle else {
+    let Some(mut handle) = handle else {
         return Some(Vec::new());
     };
-    match handle.join() {
-        Ok(Ok(buf)) => Some(buf),
-        Ok(Err(err)) => {
-            warn!("Failed to read {} of '{}': {}", stream, label, err);
-            None
+    loop {
+        if handle.is_finished() {
+            return match handle.join() {
+                Ok(Ok(buf)) => Some(buf),
+                Ok(Err(err)) => {
+                    warn!("Failed to read {} of '{}': {}", stream, label, err);
+                    None
+                }
+                Err(_) => {
+                    warn!("Reader thread for {} of '{}' panicked", stream, label);
+                    None
+                }
+            };
         }
-        Err(_) => {
-            warn!("Reader thread for {} of '{}' panicked", stream, label);
-            None
+        if Instant::now() >= deadline {
+            // A process that escaped the group can still hold the write end. Detach the reader
+            // instead of blocking the display-cache lock forever.
+            warn!("Timed out collecting {} of '{}'", stream, label);
+            return None;
         }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -76,8 +89,9 @@ fn finish_readers(
     err: Option<std::thread::JoinHandle<std::io::Result<Vec<u8>>>>,
     label: &str,
 ) -> Option<(Vec<u8>, Vec<u8>)> {
-    let stdout = collect_reader(out, label, "stdout")?;
-    let stderr = collect_reader(err, label, "stderr")?;
+    let deadline = Instant::now() + READER_DRAIN_TIMEOUT;
+    let stdout = collect_reader(out, label, "stdout", deadline)?;
+    let stderr = collect_reader(err, label, "stderr", deadline)?;
     Some((stdout, stderr))
 }
 
@@ -88,12 +102,20 @@ fn run_with_timeout(
     label: &str,
     report_failure: bool,
 ) -> Option<Output> {
+    use std::os::unix::process::CommandExt;
     let mut child = Command::new(program)
         .args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Own process group, so a timeout also kills any descendants that inherited the pipes.
+        .process_group(0)
         .spawn()
         .ok()?;
+    let child_pgid = child.id() as hbb_common::libc::pid_t;
+    let kill_group = || unsafe {
+        let _ = hbb_common::libc::kill(-child_pgid, hbb_common::libc::SIGKILL);
+    };
     // Drain both pipes while the child runs; otherwise a full pipe blocks it until the timeout.
     let out_reader = child.stdout.take().map(spawn_reader);
     let err_reader = child.stderr.take().map(spawn_reader);
@@ -101,13 +123,15 @@ fn run_with_timeout(
     let start = Instant::now();
     loop {
         if let Ok(Some(_)) = child.try_wait() {
+            kill_group();
             break;
         }
         if start.elapsed() >= timeout {
             warn!("{} command timed out after {:?}", label, timeout);
-            if let Err(e) = child.kill() {
-                warn!("Failed to kill child process for '{}': {}", label, e);
-            }
+            kill_group();
+            // The group signal normally takes the child too; target it separately in case it
+            // left its group, then reap it so the reader cleanup below cannot hang on it.
+            let _ = child.kill();
             if let Err(e) = child.wait() {
                 warn!("Failed to wait for child process for '{}': {}", label, e);
             }
@@ -586,6 +610,23 @@ mod tests {
         )
         .expect("command filling its stdout pipe must not time out");
         assert_eq!(output.stdout.len(), 200000);
+    }
+
+    #[test]
+    fn run_with_timeout_kills_descendants_and_bounds_reader_cleanup() {
+        let start = Instant::now();
+        let output = run_with_timeout(
+            "sh",
+            &["-c", "sleep 10 & wait"],
+            Duration::from_millis(100),
+            "descendant-test",
+            true,
+        );
+        assert!(output.is_none());
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "a descendant holding the output pipe must not block reader cleanup"
+        );
     }
 
     fn display(

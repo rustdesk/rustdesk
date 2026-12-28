@@ -403,7 +403,9 @@ pub fn is_login_screen_wayland() -> bool {
     if drm_capture_enabled() && is_wayland_tty_greeter(&values[0], &values[2]) {
         return true;
     }
-    is_gdm_user(&values[1]) && get_display_server_of_session(&values[0]) == DISPLAY_SERVER_WAYLAND
+    is_gdm_user(&values[1])
+        && !display_server_forced_x11()
+        && get_display_server_of_session(&values[0]) == DISPLAY_SERVER_WAYLAND
 }
 
 /// greetd starts its greeter with no `XDG_SESSION_TYPE`, so logind records the session as
@@ -1228,7 +1230,10 @@ fn compositor_env_with(
         }
     }
     let unset = if is_greeter_context(desktop) {
-        SERVER_COMPOSITOR_ENV_KEYS.to_vec()
+        SERVER_COMPOSITOR_ENV_KEYS
+            .into_iter()
+            .filter(|key| !(forced_x11 && matches!(*key, "DISPLAY" | "XAUTHORITY")))
+            .collect()
     } else {
         vec![]
     };
@@ -3455,11 +3460,15 @@ mod desktop {
             let check = |desktop: &Desktop, forced_x11: bool, keeps_env: bool| {
                 let (envs, unset) = super::super::compositor_env_with(desktop, forced_x11);
                 assert_eq!(envs, if keeps_env { env_values.clone() } else { vec![] });
-                if super::super::is_greeter_context(desktop) {
-                    assert_eq!(unset, super::super::SERVER_COMPOSITOR_ENV_KEYS);
+                let expected_unset = if !super::super::is_greeter_context(desktop) {
+                    &[]
+                } else if forced_x11 {
+                    // Forced X11 keeps an inherited endpoint as a fallback for discovery gaps.
+                    &["WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"][..]
                 } else {
-                    assert!(unset.is_empty());
-                }
+                    &super::super::SERVER_COMPOSITOR_ENV_KEYS[..]
+                };
+                assert_eq!(unset, expected_unset);
             };
 
             // A Wayland login screen drops the compositor env unless X11 is forced.
