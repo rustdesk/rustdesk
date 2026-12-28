@@ -1480,6 +1480,10 @@ class RustdeskImpl {
     throw UnimplementedError("mainCreateShortcut");
   }
 
+  Future<void> mainCreateStartMenuShortcut({dynamic hint}) {
+    throw UnimplementedError("mainCreateStartMenuShortcut");
+  }
+
   Future<void> cmSendChat(
       {required int connId, required String msg, dynamic hint}) {
     throw UnimplementedError("cmSendChat");

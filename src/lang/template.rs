@@ -156,7 +156,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Installation Path", ""),
         ("Create start menu shortcuts", ""),
         ("Create desktop icon", ""),
-        ("Create Start Menu shortcut", ""),
         ("agreement_tip", ""),
         ("Accept and Install", ""),
         ("End-user license agreement", ""),
@@ -849,5 +848,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Take over", ""),
         ("mcp-server-tip", ""),
         ("An MCP client wants to connect to {} and take initial control. Your input is blocked until you take over. Allow?", ""),
+        ("Create Start menu shortcut", ""),
     ].iter().cloned().collect();
 }
