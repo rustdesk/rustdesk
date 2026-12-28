@@ -2503,15 +2503,19 @@ pub mod sessions {
         #[test]
         fn first_pending_print_confirmation_wins() {
             let session = FlutterSession::default();
-            let (tx, rx) = mpsc::unbounded_channel();
+            let (tx, mut rx) = mpsc::unbounded_channel();
             *session.sender.write().unwrap() = Some(tx);
             for (name, scale) in [("A", "90"), ("B", "actual")] {
                 let printer = (name.into(), scale.into());
                 session.printer_response_with_scale(1, "page.xps".into(), printer);
             }
-            let job = session.printer_jobs.write().unwrap().remove(&1);
-            assert_eq!(job, Some(("A".into(), "90".into())));
-            assert_eq!(rx.len(), 1);
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Data::SendFiles((1, base::fs::JobType::Printer, path, .., true))) if path == "page.xps"
+            ));
+            assert!(rx.is_empty());
+            let jobs = session.printer_jobs.read().unwrap();
+            assert_eq!(jobs.get(&1), Some(&("A".into(), "90".into())));
         }
     }
 }
