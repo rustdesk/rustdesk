@@ -2097,6 +2097,12 @@ mod tests {
                 privacy_mode: false,
             })
             .await?;
+        time::timeout(time::Duration::from_secs(10), async {
+            while get_clients_length() == 0 {
+                time::sleep(time::Duration::from_millis(1)).await;
+            }
+        })
+        .await?;
         assert!(!window_closes().await, "logged in");
         drop(session);
         time::timeout(time::Duration::from_secs(10), async {
