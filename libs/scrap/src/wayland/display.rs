@@ -113,8 +113,13 @@ fn run_with_timeout(
         .spawn()
         .ok()?;
     let child_pgid = child.id() as hbb_common::libc::pid_t;
-    let kill_group = || unsafe {
-        let _ = hbb_common::libc::kill(-child_pgid, hbb_common::libc::SIGKILL);
+    let kill_group = || {
+        if unsafe { hbb_common::libc::kill(-child_pgid, hbb_common::libc::SIGKILL) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(hbb_common::libc::ESRCH) {
+                warn!("Failed to kill process group for '{}': {}", label, err);
+            }
+        }
     };
     // Drain both pipes while the child runs; otherwise a full pipe blocks it until the timeout.
     let out_reader = child.stdout.take().map(spawn_reader);
@@ -131,7 +136,11 @@ fn run_with_timeout(
             kill_group();
             // The group signal normally takes the child too; target it separately in case it
             // left its group, then reap it so the reader cleanup below cannot hang on it.
-            let _ = child.kill();
+            if let Err(e) = child.kill() {
+                if e.raw_os_error() != Some(hbb_common::libc::ESRCH) {
+                    warn!("Failed to kill child process for '{}': {}", label, e);
+                }
+            }
             if let Err(e) = child.wait() {
                 warn!("Failed to wait for child process for '{}': {}", label, e);
             }

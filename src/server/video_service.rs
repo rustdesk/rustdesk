@@ -1447,6 +1447,7 @@ fn try_broadcast_display_changed(
     Ok(())
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn monitor_resolutions(display: &DisplayInfo) -> Vec<Resolution> {
     #[cfg(all(target_os = "linux", feature = "drm"))]
     if crate::platform::linux::is_login_screen_wayland()
