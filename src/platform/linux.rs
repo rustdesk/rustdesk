@@ -1178,39 +1178,65 @@ const SERVER_COMPOSITOR_ENV_KEYS: [&str; 4] = [
     "DBUS_SESSION_BUS_ADDRESS",
 ];
 
-fn is_greeter_login(desktop: &Desktop) -> bool {
+fn display_server_forced_x11() -> bool {
+    std::env::var("RUSTDESK_FORCED_DISPLAY_SERVER").as_deref() == Ok(DISPLAY_SERVER_X11)
+}
+
+/// A login that the DRM capture path serves: a Wayland greeter and X11 not forced by the operator.
+fn is_greeter_login(desktop: &Desktop, forced_x11: bool) -> bool {
+    !forced_x11 && desktop.is_login_wayland()
+}
+
+/// Any greeter session whose child must not inherit the service process's compositor variables.
+fn is_greeter_context(desktop: &Desktop) -> bool {
     if desktop.is_login_wayland() {
         return true;
     }
     #[cfg(feature = "drm")]
-    if desktop.is_tty_greeter()
-        && std::env::var("RUSTDESK_FORCED_DISPLAY_SERVER").as_deref() != Ok(DISPLAY_SERVER_X11)
-    {
+    if desktop.is_tty_greeter() {
         return true;
     }
     false
 }
 
+fn clear_service_compositor_env() {
+    for key in SERVER_COMPOSITOR_ENV_KEYS {
+        std::env::remove_var(key);
+    }
+}
+
 /// Compositor variables handed to a `--server`, and the keys removed from the environment it
-/// would otherwise inherit. A greeter must not see the previous session's X11/Wayland/bus.
-fn compositor_env(desktop: &Desktop) -> (Vec<(&'static str, String)>, Vec<&'static str>) {
-    if is_greeter_login(desktop) {
-        return (vec![], SERVER_COMPOSITOR_ENV_KEYS.to_vec());
-    }
+/// would otherwise inherit. A greeter must not see the previous session's X11/Wayland/bus, while
+/// an X11-selected or not-yet-adopted greeter keeps its freshly discovered endpoint.
+fn compositor_env_with(
+    desktop: &Desktop,
+    forced_x11: bool,
+) -> (Vec<(&'static str, String)>, Vec<&'static str>) {
     let mut envs = vec![];
-    if !desktop.display.is_empty() {
-        envs.push(("DISPLAY", desktop.display.clone()));
+    if !is_greeter_login(desktop, forced_x11) {
+        if !desktop.display.is_empty() {
+            envs.push(("DISPLAY", desktop.display.clone()));
+        }
+        if !desktop.xauth.is_empty() {
+            envs.push(("XAUTHORITY", desktop.xauth.clone()));
+        }
+        if !desktop.wl_display.is_empty() {
+            envs.push(("WAYLAND_DISPLAY", desktop.wl_display.clone()));
+        }
+        if !desktop.dbus.is_empty() {
+            envs.push(("DBUS_SESSION_BUS_ADDRESS", desktop.dbus.clone()));
+        }
     }
-    if !desktop.xauth.is_empty() {
-        envs.push(("XAUTHORITY", desktop.xauth.clone()));
-    }
-    if !desktop.wl_display.is_empty() {
-        envs.push(("WAYLAND_DISPLAY", desktop.wl_display.clone()));
-    }
-    if !desktop.dbus.is_empty() {
-        envs.push(("DBUS_SESSION_BUS_ADDRESS", desktop.dbus.clone()));
-    }
-    (envs, vec![])
+    let unset = if is_greeter_context(desktop) {
+        SERVER_COMPOSITOR_ENV_KEYS.to_vec()
+    } else {
+        vec![]
+    };
+    (envs, unset)
+}
+
+fn compositor_env(desktop: &Desktop) -> (Vec<(&'static str, String)>, Vec<&'static str>) {
+    compositor_env_with(desktop, display_server_forced_x11())
 }
 
 #[inline]
@@ -1239,7 +1265,7 @@ fn try_start_server_(desktop: Option<&Desktop>) -> ResultType<Option<Child>> {
 
             append_audio_latency_envs(&mut envs, |key| std::env::var(key).ok());
             #[cfg(feature = "drm")]
-            if drm_capture_enabled() && is_greeter_login(desktop) {
+            if drm_capture_enabled() && is_greeter_login(desktop, display_server_forced_x11()) {
                 envs.push((ENV_DRM_CAPTURE, "Y".to_owned()));
             }
 
@@ -1529,6 +1555,10 @@ pub fn start_os_service() {
             force_stop_server();
         }
         desktop.refresh(&uinput_fallback);
+        #[cfg(feature = "drm")]
+        if drm_capture_enabled() && is_greeter_context(&desktop) {
+            clear_service_compositor_env();
+        }
         update_active_user_lookup_cache(&desktop);
 
         // Duplicate logic here with should_start_server.
@@ -2066,10 +2096,10 @@ where
         // -E is required to preserve env
         args.insert(0, "-E");
         let mut sudo = Command::new("sudo");
-        sudo.envs(envs);
         for key in unset {
             sudo.env_remove(key);
         }
+        sudo.envs(envs);
         let task = sudo.args(args).spawn()?;
         Ok(Some(task))
     } else {
@@ -3268,7 +3298,7 @@ mod desktop {
                 }
                 self.adopt_wayland_tty_greeter();
             }
-            if self.is_login_wayland() {
+            if self.is_login_wayland() && !super::display_server_forced_x11() {
                 self.clear_compositor_env();
                 // Resolve HOME even on this path. Upstream returned without it because nothing then
                 // consumed a login-Wayland Desktop, but the drm build starts a `--server` as the
@@ -3288,16 +3318,6 @@ mod desktop {
                 if super::drm_capture_enabled() {
                     self.get_home();
                 }
-                return;
-            }
-
-            #[cfg(feature = "drm")]
-            if super::drm_capture_enabled()
-                && self.tty_greeter
-                && std::env::var("RUSTDESK_FORCED_DISPLAY_SERVER").as_deref()
-                    != Ok(DISPLAY_SERVER_X11)
-            {
-                self.get_home();
                 return;
             }
 
@@ -3416,7 +3436,7 @@ mod desktop {
 
         #[test]
         fn greeter_launch_builds_no_compositor_env_and_unsets_inherited_ones() {
-            let stale = |username: &str, uid: &str, protocol: &str| Desktop {
+            let session = |username: &str, uid: &str, protocol: &str| Desktop {
                 username: username.into(),
                 uid: uid.into(),
                 protocol: protocol.into(),
@@ -3426,33 +3446,47 @@ mod desktop {
                 dbus: "unix:path=/run/user/1000/bus".into(),
                 ..Desktop::default()
             };
-            let check_greeter = |desktop: &Desktop| {
-                let (envs, unset) = super::super::compositor_env(desktop);
-                assert!(envs.is_empty());
-                assert_eq!(unset, super::super::SERVER_COMPOSITOR_ENV_KEYS);
+            let env_values = vec![
+                ("DISPLAY", ":0".to_owned()),
+                ("XAUTHORITY", "/home/carlos/.Xauthority".to_owned()),
+                ("WAYLAND_DISPLAY", "wayland-1".to_owned()),
+                ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus".to_owned()),
+            ];
+            let check = |desktop: &Desktop, forced_x11: bool, keeps_env: bool| {
+                let (envs, unset) = super::super::compositor_env_with(desktop, forced_x11);
+                assert_eq!(envs, if keeps_env { env_values.clone() } else { vec![] });
+                if super::super::is_greeter_context(desktop) {
+                    assert_eq!(unset, super::super::SERVER_COMPOSITOR_ENV_KEYS);
+                } else {
+                    assert!(unset.is_empty());
+                }
             };
-            check_greeter(&stale("gdm", "42", DISPLAY_SERVER_WAYLAND));
+
+            // A Wayland login screen drops the compositor env unless X11 is forced.
+            let wl_login = session("gdm", "42", DISPLAY_SERVER_WAYLAND);
+            check(&wl_login, false, false);
+            check(&wl_login, true, true);
+
             #[cfg(feature = "drm")]
             {
-                let greeter = Desktop {
+                // A greetd tty greeter keeps its discovered X11 env until Wayland is adopted.
+                let x11_greeter = Desktop {
                     tty_greeter: true,
-                    ..stale("greeter", "471", DISPLAY_SERVER_X11)
+                    ..session("greeter", "51", DISPLAY_SERVER_X11)
                 };
-                check_greeter(&greeter);
+                check(&x11_greeter, false, true);
+                check(&x11_greeter, true, true);
+                let wl_greeter = Desktop {
+                    tty_greeter: true,
+                    ..session("greeter", "51", DISPLAY_SERVER_WAYLAND)
+                };
+                check(&wl_greeter, false, false);
             }
 
-            let user = stale("carlos", "1000", DISPLAY_SERVER_WAYLAND);
-            let (envs, unset) = super::super::compositor_env(&user);
-            assert!(unset.is_empty());
-            assert_eq!(
-                envs,
-                vec![
-                    ("DISPLAY", ":0".to_owned()),
-                    ("XAUTHORITY", "/home/carlos/.Xauthority".to_owned()),
-                    ("WAYLAND_DISPLAY", "wayland-1".to_owned()),
-                    ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus".to_owned()),
-                ]
-            );
+            // A normal user session keeps its compositor env.
+            let user = session("carlos", "1000", DISPLAY_SERVER_WAYLAND);
+            check(&user, false, true);
+            check(&user, true, true);
         }
 
         #[cfg(feature = "drm")]
