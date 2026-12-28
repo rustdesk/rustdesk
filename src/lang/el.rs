@@ -125,7 +125,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Good image quality", "Καλή ποιότητα εικόνας"),
         ("Balanced", "Ισορροπημένη"),
         ("Optimize reaction time", "Βελτιστοποίηση απόκρισης"),
-        ("Custom", "Προσαρμοσμένη ποιότητας εικόνας"),
+        ("Custom", "Προσαρμοσμένη"),
         ("Show remote cursor", "Εμφάνιση απομακρυσμένου κέρσορα"),
         ("Show quality monitor", "Εμφάνιση παρακολούθησης ποιότητας σύνδεσης"),
         ("Disable clipboard", "Απενεργοποίηση προχείρου"),
