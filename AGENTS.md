@@ -179,6 +179,14 @@ Before considering any implementation complete, perform a minimization pass over
 * Before finalizing, explicitly report the regression surface: list the existing files and existing runtime paths whose behavior changed, and explain why each change is unavoidable.
 * During review, treat an unnecessarily modified legacy path as a review finding even if tests pass and the rewritten behavior appears equivalent.
 
+### Reproduce a review finding before changing code
+
+* A finding is a claim, whoever made it. Before changing code for it, run the sequence it describes on the PR and on master, and count the results.
+* If nothing fails, check in the log that the run really took the path the finding describes. Then leave the code alone and put the numbers in the PR.
+* If it fails, decide by the consequence and by how often it happens, compared with master.
+* If it cannot be run, say so in the PR and decide from the code. Not reproduced is not the same as impossible: a crash, data loss or a security problem that is certain from the code is still fixed.
+* For a finding about a test, break the code on purpose and see whether the test fails.
+
 ### Corner cases raised in review
 
 A refactor added to cover a corner case rarely converges. Each new counter, timestamp, cache or eviction/expiry rule interacts with state that existing code relies on, and the next review round finds the problems it introduced.
