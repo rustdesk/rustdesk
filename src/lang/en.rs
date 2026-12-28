@@ -300,7 +300,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("ip_blacklist_tip", "Blocked IPs and CIDR subnets are denied even if whitelisted."),
         ("mcp-server-tip", "Let MCP clients such as Claude control remote computers through RustDesk. The client starts RustDesk with --mcp; no network port is opened. Every connection and control request needs your approval."),
 
-        ("Create Start Menu shortcut", ""),
     ].iter().cloned().collect();
 }
 

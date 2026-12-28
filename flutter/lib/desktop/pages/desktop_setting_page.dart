@@ -738,7 +738,7 @@ class _GeneralState extends State<_General> {
               await bind.mainCreateStartMenuShortcut();
               showToast(translate('Successful'));
             },
-            child: Text(translate('Create Start Menu shortcut')),
+            child: Text(translate('Create Start menu shortcut')),
           ),
         ),
       );
