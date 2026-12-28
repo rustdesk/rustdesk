@@ -829,6 +829,10 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
     }
 
     async fn ipc_task(stream: Connection, cm: ConnectionManager<T>) {
+        #[cfg(windows)]
+        if !ipc::authorize_windows_cm_client(&stream).await {
+            return;
+        }
         log::debug!("ipc task begin");
         let (tx, rx) = mpsc::unbounded_channel::<Data>();
         let mut task_runner = Self {
