@@ -441,7 +441,12 @@ fn close_pty(pty_pair: portable_pty::PtyPair) -> bool {
         events: 0,
         revents: 0,
     };
-    unsafe { poll(&mut state, 1, 0) };
+    if unsafe { poll(&mut state, 1, 0) } < 0 {
+        log::warn!(
+            "Failed to poll the PTY: {}",
+            std::io::Error::last_os_error()
+        );
+    }
     state.revents & POLLHUP == 0
 }
 
