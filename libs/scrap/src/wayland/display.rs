@@ -138,9 +138,9 @@ fn finish_readers(
     label: &str,
 ) -> Option<(Vec<u8>, Vec<u8>)> {
     let deadline = Instant::now() + READER_DRAIN_TIMEOUT;
-    let stdout = collect_reader(out, label, "stdout", deadline)?;
-    let stderr = collect_reader(err, label, "stderr", deadline)?;
-    Some((stdout, stderr))
+    let stdout = collect_reader(out, label, "stdout", deadline);
+    let stderr = collect_reader(err, label, "stderr", deadline);
+    Some((stdout?, stderr?))
 }
 
 fn run_with_timeout(
