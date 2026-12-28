@@ -39,7 +39,7 @@ const MAX_SIGWINCH_PHASE_ATTEMPTS: u8 = 3; // Max attempts per SIGWINCH phase be
 /// Output waiting in the connection above which the terminals are not read, so that a program
 /// printing faster than the link waits instead of filling the memory.
 const MAX_UNSENT_BYTES: usize = 64 * 1024;
-/// Rounds in which a terminal is still read when only one of the two ends that close it has come:
+/// Rounds in which a terminal is still read when only one of the two ends that close it can come:
 /// on Linux a background job can keep the output open after the shell exited.
 const EXIT_DRAIN_ROUNDS: u8 = 10;
 
@@ -199,26 +199,31 @@ fn get_or_create_service(
     // Ensure cleanup task is running
     ensure_cleanup_task();
 
-    let mut service = service.lock().unwrap();
-    service.reset_status(is_persistent);
+    let current = {
+        let mut service = service.lock().unwrap();
+        service.reset_status(is_persistent);
+        service.output_reader.clone()
+    };
 
     // With the registry locked, so that the connection before does not remove the service now.
-    Ok(OutputReader::new(&service))
+    Ok(OutputReader::new(service, current))
 }
 
 /// Remove a service from the global registry
-fn remove_service(service_id: &str, condition: impl FnOnce(&PersistentTerminalService) -> bool) {
+fn remove_service(
+    service_id: &str,
+    condition: impl FnOnce(&Arc<Mutex<PersistentTerminalService>>) -> bool,
+) {
     let mut services = TERMINAL_SERVICES.lock().unwrap();
-    let Some(service) = services.get(service_id).cloned() else {
+    if !services.get(service_id).is_some_and(condition) {
         return;
-    };
-    if condition(&service.lock().unwrap()) {
-        services.remove(service_id);
+    }
+    if let Some(service) = services.remove(service_id) {
         // Every other service would be locked while this one stops.
         drop(services);
         log::info!("Removed service: {}", service_id);
-        // Close all terminals in the service
-        let sessions = service.lock().unwrap().sessions.clone();
+        // Close all terminals in the service. An older connection can still hold the service.
+        let sessions = std::mem::take(&mut service.lock().unwrap().sessions);
         for (_, session) in sessions.iter() {
             let mut session = session.lock().unwrap();
             session.stop();
@@ -422,6 +427,24 @@ pub fn get_service_name(source: VideoSource, idx: usize) -> String {
     format!("{}{}", source.service_name_prefix(), idx)
 }
 
+/// Closes the PTY here and returns whether a job that the shell has left still holds the terminal.
+#[cfg(target_os = "linux")]
+fn close_pty(pty_pair: portable_pty::PtyPair) -> bool {
+    use hbb_common::libc::{poll, pollfd, POLLHUP};
+    let portable_pty::PtyPair { slave, master } = pty_pair;
+    drop(slave);
+    let Some(fd) = master.as_raw_fd() else {
+        return true;
+    };
+    let mut state = pollfd {
+        fd,
+        events: 0,
+        revents: 0,
+    };
+    unsafe { poll(&mut state, 1, 0) };
+    state.revents & POLLHUP == 0
+}
+
 pub fn new(
     service_id: String,
     is_persistent: bool,
@@ -444,17 +467,21 @@ pub fn new(
 /// takes it over: a vanished client keeps its connection until the timeout, and would otherwise
 /// get part of the output of the terminals that its successor has reopened.
 struct OutputReader {
+    service: Arc<Mutex<PersistentTerminalService>>,
     current: Arc<AtomicU64>,
     id: u64,
 }
 
 impl OutputReader {
-    fn new(service: &PersistentTerminalService) -> Self {
+    fn new(service: Arc<Mutex<PersistentTerminalService>>, current: Arc<AtomicU64>) -> Self {
         static LAST_ID: AtomicU64 = AtomicU64::new(0);
         let id = LAST_ID.fetch_add(1, Ordering::SeqCst) + 1;
-        let current = service.output_reader.clone();
         current.store(id, Ordering::SeqCst);
-        Self { current, id }
+        Self {
+            service,
+            current,
+            id,
+        }
     }
 
     fn is_current(&self) -> bool {
@@ -464,6 +491,16 @@ impl OutputReader {
 
 impl Drop for OutputReader {
     fn drop(&mut self) {
+        // Clean up non-persistent service. Not at the end of `run`, which is never called for a
+        // connection that ends at once. A newer connection that has taken over still uses it.
+        let service = self.service.lock().unwrap();
+        let (service_id, is_persistent) = (service.service_id.clone(), service.is_persistent);
+        drop(service);
+        if !is_persistent {
+            remove_service(&service_id, |service| {
+                Arc::ptr_eq(service, &self.service) && self.is_current()
+            });
+        }
         // 0 is "nobody". Fails when a newer connection has taken over, which then stays.
         let _ = self
             .current
@@ -492,12 +529,6 @@ fn run(sp: TerminalService, service_id: String, reader: Option<&OutputReader>) -
 
         thread::sleep(Duration::from_millis(30)); // Read at ~33fps for responsive terminal
     }
-
-    // Clean up non-persistent service when loop exits
-    // A newer connection that has taken over still uses the terminals.
-    remove_service(&service_id, |service| {
-        !service.is_persistent && reader.map_or(true, |r| r.is_current())
-    });
 
     Ok(())
 }
@@ -831,7 +862,7 @@ pub struct TerminalSession {
     cols: u16,
     // Track if we've already sent the closed message
     closed_message_sent: bool,
-    // Counts down from `EXIT_DRAIN_ROUNDS` when the shell exited or the output ended, but not both
+    // Counts down from `EXIT_DRAIN_ROUNDS`
     exit_drain_rounds: Option<u8>,
     // Session state machine for reconnection handling
     state: SessionState,
@@ -1990,16 +2021,22 @@ impl TerminalServiceProxy {
                     let exited = session.exit_code().is_some();
                     if exited {
                         // On Linux and Windows the output does not end while the PTY is open here.
-                        // On a thread: Windows closes it only after the last output is read.
                         if let Some(pty_pair) = session.pty_pair.take() {
+                            // macOS and Windows end the output of the jobs that are left, too.
+                            #[cfg(target_os = "linux")]
+                            if close_pty(pty_pair) {
+                                session.exit_drain_rounds = Some(EXIT_DRAIN_ROUNDS);
+                            }
+                            // On a thread: Windows closes it only after the last output is read.
+                            #[cfg(not(target_os = "linux"))]
                             thread::spawn(move || drop(pty_pair));
                         }
+                    } else if output_ended {
+                        session.exit_drain_rounds.get_or_insert(EXIT_DRAIN_ROUNDS);
                     }
                     should_send_closed = output_ended && exited;
-                    // macOS and Windows end the output of the jobs that are left, too.
-                    if output_ended != exited && (output_ended || cfg!(target_os = "linux")) {
-                        let rounds = session.exit_drain_rounds.get_or_insert(EXIT_DRAIN_ROUNDS);
-                        should_send_closed = *rounds == 0;
+                    if let Some(rounds) = &mut session.exit_drain_rounds {
+                        should_send_closed |= *rounds == 0;
                         *rounds = rounds.saturating_sub(1);
                     }
                     if should_send_closed {
