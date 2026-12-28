@@ -14,9 +14,14 @@ import android.view.MotionEvent
  */
 internal class TouchpadEvents {
     companion object {
+        private const val PAN_POINTER_ID = 30
         private const val CANDIDATE_POINTER_ID = 31
         private const val PAD_POINTER_ID = 29
     }
+
+    private var panActive = false
+    private var panDeviceId = 0
+    private var panDown: MotionEvent? = null
 
     private var candidateActive = false
     private var candidateDeviceId = 0
@@ -26,7 +31,7 @@ internal class TouchpadEvents {
         event: MotionEvent,
         dispatch: (MotionEvent) -> Boolean
     ): Boolean? {
-        if (candidateActive) return null
+        if (panActive || candidateActive) return null
         if (event.actionMasked != MotionEvent.ACTION_HOVER_MOVE ||
             event.source != InputDevice.SOURCE_MOUSE ||
             event.buttonState != 0 ||
@@ -48,6 +53,26 @@ internal class TouchpadEvents {
         dispatch: (MotionEvent) -> Boolean
     ): Boolean? {
         val action = event.actionMasked
+
+        if (panActive) {
+            if (event.deviceId == panDeviceId && event.pointerCount == 1 && event.buttonState == 0 &&
+                action != MotionEvent.ACTION_DOWN
+            ) {
+                val normalized = rewrite(
+                    event, MotionEvent.TOOL_TYPE_MOUSE, PAN_POINTER_ID
+                )
+                try {
+                    val handled = dispatch(normalized)
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        endPan()
+                    }
+                    return handled
+                } finally {
+                    normalized.recycle()
+                }
+            }
+            cancelPan(dispatch, event.eventTime)
+        }
 
         if (candidateActive) {
             if (event.deviceId == candidateDeviceId && event.pointerCount == 1) {
@@ -118,6 +143,17 @@ internal class TouchpadEvents {
         }
 
         if (action == MotionEvent.ACTION_DOWN && event.pointerCount == 1) {
+            if (isClassifiedSwipe(event)) {
+                beginPan(event)
+                val normalized = rewrite(
+                    event, MotionEvent.TOOL_TYPE_MOUSE, PAN_POINTER_ID
+                )
+                try {
+                    return dispatch(normalized)
+                } finally {
+                    normalized.recycle()
+                }
+            }
             if (isButtonlessCandidate(event)) {
                 beginCandidate(event)
                 val normalized = rewrite(
@@ -145,6 +181,17 @@ internal class TouchpadEvents {
         return null
     }
 
+    private fun isClassifiedSwipe(event: MotionEvent): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) ||
+            event.pointerCount != 1 ||
+            event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER ||
+            event.buttonState != 0
+        ) return false
+        return event.classification == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE
+    }
+
     private fun isButtonlessCandidate(event: MotionEvent): Boolean {
         if (!event.isFromSource(InputDevice.SOURCE_MOUSE) ||
             event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) ||
@@ -160,6 +207,33 @@ internal class TouchpadEvents {
             return MotionEvent.CLASSIFICATION_NONE
         }
         return event.classification
+    }
+
+    private fun beginPan(event: MotionEvent) {
+        endPan()
+        panActive = true
+        panDeviceId = event.deviceId
+        panDown = MotionEvent.obtain(event)
+    }
+
+    private fun endPan() {
+        panActive = false
+        panDown?.recycle()
+        panDown = null
+    }
+
+    private fun cancelPan(dispatch: (MotionEvent) -> Boolean, eventTime: Long) {
+        val down = panDown
+        if (panActive && down != null) {
+            val cancel = rewrite(down, MotionEvent.TOOL_TYPE_MOUSE, PAN_POINTER_ID,
+                MotionEvent.ACTION_CANCEL, eventTime)
+            try {
+                dispatch(cancel)
+            } finally {
+                cancel.recycle()
+            }
+        }
+        endPan()
     }
 
     private fun beginCandidate(event: MotionEvent) {

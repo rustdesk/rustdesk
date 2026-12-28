@@ -660,21 +660,21 @@ class RelativeMouseModel {
   }
 
   /// Send mouse button event without position (for relative mouse mode).
-  Future<void> sendRelativeMouseButton(Map<String, dynamic> evt) async {
-    if (!enabled.value) return;
+  Future<bool> sendRelativeMouseButton(Map<String, dynamic> evt) async {
+    if (!enabled.value) return false;
     _ensurePointerLockEngaged();
 
     final rawType = evt['type'];
     final rawButtons = evt['buttons'];
-    if (rawType is! String || rawButtons is! int) return;
+    if (rawType is! String || rawButtons is! int) return false;
 
     final type = _mouseEventTypeToPeer(rawType);
-    if (type.isEmpty) return;
+    if (type.isEmpty) return false;
 
     final buttons = mouseButtonsToPeer(rawButtons);
-    if (buttons.isEmpty) return;
+    if (buttons.isEmpty) return false;
 
-    await _sendMouseMessageToSession({
+    return _sendMouseMessageToSession({
       'type': type,
       'buttons': buttons,
     });
