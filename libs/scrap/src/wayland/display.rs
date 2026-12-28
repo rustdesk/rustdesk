@@ -45,13 +45,44 @@ fn run_with_timeout(
     args: &[&str],
     timeout: Duration,
     label: &str,
+    report_failure: bool,
 ) -> Option<Output> {
+    use std::io::Read;
+
     let mut child = Command::new(program)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
+    let read_pipe = |pipe: Option<std::process::ChildStdout>| {
+        pipe.map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        })
+    };
+    let read_err_pipe = |pipe: Option<std::process::ChildStderr>| {
+        pipe.map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        })
+    };
+    // Drain both pipes while the child runs; otherwise a full pipe blocks it until the timeout.
+    let out_reader = read_pipe(child.stdout.take());
+    let err_reader = read_err_pipe(child.stderr.take());
+    let collect = |out: Option<std::thread::JoinHandle<Vec<u8>>>,
+                   err: Option<std::thread::JoinHandle<Vec<u8>>>| {
+        (
+            out.map_or_else(Vec::new, |h| h.join().unwrap_or_default()),
+            err.map_or_else(Vec::new, |h| h.join().unwrap_or_default()),
+        )
+    };
 
     let start = Instant::now();
     loop {
@@ -66,21 +97,32 @@ fn run_with_timeout(
             if let Err(e) = child.wait() {
                 warn!("Failed to wait for child process for '{}': {}", label, e);
             }
+            let _ = collect(out_reader, err_reader);
             return None;
         }
         std::thread::sleep(Duration::from_millis(30));
     }
 
-    match child.wait_with_output() {
-        Ok(output) => {
-            if !output.status.success() {
-                warn!("{} command failed with status: {}", label, output.status);
-                return None;
-            }
-            Some(output)
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(_) => {
+            let _ = collect(out_reader, err_reader);
+            return None;
         }
-        Err(_) => None,
+    };
+    let (stdout, stderr) = collect(out_reader, err_reader);
+    let output = Output {
+        status,
+        stdout,
+        stderr,
+    };
+    if !output.status.success() {
+        if report_failure {
+            warn!("{} command failed with status: {}", label, output.status);
+        }
+        return None;
     }
+    Some(output)
 }
 
 // There are some limitations with xrandr method:
@@ -88,7 +130,7 @@ fn run_with_timeout(
 // 2. The distro may not have xrandr installed by default.
 // 3. xrandr may not report "primary" in its output. eg. openSUSE Leap 15.6 KDE Plasma.
 fn try_xrandr_primary() -> Option<String> {
-    let output = run_with_timeout("xrandr", &[], COMMAND_TIMEOUT, "xrandr")?;
+    let output = run_with_timeout("xrandr", &[], COMMAND_TIMEOUT, "xrandr", false)?;
     if !output.status.success() {
         return None;
     }
@@ -114,6 +156,7 @@ fn try_kscreen_primary() -> Option<String> {
         &["-o"],
         COMMAND_TIMEOUT,
         "kscreen-doctor -o",
+        true,
     )?;
     if !output.status.success() {
         return None;
@@ -156,6 +199,7 @@ fn try_gdbus_primary() -> Option<String> {
         ],
         COMMAND_TIMEOUT,
         "gdbus DisplayConfig.GetCurrentState",
+        true,
     )?;
 
     if !output.status.success() {
@@ -515,6 +559,19 @@ fn map_axis(v: i32, base_origin: i32, base_extent: i32, live_origin: i32, live_e
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_with_timeout_drains_output_larger_than_a_pipe() {
+        let output = run_with_timeout(
+            "sh",
+            &["-c", "yes a | head -c 200000"],
+            Duration::from_secs(2),
+            "drain-test",
+            true,
+        )
+        .expect("command filling its stdout pipe must not time out");
+        assert_eq!(output.stdout.len(), 200000);
+    }
 
     fn display(
         x: i32,

@@ -1183,7 +1183,9 @@ fn is_greeter_login(desktop: &Desktop) -> bool {
         return true;
     }
     #[cfg(feature = "drm")]
-    if desktop.is_tty_greeter() {
+    if desktop.is_tty_greeter()
+        && std::env::var("RUSTDESK_FORCED_DISPLAY_SERVER").as_deref() != Ok(DISPLAY_SERVER_X11)
+    {
         return true;
     }
     false
@@ -3290,7 +3292,11 @@ mod desktop {
             }
 
             #[cfg(feature = "drm")]
-            if super::drm_capture_enabled() && self.tty_greeter {
+            if super::drm_capture_enabled()
+                && self.tty_greeter
+                && std::env::var("RUSTDESK_FORCED_DISPLAY_SERVER").as_deref()
+                    != Ok(DISPLAY_SERVER_X11)
+            {
                 self.get_home();
                 return;
             }
