@@ -546,7 +546,9 @@ pub fn core_main() -> Option<CoreMainAction> {
                 } else if args.len() == 3 {
                     #[cfg(all(target_os = "linux", feature = "drm"))]
                     let drm_capture_was_on = crate::platform::linux::drm_capture_enabled();
-                    crate::ipc::set_option(&args[1], &args[2]);
+                    if let Err(err) = crate::ipc::try_set_option(&args[1], &args[2]) {
+                        return Some(CoreMainAction::ExitFailure(err));
+                    }
                     #[cfg(all(target_os = "linux", feature = "drm"))]
                     crate::ipc::sync_drm_capture_to_service_blocking(drm_capture_was_on);
                 }

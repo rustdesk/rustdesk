@@ -2174,10 +2174,56 @@ fn cache_ipc_options(options: HashMap<String, String>) {
     }
 }
 
+async fn read_options_from_connection<T>(
+    c: &mut ConnectionTmpl<T>,
+    ms_timeout: u64,
+) -> ResultType<HashMap<String, String>>
+where
+    T: AsyncRead + AsyncWrite + std::marker::Unpin,
+{
+    c.send(&Data::Options(None)).await?;
+    match c.next_timeout(ms_timeout).await? {
+        Some(Data::Options(Some(value))) => Ok(value),
+        other => bail!("The host did not return an options table: {:?}", other),
+    }
+}
+
+fn apply_single_option(options: &mut HashMap<String, String>, key: &str, value: &str) {
+    if value.is_empty() {
+        options.remove(key);
+    } else {
+        options.insert(key.to_owned(), value.to_owned());
+    }
+}
+
+async fn write_options_to_connection(
+    c: &mut ConnectionTmpl<ConnClient>,
+    value: HashMap<String, String>,
+    affected: bool,
+    require_ack: bool,
+) -> ResultType<()> {
+    c.send(&Data::Options(Some(value.clone()))).await?;
+    // do not put below before connect, because we need to check should_exit
+    match c.next_timeout(1000).await {
+        #[cfg(target_os = "windows")]
+        Ok(Some(Data::Options(None))) if affected => {
+            sync_security_config_from_server(c).await?;
+        }
+        Ok(Some(Data::Options(None))) => {}
+        Ok(Some(Data::SecurityConfigError(error))) => bail!(error),
+        Err(error) if affected || require_ack => return Err(error),
+        _ if affected || require_ack => {
+            bail!("The host did not confirm the configuration update")
+        }
+        _ => {}
+    }
+    cache_ipc_options(value);
+    Ok(())
+}
+
 async fn get_options_(ms_timeout: u64) -> ResultType<HashMap<String, String>> {
     let mut c = connect(ms_timeout, "").await?;
-    c.send(&Data::Options(None)).await?;
-    if let Some(Data::Options(Some(value))) = c.next_timeout(ms_timeout).await? {
+    if let Ok(value) = read_options_from_connection(&mut c, ms_timeout).await {
         cache_ipc_options(value.clone());
         Ok(value)
     } else {
@@ -2202,14 +2248,32 @@ pub async fn get_option_async(key: &str) -> String {
     }
 }
 
-pub fn set_option(key: &str, value: &str) {
-    let mut options = get_options();
-    if value.is_empty() {
-        options.remove(key);
-    } else {
-        options.insert(key.to_owned(), value.to_owned());
+#[tokio::main(flavor = "current_thread")]
+pub async fn try_set_option(key: &str, value: &str) -> ResultType<()> {
+    let _nat = CheckTestNatType::new();
+    match connect(1000, "").await {
+        Ok(mut c) => {
+            let mut options = read_options_from_connection(&mut c, 1000).await?;
+            apply_single_option(&mut options, key, value);
+            remove_preserved_keys(&mut options);
+            let affected = crate::trusted_devices::config::changes_authentication(&options);
+            write_options_to_connection(&mut c, options, affected, true).await
+        }
+        Err(_) => {
+            let mut options = Config::get_options();
+            apply_single_option(&mut options, key, value);
+            remove_preserved_keys(&mut options);
+            if crate::trusted_devices::config::changes_authentication(&options) {
+                bail!("The host is unavailable; authentication settings were not changed");
+            }
+            Config::set_options_preserving_keys(options, keys::IPC_PRESERVED_KEYS);
+            Ok(())
+        }
     }
-    allow_err!(set_options(options));
+}
+
+pub fn set_option(key: &str, value: &str) {
+    allow_err!(try_set_option(key, value));
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -2222,20 +2286,7 @@ pub async fn set_options(mut value: HashMap<String, String>) -> ResultType<()> {
         bail!("The host is unavailable; authentication settings were not changed");
     }
     if let Ok(mut c) = connection {
-        c.send(&Data::Options(Some(value.clone()))).await?;
-        // do not put below before connect, because we need to check should_exit
-        match c.next_timeout(1000).await {
-            #[cfg(target_os = "windows")]
-            Ok(Some(Data::Options(None))) if affected => {
-                sync_security_config_from_server(&mut c).await?;
-            }
-            Ok(Some(Data::Options(None))) => {}
-            Ok(Some(Data::SecurityConfigError(error))) => bail!(error),
-            Err(error) if affected => return Err(error),
-            _ if affected => bail!("The host did not confirm the configuration update"),
-            _ => {}
-        }
-        cache_ipc_options(value);
+        write_options_to_connection(&mut c, value, affected, false).await?;
     } else {
         Config::set_options_preserving_keys(value, keys::IPC_PRESERVED_KEYS);
     }
@@ -2705,5 +2756,65 @@ mod test {
     #[test]
     fn test_select_server_uid_fails_when_multiple_servers_are_ambiguous() {
         assert!(select_server_uid_for_user_main_ipc(&[501, 502], None, false).is_err());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn read_options_from_connection_fails_on_timeout_without_fallback() {
+        let (cli, host) = tokio::net::UnixStream::pair().unwrap();
+        let mut host = ConnectionTmpl::new(host);
+        let mut cli = ConnectionTmpl::new(cli);
+        let reader = tokio::spawn(async move { read_options_from_connection(&mut cli, 100).await });
+        assert!(matches!(
+            host.next_timeout(1_000).await.unwrap(),
+            Some(Data::Options(None))
+        ));
+        // Host does not reply; the update path must return an error instead of a local snapshot.
+        assert!(reader.await.unwrap().is_err());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn read_options_from_connection_fails_on_unexpected_reply() {
+        let (cli, host) = tokio::net::UnixStream::pair().unwrap();
+        let mut host = ConnectionTmpl::new(host);
+        let mut cli = ConnectionTmpl::new(cli);
+        let reader =
+            tokio::spawn(async move { read_options_from_connection(&mut cli, 1_000).await });
+        assert!(matches!(
+            host.next_timeout(1_000).await.unwrap(),
+            Some(Data::Options(None))
+        ));
+        host.send(&Data::Options(None)).await.unwrap();
+        assert!(reader.await.unwrap().is_err());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn read_options_from_connection_preserves_host_table() {
+        let (cli, host) = tokio::net::UnixStream::pair().unwrap();
+        let mut host = ConnectionTmpl::new(host);
+        let mut cli = ConnectionTmpl::new(cli);
+        let reader =
+            tokio::spawn(async move { read_options_from_connection(&mut cli, 1_000).await });
+        assert!(matches!(
+            host.next_timeout(1_000).await.unwrap(),
+            Some(Data::Options(None))
+        ));
+        let mut table = HashMap::new();
+        table.insert("custom-rendezvous-server".into(), "rs.example.com".into());
+        table.insert("relay-server".into(), "relay.example.com".into());
+        host.send(&Data::Options(Some(table.clone()))).await.unwrap();
+        let mut got = reader.await.unwrap().unwrap();
+        apply_single_option(&mut got, "stop-service", "N");
+        assert_eq!(
+            got.get("custom-rendezvous-server").map(String::as_str),
+            Some("rs.example.com")
+        );
+        assert_eq!(
+            got.get("relay-server").map(String::as_str),
+            Some("relay.example.com")
+        );
+        assert_eq!(got.get("stop-service").map(String::as_str), Some("N"));
     }
 }
