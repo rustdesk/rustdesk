@@ -953,6 +953,21 @@ pub fn session_input_os_password(session_id: SessionID, value: String) {
 }
 
 // File Action
+pub fn session_drop_files(session_id: SessionID, paths: Vec<String>, point: Vec<i32>) {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        use crate::client::{Data, Interface};
+
+        let [x, y] = point.as_slice() else {
+            log::error!("Invalid file drop coordinates");
+            return;
+        };
+        if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+            session.send(Data::DropFiles(paths, *x, *y));
+        }
+    }
+}
+
 pub fn session_read_remote_dir(session_id: SessionID, path: String, include_hidden: bool) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.read_remote_dir(path, include_hidden);
