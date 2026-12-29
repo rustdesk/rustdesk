@@ -3487,6 +3487,24 @@ impl WakeLock {
     }
 }
 
+/// light-locker locks a session again right after the unlock if the screen saver of its X server has
+/// started in the meantime. Local input stops the screen saver, a remote user only connects.
+pub fn reset_x11_screen_saver() {
+    use hbb_common::x11::xlib;
+    if !is_x11() {
+        return;
+    }
+    unsafe {
+        let display = xlib::XOpenDisplay(std::ptr::null());
+        if display.is_null() {
+            log::warn!("Failed to open the X display to reset the screen saver");
+            return;
+        }
+        xlib::XResetScreenSaver(display);
+        xlib::XCloseDisplay(display);
+    }
+}
+
 fn has_cmd(cmd: &str) -> bool {
     std::process::Command::new("which")
         .arg(cmd)
