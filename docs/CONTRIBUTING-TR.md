@@ -1,31 +1,33 @@
-# RustDesk'a Katkı Sağlamak
+# RustDesk'e katkıda bulunmak
 
-RustDesk, herkesten katkıyı memnuniyetle karşılar. Eğer bize yardımcı olmayı düşünüyorsanız, işte rehberlik eden kurallar:
+RustDesk herkesin katkısına açıktır. Katkıda bulunmak için aşağıdaki adımları izleyebilirsiniz.
 
 ## Katkılar
 
-RustDesk veya bağımlılıklarına yapılan katkılar, GitHub pull istekleri şeklinde yapılmalıdır. Her bir pull isteği, çekirdek katkıcı tarafından gözden geçirilecek (yamaları kabul etme izni olan biri) ve ana ağaca kabul edilecek veya gerekli değişiklikler için geri bildirim verilecektir. Tüm katkılar bu formata uymalıdır, çekirdek katkıcılardan gelenler bile.
+RustDesk'e veya bağımlılıklarına yapacağınız katkıları GitHub üzerinden bir çekme isteği (PR) açarak gönderin. Değişiklikleri birleştirme yetkisi olan bir ekip üyesi PR'ınızı inceler ve ana dala birleştirir ya da sizden gerekli düzenlemeleri ister. Çekirdek ekip üyeleri de aynı süreci izler.
 
-Eğer bir konu üzerinde çalışmak isterseniz, önce üzerinde çalışmak istediğinizi belirten bir yorum yaparak konuyu talep ediniz. Bu, katkı sağlayanların aynı konuda çift çalışmasını engellemek içindir.
+Bir GitHub kaydı üzerinde çalışmak istiyorsanız önce ilgili kayda yorum yazarak işi üstlenmek istediğinizi belirtin. Böylece birden fazla kişi aynı iş için emek harcamaz.
 
-## Pull İstek Kontrol Listesi
+## Değişikliğe başlamadan önce
 
-- Master dalından dallandırın ve gerekiyorsa pull isteğinizi göndermeden önce mevcut master dalına rebase yapın. Eğer master ile temiz bir şekilde birleşmezse, değişikliklerinizi rebase yapmanız istenebilir.
+- Yeni bir özellik veya iyileştirme için kod yazmaya başlamadan önce GitHub Discussions üzerinden proje yöneticilerinden onay alın. [Özellik onayı kurallarını](https://github.com/rustdesk/rustdesk/discussions/17223) inceleyin.
+- Uygulamanın çalışmasını etkileyen değişiklikleri, etkilenen her platformda gerçek cihazlarla uçtan uca test etmeyi planlayın. Bir hatayı düzeltiyorsanız önce aynı cihazlarda hatayı `master` dalında yeniden üretin, ardından düzeltmenin işe yaradığını doğrulayın. Derleme, birim testleri ve sürekli entegrasyon (CI) bu testlerin yerini tutmaz. [Gerçek cihazlarda test kurallarını](https://github.com/rustdesk/rustdesk/discussions/17225) inceleyin.
+- PR'ınızı hazırlamadan önce [PR şablonunu](../.github/pull_request_template.md) okuyun. Şablonda test sonuçlarını nasıl belgeleyeceğiniz, arayüz değişiklikleri için gereken ekran görüntüleri veya videolar, yapay zekâ modelleriyle çapraz inceleme ve değişiklikten etkilenebilecek işlevler açıklanır. Yalnızca çeviri, belgelendirme veya CI değişikliği içeren PR'larda test, yapay zekâ ile çapraz inceleme ve regresyon bölümlerini atlayabilirsiniz.
 
-- Her bir commit mümkün olduğunca küçük olmalıdır, ancak her commit'in bağımsız olarak doğru olduğundan emin olun (örneğin, her commit derlenebilir ve testleri geçmelidir).
+## PR kontrol listesi
 
-- Commit'ler, bir Geliştirici Sertifikası ile desteklenmelidir (https://developercertificate.org). Bu, [proje lisansının](../LICENCE) koşullarına uymayı kabul ettiğinizi gösteren bir onaydır. Git'te bunu `git commit` seçeneği olarak `-s` seçeneği ile yapabilirsiniz.
+- Çalışma dalınızı `master` dalından oluşturun. Gerekirse PR'ı göndermeden önce değişikliklerinizi güncel `master` dalı üzerine taşıyın (`git rebase`). Birleştirme sırasında çakışma olursa bu işlemi yapmanız istenebilir.
+- Her commit'i olabildiğince küçük tutun. Her commit'in tek başına derlenebildiğinden ve testleri geçtiğinden emin olun.
+- Her commit'e `git commit -s` ile [Developer Certificate of Origin (DCO)](https://developercertificate.org) onayını ekleyin. Bu onay, sizin ve varsa işvereninizin [proje lisansının](../LICENCE) koşullarını kabul ettiğini gösterir.
+- PR'ınız incelenmediyse veya belirli bir kişinin incelemesini istiyorsanız PR açıklamasında ya da bir yorumda ilgili kişiyi `@kullanıcıadı` ile etiketleyin. [E-posta](mailto:info@rustdesk.com) ile de inceleme isteyebilirsiniz.
+- Düzelttiğiniz hatayı veya eklediğiniz özelliği kapsayan testler ekleyin.
 
-- Yamalarınız gözden geçirilmiyorsa veya belirli bir kişinin gözden geçirmesine ihtiyacınız varsa, çekme isteği veya yorum içinde bir gözden geçirmeyi istemek için bir inceleyiciyi @etiketleyebilir veya inceleme için [e-posta](mailto:info@rustdesk.com) ile talep edebilirsiniz.
+Git komutları hakkında ayrıntılı bilgi için [GitHub iş akışı rehberine](https://github.com/servo/servo/wiki/GitHub-workflow) bakın.
 
-- Düzelttiğiniz hatanın veya eklediğiniz yeni özelliğin ilgili testlerini ekleyin.
+## Davranış kuralları
 
-Daha spesifik git talimatları için, [GitHub iş akışı 101](https://github.com/servo/servo/wiki/GitHub-workflow)'e bakınız.
-
-## Davranış
-
-https://github.com/rustdesk/rustdesk/blob/master/docs/CODE_OF_CONDUCT-TR.md
+[RustDesk davranış kurallarını](CODE_OF_CONDUCT-TR.md) inceleyin.
 
 ## İletişim
 
-RustDesk katkı sağlayıcıları, [Discord](https://discord.gg/nDceKgxnkV) kanalını sık sık ziyaret ederler.
+RustDesk'e katkıda bulunanlara [Discord](https://discord.gg/nDceKgxnkV) üzerinden ulaşabilirsiniz.
