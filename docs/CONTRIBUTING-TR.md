@@ -16,18 +16,20 @@ Bir GitHub kaydı üzerinde çalışmak istiyorsanız önce ilgili kayda yorum y
 
 ## PR kontrol listesi
 
-- Çalışma dalınızı `master` dalından oluşturun. Gerekirse PR'ı göndermeden önce değişikliklerinizi güncel `master` dalı üzerine taşıyın (`git rebase`). Birleştirme sırasında çakışma olursa bu işlemi yapmanız istenebilir.
-- Her commit'i olabildiğince küçük tutun. Her commit'in tek başına derlenebildiğinden ve testleri geçtiğinden emin olun.
+- Master dalından dallandırın ve gerekiyorsa pull isteğinizi göndermeden önce mevcut master dalına rebase yapın. Eğer master ile temiz bir şekilde birleşmezse, değişikliklerinizi rebase yapmanız istenebilir.
+
+- Her bir commit mümkün olduğunca küçük olmalıdır, ancak her commit'in bağımsız olarak doğru olduğundan emin olun (örneğin, her commit derlenebilir ve testleri geçmelidir).
+
 - Her commit'e `git commit -s` ile [Developer Certificate of Origin (DCO)](https://developercertificate.org) onayını ekleyin. Bu onay, sizin ve varsa işvereninizin [proje lisansının](../LICENCE) koşullarını kabul ettiğini gösterir.
 - PR'ınız incelenmediyse veya belirli bir kişinin incelemesini istiyorsanız PR açıklamasında ya da bir yorumda ilgili kişiyi `@kullanıcıadı` ile etiketleyin. [E-posta](mailto:info@rustdesk.com) ile de inceleme isteyebilirsiniz.
 - Düzelttiğiniz hatayı veya eklediğiniz özelliği kapsayan testler ekleyin.
 
-Git komutları hakkında ayrıntılı bilgi için [GitHub iş akışı rehberine](https://github.com/servo/servo/wiki/GitHub-workflow) bakın.
+Daha spesifik git talimatları için, [GitHub iş akışı 101](https://github.com/servo/servo/wiki/GitHub-workflow)'e bakınız.
 
-## Davranış kuralları
+## Davranış
 
-[RustDesk davranış kurallarını](CODE_OF_CONDUCT-TR.md) inceleyin.
+https://github.com/rustdesk/rustdesk/blob/master/docs/CODE_OF_CONDUCT-TR.md
 
 ## İletişim
 
-RustDesk'e katkıda bulunanlara [Discord](https://discord.gg/nDceKgxnkV) üzerinden ulaşabilirsiniz.
+RustDesk katkı sağlayıcıları, [Discord](https://discord.gg/nDceKgxnkV) kanalını sık sık ziyaret ederler.
