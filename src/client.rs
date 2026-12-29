@@ -31,7 +31,7 @@ use crate::{
     create_symmetric_key_msg, decode_id_pk, decode_id_pk_dtls, dtls_fingerprint_bound, get_rs_pk,
     is_keyboard_mode_supported,
     kcp_stream::KcpStream,
-    secure_tcp, secure_tcp_required,
+    secure_tcp_required,
     ui_interface::{get_builtin_option, resolve_avatar_url, use_texture_render},
     ui_session_interface::{InvokeUiSession, Session},
 };
@@ -887,7 +887,7 @@ impl Client {
             }
         }
         if !exchanged && legacy_secure {
-            secure_tcp(&mut socket, &key)
+            secure_tcp_required(&mut socket, &key)
                 .await
                 .map_err(|e| anyhow!("Failed to secure tcp: {}", e))?;
         }
@@ -1815,7 +1815,7 @@ impl Client {
                 .with_context(|| "Failed to connect to rendezvous server")?;
 
             if !key.is_empty() && (!token.is_empty() || !switch_code.is_empty()) {
-                secure_tcp(&mut socket, key).await?;
+                secure_tcp_required(&mut socket, key).await?;
             }
 
             ipv4 = socket.local_addr().is_ipv4();
@@ -5371,7 +5371,7 @@ async fn hc_connection_(
     let host = check_port(&rendezvous_server, RENDEZVOUS_PORT);
     let mut conn = connect_tcp(host.clone(), CONNECT_TIMEOUT).await?;
     let key = crate::get_key(true).await;
-    crate::secure_tcp(&mut conn, &key).await?;
+    crate::secure_tcp_required(&mut conn, &key).await?;
     let mut msg_out = RendezvousMessage::new();
     msg_out.set_hc(HealthCheck {
         token,
@@ -6086,5 +6086,47 @@ mod kx_tests {
         let reply = peer.await.unwrap();
         assert!(matches!(reply.union,
             Some(message::Union::PublicKey(pk)) if pk.asymmetric_value.is_empty()));
+    }
+}
+
+#[cfg(test)]
+mod rendezvous_setup_tests {
+    use super::*;
+
+    /// A rendezvous server that opens with another message. Resolves, once the connection is
+    /// closed, to whether it was sent anything.
+    async fn server_without_the_exchange() -> (String, tokio::task::JoinHandle<bool>) {
+        let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
+            .await
+            .unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let sent = tokio::spawn(async move {
+            let (stream, addr) = listener.accept().await.unwrap();
+            let mut stream = hbb_common::tcp::FramedStream::from(stream, addr);
+            let mut msg = RendezvousMessage::new();
+            msg.set_register_pk_response(Default::default());
+            stream.send(&msg).await.unwrap();
+            matches!(stream.next().await, Some(Ok(_)))
+        });
+        (host, sent)
+    }
+
+    #[tokio::test]
+    async fn request_relay_refuses_a_server_without_the_exchange() {
+        let (host, sent) = server_without_the_exchange().await;
+        let key = hbb_common::config::RS_PUB_KEY;
+        let conn_type = ConnType::DEFAULT_CONN;
+        let res =
+            Client::request_relay("id", "".into(), &host, true, key, "token", conn_type, "").await;
+        assert!(res.is_err());
+        assert!(!timeout(5000, sent).await.unwrap().unwrap());
+    }
+
+    #[tokio::test]
+    async fn health_check_refuses_a_server_without_the_exchange() {
+        let (host, sent) = server_without_the_exchange().await;
+        let (_tx, rx) = unbounded_channel();
+        assert!(hc_connection_(host, rx, "token".into()).await.is_err());
+        assert!(!timeout(5000, sent).await.unwrap().unwrap());
     }
 }
