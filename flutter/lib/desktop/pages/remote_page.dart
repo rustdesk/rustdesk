@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/gestures.dart' show HitTestResult;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
@@ -964,6 +967,60 @@ class _RemotePageState extends State<RemotePage>
     );
   }
 
+  Widget _fileDropArea(Widget image) {
+    final model = _ffi.ffiModel;
+    if (isWeb ||
+        !isDesktop ||
+        _ffi.connType != ConnType.defaultConn ||
+        model.pi.platform != kPeerPlatformWindows ||
+        model.pi.platformAdditions['has_file_drop'] != true) {
+      return image;
+    }
+    return Builder(
+      builder: (context) => DropTarget(
+        onDragDone: (details) => _dropFiles(context, details),
+        child: Listener(behavior: HitTestBehavior.opaque, child: image),
+      ),
+    );
+  }
+
+  void _dropFiles(BuildContext context, DropDoneDetails details) {
+    final model = _ffi.ffiModel;
+    if (!_isSelectedTab ||
+        _blockableOverlayState.middleBlocked.value ||
+        details.files.isEmpty ||
+        model.viewOnly ||
+        !model.keyboard ||
+        model.permissions['file'] == false ||
+        _ffi.inputModel.relativeMouseMode.value ||
+        !bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: kOptionEnableFileCopyPaste)) {
+      return;
+    }
+    // desktop_drop broadcasts to every mounted target, including covered tabs.
+    final location = details.globalPosition;
+    final hit = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(hit, location, View.of(context).viewId);
+    final canvas = context.findRenderObject();
+    if (!hit.path.any((entry) => entry.target == canvas)) return;
+    final point = _ffi.inputModel.handlePointerDevicePos(
+        kPointerEventKindMouse,
+        location.dx,
+        location.dy,
+        false,
+        kMouseEventTypeDown,
+        buttons: 0);
+    if (point == null ||
+        model.rect?.contains(Offset(point.x.toDouble(), point.y.toDouble())) !=
+            true) {
+      return;
+    }
+    bind.sessionDropFiles(
+        sessionId: sessionId,
+        paths: details.files.map((file) => file.path).toList(),
+        point: Int32List.fromList([point.x.toInt(), point.y.toInt()]));
+  }
+
   Widget getBodyForDesktop(BuildContext context) {
     var paints = <Widget>[
       MouseRegion(
@@ -983,7 +1040,7 @@ class _RemotePageState extends State<RemotePage>
                   ? Container(color: Colors.transparent)
                   : Obx(() {
                       _ffi.textureModel.updateCurrentDisplay(peerDisplay.value);
-                      return ImagePaint(
+                      return _fileDropArea(ImagePaint(
                         id: widget.id,
                         zoomCursor: _zoomCursor,
                         cursorOverImage: _cursorOverImage,
@@ -993,7 +1050,7 @@ class _RemotePageState extends State<RemotePage>
                             _buildRawTouchAndPointerRegion(
                                 child, enterView, leaveView),
                         ffi: _ffi,
-                      );
+                      ));
                     }),
             );
           }),
