@@ -47,6 +47,10 @@ impl DisplayIter {
         unsafe {
             let root = (*outer.data).root;
 
+            if !has_randr(server) {
+                return Some(root_as_monitor(outer));
+            }
+
             let cookie = xcb_randr_get_monitors_unchecked(
                 server.raw(),
                 root,
@@ -54,6 +58,11 @@ impl DisplayIter {
             );
 
             let response = xcb_randr_get_monitors_reply(server.raw(), cookie, ptr::null_mut());
+
+            // RandR before 1.5 does not know this request.
+            if response.is_null() {
+                return Some(root_as_monitor(outer));
+            }
 
             let inner = xcb_randr_get_monitors_monitors_iterator(response);
 
@@ -118,6 +127,38 @@ impl Drop for DisplayIter {
     fn drop(&mut self) {
         self.free_reply();
     }
+}
+
+// libxcb closes the connection when a request belongs to an extension the server does not have.
+unsafe fn has_randr(server: &Server) -> bool {
+    let data = xcb_get_extension_data(server.raw(), ptr::addr_of_mut!(xcb_randr_id));
+    !data.is_null() && (*data).present != 0
+}
+
+// An X server has no RandR when Xinerama is on. Its root window then stands for the only monitor.
+// `free_reply` frees the monitor like a reply.
+unsafe fn root_as_monitor(
+    outer: &mut xcb_screen_iterator_t,
+) -> (
+    xcb_randr_monitor_info_iterator_t,
+    xcb_window_t,
+    *mut xcb_randr_get_monitors_reply_t,
+) {
+    let screen = &*outer.data;
+    let size = std::mem::size_of::<xcb_randr_monitor_info_t>();
+    let monitor = libc::calloc(1, size) as *mut xcb_randr_monitor_info_t;
+    if !monitor.is_null() {
+        (*monitor).primary = 1;
+        (*monitor).width = screen.width_in_pixels;
+        (*monitor).height = screen.height_in_pixels;
+    }
+    let inner = xcb_randr_monitor_info_iterator_t {
+        data: monitor,
+        rem: !monitor.is_null() as _,
+        index: 0,
+    };
+    xcb_screen_next(outer);
+    (inner, screen.root, monitor as _)
 }
 
 fn get_atom_name(conn: *mut xcb_connection_t, atom: xcb_atom_t) -> String {
