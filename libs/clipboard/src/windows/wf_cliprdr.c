@@ -4424,3 +4424,5 @@ static BOOL wf_empty_cliprdr_on_sta(wfClipboard *clipboard_ctx, UINT32 connID)
 	}
 	return wf_empty_clipboard_on_sta(clipboard_ctx, (IDataObject *)instance);
 }
+
+#include "file_drop.h"
