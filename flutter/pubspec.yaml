@@ -114,7 +114,7 @@ dependencies:
   xterm:
     git:
       url: https://github.com/rustdesk-org/xterm.dart
-      ref: 748de2261d03a402ff6d7b753cda22c136ef79b4
+      ref: 5adcb1220c875c46ace902ba6ca97dbe8460cd9f
   sqflite: 2.2.0
   google_fonts: ^6.2.1
   vector_math: ^2.1.4

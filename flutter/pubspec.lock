@@ -1660,8 +1660,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "748de2261d03a402ff6d7b753cda22c136ef79b4"
-      resolved-ref: "748de2261d03a402ff6d7b753cda22c136ef79b4"
+      ref: "5adcb1220c875c46ace902ba6ca97dbe8460cd9f"
+      resolved-ref: "5adcb1220c875c46ace902ba6ca97dbe8460cd9f"
       url: "https://github.com/rustdesk-org/xterm.dart"
     source: git
     version: "4.0.0"
