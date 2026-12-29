@@ -17,6 +17,7 @@
 #include <optional>
 #include <memory>
 
+#include "file_drop_target.h"
 #include "win32_desktop.h"
 
 namespace {
@@ -191,6 +192,7 @@ bool FlutterWindow::OnCreate() {
     FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(
         registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));
     RegisterWindowChannel(flutter_view_controller);
+    RegisterFileDropTarget(flutter_view_controller);
   });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
