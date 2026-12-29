@@ -145,6 +145,14 @@ Implications when adding any session-runtime feature (keyboard, clipboard, audio
 * Never restate what the code does; prefer clearer code instead.
 * If the code is self-explanatory, add no comment.
 
+### Fix the cause, not the symptom
+
+* Before writing a fix, find the code that makes the wrong decision, ask whether that step is needed at all, and state the cause in one sentence in the PR. Removing a wrong step beats correcting its result.
+* A retry, a delay, a fallback value or an extra check where the failure shows up only patches the symptom. Use one only when the cause cannot be fixed, and say so in the PR.
+* List everything that reaches the cause before saying how large the fix is, and check the fix against each.
+* Stop when the work does not converge: a second review round finds new problems in the same approach, the same objection comes back, or "Known limits" keeps growing. The approach is wrong: go back to the cause instead of patching the patch.
+* The smallest diff means the smallest one that removes the cause.
+
 ### Be minimally invasive
 
 * Prefer purely additive changes: layer new (`#[cfg]`-gated) blocks or new functions around existing code instead of restructuring it. The ideal diff for a fix adds lines and modifies/deletes none.
@@ -170,6 +178,14 @@ Before considering any implementation complete, perform a minimization pass over
 * For submodule bumps, inspect the exact commit range and ensure unrelated changes are not being pulled into the parent PR.
 * Before finalizing, explicitly report the regression surface: list the existing files and existing runtime paths whose behavior changed, and explain why each change is unavoidable.
 * During review, treat an unnecessarily modified legacy path as a review finding even if tests pass and the rewritten behavior appears equivalent.
+
+### Reproduce a review finding before changing code
+
+* A finding is a claim, whoever made it. Before changing code for it, run the sequence it describes on the PR and on master, and count the results.
+* If nothing fails, check in the log that the run really took the path the finding describes. Then leave the code alone and put the numbers in the PR.
+* If it fails, decide by the consequence and by how often it happens, compared with master.
+* If it cannot be run, say so in the PR and decide from the code. Not reproduced is not the same as impossible: a crash, data loss or a security problem that is certain from the code is still fixed.
+* For a finding about a test, break the code on purpose and see whether the test fails.
 
 ### Corner cases raised in review
 
@@ -226,6 +242,14 @@ Peers of different versions still connect to each other, and unattended hosts ar
 * Do not report a rare corner case as blocking when fixing it needs new state; mark it as a known limit the author may leave unfixed.
 * A change to what one peer sends to another is blocking until the PR shows how older receivers handle it. An older peer that would lose data or fail silently needs a version gate, even when the PR lists it under "Known limits".
 * Treat growth across review rounds as a finding: if the latest commits add more state than the original fix, say so instead of asking for more handling.
+
+## Claims in reports
+
+These rules apply to every report: a reply, a PR description, a review.
+
+* Before stating the impact, cost, size or frequency of anything, check it: list the call sites and say who is affected, in which state, and what changes from what to what. Code that everyone runs through is not the same as a change everyone sees.
+* Mark every such claim as measured, read in the code (with the location), or not checked. Give no estimate without a basis.
+* Reasons for not fixing something, and items left for someone else to decide, need the same checking as the main result.
 
 ## Localization (`src/lang/*.rs`)
 

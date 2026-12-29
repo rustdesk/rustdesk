@@ -541,6 +541,8 @@ const H1: Duration = Duration::from_secs(3600);
 const MILLI1: Duration = Duration::from_millis(1);
 const SEND_TIMEOUT_VIDEO: u64 = 12_000;
 const SEND_TIMEOUT_OTHER: u64 = SEND_TIMEOUT_VIDEO * 10;
+// The programs in the terminals wait while a send is blocked, for a vanished client until this ends.
+const SEND_TIMEOUT_TERMINAL: u64 = SEND_TIMEOUT_VIDEO * 5;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Whether the DRM backend can serve a Wayland login screen here.
@@ -3176,8 +3178,9 @@ impl Connection<'_> {
             }
 
             self.stream.set_send_timeout(
-                if self.file_transfer.is_some()
-                    || self.terminal
+                if self.terminal {
+                    SEND_TIMEOUT_TERMINAL
+                } else if self.file_transfer.is_some()
                     || matches!(self.lr.union, Some(login_request::Union::PortForward(_)))
                 {
                     SEND_TIMEOUT_OTHER

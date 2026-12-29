@@ -2078,6 +2078,13 @@ pub fn cm_get_clients_length() -> usize {
     crate::ui_cm_interface::get_clients_length()
 }
 
+pub fn cm_stop_if_idle() -> bool {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return crate::ui_cm_interface::stop_ipc_if_idle();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    return true;
+}
+
 pub fn main_init(app_dir: String, custom_client_config: String) {
     initialize(&app_dir, &custom_client_config);
     crate::keyboard::shortcuts::reload_from_config();
