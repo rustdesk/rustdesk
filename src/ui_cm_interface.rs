@@ -164,6 +164,8 @@ struct IpcTaskRunner<T: InvokeUiCM> {
     running: bool,
     conn_id: i32,
     #[cfg(target_os = "windows")]
+    keyboard_enabled: bool,
+    #[cfg(target_os = "windows")]
     file_transfer_enabled: bool,
     #[cfg(target_os = "windows")]
     file_transfer_enabled_peer: bool,
@@ -503,7 +505,8 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
             tx.send(Data::RawMessage(msg.write_to_bytes()?))?;
             Ok(())
         };
-        let result = if authorized && self.file_transfer_enabled {
+        // A drop may already be in transit when the user revokes permission.
+        let result = if authorized && self.keyboard_enabled && self.file_transfer_enabled {
             target.receive(request, Box::new(send))
         } else {
             Err(hbb_common::anyhow::anyhow!("Permission denied"))
@@ -599,6 +602,7 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     self.conn_id = id;
                                     #[cfg(target_os = "windows")]
                                     {
+                                        self.keyboard_enabled = keyboard;
                                         self.file_transfer_enabled = _file_transfer_enabled;
                                     }
                                     self.attaching = None;
@@ -809,6 +813,8 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                             #[cfg(target_os = "windows")]
                             if _name == "file" {
                                 self.file_transfer_enabled = *_enabled;
+                            } else if _name == "keyboard" {
+                                self.keyboard_enabled = *_enabled;
                             }
                             #[cfg(windows)]
                             if !*_enabled && (_name == "file" || _name == "keyboard") {
@@ -886,6 +892,8 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
             close: true,
             running: true,
             conn_id: 0,
+            #[cfg(target_os = "windows")]
+            keyboard_enabled: false,
             #[cfg(target_os = "windows")]
             file_transfer_enabled: false,
             #[cfg(target_os = "windows")]
