@@ -3810,3 +3810,24 @@ pub fn has_gnome_shortcuts_inhibitor_permission() -> bool {
         }
     }
 }
+
+/// `libappindicator-sys` looks for these libraries and panics without them, which is a core dump at
+/// every start because release builds abort on panic.
+pub fn check_appindicator() -> ResultType<()> {
+    let mut errors = Vec::new();
+    for name in [
+        "libayatana-appindicator3.so.1",
+        "libappindicator3.so.1",
+        "libayatana-appindicator3.so",
+        "libappindicator3.so",
+    ] {
+        match unsafe { hbb_common::libloading::Library::new(name) } {
+            Ok(_) => return Ok(()),
+            Err(err) => errors.push(err.to_string()),
+        }
+    }
+    bail!(
+        "No tray icon without an appindicator library: {}",
+        errors.join("; ")
+    )
+}
