@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/mobile/widgets/app_lock.dart';
@@ -130,6 +132,25 @@ void main() {
     result = 'ok';
     await tapUnlock(tester);
     expect(focusNode.hasPrimaryFocus, isTrue);
+  });
+
+  testWidgets('Enter does not submit a dialog opened while locked',
+      (tester) async {
+    await openApp(tester);
+    result = 'failed';
+    await leaveAndReturn(tester, const Duration(minutes: 5));
+
+    var submitted = false;
+    showDialog(
+      context: tester.element(find.text('peers')),
+      builder: (_) => CustomAlertDialog(
+          content: const Text('Accept?'), onSubmit: () => submitted = true),
+    );
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    expect(submitted, isFalse);
   });
 
   testWidgets('nothing is locked while the option is off', (tester) async {

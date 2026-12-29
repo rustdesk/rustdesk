@@ -469,6 +469,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     _updateOrientation();
   }
 
+  // Asked before the navigator, so Back cannot act on the page underneath.
+  @override
+  Future<bool> didPopRoute() async => isAndroid && appLock.locked.value;
+
   void _updateOrientation() {
     if (isDesktop) return;
 

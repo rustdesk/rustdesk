@@ -129,7 +129,10 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return Obx(() => Stack(fit: StackFit.expand, children: [
-          widget.child,
+          // Dialogs request focus when they are built, and Enter would accept
+          // an incoming connection from underneath the lock screen.
+          ExcludeFocus(
+              excluding: widget.lock.locked.value, child: widget.child),
           if (widget.lock.locked.value)
             _LockScreen(onUnlock: widget.lock.authenticate),
         ]));
@@ -147,6 +150,7 @@ class _LockScreen extends StatefulWidget {
 
 class _LockScreenState extends State<_LockScreen> {
   final _focusScope = FocusScopeNode();
+  final _previousFocus = FocusManager.instance.primaryFocus;
   bool _unavailable = false;
 
   @override
@@ -159,17 +163,17 @@ class _LockScreenState extends State<_LockScreen> {
     });
   }
 
-  // Not in dispose(): the nodes are already detached there, and focus would
-  // fall back to the root scope instead of the page underneath.
-  @override
-  void deactivate() {
-    _focusScope.unfocus(disposition: UnfocusDisposition.previouslyFocusedChild);
-    super.deactivate();
-  }
-
   @override
   void dispose() {
     _focusScope.dispose();
+    // ExcludeFocus drops the focus of the page underneath and does not give it
+    // back, so a session would stop receiving the hardware keyboard.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = _previousFocus?.context;
+      if (context == null || !context.mounted) return;
+      if (ModalRoute.of(context)?.isCurrent == false) return;
+      _previousFocus?.requestFocus();
+    });
     super.dispose();
   }
 
