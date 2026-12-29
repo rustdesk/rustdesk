@@ -1636,6 +1636,9 @@ async fn check_id(
     {
         if let Err(err) = crate::secure_tcp_required(&mut socket, &key).await {
             log::error!("Failed to change id: {err}");
+            if err.to_string().contains("Signature mismatch") {
+                return "Key mismatch";
+            }
             return "server_not_support";
         }
         let mut msg_out = Message::new();
@@ -1785,7 +1788,7 @@ pub fn is_remote_modify_enabled_by_control_permissions() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::validate_windows_service_video_save_directory;
-    use hbb_common::tokio;
+    use hbb_common::{sodiumoxide::crypto::sign, tokio};
 
     #[test]
     fn validate_service_video_save_directory() {
@@ -1828,6 +1831,30 @@ mod tests {
         let key = hbb_common::config::RS_PUB_KEY.to_owned();
         let res = super::check_id(host, "old".into(), "new".into(), "uuid".into(), key).await;
         assert_eq!(res, "server_not_support");
+        assert!(!sent.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn check_id_names_a_key_that_does_not_match() {
+        let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
+            .await
+            .unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let sent = tokio::spawn(async move {
+            let (stream, addr) = listener.accept().await.unwrap();
+            let mut stream = hbb_common::tcp::FramedStream::from(stream, addr);
+            let (_, sk) = sign::gen_keypair();
+            let mut msg = super::Message::new();
+            msg.set_key_exchange(super::KeyExchange {
+                keys: vec![sign::sign(&[0; 32], &sk).into()],
+                ..Default::default()
+            });
+            stream.send(&msg).await.unwrap();
+            matches!(stream.next_timeout(2000).await, Some(Ok(_)))
+        });
+        let key = hbb_common::config::RS_PUB_KEY.to_owned();
+        let res = super::check_id(host, "old".into(), "new".into(), "uuid".into(), key).await;
+        assert_eq!(res, "Key mismatch");
         assert!(!sent.await.unwrap());
     }
 }
