@@ -879,6 +879,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     Some(message::Union::Misc(misc)) => match misc.union {
                         Some(misc::Union::Option(ref option)) => {
+                            #[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+                            if option.enable_file_transfer.enum_value() == Ok(option_message::BoolOption::No) {
+                                self.file_drop = None;
+                            }
                             if option.custom_fps > 0 {
                                 self.last_auto_fps = None;
                             }

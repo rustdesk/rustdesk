@@ -1,12 +1,10 @@
-use super::{Data, Interface, InvokeUiSession, Remote, Stream, SEC30};
+use super::{Data, Interface, InvokeUiSession, Remote, Stream};
 use base::{
     file_drop::{packet, Offer},
     message_proto::{file_drop::Union, FileDrop, FileDropRead},
 };
-use hbb_common::{
-    allow_err, anyhow::anyhow, log, rand, rendezvous_proto::ConnType, tokio, ResultType,
-};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use hbb_common::{allow_err, log, rand, rendezvous_proto::ConnType, tokio, ResultType};
+use std::sync::mpsc::{self, SyncSender};
 
 pub(super) struct Transfer {
     id: u64,
@@ -52,16 +50,13 @@ impl<T: InvokeUiSession> Remote<T> {
             let serve = || -> ResultType<()> {
                 let (mut offer, start) = Offer::prepare(paths, x, y)?;
                 tx.send(Data::Message(packet(id, Union::Start(start))))?;
-                loop {
-                    match rx.recv_timeout(SEC30) {
-                        Ok(request) => {
-                            let bytes = offer.read(&request)?;
-                            tx.send(Data::Message(packet(id, Union::Data(bytes))))?;
-                        }
-                        Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                        Err(RecvTimeoutError::Timeout) => return Err(anyhow!("Timeout")),
-                    }
+                // Explorer can wait for overwrite confirmation before requesting any data.
+                // The connection owns the sender and closes it when the drop ends.
+                for request in rx {
+                    let bytes = offer.read(&request)?;
+                    tx.send(Data::Message(packet(id, Union::Data(bytes))))?;
                 }
+                Ok(())
             };
             if let Err(error) = serve() {
                 allow_err!(tx.send(Data::DropFailed(id, error.to_string())));
