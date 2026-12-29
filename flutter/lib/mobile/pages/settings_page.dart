@@ -1050,7 +1050,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                   ? null
                   : (v) async {
                       await appLock.setEnabled(v);
-                      setState(() {});
+                      if (mounted) setState(() {});
                     },
             ),
             if (appLock.enabled)
