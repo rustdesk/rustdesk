@@ -5,6 +5,8 @@
 #![allow(non_snake_case)]
 #![allow(deref_nullptr)]
 
+pub mod file_drop;
+
 use crate::{
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext,
     ProgressPercent, ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
