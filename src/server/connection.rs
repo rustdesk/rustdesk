@@ -2164,6 +2164,10 @@ impl Connection<'_> {
                 || (is_unix_and_peer_supported
                     && (!is_both_macos || is_peer_support_paste_if_macos));
             platform_additions.insert("has_file_clipboard".into(), json!(has_file_clipboard));
+            #[cfg(windows)]
+            if self.is_remote() {
+                platform_additions.insert("has_file_drop".into(), json!(true));
+            }
         }
 
         #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -2541,6 +2545,44 @@ impl Connection<'_> {
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     fn file_transfer_enabled(&self) -> bool {
         self.file && self.enable_file_transfer
+    }
+
+    #[cfg(windows)]
+    fn forward_file_drop(&mut self, request: FileDrop) -> ResultType<()> {
+        use base::message_proto::file_drop::Union;
+        use hbb_common::protobuf::Message as _;
+
+        if !self.authorized
+            || !self.is_remote()
+            || !self.peer_keyboard_enabled()
+            || !self.file_transfer_enabled()
+        {
+            bail!("Permission denied");
+        }
+        match &request.union {
+            Some(Union::Start(start)) => {
+                if start.files.is_empty() || start.files.len() > base::file_drop::MAX_ENTRIES {
+                    bail!("Invalid file count");
+                }
+                self.post_file_audit(
+                    FileAuditType::RemoteReceive,
+                    "",
+                    start
+                        .files
+                        .iter()
+                        .map(|f| (f.name.clone(), f.size as i64))
+                        .collect(),
+                    json!({}),
+                );
+            }
+            Some(Union::Data(bytes)) if bytes.len() <= base::file_drop::MAX_READ as usize => {}
+            Some(Union::Error(_)) => {}
+            _ => bail!("Invalid file drop message"),
+        }
+        self.tx_to_cm.send(ipc::Data::FileDrop {
+            payload: request.write_to_bytes()?.into(),
+        })?;
+        Ok(())
     }
 
     #[cfg(feature = "unix-file-copy-paste")]
@@ -3640,6 +3682,14 @@ impl Connection<'_> {
                         update_clipboard(_mcb.clipboards, ClipboardSide::Host);
                         #[cfg(target_os = "android")]
                         crate::clipboard::handle_msg_multi_clipboards(_mcb);
+                    }
+                }
+                #[cfg(windows)]
+                Some(message::Union::FileDrop(request)) => {
+                    let id = request.id;
+                    if let Err(error) = self.forward_file_drop(request) {
+                        let reply = file_drop::Union::Error(error.to_string());
+                        self.send(base::file_drop::packet(id, reply)).await;
                     }
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -6528,6 +6578,7 @@ impl Connection<'_> {
             Some(message::Union::Clipboard(_)) => "clipboard",
             Some(message::Union::FileAction(_)) => "file_action",
             Some(message::Union::FileResponse(_)) => "file_response",
+            Some(message::Union::FileDrop(_)) => "file_drop",
             Some(message::Union::VoiceCallRequest(_)) => "voice_call_request",
             Some(message::Union::VoiceCallResponse(_)) => "voice_call_response",
             Some(message::Union::MultiClipboards(_)) => "multi_clipboards",
@@ -6848,6 +6899,12 @@ async fn start_ipc(
             res = rx_to_cm.recv() => {
                 match res {
                     Some(data) => {
+                        #[cfg(windows)]
+                        if let Data::FileDrop { payload } = data {
+                            stream.send(&Data::FileDrop { payload: bytes::Bytes::new() }).await?;
+                            stream.send_raw(payload).await?;
+                            continue;
+                        }
                         if let Data::FS(ipc::FS::WriteBlock{id,
                             file_num,
                             data,
