@@ -116,11 +116,25 @@ pub fn get_display_server() -> String {
             }
         }
     }
-    if session.is_empty() {
+    let display_server = if session.is_empty() {
         std::env::var("XDG_SESSION_TYPE").unwrap_or("x11".to_owned())
     } else {
         get_display_server_of_session(&session)
+    };
+    let env = |name: &str| std::env::var(name).unwrap_or_default();
+    if is_x11_in_tty_session(&display_server, &env("DISPLAY"), &env("WAYLAND_DISPLAY")) {
+        return DISPLAY_SERVER_X11.to_owned();
     }
+    display_server
+}
+
+/// `startx` on a console leaves the session type at `tty`, for logind and in `XDG_SESSION_TYPE`.
+/// A forwarded display (`localhost:10.0`) is not this machine's screen, and a compositor started
+/// the same way must not be captured as X11.
+fn is_x11_in_tty_session(display_server: &str, display: &str, wayland_display: &str) -> bool {
+    matches!(display_server, "tty" | "unspecified")
+        && display.starts_with(':')
+        && wayland_display.is_empty()
 }
 
 pub fn get_display_server_of_session(session: &str) -> String {
@@ -540,6 +554,16 @@ mod tests {
                 "Should not use HOME env var"
             );
         }
+    }
+
+    #[test]
+    fn an_x_server_started_from_a_console_is_x11() {
+        assert!(is_x11_in_tty_session("tty", ":0", ""));
+        // No X server, one forwarded by ssh, and a compositor started from the console.
+        assert!(!is_x11_in_tty_session("tty", "", ""));
+        assert!(!is_x11_in_tty_session("tty", "localhost:10.0", ""));
+        assert!(!is_x11_in_tty_session("tty", ":0", "wayland-1"));
+        assert!(!is_x11_in_tty_session("wayland", ":0", ""));
     }
 
     /// Test shell_quote with single quotes (the tricky case)
