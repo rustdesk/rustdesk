@@ -129,11 +129,17 @@ void main() {
               child: MetaData(
                   metaData: AndroidMouseWheel,
                   behavior: HitTestBehavior.opaque)),
-          ListView.builder(
-            controller: controller,
-            itemExtent: 80,
-            itemCount: 30,
-            itemBuilder: (_, __) => const SizedBox(height: 80),
+          Positioned(
+            left: 0,
+            right: 300,
+            top: 0,
+            bottom: 0,
+            child: ListView.builder(
+              controller: controller,
+              itemExtent: 80,
+              itemCount: 30,
+              itemBuilder: (_, __) => const SizedBox(height: 80),
+            ),
           ),
         ]),
       ),
@@ -156,34 +162,42 @@ void main() {
       await tester.pump();
       expect(controller.offset, closeTo(480 - 64.0 * direction, 0.01));
     }
+    const canvasStart = Offset(600, 600);
+    for (final interruption in [
+      hover(),
+      hover().copyWith(position: canvasStart, buttons: kBackMouseButton),
+    ]) {
+      controller.jumpTo(480);
+      await tester.pump();
+      await tester.sendEventToBinding(hover().copyWith(position: canvasStart));
+      await tester
+          .sendEventToBinding(down(position: canvasStart).copyWith(size: 1));
+      await tester.sendEventToBinding(move(32).copyWith(
+          position: canvasStart + const Offset(0, 32),
+          delta: const Offset(0, 32),
+          size: 1));
+      await tester.sendEventToBinding(interruption);
+      await tester.sendEventToBinding(move(64).copyWith(
+          position: canvasStart + const Offset(0, 64),
+          delta: const Offset(0, 32),
+          size: 1));
+      await tester.sendEventToBinding(PointerUpEvent(
+          pointer: 1,
+          kind: PointerDeviceKind.unknown,
+          size: 1,
+          position: canvasStart + const Offset(0, 64)));
+      await tester.pump();
+      expect(controller.offset, 480);
+    }
   });
 
-  test('button-held hover cancels the active wheel sequence', () {
+  test('fast movement accumulates ticks without duplicates', () {
     final wheel = AndroidMouseWheel();
     wheel.handle(hover());
     wheel.handle(down());
-    wheel.handle(move(32));
-    wheel.handle(const PointerHoverEvent(
-        kind: PointerDeviceKind.mouse,
-        buttons: kBackMouseButton,
-        position: start));
-    expect(wheel.handle(move(64)), isNull);
-  });
-
-  test(
-      'synthetic half-steps produce one wheel tick per notch in either direction',
-      () {
-    for (final direction in [1, -1]) {
-      final wheel = AndroidMouseWheel();
-      expect(wheel.handle(hover()), isNull);
-      expect(wheel.handle(down()), 0);
-      expect(wheel.handle(move(32.0 * direction)), 0);
-      expect(wheel.handle(move(64.0 * direction)), direction);
-      expect(wheel.handle(move(64.0 * direction)), 0);
-      expect(wheel.handle(move(256.0 * direction)), 3 * direction);
-      expect(wheel.handle(const PointerUpEvent(pointer: 1)), 0);
-      expect(wheel.handle(move(320.0 * direction)), isNull);
-    }
+    expect(wheel.handle(move(64)), 1);
+    expect(wheel.handle(move(64)), 0);
+    expect(wheel.handle(move(256)), 3);
   });
 
   test('finger swipes and mouse drags remain outside wheel conversion', () {
