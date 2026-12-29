@@ -105,10 +105,17 @@ void RegisterWindowChannel(flutter::FlutterViewController* controller) {
   // The view gets its top-level window later, so look that up on each call.
   HWND view = controller->view()->GetNativeWindow();
   channel.SetMethodCallHandler(
-      [view](const flutter::MethodCall<>& call,
+      [view, messenger = controller->engine()->messenger()](const flutter::MethodCall<>& call,
              std::unique_ptr<flutter::MethodResult<>> result) {
         if (call.method_name() == "raise") {
           RaiseWithoutActivating(GetAncestor(view, GA_ROOT));
+          result->Success();
+        } else if (call.method_name() == "setFileDropEnabled") {
+          const auto enabled = std::get_if<bool>(call.arguments());
+          if (!enabled || !SetFileDropEnabled(view, messenger, *enabled)) {
+            result->Error("file_drop", "Could not configure file drops");
+            return;
+          }
           result->Success();
         } else {
           result->NotImplemented();
@@ -192,7 +199,6 @@ bool FlutterWindow::OnCreate() {
     FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(
         registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));
     RegisterWindowChannel(flutter_view_controller);
-    RegisterFileDropTarget(flutter_view_controller);
   });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 

@@ -26,6 +26,11 @@ class FileDropTarget final : public IDropTarget {
         channel_(messenger, "desktop_drop",
                  &flutter::StandardMethodCodec::GetInstance()) {}
 
+  void SetEnabled(bool enabled) {
+    if (!enabled && accepting_) DragLeave();
+    enabled_ = enabled;
+  }
+
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
     if (!out) return E_POINTER;
     *out = nullptr;
@@ -45,7 +50,8 @@ class FileDropTarget final : public IDropTarget {
 
   HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data, DWORD, POINTL point,
                                       DWORD* effect) override {
-    accepting_ = (*effect & DROPEFFECT_COPY) && data->QueryGetData(&format_) == S_OK;
+    accepting_ = enabled_ && (*effect & DROPEFFECT_COPY) &&
+                 data->QueryGetData(&format_) == S_OK;
     return Update("entered", point, effect);
   }
 
@@ -117,6 +123,7 @@ class FileDropTarget final : public IDropTarget {
   flutter::MethodChannel<> channel_;
   FORMATETC format_{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
   LONG refs_ = 1;
+  bool enabled_ = true;
   bool accepting_ = false;
 };
 
@@ -130,21 +137,30 @@ LRESULT CALLBACK FileDropWindowProc(HWND view, UINT message, WPARAM wparam,
   return DefSubclassProc(view, message, wparam, lparam);
 }
 
-void RegisterFileDropTarget(flutter::FlutterViewController* controller) {
-  const auto view = controller->view()->GetNativeWindow();
+bool SetFileDropEnabled(HWND view, flutter::BinaryMessenger* messenger, bool enabled) {
+  DWORD_PTR data = 0;
+  if (GetWindowSubclass(view, FileDropWindowProc, 0, &data)) {
+    reinterpret_cast<FileDropTarget*>(data)->SetEnabled(enabled);
+    return true;
+  }
+  if (!enabled) return true;
   const HRESULT ole = OleInitialize(nullptr);
   if (FAILED(ole)) {
     std::cerr << "Could not initialize OLE for file drops: " << ole << '\n';
-    return;
+    return false;
   }
-  auto* target = new FileDropTarget(view, controller->engine()->messenger());
+  auto* target = new FileDropTarget(view, messenger);
   const HRESULT status = RegisterDragDrop(view, target);
+  // OLE keeps the target alive until the subclass revokes it at WM_NCDESTROY.
+  const bool registered = SUCCEEDED(status) &&
+      SetWindowSubclass(view, FileDropWindowProc, 0, reinterpret_cast<DWORD_PTR>(target));
   target->Release();
-  if (FAILED(status) || !SetWindowSubclass(view, FileDropWindowProc, 0, 0)) {
+  if (!registered) {
     if (SUCCEEDED(status)) RevokeDragDrop(view);
     OleUninitialize();
     std::cerr << "Could not register file drop target: " << status << '\n';
   }
+  return registered;
 }
 
 }  // namespace
