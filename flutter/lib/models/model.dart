@@ -748,6 +748,8 @@ class FfiModel with ChangeNotifier {
     final v = evt['v'];
     if (k == kOptionToggleViewOnly) {
       setViewOnly(peer, v as bool);
+    } else if (k == kOptionEnableFileCopyPaste) {
+      notifyListeners();
     } else if (k == 'keyboard_mode') {
       parent.target?.inputModel.updateKeyboardMode();
     } else if (k == 'input_source') {
