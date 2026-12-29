@@ -32,6 +32,7 @@ pub type useconds_t = c_uint;
 
 pub const CURRENTWINDOW: Window = 0;
 
+type FnXTestGrabControl = unsafe extern "C" fn(*mut Display, c_int) -> c_int;
 type FnXdoNew = unsafe extern "C" fn(*const c_char) -> *mut xdo_t;
 type FnXdoNewWithOpenedDisplay =
     unsafe extern "C" fn(*mut Display, *const c_char, c_int) -> *mut xdo_t;
@@ -73,6 +74,7 @@ type FnXdoSearchWindows =
 
 struct XdoLib {
     _lib: Library,
+    xtest_grab_control: Option<FnXTestGrabControl>,
     xdo_new: FnXdoNew,
     xdo_new_with_opened_display: Option<FnXdoNewWithOpenedDisplay>,
     xdo_free: FnXdoFree,
@@ -113,6 +115,14 @@ impl XdoLib {
 
             log::info!("libxdo-sys Loaded {}", lib_name);
 
+            // From libXtst, which libxdo links.
+            let xtest_grab_control = lib
+                .get(b"XTestGrabControl")
+                .ok()
+                .map(|s: Symbol<FnXTestGrabControl>| *s);
+            if xtest_grab_control.is_none() {
+                log::warn!("libxdo-sys: XTestGrabControl not found");
+            }
             let xdo_new: FnXdoNew = *lib.get(b"xdo_new").ok()?;
             let xdo_free: FnXdoFree = *lib.get(b"xdo_free").ok()?;
             let xdo_send_keysequence_window: FnXdoSendKeysequenceWindow =
@@ -213,6 +223,7 @@ impl XdoLib {
 
             Some(Self {
                 _lib: lib,
+                xtest_grab_control,
                 xdo_new,
                 xdo_new_with_opened_display,
                 xdo_free,
@@ -259,7 +270,19 @@ fn get_lib() -> Option<&'static XdoLib> {
 }
 
 pub unsafe extern "C" fn xdo_new(display: *const c_char) -> *mut xdo_t {
-    get_lib().map_or(std::ptr::null_mut(), |lib| (lib.xdo_new)(display))
+    get_lib().map_or(std::ptr::null_mut(), |lib| {
+        let xdo = (lib.xdo_new)(display);
+        if let Some(grab_control) = lib.xtest_grab_control {
+            // Some window managers grab the X server while a window is dragged and wait for the
+            // button release, which has to come through this connection.
+            // `Display *xdpy` is the first field of the public `struct xdo` (xdo.h).
+            let xdpy = xdo.cast::<*mut Display>();
+            if !xdpy.is_null() {
+                grab_control(*xdpy, 1);
+            }
+        }
+        xdo
+    })
 }
 
 pub unsafe extern "C" fn xdo_new_with_opened_display(
