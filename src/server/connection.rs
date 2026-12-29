@@ -2314,10 +2314,6 @@ impl Connection<'_> {
             let select_screen_msg = super::display_service::is_inited_msg();
 
             try_activate_screen();
-            #[cfg(target_os = "linux")]
-            if self.peer_keyboard_enabled() {
-                std::thread::spawn(crate::platform::linux::reset_x11_screen_saver);
-            }
 
             let displays_on_login = match select_screen_msg {
                 Some(msg_out) => {
@@ -2411,6 +2407,10 @@ impl Connection<'_> {
             self.keyboard = false;
             self.send_permission(Permission::Keyboard, false).await;
         } else if sub_service {
+            #[cfg(target_os = "linux")]
+            if self.peer_keyboard_enabled() {
+                std::thread::spawn(crate::platform::linux::reset_x11_screen_saver);
+            }
             if !wait_session_id_confirm {
                 self.try_sub_monitor_services();
             }
