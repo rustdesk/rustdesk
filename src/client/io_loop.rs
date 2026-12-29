@@ -1,3 +1,6 @@
+#[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+mod drop_files;
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::clipboard::{clipboard_listener, update_clipboard, ClipboardSide};
 #[cfg(not(any(target_os = "ios")))]
@@ -100,6 +103,8 @@ pub struct Remote<T: InvokeUiSession> {
     video_format: CodecFormat,
     elevation_requested: bool,
     peer_info: ParsedPeerInfo,
+    #[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+    file_drop: Option<drop_files::Transfer>,
     video_threads: HashMap<usize, VideoThread>,
     last_auto_fps: Option<usize>,
     chroma: Arc<RwLock<Option<Chroma>>>,
@@ -112,6 +117,8 @@ pub struct Remote<T: InvokeUiSession> {
 #[derive(Default)]
 struct ParsedPeerInfo {
     platform: String,
+    #[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+    has_file_drop: bool,
     is_installed: bool,
     idd_impl: String,
     support_view_camera: bool,
@@ -144,6 +151,8 @@ impl<T: InvokeUiSession> Remote<T> {
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
             is_connected: false,
+            #[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+            file_drop: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             initial_clipboard_pending: false,
             first_frame: false,
@@ -769,6 +778,10 @@ impl<T: InvokeUiSession> Remote<T> {
 
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
         match data {
+            #[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+            Data::DropFiles(paths, x, y) => self.start_drop(paths, x, y),
+            #[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+            Data::DropFailed(id, error) => self.fail_drop(id, &error, peer).await,
             Data::Close => {
                 self.send_close_reason(peer, "").await;
                 if peer.is_webrtc() {
@@ -846,6 +859,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     return true;
                 }
                 match &msg.union {
+                    #[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+                    Some(message::Union::FileDrop(drop)) if !self.allow_drop_packet(drop) => {
+                        return true;
+                    }
                     Some(message::Union::Cliprdr(_)) if !self.is_connected => {
                         log::debug!("Discarding outgoing file clipboard message before login");
                         return true;
@@ -2007,6 +2024,8 @@ impl<T: InvokeUiSession> Remote<T> {
                         crate::clipboard::handle_msg_multi_clipboards(_mcb);
                     }
                 }
+                #[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+                Some(message::Union::FileDrop(drop)) => self.receive_drop(drop, peer).await,
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
                     self.handle_cliprdr_msg(clip, peer).await;
@@ -2360,6 +2379,12 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     Some(misc::Union::PermissionInfo(p)) => {
                         log::info!("Change permission {:?} -> {}", p.permission, p.enabled);
+                        #[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+                        if !p.enabled
+                            && matches!(p.permission.enum_value(), Ok(Permission::File | Permission::Keyboard))
+                        {
+                            self.file_drop = None;
+                        }
                         // https://github.com/rustdesk/rustdesk/issues/3703#issuecomment-1474734754
                         match p.permission.enum_value() {
                             Ok(Permission::Keyboard) => {
@@ -2702,6 +2727,13 @@ impl<T: InvokeUiSession> Remote<T> {
                 .map(|v| v.as_bool())
                 .flatten()
                 .unwrap_or(false);
+            #[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+            {
+                self.peer_info.has_file_drop = platform_additions
+                    .get("has_file_drop")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+            }
             self.peer_info.idd_impl = platform_additions
                 .get("idd_impl")
                 .map(|v| v.as_str())
