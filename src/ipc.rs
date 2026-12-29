@@ -1,8 +1,17 @@
 #[path = "ipc/auth.rs"]
 mod ipc_auth;
+#[cfg(all(windows, test))]
+#[path = "ipc/config_tests.rs"]
+pub(crate) mod config_tests;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "ipc/unix_credentials.rs"]
+pub(crate) mod unix_credentials;
 #[cfg(windows)]
 #[path = "ipc/windows.rs"]
 mod ipc_windows;
+#[cfg(windows)]
+#[path = "ipc/portable.rs"]
+pub(crate) mod portable;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "ipc/fs.rs"]
 mod ipc_fs;
@@ -57,7 +66,9 @@ pub(crate) use ipc_auth::ensure_peer_executable_matches_current_by_pid_opt;
 #[cfg(windows)]
 pub(crate) use ipc_auth::log_rejected_windows_ipc_connection;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use ipc_auth::{active_uid, authorize_service_scoped_ipc_connection};
+use ipc_auth::{
+    active_uid, authorize_service_scoped_ipc_connection, authorize_unix_main_ipc_connection,
+};
 #[cfg(target_os = "macos")]
 use ipc_auth::authorize_user_server_process;
 #[cfg(windows)]
@@ -142,15 +153,13 @@ pub async fn connect_service(ms_timeout: u64) -> ResultType<ConnectionTmpl<ConnC
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) async fn connect_trusted_device_service(
+pub(crate) async fn connect_root_service(
     ms_timeout: u64,
 ) -> ResultType<ConnectionTmpl<ConnClient>> {
-    let connection = connect_service(ms_timeout)
+    let connection = connect_with_path(ms_timeout, &Config::ipc_path(crate::POSTFIX_SERVICE))
         .await
         .map_err(crate::trusted_devices::authority::Unavailable)?;
-    if connection.peer_uid() != Some(0) {
-        bail!("Trusted-device system service is not an authenticated root peer");
-    }
+    ipc_auth::verify_service_uid(connection.peer_uid())?;
     Ok(connection)
 }
 
@@ -234,6 +243,11 @@ pub enum FS {
         include_hidden: bool,
         conn_id: i32,
         overwrite_detection: bool,
+        /// Older local servers do not return FileBlockConsumed.
+        #[serde(default)]
+        pipelined: bool,
+        #[serde(default)]
+        skip_unreadable: bool,
     },
     CancelRead {
         id: i32,
@@ -311,6 +325,7 @@ pub enum DataControl {
         miny: i32,
         maxy: i32,
     },
+    BlockLocalInput,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -327,6 +342,7 @@ pub enum DataPortableService {
     RequestStart,
     WillClose,
     CmShowElevation(bool),
+    ReleaseKeys(bool),
 }
 
 #[cfg(feature = "flutter")]
@@ -463,6 +479,8 @@ pub enum Data {
         compressed: bool,
         conn_id: i32,
     },
+    /// The local connection has sent or discarded one CM block.
+    FileBlockConsumed,
     /// File read completed successfully
     FileReadDone {
         id: i32,
@@ -471,6 +489,13 @@ pub enum Data {
     },
     /// File read failed with error
     FileReadError {
+        id: i32,
+        file_num: i32,
+        err: String,
+        conn_id: i32,
+    },
+    /// A file could not be opened; the read job goes on without it
+    FileReadSkipped {
         id: i32,
         file_num: i32,
         err: String,
@@ -550,7 +575,13 @@ pub enum Data {
     // (drmtap_open_render failed, e.g. no /dev/dri/renderD* access). The service then streams the
     // CPU-converted `DrmFrame` path for this connection instead of a dma-buf fd the consumer cannot
     // detile, so a render-node-less seat still captures instead of losing the stream.
-    DrmStart { display: i32, need_cpu: bool },
+    // `no_packet`: a libdrmtap packet failed to convert here, so stream one descriptor instead.
+    DrmStart {
+        display: i32,
+        need_cpu: bool,
+        #[serde(default)]
+        no_packet: bool,
+    },
     /// Service -> client: the enumerated DRM displays (sent once, before frames).
     #[cfg(all(target_os = "linux", feature = "drm"))]
     DrmDisplayList(Vec<DrmDisplayInfo>),
@@ -632,6 +663,10 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                             continue;
                         }
                     }
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    if postfix.is_empty() && !authorize_unix_main_ipc_connection(&stream) {
+                        continue;
+                    }
                     #[cfg(windows)]
                     if postfix.is_empty() {
                         // Windows main IPC (`postfix == ""`) is authorized here.
@@ -664,6 +699,14 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                                     if postfix == crate::POSTFIX_SERVICE {
                                         if matches!(&data, Data::SyncConfig(_)) {
+                                            #[cfg(target_os = "macos")]
+                                            if !ipc_auth::is_active_sync_peer(&stream) {
+                                                break;
+                                            }
+                                            if let Err(err) = unix_credentials::verify_sync_client(&stream).await {
+                                                ipc_auth::log_rejected_sync_client(err);
+                                                break;
+                                            }
                                             handle(data, &mut stream).await;
                                         } else {
                                             log::warn!(
@@ -873,8 +916,13 @@ async fn handle(data: Data, stream: &mut Connection) {
         Data::Close => {
             log::info!("Receive close message");
             if EXIT_RECV_CLOSE.load(Ordering::SeqCst) {
-                #[cfg(not(target_os = "android"))]
+                #[cfg(not(any(target_os = "android", target_os = "linux")))]
                 crate::server::input_service::fix_key_down_timeout_at_exit();
+                // Off this task: the uinput keyboard blocks on its own runtime to send the key-ups.
+                #[cfg(target_os = "linux")]
+                std::thread::spawn(crate::server::input_service::fix_key_down_timeout_at_exit)
+                    .join()
+                    .ok();
                 if is_server() {
                     let _ = privacy_mode::turn_off_privacy(0, Some(PrivacyModeState::OffByPeer));
                 }
@@ -1080,7 +1128,8 @@ async fn handle(data: Data, stream: &mut Connection) {
         },
         Data::Options(value) => match value {
             None => {
-                let v = Config::get_options();
+                let mut v = Config::get_options();
+                remove_preserved_keys(&mut v);
                 allow_err!(stream.send(&Data::Options(Some(v))).await);
             }
             Some(value) => {
@@ -1159,6 +1208,8 @@ async fn handle(data: Data, stream: &mut Connection) {
             };
             #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
             let config2 = Config2::get();
+            let mut config2 = config2;
+            remove_preserved_keys(&mut config2.options);
             allow_err!(
                 stream
                     .send(&Data::SyncConfig(Some((Config::get(), config2).into())))
@@ -1445,6 +1496,7 @@ where
 #[cfg(target_os = "windows")]
 pub(crate) async fn portable_service_ipc_handshake_as_server<T, F>(
     stream: &mut ConnectionTmpl<T>,
+    pending_launch: bool,
     mut validate_token: F,
 ) -> ResultType<()>
 where
@@ -1453,10 +1505,13 @@ where
     // fixed-length comparison; this handshake is part of the privilege boundary.
     F: FnMut(&str) -> bool,
 {
-    let authorized = match stream
-        .next_timeout(PORTABLE_SERVICE_IPC_HANDSHAKE_TIMEOUT_MS)
-        .await?
-    {
+    // A launching helper opens its shared memory after verifying this pipe.
+    let token_timeout_ms = if pending_launch {
+        crate::portable_service::PORTABLE_SERVICE_STARTUP_TIMEOUT.as_millis() as u64
+    } else {
+        PORTABLE_SERVICE_IPC_HANDSHAKE_TIMEOUT_MS
+    };
+    let authorized = match stream.next_timeout(token_timeout_ms).await? {
         Some(Data::DataPortableService(DataPortableService::AuthToken(token))) => {
             validate_token(&token)
         }
@@ -1545,6 +1600,12 @@ fn running_server_uids_for_current_exe() -> ResultType<Vec<u32>> {
     Ok(server_uids)
 }
 
+/// Whether this non-root process's user has the console, so root's service syncs config with it.
+#[cfg(target_os = "macos")]
+pub(crate) fn is_current_user_active() -> bool {
+    active_uid() == Some(unsafe { hbb_common::libc::geteuid() })
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn user_main_ipc_server_uid() -> ResultType<u32> {
     let server_uids = running_server_uids_for_current_exe()?;
@@ -1568,13 +1629,15 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
+        if postfix == crate::POSTFIX_SERVICE {
+            return connect_root_service(ms_timeout).await;
+        }
         let use_user_main_ipc = USE_USER_MAIN_IPC.with(|use_user_main| use_user_main.get());
         let is_root_main_ipc =
             unsafe { hbb_common::libc::geteuid() == 0 } && postfix.is_empty() && use_user_main_ipc;
         if is_root_main_ipc {
             let uid = user_main_ipc_server_uid()?;
-            let path = Config::ipc_path_for_uid(uid, postfix);
-            return connect_with_path(ms_timeout, &path).await;
+            return unix_credentials::verified_main(ms_timeout, uid).await;
         }
         let path = Config::ipc_path(postfix);
         return connect_with_path(ms_timeout, &path).await;
@@ -1583,6 +1646,35 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
     {
         let path = Config::ipc_path(postfix);
         connect_with_path(ms_timeout, &path).await
+    }
+}
+
+/// Connects to this user's MCP listener. A listener of another user, e.g. one
+/// that took the name first, must not receive the agent's requests; on
+/// Windows connect() checks the pipe's owner.
+#[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) async fn connect_mcp(
+    ms_timeout: u64,
+    postfix: &str,
+) -> ResultType<ConnectionTmpl<ConnClient>> {
+    let conn = connect(ms_timeout, postfix).await?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if conn.peer_uid() != Some(unsafe { hbb_common::libc::geteuid() }) {
+        bail!("The MCP listener belongs to another user");
+    }
+    Ok(conn)
+}
+
+/// The MCP listener takes the main channel's clients: this user's processes
+/// running this executable, or a privileged one.
+#[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) fn authorize_mcp_client(stream: &Connection, postfix: &str) -> bool {
+    #[cfg(windows)]
+    return authorize_windows_main_ipc_connection(stream, postfix);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let _ = postfix;
+        authorize_unix_main_ipc_connection(stream)
     }
 }
 
@@ -1713,6 +1805,46 @@ where
             .await
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn send_after_main_listener_ready(
+        &mut self,
+        data: &Data,
+        ms_timeout: u64,
+    ) -> ResultType<()> {
+        // Keep the sender verifiable until admission. On macOS its peer PID disappears on close.
+        self.send(&Data::OnlineStatus(None)).await?;
+        let Some(Data::OnlineStatus(Some(_))) = self.next_timeout(ms_timeout).await? else {
+            bail!("Unexpected status response from main IPC listener");
+        };
+        self.send(data).await
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn send_takeover_close(&mut self, ms_timeout: u64) -> ResultType<()> {
+        self.send_after_main_listener_ready(&Data::Close, ms_timeout)
+            .await
+    }
+
+    #[cfg(any(
+        feature = "hwcodec",
+        all(test, any(target_os = "linux", target_os = "macos"))
+    ))]
+    async fn send_hwcodec_config(
+        &mut self,
+        value: String,
+        readback_timeout_ms: Option<u64>,
+    ) -> ResultType<()> {
+        self.send(&Data::HwCodecConfig(Some(value))).await?;
+        if let Some(ms) = readback_timeout_ms {
+            // The host must resolve this process's executable before it can consume the report.
+            self.send(&Data::HwCodecConfig(None)).await?;
+            let Some(Data::HwCodecConfig(Some(_))) = self.next_timeout(ms).await? else {
+                bail!("Host did not confirm the hardware codec configuration");
+            };
+        }
+        Ok(())
+    }
+
     pub async fn next_timeout(&mut self, ms_timeout: u64) -> ResultType<Option<Data>> {
         Ok(timeout(ms_timeout, self.next()).await??)
     }
@@ -1755,6 +1887,12 @@ where
             }
         }
     }
+
+    /// For a relay that reads while it writes; see mcp_stdio.
+    #[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) fn into_framed(self) -> Framed<T, BytesCodec> {
+        self.inner
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -1774,9 +1912,7 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
 }
 
 pub async fn set_config_async(name: &str, value: String) -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send_config(name, value).await?;
-    Ok(())
+    set_data_async(&Data::Config((name.to_owned(), Some(value)))).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -1785,9 +1921,13 @@ pub async fn set_data(data: &Data) -> ResultType<()> {
 }
 
 async fn set_data_async(data: &Data) -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send(data).await?;
-    Ok(())
+    const TIMEOUT_MS: u64 = 1_000;
+    let mut c = connect(TIMEOUT_MS, "").await?;
+    #[cfg(target_os = "macos")]
+    if unsafe { hbb_common::libc::geteuid() } != 0 && crate::platform::is_installed() {
+        return c.send_after_main_listener_ready(data, TIMEOUT_MS).await;
+    }
+    c.send(data).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -2020,11 +2160,25 @@ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>) {
     }
 }
 
+fn remove_preserved_keys(options: &mut HashMap<String, String>) {
+    for &key in keys::IPC_PRESERVED_KEYS {
+        options.remove(key);
+    }
+}
+
+fn cache_ipc_options(options: HashMap<String, String>) {
+    if crate::trusted_devices::config::uses_windows_host_profile() {
+        Config::set_options_preserving_keys(options, keys::IPC_PRESERVED_KEYS);
+    } else {
+        Config::set_options(options);
+    }
+}
+
 async fn get_options_(ms_timeout: u64) -> ResultType<HashMap<String, String>> {
     let mut c = connect(ms_timeout, "").await?;
     c.send(&Data::Options(None)).await?;
     if let Some(Data::Options(Some(value))) = c.next_timeout(ms_timeout).await? {
-        Config::set_options(value.clone());
+        cache_ipc_options(value.clone());
         Ok(value)
     } else {
         Ok(Config::get_options())
@@ -2059,7 +2213,8 @@ pub fn set_option(key: &str, value: &str) {
 }
 
 #[tokio::main(flavor = "current_thread")]
-pub async fn set_options(value: HashMap<String, String>) -> ResultType<()> {
+pub async fn set_options(mut value: HashMap<String, String>) -> ResultType<()> {
+    remove_preserved_keys(&mut value);
     let _nat = CheckTestNatType::new();
     let affected = crate::trusted_devices::config::changes_authentication(&value);
     let connection = connect(1000, "").await;
@@ -2080,8 +2235,10 @@ pub async fn set_options(value: HashMap<String, String>) -> ResultType<()> {
             _ if affected => bail!("The host did not confirm the configuration update"),
             _ => {}
         }
+        cache_ipc_options(value);
+    } else {
+        Config::set_options_preserving_keys(value, keys::IPC_PRESERVED_KEYS);
     }
-    Config::set_options(value);
     Ok(())
 }
 
@@ -2147,11 +2304,7 @@ pub async fn set_socks(value: config::Socks5Server) -> ResultType<()> {
     } else {
         Some(value.clone())
     });
-    connect(1_000, "")
-        .await?
-        .send(&Data::Socks(Some(value)))
-        .await?;
-    Ok(())
+    set_data_async(&Data::Socks(Some(value))).await
 }
 
 async fn get_socks_ws_(ms_timeout: u64) -> ResultType<(Option<config::Socks5Server>, String)> {
@@ -2182,16 +2335,12 @@ pub fn get_proxy_status() -> bool {
 }
 #[tokio::main(flavor = "current_thread")]
 pub async fn test_rendezvous_server() -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send(&Data::TestRendezvousServer).await?;
-    Ok(())
+    set_data_async(&Data::TestRendezvousServer).await
 }
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn notify_deployed() -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send(&Data::Deployed).await?;
-    Ok(())
+    set_data_async(&Data::Deployed).await
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -2221,8 +2370,7 @@ pub async fn connect_to_user_session(usid: Option<u32>) -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn notify_server_to_check_hwcodec() -> ResultType<()> {
-    connect(1_000, "").await?.send(&&Data::CheckHwcodec).await?;
-    Ok(())
+    set_data_async(&Data::CheckHwcodec).await
 }
 
 #[cfg(target_os = "windows")]
@@ -2287,12 +2435,17 @@ pub fn client_get_hwcodec_config_thread(wait_sec: u64) {
 #[cfg(feature = "hwcodec")]
 #[tokio::main(flavor = "current_thread")]
 pub async fn hwcodec_process() {
+    const IPC_TIMEOUT_MS: u64 = 1_000;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let readback_timeout_ms = crate::platform::is_installed().then_some(IPC_TIMEOUT_MS);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let readback_timeout_ms = None;
     let s = scrap::hwcodec::check_available_hwcodec();
     for _ in 0..5 {
-        match crate::ipc::connect(1000, "").await {
+        match crate::ipc::connect(IPC_TIMEOUT_MS, "").await {
             Ok(mut conn) => {
                 match conn
-                    .send(&crate::ipc::Data::HwCodecConfig(Some(s.clone())))
+                    .send_hwcodec_config(s.clone(), readback_timeout_ms)
                     .await
                 {
                     Ok(()) => {
@@ -2332,9 +2485,7 @@ pub async fn clear_wayland_screencast_restore_token(key: String) -> ResultType<b
 ))]
 #[tokio::main(flavor = "current_thread")]
 pub async fn update_controlling_session_count(count: usize) -> ResultType<()> {
-    let mut c = connect(1000, "").await?;
-    c.send(&Data::ControllingSessionCount(count)).await?;
-    Ok(())
+    set_data_async(&Data::ControllingSessionCount(count)).await
 }
 
 #[cfg(target_os = "linux")]
@@ -2441,6 +2592,78 @@ pub async fn set_install_option(k: String, v: String) -> ResultType<()> {
 mod test {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn one_way_password_refresh_reports_listener_disconnect() {
+        const TIMEOUT_MS: u64 = 1_000;
+        let (gui, host) = tokio::net::UnixStream::pair().unwrap();
+        let mut host = ConnectionTmpl::new(host);
+        let gui = tokio::spawn(async move {
+            let refresh = Data::Config(("temporary-password".into(), Some(String::new())));
+            ConnectionTmpl::new(gui)
+                .send_after_main_listener_ready(&refresh, TIMEOUT_MS)
+                .await
+        });
+        assert!(matches!(
+            host.next_timeout(TIMEOUT_MS).await.unwrap(),
+            Some(Data::OnlineStatus(None))
+        ));
+        assert_eq!(host.peer_pid(), Some(std::process::id()));
+        drop(host);
+        assert!(gui.await.unwrap().is_err(), "refresh reported success");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn takeover_waits_for_listener_before_sending_close() {
+        const TIMEOUT_MS: u64 = 1_000;
+        let (sender, listener) = tokio::net::UnixStream::pair().unwrap();
+        let mut listener = ConnectionTmpl::new(listener);
+        let sender = tokio::spawn(async move {
+            ConnectionTmpl::new(sender)
+                .send_takeover_close(TIMEOUT_MS)
+                .await
+        });
+        assert!(matches!(
+            listener.next_timeout(TIMEOUT_MS).await.unwrap(),
+            Some(Data::OnlineStatus(None))
+        ));
+        assert!(!sender.is_finished());
+        listener
+            .send(&Data::OnlineStatus(Some((0, false))))
+            .await
+            .unwrap();
+        assert!(matches!(
+            listener.next_timeout(TIMEOUT_MS).await.unwrap(),
+            Some(Data::Close)
+        ));
+        sender.await.unwrap().unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn codec_probe_waits_for_host_readback() {
+        const TIMEOUT_MS: u64 = 1_000;
+        let (probe, host) = tokio::net::UnixStream::pair().unwrap();
+        let mut host = ConnectionTmpl::new(host);
+        let probe = tokio::spawn(async move {
+            ConnectionTmpl::new(probe)
+                .send_hwcodec_config("{}".into(), Some(TIMEOUT_MS))
+                .await
+        });
+        assert!(matches!(host.next_timeout(TIMEOUT_MS).await.unwrap(),
+            Some(Data::HwCodecConfig(Some(value))) if value == "{}"));
+        assert!(matches!(
+            host.next_timeout(TIMEOUT_MS).await.unwrap(),
+            Some(Data::HwCodecConfig(None))
+        ));
+        assert!(!probe.is_finished());
+        host.send(&Data::HwCodecConfig(Some("{}".into())))
+            .await
+            .unwrap();
+        probe.await.unwrap().unwrap();
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]

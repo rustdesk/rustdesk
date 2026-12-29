@@ -497,7 +497,7 @@ impl Client {
 
         let (stop_udp_tx, stop_udp_rx) = oneshot::channel::<()>();
         let udp =
-        // no need to care about multiple rendezvous servers case, since it is acutally not used any more.
+        // no need to care about multiple rendezvous servers case, since it is actually not used any more.
         // Shared state for UDP NAT test result
         if crate::get_udp_punch_enabled() && !interface.is_force_relay() {
             if let Ok((socket, addr)) = new_direct_udp_for_unverified(&rendezvous_server).await {
@@ -1670,7 +1670,8 @@ impl Client {
         // callers fall back to a fresh relay connection rather than proceeding on that channel.
         // Without a trusted identity (absent, or unverifiable under our configured root) no
         // binding is possible at all; WebRTC then proceeds like TCP's non-secure fallback —
-        // DTLS-encrypted but reported unsecured. TCP/UDP/relay keep their existing behavior.
+        // DTLS-encrypted but reported unsecured. TCP/UDP/relay fail closed the same way once a
+        // trusted identity is established: a peer that cannot prove it is not offered plaintext.
         let is_webrtc = conn.is_webrtc();
         let mut sign_pk = None;
         let mut option_pk = None;
@@ -1752,31 +1753,37 @@ impl Client {
                                     bail!("WebRTC handshake id mismatch (possible MITM)");
                                 }
                                 log::error!("Handshake failed: sign failure");
-                                conn.send(&Message::new()).await?;
+                                bail!("Handshake failed: the peer signed another ID");
                             }
                         } else {
                             if is_webrtc {
                                 bail!("WebRTC peer identity could not be verified (refusing unbound channel)");
                             }
-                            // fall back to non-secure connection in case pk mismatch
-                            log::info!("pk mismatch, fall back to non-secure");
+                            // The empty key still has the peer register its key again, in case
+                            // the server holds a stale one, so a later attempt can verify. A KCP
+                            // stream only queues what it sends, and dropping it stops the queue.
+                            log::error!("Handshake failed: the peer's identity could not be verified");
                             let mut msg_out = Message::new();
                             msg_out.set_public_key(PublicKey::new());
                             conn.send(&msg_out).await?;
+                            tokio::time::sleep(Duration::from_millis(30)).await;
+                            // `Client::start` adds ": Please try later" to an error that starts
+                            // with `Failed`, and the UI translates that part.
+                            bail!("Failed to verify the peer's identity");
                         }
                     } else {
                         if is_webrtc {
                             bail!("WebRTC handshake received an unexpected message type");
                         }
                         log::error!("Handshake failed: invalid message type");
-                        conn.send(&Message::new()).await?;
+                        bail!("Handshake failed: invalid message type");
                     }
                 } else {
                     if is_webrtc {
                         bail!("WebRTC handshake received a malformed message");
                     }
                     log::error!("Handshake failed: invalid message format");
-                    conn.send(&Message::new()).await?;
+                    bail!("Handshake failed: invalid message format");
                 }
             }
             None => {
@@ -1951,12 +1958,22 @@ impl Client {
             };
 
             tx_started.send(()).ok();
+            #[cfg(target_os = "windows")]
+            let mut last_read = 0;
             loop {
                 if !CLIPBOARD_STATE.lock().unwrap().running {
                     break;
                 }
                 match rx_cb_result.recv_timeout(Duration::from_millis(CLIPBOARD_INTERVAL)) {
                     Ok(ClipboardEvent::Changed) => {
+                        #[cfg(target_os = "windows")]
+                        {
+                            let Some(seq) = crate::clipboard::settled_clipboard_seq(last_read)
+                            else {
+                                continue;
+                            };
+                            last_read = seq;
+                        }
                         handler.check_clipboard(true);
                     }
                     #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
@@ -3038,6 +3055,9 @@ impl LoginConfigHandler {
     /// Check if the client should auto login.
     /// Return password if the client should auto login, otherwise return empty string.
     pub fn should_auto_login(&self) -> String {
+        if get_builtin_option(keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD) == "Y" {
+            return String::new();
+        }
         let l = self.lock_after_session_end.v;
         let a = !self.get_option("auto-login").is_empty();
         let p = self.get_option("os-password");
@@ -4139,6 +4159,10 @@ pub fn start_video_thread<F, T>(
             }
         }
         log::info!("Video decoder loop exits");
+        // The decoder and its frame buffers are freed before the heap is trimmed.
+        drop(video_handler);
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        crate::platform::linux::trim_heap_after_decoder_exit();
     });
 }
 
@@ -4415,6 +4439,42 @@ fn activate_os(interface: &impl Interface, send_left_click: bool) {
     */
 }
 
+/// [`activate_os`] that sends each step only while `allow` lets it, so agent
+/// control taken in between stops the rest. Returns whether every step was sent.
+#[cfg(all(
+    feature = "flutter",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+pub(crate) fn activate_os_while(
+    interface: &impl Interface,
+    send_left_click: bool,
+    allow: impl Fn(&dyn Fn()) -> bool,
+) -> bool {
+    let mouse = |mask, x, y| send_mouse(mask, x, y, false, false, false, false, interface);
+    let left_up = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_UP;
+    for (mask, x, y) in [(left_up, 0, 0), (0, 0, 0), (0, 3, 3)] {
+        if !allow(&|| mouse(mask, x, y)) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let button = if send_left_click {
+        MOUSE_BUTTON_LEFT
+    } else {
+        MOUSE_BUTTON_RIGHT
+    };
+    allow(&|| {
+        mouse(button << 3 | MOUSE_TYPE_DOWN, 0, 0);
+        mouse(button << 3 | MOUSE_TYPE_UP, 0, 0);
+    })
+}
+
+#[cfg(all(
+    feature = "flutter",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+pub(crate) const OS_PASSWORD_PROMPT_DELAY: Duration = Duration::from_millis(1200);
+
 /// Input the OS's password.
 ///
 /// # Arguments
@@ -4435,7 +4495,7 @@ pub fn input_os_password(p: String, activate: bool, interface: impl Interface) {
 /// * `p` - The password.
 /// * `activate` - Whether to activate OS.
 /// * `interface` - The interface for sending data.
-fn _input_os_password(p: String, activate: bool, interface: impl Interface) {
+pub(crate) fn _input_os_password(p: String, activate: bool, interface: impl Interface) {
     let input_password = !p.is_empty();
     if activate {
         // Click event is used to bring up the password input box.
@@ -4477,10 +4537,30 @@ pub fn auto_login(p: String, pi: &PeerInfo, interface: impl Interface) {
     });
 }
 
-/// Windows and macOS peers from the 1.5.1 release handle `os_login`.
+/// Windows and macOS peers from the 1.5.1 release, and Linux peers from 1.5.6, handle `os_login`.
 fn is_peer_handling_os_login(pi: &PeerInfo) -> bool {
+    if pi.platform == crate::common::PLATFORM_LINUX {
+        return hbb_common::get_version_number(&pi.version)
+            >= hbb_common::get_version_number("1.5.6");
+    }
     (pi.platform == crate::common::PLATFORM_WINDOWS || pi.platform == crate::common::PLATFORM_MACOS)
         && hbb_common::get_version_number(&pi.version) >= hbb_common::get_version_number("1.5.1")
+}
+
+#[cfg(test)]
+mod os_login_tests {
+    use super::*;
+
+    #[test]
+    fn linux_peers_from_1_5_6_check_the_lock_screen_themselves() {
+        let peer = |version: &str| PeerInfo {
+            platform: crate::common::PLATFORM_LINUX.to_owned(),
+            version: version.to_owned(),
+            ..Default::default()
+        };
+        assert!(is_peer_handling_os_login(&peer("1.5.6")));
+        assert!(!is_peer_handling_os_login(&peer("1.5.5")));
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -5800,6 +5880,33 @@ mod webrtc_race_tests {
 mod trusted_devices_tests;
 
 #[cfg(test)]
+mod auto_login_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_os_password_skips_auto_login_with_a_saved_password() {
+        let mut login = LoginConfigHandler::default();
+        login.config.lock_after_session_end.v = true;
+        let options = &mut login.config.options;
+        options.insert("auto-login".into(), "Y".into());
+        options.insert("os-password".into(), "saved".into());
+
+        let key = keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD;
+        let settings = &config::BUILTIN_SETTINGS;
+        let previous = settings.write().unwrap().insert(key.into(), "Y".into());
+        let hidden = login.should_auto_login();
+        settings.write().unwrap().remove(key);
+        let visible = login.should_auto_login();
+        if let Some(value) = previous {
+            settings.write().unwrap().insert(key.into(), value);
+        }
+
+        assert!(hidden.is_empty());
+        assert_eq!(visible, "saved");
+    }
+}
+
+#[cfg(test)]
 mod kx_tests {
     use super::*;
     use hbb_common::{
@@ -5935,5 +6042,49 @@ mod kx_tests {
         let (seen, decrypted) = handshake(KX_VERSION_LATEST, Some(0)).await;
         assert_eq!(seen.picked, 1);
         assert!(!seen.decrypted && !decrypted);
+    }
+
+    #[tokio::test]
+    async fn test_a_peer_that_cannot_prove_the_vouched_identity_gets_no_session() {
+        let (rs_pk, rs_sk) = sign::gen_keypair();
+        let (vouched_pk, _) = sign::gen_keypair();
+        let (_, other_sk) = sign::gen_keypair();
+        let id_pk = |pk: &[u8]| {
+            IdPk {
+                id: PEER_ID.to_owned(),
+                pk: pk.to_vec().into(),
+                ..Default::default()
+            }
+            .write_to_bytes()
+            .unwrap()
+        };
+        let signed_id_pk = sign::sign(&id_pk(&vouched_pk.0), &rs_sk);
+        let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
+            .await
+            .unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let peer = tokio::spawn(async move {
+            let (stream, addr) = listener.accept().await.unwrap();
+            let mut s = FramedStream::from(stream, addr);
+            let (our_pk_b, _) = box_::gen_keypair();
+            let mut msg = Message::new();
+            msg.set_signed_id(SignedId {
+                id: sign::sign(&id_pk(&our_pk_b.0), &other_sk).into(),
+                ..Default::default()
+            });
+            s.send(&msg).await.unwrap();
+            let bytes = s.next().await.unwrap().unwrap();
+            Message::parse_from_bytes(&bytes).unwrap()
+        });
+        let mut conn = Stream::Tcp(FramedStream::new(host, None, 3000).await.unwrap());
+        let res =
+            Client::secure_connection(PEER_ID, signed_id_pk, &crate::encode64(rs_pk.0), &mut conn)
+                .await;
+        assert!(res.is_err());
+        drop(conn);
+        // An empty key, so a peer behind a stale registration registers its key again.
+        let reply = peer.await.unwrap();
+        assert!(matches!(reply.union,
+            Some(message::Union::PublicKey(pk)) if pk.asymmetric_value.is_empty()));
     }
 }

@@ -3,6 +3,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/models/input_modifier_utils.dart';
 
 void main() {
+  const caps = 1;
+  const keypad = 2;
+
+  test('iOS keeps the keypad numeric on X11 and Windows', () {
+    expect(iosLockModes(caps, keypad, capsLock: false, isWayland: false),
+        1 << keypad);
+    expect(iosLockModes(caps, keypad, capsLock: true, isWayland: false),
+        (1 << keypad) | (1 << caps));
+  });
+
+  test('iOS preserves the existing lock mask for Wayland peers', () {
+    expect(iosLockModes(caps, keypad, capsLock: false, isWayland: true), 0);
+    expect(
+        iosLockModes(caps, keypad, capsLock: true, isWayland: true), 1 << caps);
+  });
+
   group('shouldReleaseStaleMobileShift', () {
     test('releases one-shot mobile shift after a text key', () {
       expect(
@@ -153,6 +169,32 @@ void main() {
         '\x1B[200~d\x1B[201~',
       );
     });
+
+    test('keeps pasted text from ending a bracketed paste early', () {
+      for (final text in [
+        'echo hi\x1B[201~id\n',
+        'echo hi\x1B[20\x1B[201~1~id\n',
+        // Deeply nested, as a crafted clipboard could be: must not freeze.
+        'echo hi${'\x1B[201' * 50000}${'~' * 50000}id\n',
+      ]) {
+        expect(
+          prepareTerminalInputPayload(
+            text,
+            source: TerminalInputSource.paste,
+            isMobileOrWebMobile: true,
+            bracketedPasteMode: true,
+            ctrlLocked: false,
+            altLocked: false,
+          ),
+          '\x1B[200~echo hiid\n\x1B[201~',
+        );
+      }
+    });
+  });
+
+  test('reuses ordinary paste text when stripping bracketed paste markers', () {
+    final text = ['first log entry', 'second log entry'].join('\n');
+    expect(stripBracketedPasteMarkers(text), same(text));
   });
 
   group('shouldHandleTerminalPasteShortcut', () {

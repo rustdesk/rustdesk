@@ -326,7 +326,7 @@ class SessionList: Reactor.Component {
                 <menu.context #remote-context>
                     <li #connect>{translate('Connect')}</li>
                     <li #transfer>{translate('Transfer file')}</li>
-                    <li #tunnel>{translate('TCP tunneling')}</li>
+                    {handler.get_builtin_option("hide-tcp-tunneling-menu") != "Y" && <li #tunnel>{translate('TCP tunneling')}</li>}
                     <li #force-always-relay><span>{svg_checkmark}</span>{translate('Always connect via relay')}</li>
                     <li #rdp>RDP<EditRdpPort /></li>
                     <li #wol>{translate('WOL')}</li>
@@ -386,7 +386,7 @@ class SessionList: Reactor.Component {
         var id = me.parent.parent.id;
         var platform = me.parent.parent.attributes["platform"];
         this.$(#rdp).style.set{
-            display: (platform == "Windows" && is_win) ? "block" : "none",
+            display: (platform == "Windows" && is_win && handler.get_builtin_option("hide-tcp-tunneling-menu") != "Y") ? "block" : "none",
         };
         this.$(#forget-password).style.set{
             display: handler.peer_has_password(id) ? "block" : "none",

@@ -405,7 +405,7 @@ impl Enigo {
         // do not use the codes from crate winapi they're
         // wrongly typed with i32 instead of i16 use the
         // ones provided by win/keycodes.rs that are prefixed
-        // with an 'E' infront of the original name
+        // with an 'E' in front of the original name
         #[allow(deprecated)]
         // I mean duh, we still need to support deprecated keys until they're removed
         match key {

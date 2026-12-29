@@ -12,6 +12,7 @@ final _sessionId = UuidValue('00000000-0000-4000-8000-000000000001');
 class _Binding extends Fake implements RustdeskImpl {
   final sent = <String>[];
   final created = <String>[];
+  bool? includeHidden;
   int nextId = 0;
 
   @override
@@ -19,8 +20,10 @@ class _Binding extends Fake implements RustdeskImpl {
       '${++nextId}';
 
   @override
-  int versionToNumber({required String v, dynamic hint}) =>
-      v == '1.3.3' ? 1 : 2;
+  int versionToNumber({required String v, dynamic hint}) => v
+      .split('.')
+      .map(int.parse)
+      .fold(0, (version, part) => version * 1000 + part);
 
   @override
   Future<void> sessionSendFiles({
@@ -35,6 +38,7 @@ class _Binding extends Fake implements RustdeskImpl {
     dynamic hint,
   }) async {
     expect(isRemote, isTrue);
+    this.includeHidden = includeHidden;
     sent.add(to);
   }
 
@@ -70,11 +74,20 @@ class _Session extends Fake implements FFI {
 class _Fetcher extends FileFetcher {
   _Fetcher() : super(() => _sessionId);
   List<String> emptyDirectories = [];
+  String? timeoutPath;
+  bool? includeHidden;
 
   @override
   Future<List<FileDirectory>> readEmptyDirs(
-          String path, bool isLocal, bool showHidden) async =>
-      emptyDirectories.map((path) => FileDirectory()..path = path).toList();
+      String path, bool isLocal, bool showHidden) async {
+    includeHidden = showHidden;
+    if (showHidden && path == timeoutPath) {
+      throw 'Failed to read empty dirs, timeout';
+    }
+    return emptyDirectories
+        .map((path) => FileDirectory()..path = path)
+        .toList();
+  }
 }
 
 void main() {
@@ -89,7 +102,7 @@ void main() {
     binding = _Binding();
     platformFFI.setBindingForTesting(binding);
     session = _Session();
-    session.ffiModel.pi.version = '1.5.1';
+    session.ffiModel.pi.version = '1.5.6';
     fetcher = _Fetcher();
     destination =
         DirectoryData(FileDirectory()..path = '/downloads', DirectoryOptions());
@@ -114,6 +127,40 @@ void main() {
     final items = SelectedItems(isLocal: false)..add(entry);
     await controller.sendFiles(items, destination);
   }
+
+  test('folder downloads include hidden files and empty folders by default',
+      () async {
+    await download('proj', directory: true);
+    expect(binding.includeHidden, isTrue);
+    expect(fetcher.includeHidden, isTrue);
+  });
+
+  test('older peers get hidden entries only when the pane shows them',
+      () async {
+    session.ffiModel.pi.version = '1.5.5';
+    await download('proj', directory: true);
+    expect(binding.includeHidden, isFalse);
+    expect(fetcher.includeHidden, isFalse);
+
+    destination.options.showHidden = true;
+    await download('other', directory: true);
+    expect(binding.includeHidden, isTrue);
+    expect(fetcher.includeHidden, isTrue);
+  });
+
+  test('a folder scan timeout keeps the rest of the batch', () async {
+    fetcher.timeoutPath = '/remote/first';
+    fetcher.emptyDirectories = ['/remote/second/.empty'];
+    final items = SelectedItems(isLocal: false);
+    for (final name in ['first', 'second']) {
+      items.add(Entry()
+        ..name = name
+        ..path = '/remote/$name'
+        ..entryType = 0);
+    }
+    await controller.sendFiles(items, destination);
+    expect(binding.created, ['/downloads/second/.empty']);
+  });
 
   test('downloads refuse peer listing names that escape the local folder',
       () async {

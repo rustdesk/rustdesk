@@ -183,6 +183,15 @@ class _RecordingDialogState extends State<_RecordingDialog> {
       if (HardwareKeyboard.instance.isControlPressed) mods.add('primary');
     }
 
+    // Let plain Tab move focus to the dialog buttons.
+    if (logical == LogicalKeyboardKey.tab &&
+        mods.isEmpty &&
+        !HardwareKeyboard.instance.isMetaPressed &&
+        !HardwareKeyboard.instance.logicalKeysPressed
+            .contains(LogicalKeyboardKey.altGraph)) {
+      return KeyEventResult.ignored;
+    }
+
     setState(() {
       _mods = mods;
       if (!_isMac &&

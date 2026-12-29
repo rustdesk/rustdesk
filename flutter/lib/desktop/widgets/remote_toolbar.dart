@@ -306,14 +306,14 @@ class ToolbarState {
 
   switchPin() async {
     _pin.value = !_pin.value;
-    // Save everytime changed, as this func will not be called frequently
+    // Save every time changed, as this func will not be called frequently
     await _savePin();
   }
 
   setPin(bool v) async {
     if (_pin.value != v) {
       _pin.value = v;
-      // Save everytime changed, as this func will not be called frequently
+      // Save every time changed, as this func will not be called frequently
       await _savePin();
     }
   }
@@ -836,14 +836,19 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
 
     toolbarItems
         .add(_ControlMenu(id: widget.id, ffi: widget.ffi, state: widget.state));
-    toolbarItems.add(_DisplayMenu(
-      id: widget.id,
-      ffi: widget.ffi,
-      state: widget.state,
-      setFullscreen: _setFullscreen,
-    ));
+    if (bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) !=
+        'Y') {
+      toolbarItems.add(_DisplayMenu(
+        id: widget.id,
+        ffi: widget.ffi,
+        state: widget.state,
+        setFullscreen: _setFullscreen,
+      ));
+    }
     // Do not show keyboard for camera connection type.
-    if (widget.ffi.connType == ConnType.defaultConn) {
+    if (widget.ffi.connType == ConnType.defaultConn &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) !=
+            'Y') {
       toolbarItems.add(_KeyboardMenu(id: widget.id, ffi: widget.ffi));
     }
     toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));
@@ -1648,7 +1653,8 @@ class ScreenAdjustor {
           } catch (_) {
             return;
           }
-          stateGlobal.setMaximized(false);
+          // onWindowUnmaximize updates the look if the compositor restores
+          // the window; Hyprland keeps a tiled window maximized.
           // Wait for the window manager and Flutter view metrics to reflect
           // the restored window before calculating and setting its frame.
           await Future.delayed(Duration(milliseconds: 300));
@@ -1665,7 +1671,7 @@ class ScreenAdjustor {
       } catch (_) {
         return;
       }
-      stateGlobal.setMaximized(false);
+      if (!isLinux) stateGlobal.setMaximized(false);
     }
   }
 
@@ -2735,7 +2741,11 @@ class _KeyboardMenu extends StatelessWidget {
 
   viewMode() {
     final ffiModel = ffi.ffiModel;
-    final enabled = versionCmp(pi.version, '1.2.0') >= 0 && ffiModel.keyboard;
+    // Under agent control viewOnly is forced on; toggling would flip the real
+    // view-only option and block the agent too.
+    final enabled = versionCmp(pi.version, '1.2.0') >= 0 &&
+        ffiModel.keyboard &&
+        !ffiModel.agentControl;
     return CkbMenuButton(
         value: ffiModel.viewOnly,
         onChanged: enabled
@@ -2836,7 +2846,8 @@ class _ChatMenuState extends State<_ChatMenu> {
 
   @override
   Widget build(BuildContext context) {
-    if (isWeb) {
+    if (isWeb ||
+        bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) == 'Y') {
       return buildTextChatButton();
     } else {
       return _IconSubmenuButton(

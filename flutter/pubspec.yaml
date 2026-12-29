@@ -16,7 +16,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
 # Read more about iOS versioning at
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # 1.1.9-1 works for android, but for ios it becomes 1.1.91, need to set it to 1.1.9-a.1 for iOS, will get 1.1.9.1, but iOS store not allow 4 numbers
-version: 1.5.3+71
+version: 1.5.5+73
 
 environment:
   sdk: '^3.1.0'
@@ -54,11 +54,11 @@ dependencies:
   window_manager:
     git:
       url: https://github.com/rustdesk-org/window_manager
-      ref: cf4aef0512092fad9344a27ffe1c47ad83269dfc
+      ref: 294d6996e5a3a87f11c8e855c4b2b9c2e49e0409
   desktop_multi_window:
     git:
       url: https://github.com/rustdesk-org/rustdesk_desktop_multi_window
-      ref: cddc2e64f8fefce4f80db87b20bcda2dd019bed6
+      ref: 27d0a46fcff13153b46e0777fe92ff03a5834286
   freezed_annotation: ^2.0.3
   flutter_custom_cursor:
     git:
@@ -93,7 +93,7 @@ dependencies:
   texture_rgba_renderer:
     git:
       url: https://github.com/rustdesk-org/flutter_texture_rgba_renderer
-      ref: 42797e0f03141dc2b585f76c64a13974508058b4
+      ref: bf463e08f0b8a8918b3391360c4c01969b50c441
   percent_indicator: ^4.2.2
   dropdown_button2: ^2.0.0
   flutter_gpu_texture_renderer:
@@ -111,7 +111,10 @@ dependencies:
   device_info_plus: ^9.1.0
   qr_flutter: ^4.1.0
   extended_text: 14.0.0
-  xterm: 4.0.0
+  xterm:
+    git:
+      url: https://github.com/rustdesk-org/xterm.dart
+      ref: 748de2261d03a402ff6d7b753cda22c136ef79b4
   sqflite: 2.2.0
   google_fonts: ^6.2.1
   vector_math: ^2.1.4

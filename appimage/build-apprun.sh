@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # AppRun v2.0.0, which appimage-builder downloads, splits every argument into a 1 KiB stack
 # buffer, so any argument of 1024 bytes or more aborts the AppImage before RustDesk starts.
-# Build it with apprun-split-arguments.patch into the path appimage-builder checks before
-# downloading. ubuntu:16.04 is what upstream released from, so the host glibc floor is unchanged.
+# It also appends the host's LD_LIBRARY_PATH after a ":", so an unset one leaves an empty element
+# that makes the loader search the current directory for libraries.
+# Build it with apprun-split-arguments.patch and apprun-no-empty-library-path.patch into the path
+# appimage-builder checks before downloading. ubuntu:16.04 is what upstream released from, so the
+# host glibc floor is unchanged.
 set -euo pipefail
 
 arch=$1
@@ -25,6 +28,7 @@ echo "$sha256  $tmp/apprun.tar.gz" | sha256sum -c -
 mkdir "$src"
 tar -xzf "$tmp/apprun.tar.gz" -C "$src" --strip-components=1
 patch -d "$src" -p1 < "$here/apprun-split-arguments.patch"
+patch -d "$src" -p1 < "$here/apprun-no-empty-library-path.patch"
 
 docker run --rm -v "$src:/src" -w /src -e DEBIAN_FRONTEND=noninteractive "$image" bash -c "
   set -e

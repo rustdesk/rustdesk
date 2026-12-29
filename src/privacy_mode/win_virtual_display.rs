@@ -31,7 +31,8 @@ use winapi::{
 
 pub(super) const PRIVACY_MODE_IMPL: &str = super::PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY;
 
-const CONFIG_KEY_REG_RECOVERY: &str = "reg_recovery";
+const CONFIG_KEY_REG_RECOVERY: &str = base::config::keys::OPTION_REG_RECOVERY;
+const ADDED_DISPLAY: &str = "added_display";
 const STATE_CHECK_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 fn check_active_displays(displays: impl Iterator<Item = DISPLAY_DEVICEW>) -> ResultType<()> {
@@ -137,6 +138,116 @@ struct Display {
     primary: bool,
 }
 
+fn decode_display_name(name: &[WCHAR]) -> Result<String, std::string::FromUtf16Error> {
+    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    String::from_utf16(&name[..end])
+}
+
+// Plugging the virtual display in makes Windows restore the mode it saved for that set of
+// displays, which can differ from the current one, so preparation reads it before plugging in.
+static NATIVE_RESOLUTION: std::sync::Mutex<Option<Option<(usize, usize)>>> =
+    std::sync::Mutex::new(None);
+
+pub fn record_native_resolution() {
+    *NATIVE_RESOLUTION.lock().unwrap() = Some(native_resolution());
+}
+
+// Windows has no official API to set the virtual display's scale, so only a primary display at
+// 100% is matched. One below 1920x1080 is not, to keep the remote desktop at least that large.
+fn native_resolution() -> Option<(usize, usize)> {
+    use winapi::{
+        shared::windef::POINT,
+        um::winuser::{
+            GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+            USER_DEFAULT_SCREEN_DPI,
+        },
+    };
+    const LOG_INTERVAL: Duration = Duration::from_secs(1);
+
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as _;
+    let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == FALSE {
+        let error = Error::last_os_error();
+        hbb_common::throttled_log!(
+            LOG_INTERVAL,
+            warn,
+            "Failed to get the primary display: {}",
+            error
+        );
+        return None;
+    }
+    let dpi = match monitor_dpi(monitor) {
+        Ok(dpi) => dpi,
+        Err(e) => {
+            hbb_common::throttled_log!(
+                LOG_INTERVAL,
+                warn,
+                "Failed to get the primary display's DPI: {}",
+                e
+            );
+            return None;
+        }
+    };
+    let (w, h) = (
+        info.rcMonitor.right - info.rcMonitor.left,
+        info.rcMonitor.bottom - info.rcMonitor.top,
+    );
+    hbb_common::throttled_log!(
+        LOG_INTERVAL,
+        info,
+        "Primary display: {}x{}, dpi {}",
+        w,
+        h,
+        dpi
+    );
+    (dpi == USER_DEFAULT_SCREEN_DPI as u32 && w >= 1920 && h >= 1080).then_some((w as _, h as _))
+}
+
+// The virtual display offers a fixed list of modes. A physical resolution it lacks, such as an
+// ultrawide one, gets the mode closest in area, then in width and height.
+fn closest_mode(
+    modes: impl IntoIterator<Item = (usize, usize)>,
+    (w, h): (usize, usize),
+) -> Option<(usize, usize)> {
+    modes
+        .into_iter()
+        .filter(|&(mode_w, mode_h)| mode_w >= 1920 && mode_h >= 1080)
+        .min_by_key(|&(mode_w, mode_h)| {
+            (
+                (mode_w * mode_h).abs_diff(w * h),
+                mode_w.abs_diff(w) + mode_h.abs_diff(h),
+            )
+        })
+}
+
+// Looked up at run time: Windows 7 has no shcore.dll, and a static import would stop RustDesk
+// from starting there.
+fn monitor_dpi(monitor: winapi::shared::windef::HMONITOR) -> ResultType<u32> {
+    use hbb_common::libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    use winapi::{
+        shared::{
+            minwindef::UINT,
+            windef::HMONITOR,
+            winerror::{HRESULT, S_OK},
+        },
+        um::shellscalingapi::{MDT_EFFECTIVE_DPI, MONITOR_DPI_TYPE},
+    };
+    type GetDpiForMonitor =
+        unsafe extern "system" fn(HMONITOR, MONITOR_DPI_TYPE, *mut UINT, *mut UINT) -> HRESULT;
+
+    let (mut dpi_x, mut dpi_y) = (0, 0);
+    let hr = unsafe {
+        let shcore = Library::load_with_flags("shcore.dll", LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+        let get_dpi_for_monitor = shcore.get::<GetDpiForMonitor>(b"GetDpiForMonitor\0")?;
+        get_dpi_for_monitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
+    };
+    if hr != S_OK {
+        bail!("GetDpiForMonitor failed: {:#x}", hr);
+    }
+    Ok(dpi_x)
+}
+
 pub struct PrivacyModeImpl {
     impl_key: String,
     conn_id: i32,
@@ -192,8 +303,7 @@ impl PrivacyModeImpl {
 
         let mut i: DWORD = 0;
         loop {
-            #[allow(invalid_value)]
-            let mut dd: DISPLAY_DEVICEW = unsafe { std::mem::MaybeUninit::uninit().assume_init() };
+            let mut dd: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
             dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as _;
             let ok = unsafe { EnumDisplayDevicesW(std::ptr::null(), i, &mut dd as _, 0) };
             if ok == FALSE {
@@ -274,7 +384,7 @@ impl PrivacyModeImpl {
     fn set_primary_display(&mut self) -> ResultType<String> {
         // Multiple virtual displays with different origins are tested.
         let display = &self.virtual_displays[0];
-        let display_name = std::string::String::from_utf16(&display.name)?;
+        let display_name = decode_display_name(&display.name)?;
 
         #[allow(invalid_value)]
         let mut new_primary_dm: DEVMODEW = unsafe { std::mem::MaybeUninit::uninit().assume_init() };
@@ -517,7 +627,7 @@ impl PrivacyModeImpl {
             // No need to restore the virtual displays. It's easy to notice that the virtual displays are plugged out.
             let _ = virtual_display_manager::plug_out_monitor(-1, true, false);
 
-            // We can't replug the virtual dislays here.
+            // We can't replug the virtual displays here.
             // TODO: plug out + plug in the virtual displays (`IDD_IMPL_AMYUNI`) in a short time makes the server side crash.
         }
     }
@@ -577,6 +687,12 @@ impl PrivacyMode for PrivacyModeImpl {
             bail!(NO_PHYSICAL_DISPLAYS);
         }
 
+        let native_resolution = NATIVE_RESOLUTION
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(native_resolution)
+            .filter(|_| self.displays.iter().any(|d| d.primary));
         let is_async_mode = self.is_async_privacy_mode();
         let mut guard = TurnOnGuard {
             privacy_mode: self,
@@ -593,17 +709,41 @@ impl PrivacyMode for PrivacyModeImpl {
         let primary_display_name = guard.set_primary_display()?;
         guard.disable_physical_displays()?;
         Self::commit_change_display(CDS_RESET)?;
-        // Explicitly set the resolution(virtual display) to 1920x1080.
-        allow_err!(crate::platform::change_resolution(
-            &primary_display_name,
-            1920,
-            1080
-        ));
+        let is_native = native_resolution
+            .and_then(|r| {
+                let modes = crate::platform::resolutions(&primary_display_name)
+                    .into_iter()
+                    .map(|m| (m.width as usize, m.height as usize));
+                closest_mode(modes, r)
+            })
+            .map_or(false, |(w, h)| {
+                match crate::platform::change_resolution(&primary_display_name, w, h) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log::warn!("Failed to set the virtual display to {}x{}: {}", w, h, e);
+                        false
+                    }
+                }
+            });
+        if !is_native {
+            // Explicitly set the resolution(virtual display) to 1920x1080.
+            allow_err!(crate::platform::change_resolution(
+                &primary_display_name,
+                1920,
+                1080
+            ));
+        }
         let reg_connectivity_2 = reg_display_settings::read_reg_connectivity()?;
 
-        if let Some(reg_recovery) =
-            reg_display_settings::diff_recent_connectivity(reg_connectivity_1, reg_connectivity_2)
-        {
+        let registry =
+            reg_display_settings::diff_recent_connectivity(reg_connectivity_1, reg_connectivity_2);
+        // Amyuni reports index zero for every monitor. Only a sole display can be identified here.
+        let added_display = (virtual_display_manager::is_amyuni_idd()
+            && !guard.virtual_displays_added.is_empty()
+            && guard.virtual_displays.len() == 1)
+            .then_some(primary_display_name.as_str());
+        let reg_recovery = display_recovery_value(registry, added_display)?;
+        if !reg_recovery.is_null() {
             Config::set_option(
                 CONFIG_KEY_REG_RECOVERY.to_owned(),
                 serde_json::to_string(&reg_recovery)?,
@@ -670,6 +810,30 @@ impl Drop for PrivacyModeImpl {
     }
 }
 
+fn display_recovery_value(
+    registry: Option<reg_display_settings::RegRecovery>,
+    added_display: Option<&str>,
+) -> serde_json::Result<serde_json::Value> {
+    let mut record = serde_json::to_value(registry)?;
+    if let Some(name) = added_display {
+        record[ADDED_DISPLAY] = name.into();
+    }
+    Ok(record)
+}
+
+fn recover_added_display(value: &str) -> ResultType<()> {
+    if !virtual_display_manager::is_amyuni_idd() {
+        return Ok(());
+    }
+    let mut fields: serde_json::Map<_, _> = serde_json::from_str(value)?;
+    let display: Option<String> =
+        serde_json::from_value(fields.remove(ADDED_DISPLAY).unwrap_or_default())?;
+    if let Some(name) = display {
+        virtual_display_manager::amyuni_idd::recover_privacy_monitor(&name)?;
+    }
+    Ok(())
+}
+
 #[inline]
 fn reset_config_reg_connectivity() {
     Config::set_option(CONFIG_KEY_REG_RECOVERY.to_owned(), "".to_owned());
@@ -682,6 +846,9 @@ pub fn restore_reg_connectivity(plug_out_monitors: bool, force: bool) {
     }
     if plug_out_monitors {
         let _ = virtual_display_manager::plug_out_monitor(-1, true, false);
+        if let Err(err) = recover_added_display(&config_recovery_value) {
+            log::error!("Failed to recover the privacy mode display: {err}");
+        }
     }
     if let Ok(reg_recovery) =
         serde_json::from_str::<reg_display_settings::RegRecovery>(&config_recovery_value)
@@ -697,6 +864,56 @@ pub fn restore_reg_connectivity(plug_out_monitors: bool, force: bool) {
 mod tests {
     use super::*;
     use hbb_common::tokio::sync::mpsc::{error::TryRecvError, unbounded_channel};
+
+    #[test]
+    fn closest_mode_follows_the_physical_display_from_1920x1080_up() {
+        let amyuni = [
+            (1024, 768),
+            (1360, 768),
+            (1440, 900),
+            (1600, 900),
+            (1600, 1200),
+            (1920, 1080),
+            (1920, 1200),
+            (2560, 1440),
+            (3840, 2160),
+        ];
+        for (physical, expected) in [
+            ((2560, 1440), Some((2560, 1440))),
+            ((2560, 1400), Some((2560, 1440))),
+            ((2560, 1080), Some((1920, 1200))),
+        ] {
+            assert_eq!(closest_mode(amyuni, physical), expected, "{physical:?}");
+        }
+        assert_eq!(closest_mode(amyuni[..5].to_vec(), (1920, 1080)), None);
+    }
+
+    #[test]
+    fn display_name_ends_at_the_first_nul() {
+        let name = r"\\.\DISPLAY2";
+        let mut buffer: Vec<_> = name.encode_utf16().collect();
+        buffer.extend([0, 0xd800]);
+        assert_eq!(decode_display_name(&buffer).unwrap(), name);
+    }
+
+    #[test]
+    fn display_recovery_preserves_legacy_registry_fields() {
+        let name = "DISPLAY2";
+        let combined = serde_json::json!({
+            "path": "monitor", "key": "Recent", "old": [[1], 3], "new": [[2], 3],
+            "added_display": name
+        });
+        let registry = serde_json::from_value(combined.clone()).unwrap();
+        assert_eq!(
+            display_recovery_value(Some(registry), Some(name)).unwrap(),
+            combined
+        );
+        assert_eq!(
+            display_recovery_value(None, Some(name)).unwrap(),
+            serde_json::json!({"added_display": name})
+        );
+        assert!(display_recovery_value(None, None).unwrap().is_null());
+    }
 
     #[test]
     fn privacy_mode_checks_active_displays() {

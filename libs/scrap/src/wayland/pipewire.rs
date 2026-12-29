@@ -24,7 +24,7 @@ use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
 use base::platform::linux::{WaylandDisplayInfo, CMD_SH};
-use hbb_common::{anyhow::anyhow, bail, config, serde_json, tokio, ResultType};
+use hbb_common::{anyhow::anyhow, bail, config, serde_json, ResultType};
 
 use super::capturable::PixelProvider;
 use super::capturable::{Capturable, Recorder};
@@ -106,12 +106,13 @@ pub struct RdpSessionInfo {
     pub is_support_restore_token: bool,
     pub resolution: Arc<Mutex<Option<(usize, usize)>>>,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PwStreamInfo {
     pub path: u64,
     source_type: u64,
     position: (i32, i32),
     size: (usize, usize),
+    mapping_id: Option<String>,
 }
 
 impl PwStreamInfo {
@@ -1003,6 +1004,10 @@ fn streams_from_response(response: OrgFreedesktopPortalRequestResponse) -> Vec<P
                             .map_or(Some(0), |v| v.as_u64())?,
                         position: (0, 0),
                         size: (0, 0),
+                        mapping_id: attributes
+                            .get("mapping_id")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned),
                     };
                     let v = attributes
                         .get("size")?
@@ -1052,6 +1057,10 @@ static mut INIT: bool = false;
 const RESTORE_TOKEN: &str = "restore_token";
 const RESTORE_TOKEN_CONF_KEY: &str = "wayland-restore-token";
 const PIPEWIRE_DISPLAY_OFFSET_CONF_KEY: &str = "wayland-pipewire-display-offset";
+
+pub fn has_restore_token() -> bool {
+    !config::LocalConfig::get_option(RESTORE_TOKEN_CONF_KEY).is_empty()
+}
 
 pub fn get_available_cursor_modes() -> Result<u32, dbus::Error> {
     let conn = SyncConnection::new_session()?;
@@ -1591,6 +1600,11 @@ pub fn fill_displays(
     }
 
     if all_displays.displays.len() > 1 {
+        place_streams_by_mapping_id(
+            &all_displays.displays,
+            shared_displays,
+            &mut rdp_info.streams,
+        );
         for (i, sd) in shared_displays.iter_mut().enumerate() {
             if let crate::Display::WAYLAND(d) = sd {
                 let capturable = &mut d.0;
@@ -1621,6 +1635,37 @@ pub fn fill_displays(
     });
 
     Ok(())
+}
+
+// xdg-desktop-portal-hyprland up to 1.5.0 reports every stream at (0, 0), but names the shared
+// output in `mapping_id`. With two outputs of the same size, the size cannot tell which one was
+// shared, so the pointer landed on the output at the origin (#17523).
+fn place_streams_by_mapping_id(
+    outputs: &[WaylandDisplayInfo],
+    shared_displays: &mut [crate::Display],
+    streams: &mut [PwStreamInfo],
+) {
+    for (sd, stream) in shared_displays.iter_mut().zip(streams.iter_mut()) {
+        let crate::Display::WAYLAND(d) = sd else {
+            continue;
+        };
+        let Some(origin) = mapped_origin(stream.mapping_id.as_deref(), outputs) else {
+            continue;
+        };
+        if d.0.position != origin {
+            warn!(
+                "Stream {:?} is at {:?}, using the origin {:?} of the output it names.",
+                stream.mapping_id, d.0.position, origin
+            );
+            d.0.position = origin;
+            stream.position = origin;
+        }
+    }
+}
+
+fn mapped_origin(mapping_id: Option<&str>, outputs: &[WaylandDisplayInfo]) -> Option<(i32, i32)> {
+    let id = mapping_id.filter(|id| !id.is_empty())?;
+    outputs.iter().find(|o| o.name == id).map(|o| (o.x, o.y))
 }
 
 // The origin a stream takes when its position names no output of its size. Only a measured size
@@ -2109,7 +2154,9 @@ fn sort_streams(
 
 #[cfg(test)]
 mod tests {
-    use super::{corrected_origin, drm_format_pix_fmt, pack_rows, WaylandDisplayInfo};
+    use super::{
+        corrected_origin, drm_format_pix_fmt, mapped_origin, pack_rows, WaylandDisplayInfo,
+    };
 
     #[test]
     fn a_strided_dmabuf_frame_comes_out_as_packed_rows() {
@@ -2200,6 +2247,26 @@ mod tests {
         assert_eq!(
             corrected_origin((0, 0), (1920, 1080), &turned_right),
             Some((2560, 0))
+        );
+    }
+
+    #[test]
+    fn a_stream_takes_the_origin_of_the_output_its_mapping_id_names() {
+        // #17523: two 1920x1080 outputs, xdph sends (0, 0) for either one.
+        let named = |name: &str, x| WaylandDisplayInfo {
+            name: name.to_owned(),
+            ..output(x, 0, (1920, 1080))
+        };
+        let twins = [named("HDMI-A-1", 0), named("DP-1", 1920)];
+        assert_eq!(corrected_origin((0, 0), (1920, 1080), &twins), None);
+        assert_eq!(mapped_origin(Some("DP-1"), &twins), Some((1920, 0)));
+        assert_eq!(mapped_origin(Some("HDMI-A-1"), &twins), Some((0, 0)));
+        // An id that names no output (an opaque one, or no id) moves nothing.
+        assert_eq!(mapped_origin(Some("0"), &twins), None);
+        assert_eq!(mapped_origin(None, &twins), None);
+        assert_eq!(
+            mapped_origin(Some(""), &[output(1920, 0, (1920, 1080))]),
+            None
         );
     }
 }

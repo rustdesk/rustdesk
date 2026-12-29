@@ -100,6 +100,10 @@ extern "C" {
         e: *mut *mut xcb_generic_error_t,
     ) -> *mut xcb_get_geometry_reply_t;
 
+    pub fn xcb_setup_pixmap_formats(r: *const xcb_setup_t) -> *const xcb_format_t;
+
+    pub fn xcb_setup_pixmap_formats_length(r: *const xcb_setup_t) -> i32;
+
 }
 
 pub const XCB_IMAGE_FORMAT_Z_PIXMAP: u8 = 2;
@@ -139,6 +143,14 @@ pub struct xcb_setup_t {
     pub min_keycode: xcb_keycode_t,
     pub max_keycode: xcb_keycode_t,
     pub pad1: [u8; 4],
+}
+
+#[repr(C)]
+pub struct xcb_format_t {
+    pub depth: u8,
+    pub bits_per_pixel: u8,
+    pub scanline_pad: u8,
+    pub pad0: [u8; 5],
 }
 
 #[repr(C)]

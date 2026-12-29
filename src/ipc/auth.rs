@@ -31,7 +31,10 @@ use windows::Win32::{Foundation::HANDLE, System::Pipes::GetNamedPipeClientProces
 #[cfg(windows)]
 #[inline]
 pub(crate) fn is_windows_main_or_service_ipc(postfix: &str) -> bool {
-    postfix.is_empty() || hbb_common::config::is_service_ipc_postfix(postfix)
+    // The MCP pipes of `rustdesk --mcp` take the main pipe's protection.
+    postfix.is_empty()
+        || hbb_common::config::is_service_ipc_postfix(postfix)
+        || postfix.starts_with(crate::POSTFIX_MCP)
 }
 
 #[cfg(windows)]
@@ -43,14 +46,6 @@ pub(crate) fn portable_service_listener_security_attributes() -> io::Result<Secu
             format!("failed to resolve current process SID: {}", err),
         )
     })?;
-    debug_assert!(
-        user_sid.starts_with("S-1-")
-            && user_sid
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || byte == b'-'),
-        "current_process_user_sid_string returned a non-SDDL SID: {}",
-        user_sid
-    );
     // SDDL:
     // - `D:P`                => protected DACL (no inherited ACEs)
     // - `(A;;GA;;;SY)`       => allow GENERIC_ALL to LocalSystem
@@ -170,6 +165,18 @@ pub(crate) fn is_allowed_service_peer_uid(peer_uid: u32, active_uid: Option<u32>
     peer_uid == 0 || active_uid.is_some_and(|uid| uid == peer_uid)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[inline]
+fn is_allowed_unix_main_peer_uid(peer_uid: Option<u32>, server_uid: u32) -> bool {
+    peer_uid == Some(0) || peer_uid == Some(server_uid)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(super) fn verify_service_uid(peer_uid: Option<u32>) -> hbb_common::ResultType<()> {
+    hbb_common::anyhow::ensure!(peer_uid == Some(0), "Unix IPC service peer is not root");
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 #[inline]
 fn console_owner_uid() -> Option<u32> {
@@ -181,6 +188,9 @@ fn console_owner_uid() -> Option<u32> {
 #[cfg(target_os = "macos")]
 #[inline]
 fn active_uid_strict() -> Option<u32> {
+    if let Some((_, uid)) = crate::platform::macos::console_user_behind_root_owner() {
+        return Some(uid);
+    }
     // Prefer the filesystem metadata over parsing external command output.
     console_owner_uid()
 }
@@ -520,6 +530,15 @@ pub(crate) fn ensure_peer_executable_matches_current_by_fd(
 const UNAUTHORIZED_IPC_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn log_rejected_sync_client(error: anyhow::Error) {
+    hbb_common::throttled_log!(
+        UNAUTHORIZED_IPC_LOG_INTERVAL,
+        warn,
+        "Rejected service sync client: {error}"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[inline]
 fn log_rejected_service_connection(postfix: &str, peer_uid: Option<u32>, active_uid: Option<u32>) {
     hbb_common::throttled_log!(
@@ -573,6 +592,26 @@ pub(crate) fn log_rejected_windows_ipc_connection(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn authorize_unix_main_ipc_connection(stream: &Connection) -> bool {
+    let peer_uid = stream.peer_uid();
+    let server_uid = unsafe { libc::geteuid() };
+    if is_allowed_unix_main_peer_uid(peer_uid, server_uid)
+        && (peer_uid == Some(0)
+            || !crate::platform::is_installed()
+            || ensure_peer_executable_matches_current_by_pid_opt(stream.peer_pid(), "").is_ok())
+    {
+        return true;
+    }
+    hbb_common::throttled_log!(
+        UNAUTHORIZED_IPC_LOG_INTERVAL,
+        warn,
+        "Rejected Unix main IPC connection: peer_uid={peer_uid:?}, server_uid={server_uid}, peer_pid={:?}",
+        stream.peer_pid()
+    );
+    false
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn authorize_service_scoped_ipc_connection(stream: &Connection, postfix: &str) -> bool {
     let peer_pid = stream.peer_pid();
     let (authorized, peer_uid, active_uid) = stream.service_authorization_status();
@@ -616,6 +655,17 @@ pub(crate) fn authorize_user_server_process(
         return false;
     };
     paths_refer_to_same_file(&peer_exe, &expected_path)
+}
+
+/// A user's `--server` keeps its `_service` connection after a fast user switch, so the check made
+/// when it connected no longer says who has the console. Check again for every sync.
+#[cfg(target_os = "macos")]
+pub(super) fn is_active_sync_peer(stream: &Connection) -> bool {
+    let (authorized, peer_uid, active_uid) = stream.service_authorization_status();
+    if !authorized {
+        log_rejected_service_connection(crate::POSTFIX_SERVICE, peer_uid, active_uid);
+    }
+    authorized
 }
 
 #[cfg(windows)]
@@ -871,6 +921,26 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn service_client_requires_a_root_server() {
+        assert!(super::verify_service_uid(Some(0)).is_ok());
+        assert!(super::verify_service_uid(Some(1000)).is_err());
+        assert!(super::verify_service_uid(None).is_err());
+    }
+
+    #[test]
+    fn test_unix_main_peer_uid_policy() {
+        use super::is_allowed_unix_main_peer_uid;
+
+        assert!(is_allowed_unix_main_peer_uid(Some(0), 0));
+        assert!(!is_allowed_unix_main_peer_uid(Some(501), 0));
+        assert!(!is_allowed_unix_main_peer_uid(None, 0));
+        assert!(is_allowed_unix_main_peer_uid(Some(0), 501));
+        assert!(is_allowed_unix_main_peer_uid(Some(501), 501));
+        assert!(!is_allowed_unix_main_peer_uid(Some(502), 501));
+        assert!(!is_allowed_unix_main_peer_uid(None, 501));
+    }
+
     #[test]
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn test_service_peer_uid_policy() {

@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dash_chat_2/dash_chat_2.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/common.dart' show SessionID;
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/shortcut_constants.dart';
+import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
@@ -40,6 +42,35 @@ class _ChatBinding extends Fake implements RustdeskImpl {
   }
 }
 
+class _ToolbarBinding extends _ChatBinding {
+  String option = '';
+  int voiceCallRequests = 0;
+  @override
+  Future<void> sessionRequestVoiceCall(
+      {required SessionID sessionId, dynamic hint}) async {
+    voiceCallRequests++;
+  }
+
+  @override
+  String mainGetBuildinOption({required String key, dynamic hint}) =>
+      key == option ? 'Y' : '';
+  @override
+  bool isDisableAccount({dynamic hint}) => false;
+  @override
+  int versionToNumber({required String v, dynamic hint}) => 1;
+  @override
+  int peerGetSessionsCount(
+          {required String id, required int connType, dynamic hint}) =>
+      1;
+  @override
+  String? sessionGetCommonSync(
+          {required SessionID sessionId,
+          required String key,
+          required String param,
+          dynamic hint}) =>
+      key == 'is_screenshot_supported' ? 'true' : null;
+}
+
 class _Chat extends ChatModel {
   _Chat(FFI session) : super(WeakReference(session));
 
@@ -53,6 +84,9 @@ class _Chat extends ChatModel {
 }
 
 class _LegacyBinding extends _ChatBinding {
+  @override
+  String mainGetBuildinOption({required String key, dynamic hint}) => '';
+
   final keys = <(String, bool, bool)>[];
 
   @override
@@ -91,6 +125,56 @@ class _LegacyBinding extends _ChatBinding {
   }
 }
 
+class _SuperBinding extends _LegacyBinding {
+  final keyLog = <String>[];
+
+  @override
+  Future<void> sessionHandleFlutterRawKeyEvent(
+      {required SessionID sessionId,
+      required String name,
+      required int platformCode,
+      required int positionCode,
+      required int lockModes,
+      required bool downOrUp,
+      dynamic hint}) async {
+    keyLog.add('$positionCode ${downOrUp ? 'down' : 'up'}');
+  }
+
+  @override
+  Future<void> sessionInputKey(
+      {required SessionID sessionId,
+      required String name,
+      required bool down,
+      required bool press,
+      required bool alt,
+      required bool ctrl,
+      required bool shift,
+      required bool command,
+      dynamic hint}) async {
+    // Meta keeps the peer from releasing Win before Ctrl.
+    if (press) expect(command, isTrue);
+    keyLog.add('$name ${press ? 'tap' : (down ? 'down' : 'up')}');
+  }
+}
+
+class _AltBinding extends _SuperBinding {
+  @override
+  Future<void> sessionInputKey(
+      {required SessionID sessionId,
+      required String name,
+      required bool down,
+      required bool press,
+      required bool alt,
+      required bool ctrl,
+      required bool shift,
+      required bool command,
+      dynamic hint}) async {
+    // Alt keeps the peer from releasing Alt before Ctrl.
+    if (press) expect([alt, command], [true, false]);
+    keyLog.add('$name ${press ? 'tap' : (down ? 'down' : 'up')}');
+  }
+}
+
 Future<void> _rawKey(InputModel input,
     {required int scan,
     required int key,
@@ -120,9 +204,11 @@ class _Session extends Fake implements FFI {
   @override
   late final _Chat chatModel = _Chat(this);
   @override
+  late final ElevationModel elevationModel = ElevationModel(WeakReference(this));
+  @override
   late ShortcutModel shortcutModel;
   @override
-  ConnType get connType => ConnType.defaultConn;
+  ConnType connType = ConnType.defaultConn;
 }
 
 void main() {
@@ -137,6 +223,23 @@ void main() {
   });
 
   tearDown(() => model.clear());
+
+  test('View Only hides virtual display controls until it is turned off', () {
+    platformFFI.setBindingForTesting(_ToolbarBinding());
+    final ffiModel = session.ffiModel;
+    ffiModel.pi
+      ..platform = kPeerPlatformWindows
+      ..version = '1.3.0';
+    ffiModel.pi.platformAdditions.addAll({
+      kPlatformAdditionsIsInstalled: true,
+      kPlatformAdditionsIddImpl: 'rustdesk_idd',
+    });
+    expect(showVirtualDisplayMenu(session), isTrue);
+    ffiModel.setViewOnly(session.id, true);
+    expect(showVirtualDisplayMenu(session), isFalse);
+    ffiModel.setViewOnly(session.id, false);
+    expect(showVirtualDisplayMenu(session), isTrue);
+  });
 
   for (final peer in [
     kPeerPlatformWindows,
@@ -188,6 +291,170 @@ void main() {
       });
     }
   }
+
+  // Super's release is lost when a compositor shortcut such as Super+1 moves
+  // focus; the release replayed on leave must not be a lone Win tap.
+  for (final (mode, pressBoth, winUp) in [
+    (kKeyMapMode, false, '133 up'),
+    (kKeyLegacyMode, false, 'Meta up'),
+    (kKeyMapMode, true, '134 up'),
+    (kKeyLegacyMode, true, 'RWin up'),
+  ]) {
+    final keys = pressBoth ? 'both Win keys, left released' : 'left Win held';
+    test('Windows $mode masks the replayed Win release ($keys)', () async {
+      final binding = _SuperBinding();
+      platformFFI.setBindingForTesting(binding);
+      session.ffiModel.pi.platform = kPeerPlatformWindows;
+      final input = InputModel(WeakReference(session))..keyboardMode = mode;
+      addTearDown(() {
+        session.closed = true;
+        input.resetModifiers();
+        input.disposeRelativeMouseMode();
+        RawKeyboard.instance.clearKeysPressed();
+        session.ffiModel.dispose();
+      });
+      await _rawKey(input, scan: 133, key: 0xffeb, alt: false);
+      if (pressBoth) {
+        await _rawKey(input, scan: 134, key: 0xffec, alt: false);
+        await _rawKey(input, scan: 133, key: 0xffeb, down: false, alt: false);
+      }
+      binding.keyLog.clear();
+      input.enterOrLeave(false);
+      expect(binding.keyLog, ['VK_CONTROL tap', winUp]);
+    });
+  }
+
+  // Alt+Tab takes focus before Alt is released; the release replayed on blur
+  // must not be a lone Alt tap on Windows.
+  for (final (peer, mode, scan, key, perm, sent) in [
+    (kPeerPlatformLinux, kKeyMapMode, 37, 0xffe3, true, ['37 up']),
+    (
+      kPeerPlatformWindows,
+      kKeyMapMode,
+      64,
+      0xffe9,
+      true,
+      ['VK_CONTROL tap', '64 up']
+    ),
+    (
+      kPeerPlatformWindows,
+      kKeyLegacyMode,
+      64,
+      0xffe9,
+      true,
+      ['VK_CONTROL tap', 'VK_MENU up']
+    ),
+    (kPeerPlatformWindows, kKeyLegacyMode, 64, 0xffe9, false, <String>[]),
+  ]) {
+    test('$peer $mode blur releases key $scan (keyboard permission $perm)',
+        () async {
+      final binding = _AltBinding();
+      platformFFI.setBindingForTesting(binding);
+      session.ffiModel.pi.platform = peer;
+      session.ffiModel.setPermissions({'keyboard': perm});
+      final input = InputModel(WeakReference(session))..keyboardMode = mode;
+      addTearDown(() {
+        session.closed = true;
+        input.resetModifiers();
+        input.disposeRelativeMouseMode();
+        RawKeyboard.instance.clearKeysPressed();
+        session.ffiModel.dispose();
+      });
+      await _rawKey(input, scan: scan, key: key, alt: scan == 64);
+      binding.keyLog.clear();
+      input.releaseHeldKeys();
+      expect(binding.keyLog, sent);
+    });
+  }
+
+  for (final (option, label) in [
+    (kOptionHideToolbarOsPassword, 'OS Password'),
+    (kOptionHideToolbarSendClipboardKeystrokes, 'Send clipboard keystrokes'),
+    (kOptionHideToolbarViewCamera, 'View camera'),
+    (kOptionHideToolbarTerminal, 'Terminal (beta)'),
+    (kOptionHideToolbarTcpTunneling, 'TCP tunneling'),
+    (kOptionHideViewCameraMenu, 'View camera'),
+    (kOptionHideTerminalMenu, 'Terminal (beta)'),
+    (kOptionHideTcpTunnelingMenu, 'TCP tunneling'),
+  ]) {
+    testWidgets('$option hides $label', (tester) async {
+      final binding = _ToolbarBinding();
+      platformFFI.setBindingForTesting(binding);
+      Future<void> showControls() => tester.pumpWidget(MaterialApp(
+            home: Builder(builder: (context) {
+              return Column(children: [
+                for (final item in toolbarControls(context, session.id, session))
+                  item.getChild(),
+              ]);
+            }),
+          ));
+
+      await showControls();
+      expect(find.text(label), findsOneWidget);
+      binding.option = option;
+      await showControls();
+      expect(find.text(label), findsNothing);
+      expect(find.text('Transfer file'), findsOneWidget);
+    });
+  }
+
+  for (final (option, action) in [
+    (kOptionHideToolbarSwitchSides, kShortcutActionSwitchSides),
+    (kOptionHideToolbarScreenshot, kShortcutActionScreenshot),
+  ]) {
+    testWidgets('hiding $action removes its menu entry', (tester) async {
+      final binding = _ToolbarBinding();
+      platformFFI.setBindingForTesting(binding);
+      await tester.pumpWidget(const SizedBox());
+      final context = tester.element(find.byType(SizedBox));
+      bool hasEntry() => toolbarControls(context, session.id, session)
+          .any((item) => item.actionId == action);
+
+      expect(hasEntry(), isTrue);
+      binding.option = option;
+      expect(hasEntry(), isFalse);
+      if (action == kShortcutActionScreenshot) {
+        session.connType = ConnType.viewCamera;
+        expect(hasEntry(), isFalse);
+        binding.option = '';
+        expect(hasEntry(), isTrue);
+      }
+    });
+  }
+
+  for (final (option, action) in [
+    (kOptionHideToolbarDisplaySettings, kShortcutActionToggleMute),
+    (kOptionHideToolbarKeyboardSettings, kShortcutActionKeyboardModeMap),
+  ]) {
+    test('$option blocks $action but allows text chat',
+        () async {
+      final binding = _ToolbarBinding();
+      platformFFI.setBindingForTesting(binding);
+      final calls = <String>[];
+      model.register(action, () => calls.add(action));
+      model.register(kShortcutActionToggleChat, () => calls.add('chat'));
+      model.onTriggered(action);
+      await pumpEventQueue();
+      binding.option = option;
+      model.onTriggered(action);
+      model.onTriggered(kShortcutActionToggleChat);
+      await pumpEventQueue();
+      expect(calls, [action, 'chat']);
+    });
+  }
+
+  test('the voice call shortcut respects the toolbar option', () async {
+    final binding = _ToolbarBinding();
+    platformFFI.setBindingForTesting(binding);
+    registerSessionShortcutActions(session);
+    model.onTriggered(kShortcutActionToggleVoiceCall);
+    await pumpEventQueue();
+    expect(binding.voiceCallRequests, 1);
+    binding.option = kOptionHideToolbarVoiceCall;
+    model.onTriggered(kShortcutActionToggleVoiceCall);
+    await pumpEventQueue();
+    expect(binding.voiceCallRequests, 1);
+  });
 
   test('fresh Chat shortcut sends through its outgoing session', () async {
     final binding = _ChatBinding();

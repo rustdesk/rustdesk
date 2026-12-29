@@ -619,8 +619,10 @@ class _DesktopTabState extends State<DesktopTab>
                         _lastClickTime = current;
                         if (elapsed < bind.getDoubleClickTime()) {
                           // onDoubleTap
-                          toggleMaximize(isMainWindow)
-                              .then((value) => stateGlobal.setMaximized(value));
+                          toggleMaximize(isMainWindow).then((value) {
+                            // See WindowActionPanelState._toggleMaximize().
+                            if (!isLinux) stateGlobal.setMaximized(value);
+                          });
                         }
                       }
                     : (isIncomingHomePage ? () {} : null), // Keep tap recognizer for Windows touch.
@@ -837,6 +839,10 @@ class WindowActionPanelState extends State<WindowActionPanel> {
 
   void _toggleMaximize() {
     toggleMaximize(widget.isMainWindow).then((maximize) {
+      // On Linux the compositor may keep the state (Hyprland configures every
+      // tiled window as maximized), and GTK reports the state it does apply
+      // through onWindowMaximize/onWindowUnmaximize.
+      if (isLinux) return;
       // update state for sub window, wc.unmaximize/maximize() will not invoke onWindowMaximize/Unmaximize
       stateGlobal.setMaximized(maximize);
     });
@@ -1404,31 +1410,32 @@ class _TabDropDownButtonState extends State<_TabDropDownButton> {
                     Expanded(
                       child: InkWell(child: Text(label)),
                     ),
-                    Obx(
-                      () {
-                        if (tabInfo?.onTabCloseButton != null &&
-                            menuHover.value) {
-                          return InkWell(
-                              onTap: () {
-                                tabInfo?.onTabCloseButton?.call();
-                                if (Navigator.of(context).canPop()) {
-                                  Navigator.of(context).pop();
-                                }
-                              },
-                              child: MouseRegion(
-                                  cursor: SystemMouseCursors.click,
-                                  onHover: (event) =>
-                                      setState(() => btnHover.value = true),
-                                  onExit: (event) =>
-                                      setState(() => btnHover.value = false),
-                                  child: Icon(Icons.close,
-                                      color:
-                                          btnHover.value ? Colors.red : null)));
-                        } else {
-                          return Offstage();
-                        }
-                      },
-                    ),
+                    if (tabInfo?.onTabCloseButton != null)
+                      Obx(
+                        () {
+                          if (menuHover.value) {
+                            return InkWell(
+                                onTap: () {
+                                  tabInfo?.onTabCloseButton?.call();
+                                  if (Navigator.of(context).canPop()) {
+                                    Navigator.of(context).pop();
+                                  }
+                                },
+                                child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    onHover: (event) =>
+                                        setState(() => btnHover.value = true),
+                                    onExit: (event) =>
+                                        setState(() => btnHover.value = false),
+                                    child: Icon(Icons.close,
+                                        color: btnHover.value
+                                            ? Colors.red
+                                            : null)));
+                          } else {
+                            return Offstage();
+                          }
+                        },
+                      ),
                   ],
                 ),
               ),

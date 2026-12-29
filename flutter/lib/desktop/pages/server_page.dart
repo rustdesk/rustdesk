@@ -77,8 +77,8 @@ class _DesktopServerPageState extends State<DesktopServerPage>
     super.onWindowClose();
   }
 
-  void onRemoveId(String id) {
-    if (tabController.state.value.tabs.isEmpty) {
+  void onRemoveId(String id) async {
+    if (tabController.state.value.tabs.isEmpty && await bind.cmStopIfIdle()) {
       windowManager.close();
     }
   }
@@ -1211,7 +1211,7 @@ class _CmControlPanel extends StatelessWidget {
 
   void handleClose() async {
     await bind.cmRemoveDisconnectedConnection(connId: client.id);
-    if (await bind.cmGetClientsLength() == 0) {
+    if (await bind.cmGetClientsLength() == 0 && await bind.cmStopIfIdle()) {
       windowManager.close();
     }
   }
