@@ -539,8 +539,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "08a471bb8ceccdd50483c81cdfa8b81b07b14b87"
-      resolved-ref: "08a471bb8ceccdd50483c81cdfa8b81b07b14b87"
+      ref: "208619e750a5fd904c689a9babd6ccf0f7c1ca88"
+      resolved-ref: "208619e750a5fd904c689a9babd6ccf0f7c1ca88"
       url: "https://github.com/rustdesk-org/flutter_gpu_texture_renderer"
     source: git
     version: "0.0.1"
@@ -1328,9 +1328,9 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "bf463e08f0b8a8918b3391360c4c01969b50c441"
-      resolved-ref: "bf463e08f0b8a8918b3391360c4c01969b50c441"
-      url: "https://github.com/rustdesk-org/flutter_texture_rgba_renderer"
+      ref: "c53fe7837da8eac954d715433ef46ecc1ea1f8e7"
+      resolved-ref: "c53fe7837da8eac954d715433ef46ecc1ea1f8e7"
+      url: "https://github.com/watchword/flutter_texture_rgba_renderer"
     source: git
     version: "0.0.16"
   timing:

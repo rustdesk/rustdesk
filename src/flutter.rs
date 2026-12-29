@@ -25,7 +25,7 @@ use std::{
     str::FromStr,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
     },
 };
 
@@ -315,7 +315,7 @@ struct DisplaySessionInfo {
 #[derive(Clone)]
 struct VideoRenderer {
     is_support_multi_ui_session: bool,
-    map_display_sessions: Arc<RwLock<HashMap<usize, DisplaySessionInfo>>>,
+    map_display_sessions: Arc<RwLock<HashMap<usize, Arc<Mutex<DisplaySessionInfo>>>>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     on_rgba_func: Option<Symbol<'static, FlutterRgbaRendererPluginOnRgba>>,
     #[cfg(feature = "vram")]
@@ -380,19 +380,20 @@ impl VideoRenderer {
     #[inline]
     fn set_size(&mut self, display: usize, width: usize, height: usize) {
         let mut sessions_lock = self.map_display_sessions.write().unwrap();
-        if let Some(info) = sessions_lock.get_mut(&display) {
+        if let Some(info) = sessions_lock.get(&display) {
+            let mut info = info.lock().unwrap();
             info.size = (width, height);
             info.notify_render_type = None;
         } else {
             sessions_lock.insert(
                 display,
-                DisplaySessionInfo {
+                Arc::new(Mutex::new(DisplaySessionInfo {
                     texture_rgba_ptr: usize::default(),
                     size: (width, height),
                     #[cfg(feature = "vram")]
                     gpu_output_ptr: usize::default(),
                     notify_render_type: None,
-                },
+                })),
             );
         }
     }
@@ -400,7 +401,8 @@ impl VideoRenderer {
     fn register_pixelbuffer_texture(&self, display: usize, ptr: usize) {
         let mut sessions_lock = self.map_display_sessions.write().unwrap();
         if ptr == 0 {
-            if let Some(info) = sessions_lock.get_mut(&display) {
+            if let Some(info_arc) = sessions_lock.get(&display).cloned() {
+                let mut info = info_arc.lock().unwrap();
                 if info.texture_rgba_ptr != usize::default() {
                     info.texture_rgba_ptr = usize::default();
                 }
@@ -408,10 +410,12 @@ impl VideoRenderer {
                 if info.gpu_output_ptr != usize::default() {
                     return;
                 }
+                drop(info);
+                sessions_lock.remove(&display);
             }
-            sessions_lock.remove(&display);
         } else {
-            if let Some(info) = sessions_lock.get_mut(&display) {
+            if let Some(info) = sessions_lock.get(&display) {
+                let mut info = info.lock().unwrap();
                 if info.texture_rgba_ptr != usize::default()
                     && info.texture_rgba_ptr != ptr as TextureRgbaPtr
                 {
@@ -424,19 +428,37 @@ impl VideoRenderer {
                 info.texture_rgba_ptr = ptr as _;
                 info.notify_render_type = None;
             } else {
-                if ptr != 0 {
-                    sessions_lock.insert(
-                        display,
-                        DisplaySessionInfo {
-                            texture_rgba_ptr: ptr as _,
-                            size: (0, 0),
-                            #[cfg(feature = "vram")]
-                            gpu_output_ptr: usize::default(),
-                            notify_render_type: None,
-                        },
-                    );
-                }
+                sessions_lock.insert(
+                    display,
+                    Arc::new(Mutex::new(DisplaySessionInfo {
+                        texture_rgba_ptr: ptr as _,
+                        size: (0, 0),
+                        #[cfg(feature = "vram")]
+                        gpu_output_ptr: usize::default(),
+                        notify_render_type: None,
+                    })),
+                );
             }
+        }
+    }
+
+    fn unregister_pixelbuffer_texture(&self, display: usize, ptr: usize) {
+        if ptr == 0 {
+            return;
+        }
+        let mut sessions_lock = self.map_display_sessions.write().unwrap();
+        if let Some(info_arc) = sessions_lock.get(&display).cloned() {
+            let mut info = info_arc.lock().unwrap();
+            if info.texture_rgba_ptr != ptr as TextureRgbaPtr {
+                return;
+            }
+            info.texture_rgba_ptr = usize::default();
+            #[cfg(feature = "vram")]
+            if info.gpu_output_ptr != usize::default() {
+                return;
+            }
+            drop(info);
+            sessions_lock.remove(&display);
         }
     }
 
@@ -444,17 +466,20 @@ impl VideoRenderer {
     pub fn register_gpu_output(&self, display: usize, ptr: usize) {
         let mut sessions_lock = self.map_display_sessions.write().unwrap();
         if ptr == 0 {
-            if let Some(info) = sessions_lock.get_mut(&display) {
+            if let Some(info_arc) = sessions_lock.get(&display).cloned() {
+                let mut info = info_arc.lock().unwrap();
                 if info.gpu_output_ptr != usize::default() {
                     info.gpu_output_ptr = usize::default();
                 }
                 if info.texture_rgba_ptr != usize::default() {
                     return;
                 }
+                drop(info);
+                sessions_lock.remove(&display);
             }
-            sessions_lock.remove(&display);
         } else {
-            if let Some(info) = sessions_lock.get_mut(&display) {
+            if let Some(info) = sessions_lock.get(&display) {
+                let mut info = info.lock().unwrap();
                 if info.gpu_output_ptr != usize::default() && info.gpu_output_ptr != ptr {
                     log::error!(
                         "gpu_output_ptr is not null and not equal to ptr, relace {} to {}",
@@ -465,32 +490,55 @@ impl VideoRenderer {
                 info.gpu_output_ptr = ptr as _;
                 info.notify_render_type = None;
             } else {
-                if ptr != usize::default() {
-                    sessions_lock.insert(
-                        display,
-                        DisplaySessionInfo {
-                            texture_rgba_ptr: usize::default(),
-                            size: (0, 0),
-                            gpu_output_ptr: ptr,
-                            notify_render_type: None,
-                        },
-                    );
-                }
+                sessions_lock.insert(
+                    display,
+                    Arc::new(Mutex::new(DisplaySessionInfo {
+                        texture_rgba_ptr: usize::default(),
+                        size: (0, 0),
+                        gpu_output_ptr: ptr,
+                        notify_render_type: None,
+                    })),
+                );
             }
+        }
+    }
+
+    #[cfg(feature = "vram")]
+    pub fn unregister_gpu_output(&self, display: usize, ptr: usize) {
+        if ptr == 0 {
+            return;
+        }
+        let mut sessions_lock = self.map_display_sessions.write().unwrap();
+        if let Some(info_arc) = sessions_lock.get(&display).cloned() {
+            let mut info = info_arc.lock().unwrap();
+            if info.gpu_output_ptr != ptr {
+                return;
+            }
+            info.gpu_output_ptr = usize::default();
+            if info.texture_rgba_ptr != usize::default() {
+                return;
+            }
+            drop(info);
+            sessions_lock.remove(&display);
+        }
+    }
+
+    #[inline]
+    fn display_session_info(&self, display: usize) -> Option<Arc<Mutex<DisplaySessionInfo>>> {
+        let read_lock = self.map_display_sessions.read().unwrap();
+        if !self.is_support_multi_ui_session {
+            read_lock.values().next().cloned()
+        } else {
+            read_lock.get(&display).cloned()
         }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn on_rgba(&self, display: usize, rgba: &scrap::ImageRgb) -> bool {
-        let mut write_lock = self.map_display_sessions.write().unwrap();
-        let opt_info = if !self.is_support_multi_ui_session {
-            write_lock.values_mut().next()
-        } else {
-            write_lock.get_mut(&display)
-        };
-        let Some(info) = opt_info else {
+        let Some(info_arc) = self.display_session_info(display) else {
             return false;
         };
+        let mut info = info_arc.lock().unwrap();
         if info.texture_rgba_ptr == usize::default() {
             return false;
         }
@@ -531,15 +579,10 @@ impl VideoRenderer {
 
     #[cfg(feature = "vram")]
     pub fn on_texture(&self, display: usize, texture: *mut c_void) -> bool {
-        let mut write_lock = self.map_display_sessions.write().unwrap();
-        let opt_info = if !self.is_support_multi_ui_session {
-            write_lock.values_mut().next()
-        } else {
-            write_lock.get_mut(&display)
-        };
-        let Some(info) = opt_info else {
+        let Some(info_arc) = self.display_session_info(display) else {
             return false;
         };
+        let mut info = info_arc.lock().unwrap();
         if info.gpu_output_ptr == usize::default() {
             return false;
         }
@@ -555,11 +598,10 @@ impl VideoRenderer {
     }
 
     pub fn reset_all_display_render_type(&self) {
-        let mut write_lock = self.map_display_sessions.write().unwrap();
-        write_lock
-            .values_mut()
-            .map(|v| v.notify_render_type = None)
-            .count();
+        let read_lock = self.map_display_sessions.read().unwrap();
+        for info in read_lock.values() {
+            info.lock().unwrap().notify_render_type = None;
+        }
     }
 }
 
@@ -896,11 +938,16 @@ impl InvokeUiSession for FlutterHandler {
         if !self.use_texture_render.load(Ordering::Relaxed) {
             return;
         }
-        for (_, session) in self.session_handlers.read().unwrap().iter() {
-            if session.renderer.on_texture(display, texture) {
-                if let Some(stream) = &session.event_stream {
-                    stream.add(EventToUI::Texture(display, true));
-                }
+        let renderers: Vec<_> = self
+            .session_handlers
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(session_id, session)| (session_id.clone(), session.renderer.clone()))
+            .collect();
+        for (session_id, renderer) in renderers {
+            if renderer.on_texture(display, texture) {
+                self.push_texture_event(&session_id, display, true);
             }
         }
     }
@@ -1275,14 +1322,34 @@ impl FlutterHandler {
         display: usize,
         rgba: &mut scrap::ImageRgb,
     ) {
-        for (_, session) in self.session_handlers.read().unwrap().iter() {
-            if use_texture_render || session.displays.len() > 1 {
-                if session.renderer.on_rgba(display, rgba) {
-                    if let Some(stream) = &session.event_stream {
-                        stream.add(EventToUI::Texture(display, false));
-                    }
-                }
+        let renderers: Vec<_> = self
+            .session_handlers
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(_, session)| use_texture_render || session.displays.len() > 1)
+            .map(|(session_id, session)| (session_id.clone(), session.renderer.clone()))
+            .collect();
+        for (session_id, renderer) in renderers {
+            if renderer.on_rgba(display, rgba) {
+                self.push_texture_event(&session_id, display, false);
             }
+        }
+    }
+
+    #[cfg(any(
+        feature = "vram",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    fn push_texture_event(&self, session_id: &SessionID, display: usize, gpu: bool) {
+        if let Some(stream) = self
+            .session_handlers
+            .read()
+            .unwrap()
+            .get(session_id)
+            .and_then(|session| session.event_stream.as_ref())
+        {
+            stream.add(EventToUI::Texture(display, gpu));
         }
     }
 }
@@ -1809,6 +1876,39 @@ pub fn session_register_gpu_texture(_session_id: SessionID, _display: usize, _ou
             .get(&_session_id)
         {
             h.renderer.register_gpu_output(_display, _output_ptr);
+            break;
+        }
+    }
+}
+
+#[inline]
+pub fn session_unregister_pixelbuffer_texture(session_id: SessionID, display: usize, ptr: usize) {
+    for s in sessions::get_sessions() {
+        if let Some(h) = s
+            .ui_handler
+            .session_handlers
+            .read()
+            .unwrap()
+            .get(&session_id)
+        {
+            h.renderer.unregister_pixelbuffer_texture(display, ptr);
+            break;
+        }
+    }
+}
+
+#[inline]
+pub fn session_unregister_gpu_texture(_session_id: SessionID, _display: usize, _output_ptr: usize) {
+    #[cfg(feature = "vram")]
+    for s in sessions::get_sessions() {
+        if let Some(h) = s
+            .ui_handler
+            .session_handlers
+            .read()
+            .unwrap()
+            .get(&_session_id)
+        {
+            h.renderer.unregister_gpu_output(_display, _output_ptr);
             break;
         }
     }
@@ -2498,6 +2598,59 @@ pub mod sessions {
             } else {
                 options.remove(option);
             }
+        }
+
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        fn test_renderer() -> VideoRenderer {
+            VideoRenderer {
+                is_support_multi_ui_session: true,
+                map_display_sessions: Default::default(),
+                on_rgba_func: None,
+                #[cfg(feature = "vram")]
+                on_texture_func: None,
+            }
+        }
+
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[test]
+        fn unregister_pixelbuffer_texture_only_clears_matching_pointer() {
+            let mut renderer = test_renderer();
+            let frame = scrap::ImageRgb {
+                raw: vec![0; 4],
+                w: 1,
+                h: 1,
+                fmt: scrap::ImageFormat::Raw,
+                align: 4,
+            };
+            renderer.set_size(0, 1, 1);
+            renderer.register_pixelbuffer_texture(0, 0x1000);
+            assert!(renderer.on_rgba(0, &frame));
+            renderer.unregister_pixelbuffer_texture(0, 0x2000);
+            renderer.reset_all_display_render_type();
+            assert!(renderer.on_rgba(0, &frame));
+            renderer.unregister_pixelbuffer_texture(0, 0x1000);
+            renderer.reset_all_display_render_type();
+            assert!(!renderer.on_rgba(0, &frame));
+            renderer.register_pixelbuffer_texture(0, 0x3000);
+            renderer.reset_all_display_render_type();
+            assert!(renderer.on_rgba(0, &frame));
+        }
+
+        #[cfg(feature = "vram")]
+        #[test]
+        fn unregister_gpu_output_only_clears_matching_pointer() {
+            let renderer = test_renderer();
+            renderer.register_gpu_output(0, 0x1000);
+            assert!(renderer.on_texture(0, std::ptr::null_mut()));
+            renderer.unregister_gpu_output(0, 0x2000);
+            renderer.reset_all_display_render_type();
+            assert!(renderer.on_texture(0, std::ptr::null_mut()));
+            renderer.unregister_gpu_output(0, 0x1000);
+            renderer.reset_all_display_render_type();
+            assert!(!renderer.on_texture(0, std::ptr::null_mut()));
+            renderer.register_gpu_output(0, 0x3000);
+            renderer.reset_all_display_render_type();
+            assert!(renderer.on_texture(0, std::ptr::null_mut()));
         }
     }
 }
