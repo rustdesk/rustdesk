@@ -20,6 +20,7 @@ typedef struct
 	UINT32 count;
 	const DropEntry *entries;
 	void *reader;
+	BOOL (*cancelled)(const void *);
 	BOOL (*read)(void *, const DropRange *, const BYTE **);
 } DropOffer;
 
@@ -37,7 +38,7 @@ typedef struct
 {
 	IDropSource source;
 	LONG refs;
-	POINT point;
+	const DropOffer *offer;
 	HWND view;
 	BOOL feedback;
 } DropSource;
@@ -81,8 +82,10 @@ static HRESULT STDMETHODCALLTYPE drop_continue(IDropSource *source, BOOL escape,
 {
 	DropSource *drag = (DropSource *)source;
 	POINT point;
-	if (escape || (keys & (MK_RBUTTON | MK_MBUTTON)) || GetAsyncKeyState(VK_LBUTTON) < 0 ||
-		!GetCursorPos(&point) || point.x != drag->point.x || point.y != drag->point.y ||
+	const DropOffer *offer = drag->offer;
+	if (escape || offer->cancelled(offer->reader) ||
+		(keys & (MK_RBUTTON | MK_MBUTTON)) || GetAsyncKeyState(VK_LBUTTON) < 0 ||
+		!GetCursorPos(&point) || point.x != offer->point.x || point.y != offer->point.y ||
 		drop_shell_view(point) != drag->view)
 		return DRAGDROP_S_CANCEL;
 	return drag->feedback ? DRAGDROP_S_DROP : S_OK;
@@ -95,7 +98,7 @@ static HRESULT STDMETHODCALLTYPE drop_feedback(IDropSource *source, DWORD effect
 	{
 		// The physical release happened on the controller. Only wake our own OLE capture.
 		HWND capture = GetCapture();
-		POINT point = drag->point;
+		POINT point = drag->offer->point;
 		drag->feedback = TRUE;
 		if (!capture || !ScreenToClient(capture, &point) ||
 			!PostMessageW(capture, WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y)))
@@ -104,17 +107,20 @@ static HRESULT STDMETHODCALLTYPE drop_feedback(IDropSource *source, DWORD effect
 	return DRAGDROP_S_USEDEFAULTCURSORS;
 }
 
-static HRESULT drop_at_point(IDataObject *object, POINT point)
+static HRESULT drop_at_point(IDataObject *object, const DropOffer *offer)
 {
 	static IDropSourceVtbl methods = {
 		drop_query, drop_add_ref, drop_release, drop_continue, drop_feedback
 	};
 	DropSource drag = { 0 };
+	POINT point = offer->point;
 	DWORD effect = DROPEFFECT_NONE;
 	HRESULT result;
 	drag.source.lpVtbl = &methods;
 	drag.refs = 1;
-	drag.point = point;
+	drag.offer = offer;
+	if (offer->cancelled(offer->reader))
+		return DRAGDROP_S_CANCEL;
 	drag.view = drop_shell_view(point);
 	if (!drag.view)
 		return DV_E_DVTARGETDEVICE;
@@ -169,6 +175,8 @@ static UINT drop_manifest(CliprdrClientContext *context, const CLIPRDR_FORMAT_DA
 {
 	DropFiles *files = (DropFiles *)context;
 	CLIPRDR_FORMAT_DATA_RESPONSE reply = { 0 };
+	if (files->offer->cancelled(files->offer->reader))
+		return ERROR_CANCELLED;
 	reply.connID = request->connID;
 	reply.msgFlags = CB_RESPONSE_OK;
 	reply.dataLen = files->bytes;
@@ -232,7 +240,7 @@ HRESULT wf_drop_files(const DropOffer *offer)
 			!wf_create_file_obj(&connection, &files.clipboard, &object))
 			result = E_OUTOFMEMORY;
 		else
-			result = drop_at_point(object, offer->point);
+			result = drop_at_point(object, offer);
 	}
 	wf_destroy_file_obj(object);
 	OleUninitialize();

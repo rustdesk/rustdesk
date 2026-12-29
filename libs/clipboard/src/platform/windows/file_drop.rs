@@ -12,7 +12,10 @@ use hbb_common::{
 use std::{
     collections::HashSet,
     ffi::c_void,
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::{
+        mpsc::{self, Receiver, SyncSender},
+        Arc, Weak,
+    },
     time::Duration,
 };
 
@@ -29,7 +32,7 @@ type SendMessage = Box<dyn Fn(Message) -> ResultType<()> + Send>;
 
 #[derive(Default)]
 pub struct Target {
-    pending: Option<(u64, SyncSender<Bytes>)>,
+    pending: Option<(u64, Arc<SyncSender<Bytes>>)>,
 }
 
 impl Target {
@@ -48,10 +51,13 @@ impl Target {
                     ));
                 };
                 let (tx, rx) = mpsc::sync_channel(1);
+                let tx = Arc::new(tx);
+                let pending = Arc::downgrade(&tx);
                 self.pending = Some((id, tx));
                 tokio::task::spawn_blocking(move || {
                     let mut reader = Reader {
                         id,
+                        pending,
                         rx,
                         send,
                         buffer: Bytes::new(),
@@ -88,6 +94,8 @@ impl Target {
 
 struct Reader {
     id: u64,
+    // Target owns the only sender. Revocation and IPC teardown both drop it.
+    pending: Weak<SyncSender<Bytes>>,
     rx: Receiver<Bytes>,
     send: SendMessage,
     buffer: Bytes,
@@ -95,7 +103,12 @@ struct Reader {
 }
 
 impl Reader {
+    fn cancelled(&self) -> bool {
+        self.pending.strong_count() == 0
+    }
+
     fn read(&mut self, range: &Range) -> ResultType<()> {
+        ensure!(!self.cancelled(), "File drop cancelled");
         let request = FileDropRead {
             index: range.index,
             offset: range.offset,
@@ -104,6 +117,7 @@ impl Reader {
         };
         (self.send)(packet(self.id, Union::Read(request)))?;
         self.buffer = self.rx.recv_timeout(READ_TIMEOUT)?;
+        ensure!(!self.cancelled(), "File drop cancelled");
         ensure!(
             self.buffer.len() == range.length as usize,
             "Invalid file block size"
@@ -134,11 +148,16 @@ struct Offer {
     count: u32,
     entries: *const Entry,
     reader: *mut c_void,
+    cancelled: unsafe extern "C" fn(*const c_void) -> i32,
     read: unsafe extern "C" fn(*mut c_void, *const Range, *mut *const u8) -> i32,
 }
 
 extern "C" {
     fn wf_drop_files(offer: *const Offer) -> i32;
+}
+
+unsafe extern "C" fn cancelled(reader: *const c_void) -> i32 {
+    (*reader.cast::<Reader>()).cancelled() as i32
 }
 
 unsafe extern "C" fn read(reader: *mut c_void, range: *const Range, data: *mut *const u8) -> i32 {
@@ -199,6 +218,7 @@ fn perform(start: FileDropStart, reader: &mut Reader) -> ResultType<()> {
         count: entries.len() as u32,
         entries: entries.as_ptr(),
         reader: (reader as *mut Reader).cast(),
+        cancelled,
         read,
     };
     // All pointers are borrowed by the synchronous STA call. C validates each Windows name.
@@ -220,9 +240,40 @@ mod tests {
     use base::message_proto::FileEntry;
 
     #[test]
+    fn cancelling_a_queued_empty_directory_drop_stops_before_shell_lookup() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (release, wait) = mpsc::channel();
+        let _blocker = runtime.spawn_blocking(move || wait.recv().unwrap());
+        let (result, reply) = mpsc::channel();
+        let mut target = Target::default();
+        let start = FileDropStart {
+            x: i32::MIN,
+            y: i32::MIN,
+            files: vec![FileEntry {
+                name: "empty".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let request = packet(1, Union::Start(start)).take_file_drop();
+        target
+            .receive(request, Box::new(move |msg| Ok(result.send(msg)?)))
+            .unwrap();
+        target.cancel();
+        release.send(()).unwrap();
+        let mut response = reply.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(response.take_file_drop().error(), "File drop cancelled");
+    }
+
+    #[test]
     fn refuses_unsafe_shell_paths_before_moving_the_pointer() {
         let mut reader = Reader {
             id: 1,
+            pending: Weak::new(),
             rx: mpsc::channel().1,
             send: Box::new(|_| unreachable!()),
             buffer: Bytes::new(),
