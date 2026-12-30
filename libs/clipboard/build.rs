@@ -33,4 +33,16 @@ fn build_c_impl() {
 fn main() {
     #[cfg(target_os = "windows")]
     build_c_impl();
+    #[cfg(all(target_os = "macos", feature = "unix-file-copy-paste"))]
+    {
+        let source = "src/platform/unix/macos/file_drop.m";
+        cc::Build::new()
+            .file(source)
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("finder_drop");
+        println!("cargo:rerun-if-changed={source}");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=ApplicationServices");
+    }
 }
