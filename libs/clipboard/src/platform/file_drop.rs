@@ -33,9 +33,14 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 type SendMessage = Box<dyn Fn(Message) -> ResultType<()> + Send>;
 
+#[cfg(target_os = "linux")]
+type WaylandDrop = fn((i32, i32), String, &dyn Fn() -> bool) -> ResultType<()>;
+
 #[derive(Default)]
 pub struct Target {
     pending: Option<(u64, Arc<SyncSender<Bytes>>)>,
+    #[cfg(target_os = "linux")]
+    pub wayland_drop: Option<WaylandDrop>,
 }
 
 impl Target {
@@ -57,6 +62,8 @@ impl Target {
                 let tx = Arc::new(tx);
                 let pending = Arc::downgrade(&tx);
                 self.pending = Some((id, tx));
+                #[cfg(target_os = "linux")]
+                let wayland_drop = self.wayland_drop;
                 tokio::task::spawn_blocking(move || {
                     let mut reader = Reader {
                         id,
@@ -64,6 +71,8 @@ impl Target {
                         rx,
                         send,
                         buffer: Bytes::new(),
+                        #[cfg(target_os = "linux")]
+                        wayland_drop,
                         #[cfg(not(target_os = "linux"))]
                         error: None,
                     };
@@ -98,11 +107,13 @@ impl Target {
 
 struct Reader {
     id: u64,
-    // Target owns the only sender. Revocation and IPC teardown both drop it.
+    // Target owns the only sender. Revocation and disconnect both drop it.
     pending: Weak<SyncSender<Bytes>>,
     rx: Receiver<Bytes>,
     send: SendMessage,
     buffer: Bytes,
+    #[cfg(target_os = "linux")]
+    wayland_drop: Option<WaylandDrop>,
     #[cfg(not(target_os = "linux"))]
     error: Option<hbb_common::anyhow::Error>,
 }

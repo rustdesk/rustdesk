@@ -236,6 +236,7 @@ fn deliver(start: FileDropStart, path: &Path, reader: &mut Reader) -> ResultType
     let nodes = tree(&start.files)?;
     let count = nodes.len();
     let urls = file_urls(path, &nodes);
+    let wayland_drop = reader.wayland_drop;
     let pending = reader.pending.clone();
     let (progress, rx) = mpsc::channel();
     let files = Files {
@@ -253,9 +254,12 @@ fn deliver(start: FileDropStart, path: &Path, reader: &mut Reader) -> ResultType
     // Keep the transfer on this thread so unmounting never waits for that dialog.
     let _mount = fuser::spawn_mount2(files, path, &options).context("Failed to mount file drop")?;
     std::thread::Builder::new().spawn(move || {
-        let result = xdnd::drop_files((start.x, start.y), urls.as_bytes(), || {
-            pending.strong_count() == 0
-        });
+        let point = (start.x, start.y);
+        let cancelled = || pending.strong_count() == 0;
+        let result = match wayland_drop {
+            Some(drop) => drop(point, urls, &cancelled),
+            None => xdnd::drop_files(point, urls.as_bytes(), cancelled),
+        };
         if progress.send(Progress::Dropped(result)).is_err() {
             log::trace!("File drop stopped");
         }
