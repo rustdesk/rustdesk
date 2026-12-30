@@ -594,6 +594,8 @@ class _RawTouchGestureDetectorRegionState
           ..onTwoFingerScaleUpdate = onTwoFingerScaleUpdate
           ..onTwoFingerScaleEnd = onTwoFingerScaleEnd
           ..onThreeFingerVerticalDragStart = ((_) => _macTouchScroll.reset())
+          // A new drag within the debounce window can skip the start callback.
+          ..onThreeFingerVerticalDragEnd = ((_) => _macTouchScroll.reset())
           ..onThreeFingerVerticalDragUpdate = onThreeFingerVerticalDragUpdate;
       }),
     };

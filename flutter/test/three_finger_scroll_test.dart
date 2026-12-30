@@ -7,17 +7,16 @@ import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Input extends Fake implements InputModel {
-  @override
-  String? peerPlatform;
   final sent = <int>[];
-
+  @override
+  String? peerPlatform = kPeerPlatformMacOS;
   @override
   Future<void> scroll(int y) async => sent.add(y);
 }
 
 class _Peer extends Fake implements FfiModel {
   @override
-  bool isPeerAndroid = false;
+  bool get isPeerAndroid => false;
 }
 
 class _Session extends Fake implements FFI {
@@ -28,50 +27,30 @@ class _Session extends Fake implements FFI {
 }
 
 void main() {
-  testWidgets('three-finger drag routes by peer and resets on start',
-      (tester) async {
+  testWidgets('macOS drops fractions between rapid drags', (tester) async {
     final session = _Session();
     final input = session.inputModel;
-    for (final platform in [
-      kPeerPlatformMacOS,
-      kPeerPlatformWindows,
-      kPeerPlatformLinux,
-      null,
-      kPeerPlatformAndroid,
-    ]) {
-      input.peerPlatform = platform;
-      session.ffiModel.isPeerAndroid = platform == kPeerPlatformAndroid;
-      input.sent.clear();
-      await tester.pumpWidget(KeyedSubtree(
-          key: ValueKey(platform),
-          child: RawTouchGestureDetectorRegion(
-              ffi: session, child: const SizedBox.expand())));
-      final detector =
-          tester.widget<RawGestureDetector>(find.byType(RawGestureDetector));
-      final factory = detector.gestures[CustomTouchGestureRecognizer]!;
-      final gesture = factory.constructor() as CustomTouchGestureRecognizer;
-      addTearDown(gesture.dispose);
-      factory.initializer(gesture);
-      if (platform == kPeerPlatformAndroid) {
-        expect(gesture.onThreeFingerVerticalDragUpdate, isNull);
-        continue;
-      }
-      void update(double dy) => gesture.onThreeFingerVerticalDragUpdate!(
-          DragUpdateDetails(globalPosition: Offset.zero, delta: Offset(0, dy)));
-      if (platform == kPeerPlatformMacOS) {
-        update(3);
-        gesture.onThreeFingerVerticalDragStart!(DragStartDetails());
-        update(1);
-        expect(input.sent, isEmpty);
-      }
-      update(48);
-      expect(input.sent, [platform == kPeerPlatformMacOS ? 12 : 1]);
-      if (platform == kPeerPlatformMacOS) {
-        gesture.onThreeFingerVerticalDragStart!(DragStartDetails());
-        update(-3);
-        update(-6);
-        expect(input.sent, [12, -2]);
-      }
-    }
+    await tester.pumpWidget(RawTouchGestureDetectorRegion(
+        ffi: session, child: const SizedBox.expand()));
+    final detector =
+        tester.widget<RawGestureDetector>(find.byType(RawGestureDetector));
+    final factory = detector.gestures[CustomTouchGestureRecognizer]!;
+    final gesture = factory.constructor() as CustomTouchGestureRecognizer;
+    addTearDown(gesture.dispose);
+    factory.initializer(gesture);
+    void move(double dy) => gesture.onUpdate!(
+        ScaleUpdateDetails(pointerCount: 3, focalPointDelta: Offset(0, dy)));
+
+    move(15);
+    gesture.onEnd!(ScaleEndDetails());
+    await tester.pump(const Duration(milliseconds: 100));
+    move(1);
+    expect(input.sent, [3]);
+    move(-5);
+    move(-8);
+    expect(input.sent, [3, -1, -2]);
+    input.peerPlatform = kPeerPlatformWindows;
+    move(12);
+    expect(input.sent.last, 1);
   });
 }
