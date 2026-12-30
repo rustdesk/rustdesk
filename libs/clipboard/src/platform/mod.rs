@@ -1,3 +1,6 @@
+#[cfg(windows)]
+#[path = "windows/file_drop.rs"]
+pub mod file_drop;
 #[cfg(target_os = "windows")]
 pub mod windows;
 #[cfg(target_os = "windows")]

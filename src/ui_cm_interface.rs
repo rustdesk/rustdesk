@@ -494,7 +494,7 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
     #[cfg(windows)]
     async fn receive_file_drop(
         &mut self,
-        target: &mut clipboard::platform::windows::file_drop::Target,
+        target: &mut clipboard::platform::file_drop::Target,
         authorized: bool,
     ) -> ResultType<()> {
         let bytes = self.stream.next_raw().await?.freeze();
@@ -534,7 +534,7 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
         #[cfg(target_os = "windows")]
         let is_authorized = self.cm.is_authorized(self.conn_id);
         #[cfg(windows)]
-        let mut drop_target = clipboard::platform::windows::file_drop::Target::default();
+        let mut drop_target = clipboard::platform::file_drop::Target::default();
 
         #[cfg(target_os = "windows")]
         let rx_clip_holder;

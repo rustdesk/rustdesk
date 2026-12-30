@@ -5,7 +5,7 @@
 #![allow(non_snake_case)]
 #![allow(deref_nullptr)]
 
-pub mod file_drop;
+pub use super::file_drop;
 
 use crate::{
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext,
