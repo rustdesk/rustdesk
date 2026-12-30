@@ -2592,6 +2592,33 @@ async fn send_sas() -> ResultType<()> {
     Ok(())
 }
 
+#[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+pub(super) mod wayland_drop;
+
+#[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+fn drop_pointer(event: wayland_drop::Pointer) -> ResultType<()> {
+    use hbb_common::anyhow::{anyhow, Context};
+    use wayland_drop::Pointer;
+
+    let mut en = ENIGO.lock().unwrap();
+    let mouse = en
+        .get_custom_mouse()
+        .as_mut()
+        .context("Wayland input is not ready")?;
+    match event {
+        Pointer::Move(x, y) if wayland_use_uinput() => {
+            let (x, y) = super::display_service::remap_wayland_uinput_coord(x, y);
+            mouse.mouse_move_to(x, y);
+        }
+        Pointer::Move(x, y) => mouse.mouse_move_to(x, y),
+        Pointer::Press => mouse
+            .mouse_down(MouseButton::Left)
+            .map_err(|e| anyhow!("Failed to press the mouse button: {e}"))?,
+        Pointer::Release => mouse.mouse_up(MouseButton::Left),
+    }
+    Ok(())
+}
+
 #[inline]
 #[cfg(target_os = "linux")]
 pub fn wayland_use_uinput() -> bool {
