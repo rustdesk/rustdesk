@@ -214,6 +214,13 @@ class MainFlutterWindow: NSWindow {
                     app.mainFlutterWindow = window
                     DesktopDropPlugin.register(with: controller.registrar(forPlugin: "DesktopDropPlugin"))
                     app.mainFlutterWindow = mainWindow
+                    guard let dropView = controller.view.subviews.last,
+                          dropView.registeredDraggedTypes.contains(.fileURL) else {
+                        result(FlutterError(code: "file_drop", message: "Missing file drop view", details: nil))
+                        return
+                    }
+                    // AppKit still delivers drops behind FlutterView, which must receive the mouse clicks.
+                    controller.view.addSubview(dropView, positioned: .below, relativeTo: nil)
                     result(nil)
                 case "setWindowTheme":
                     let arg = call.arguments as! [String: Any]
