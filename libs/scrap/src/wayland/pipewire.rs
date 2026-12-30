@@ -2150,7 +2150,46 @@ fn sort_streams(
 
 #[cfg(test)]
 mod tests {
-    use super::{corrected_origin, drm_format_pix_fmt, pack_rows, WaylandDisplayInfo};
+    use super::{
+        close_session, config, corrected_origin, drm_format_pix_fmt, pack_rows,
+        save_rdp_restore_token, PropMap, PwStreamInfo, Variant, WaylandDisplayInfo,
+        RDP_RESTORE_TOKEN_CONF_KEY, RESTORE_TOKEN,
+    };
+
+    #[test]
+    fn a_remembered_screen_choice_is_kept_until_it_is_revoked_or_cleared() {
+        *config::APP_NAME.write().unwrap() =
+            format!("RustDeskPortalTest{}", hbb_common::uuid::Uuid::new_v4());
+        let saved = || config::LocalConfig::get_option_from_file(RDP_RESTORE_TOKEN_CONF_KEY);
+        let screen = [PwStreamInfo {
+            path: 1,
+            source_type: 1,
+            position: (0, 0),
+            size: (1920, 1080),
+        }];
+        let remembered = |token: &str| {
+            PropMap::from([(
+                RESTORE_TOKEN.to_owned(),
+                Variant(Box::new(token.to_owned()) as _),
+            )])
+        };
+
+        save_rdp_restore_token(&remembered("first"), &screen);
+        assert_eq!(saved(), "first");
+        // Each token works once: the next session brings a new one.
+        save_rdp_restore_token(&remembered("second"), &screen);
+        assert_eq!(saved(), "second");
+        // The user no longer allows it to be remembered.
+        save_rdp_restore_token(&PropMap::new(), &screen);
+        assert_eq!(saved(), "");
+        // A choice without a screen would fail every later session.
+        save_rdp_restore_token(&remembered("no screen"), &[]);
+        assert_eq!(saved(), "");
+        // "Clear" in the settings.
+        save_rdp_restore_token(&remembered("third"), &screen);
+        close_session(&[RDP_RESTORE_TOKEN_CONF_KEY.to_owned()]);
+        assert_eq!(saved(), "");
+    }
 
     #[test]
     fn a_strided_dmabuf_frame_comes_out_as_packed_rows() {
