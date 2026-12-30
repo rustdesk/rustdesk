@@ -1,137 +1,19 @@
+use super::{Range, Reader};
 use base::{
-    file_drop::{packet, MAX_ENTRIES, MAX_READ},
-    message_proto::{file_drop::Union, FileDrop, FileDropRead, FileDropStart, FileType, Message},
+    file_drop::MAX_ENTRIES,
+    message_proto::{FileDropStart, FileType},
 };
 use hbb_common::{
     anyhow::{anyhow, ensure},
-    bytes::Bytes,
-    log,
-    tokio::{self, sync::Semaphore},
     ResultType,
 };
-use std::{
-    collections::HashSet,
-    ffi::c_void,
-    sync::{
-        mpsc::{self, Receiver, SyncSender},
-        Arc, Weak,
-    },
-    time::Duration,
-};
+use std::{collections::HashSet, ffi::c_void};
 
-// OLE controls one pointer on the interactive desktop.
-static DESKTOP: Semaphore = Semaphore::const_new(1);
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const DRAGDROP_S_DROP: i32 = 0x40100;
 const DRAGDROP_S_CANCEL: i32 = 0x40101;
 const DV_E_DVTARGETDEVICE: i32 = 0x80040065u32 as i32;
 const WINDOWS_EPOCH_SECONDS: u64 = 11_644_473_600;
 const TICKS_PER_SECOND: u64 = 10_000_000;
-
-type SendMessage = Box<dyn Fn(Message) -> ResultType<()> + Send>;
-
-#[derive(Default)]
-pub struct Target {
-    pending: Option<(u64, Arc<SyncSender<Bytes>>)>,
-}
-
-impl Target {
-    pub fn cancel(&mut self) {
-        self.pending = None;
-    }
-
-    pub fn receive(&mut self, request: FileDrop, send: SendMessage) -> ResultType<()> {
-        let id = request.id;
-        match request.union {
-            Some(Union::Start(start)) => {
-                let Ok(permit) = DESKTOP.try_acquire() else {
-                    return send(packet(
-                        id,
-                        Union::Error("Another drop is in progress".into()),
-                    ));
-                };
-                let (tx, rx) = mpsc::sync_channel(1);
-                let tx = Arc::new(tx);
-                let pending = Arc::downgrade(&tx);
-                self.pending = Some((id, tx));
-                tokio::task::spawn_blocking(move || {
-                    let mut reader = Reader {
-                        id,
-                        pending,
-                        rx,
-                        send,
-                        buffer: Bytes::new(),
-                        error: None,
-                    };
-                    let result = perform(start, &mut reader);
-                    drop(permit);
-                    let reply = match result {
-                        Ok(()) => Union::Done(true),
-                        Err(error) => Union::Error(error.to_string()),
-                    };
-                    if let Err(error) = (reader.send)(packet(id, reply)) {
-                        log::trace!("File drop result delivery failed: {error}");
-                    }
-                });
-            }
-            Some(Union::Data(data)) => {
-                let Some((active, tx)) = &self.pending else {
-                    return Err(anyhow!("No active file drop"));
-                };
-                ensure!(*active == id, "Mismatched file drop");
-                ensure!(data.len() <= MAX_READ as usize, "Oversized file block");
-                tx.try_send(data)
-                    .map_err(|_| anyhow!("Unexpected file block"))?;
-            }
-            Some(Union::Error(_)) if self.pending.as_ref().map(|p| p.0) == Some(id) => {
-                self.cancel()
-            }
-            _ => return Err(anyhow!("Unexpected file drop message")),
-        }
-        Ok(())
-    }
-}
-
-struct Reader {
-    id: u64,
-    // Target owns the only sender. Revocation and IPC teardown both drop it.
-    pending: Weak<SyncSender<Bytes>>,
-    rx: Receiver<Bytes>,
-    send: SendMessage,
-    buffer: Bytes,
-    error: Option<hbb_common::anyhow::Error>,
-}
-
-impl Reader {
-    fn cancelled(&self) -> bool {
-        self.pending.strong_count() == 0
-    }
-
-    fn read(&mut self, range: &Range) -> ResultType<()> {
-        ensure!(!self.cancelled(), "File drop cancelled");
-        let request = FileDropRead {
-            index: range.index,
-            offset: range.offset,
-            length: range.length,
-            ..Default::default()
-        };
-        (self.send)(packet(self.id, Union::Read(request)))?;
-        self.buffer = self.rx.recv_timeout(READ_TIMEOUT)?;
-        ensure!(!self.cancelled(), "File drop cancelled");
-        ensure!(
-            self.buffer.len() == range.length as usize,
-            "Invalid file block size"
-        );
-        Ok(())
-    }
-}
-
-#[repr(C)]
-struct Range {
-    offset: u64,
-    index: u32,
-    length: u32,
-}
 
 #[repr(C)]
 struct Entry {
@@ -185,7 +67,7 @@ fn windows_time(seconds: u64) -> ResultType<u64> {
         .ok_or_else(|| anyhow!("Invalid modification time"))
 }
 
-fn perform(start: FileDropStart, reader: &mut Reader) -> ResultType<()> {
+pub(super) fn perform(start: FileDropStart, reader: &mut Reader) -> ResultType<()> {
     ensure!(
         (1..=MAX_ENTRIES).contains(&start.files.len()),
         "Invalid file count"
@@ -237,7 +119,16 @@ fn perform(start: FileDropStart, reader: &mut Reader) -> ResultType<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base::message_proto::FileEntry;
+    use crate::platform::file_drop::Target;
+    use base::{
+        file_drop::packet,
+        message_proto::{file_drop::Union, FileEntry},
+    };
+    use hbb_common::{bytes::Bytes, tokio};
+    use std::{
+        sync::{mpsc, Weak},
+        time::Duration,
+    };
 
     #[test]
     fn cancelling_a_queued_empty_directory_drop_stops_before_shell_lookup() {
