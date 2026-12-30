@@ -17,6 +17,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "linux")]
+#[path = "unix/file_drop.rs"]
+mod native;
 #[cfg(target_os = "macos")]
 #[path = "unix/macos/file_drop.rs"]
 mod native;
@@ -61,6 +64,7 @@ impl Target {
                         rx,
                         send,
                         buffer: Bytes::new(),
+                        #[cfg(not(target_os = "linux"))]
                         error: None,
                     };
                     let result = native::perform(start, &mut reader);
@@ -99,6 +103,7 @@ struct Reader {
     rx: Receiver<Bytes>,
     send: SendMessage,
     buffer: Bytes,
+    #[cfg(not(target_os = "linux"))]
     error: Option<hbb_common::anyhow::Error>,
 }
 
@@ -116,8 +121,9 @@ impl Reader {
             ..Default::default()
         };
         (self.send)(packet(self.id, Union::Read(request)))?;
-        self.buffer = self.rx.recv_timeout(READ_TIMEOUT)?;
+        let block = self.rx.recv_timeout(READ_TIMEOUT);
         ensure!(!self.cancelled(), "File drop cancelled");
+        self.buffer = block?;
         ensure!(
             self.buffer.len() == range.length as usize,
             "Invalid file block size"
