@@ -2164,8 +2164,7 @@ impl Connection<'_> {
                 || (is_unix_and_peer_supported
                     && (!is_both_macos || is_peer_support_paste_if_macos));
             platform_additions.insert("has_file_clipboard".into(), json!(has_file_clipboard));
-            #[cfg(windows)]
-            if self.is_remote() {
+            if self.is_remote() && Self::supports_file_drop() {
                 platform_additions.insert("has_file_drop".into(), json!(true));
             }
         }
@@ -2547,8 +2546,16 @@ impl Connection<'_> {
         self.file && self.enable_file_transfer
     }
 
-    #[cfg(windows)]
-    fn forward_file_drop(&mut self, request: FileDrop) -> ResultType<()> {
+    #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+    fn supports_file_drop() -> bool {
+        #[cfg(target_os = "linux")]
+        return crate::platform::linux::is_x11() && std::path::Path::new("/dev/fuse").exists();
+        #[cfg(not(target_os = "linux"))]
+        true
+    }
+
+    #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+    fn forward_file_drop(&mut self, mut request: FileDrop) -> ResultType<()> {
         use base::message_proto::file_drop::Union;
         use hbb_common::protobuf::Message as _;
 
@@ -2559,10 +2566,17 @@ impl Connection<'_> {
         {
             bail!("Permission denied");
         }
-        match &request.union {
+        match &mut request.union {
             Some(Union::Start(start)) => {
+                if !Self::supports_file_drop() {
+                    bail!("File drop requires X11 and FUSE");
+                }
                 if start.files.is_empty() || start.files.len() > base::file_drop::MAX_ENTRIES {
                     bail!("Invalid file count");
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    (start.x, start.y) = self.retina.drop_point(start, self.display_idx);
                 }
                 self.post_file_audit(
                     FileAuditType::RemoteReceive,
@@ -3684,7 +3698,7 @@ impl Connection<'_> {
                         crate::clipboard::handle_msg_multi_clipboards(_mcb);
                     }
                 }
-                #[cfg(windows)]
+                #[cfg(any(windows, feature = "unix-file-copy-paste"))]
                 Some(message::Union::FileDrop(request)) => {
                     let id = request.id;
                     if let Err(error) = self.forward_file_drop(request) {
@@ -5327,7 +5341,6 @@ impl Connection<'_> {
         if let Ok(q) = o.enable_file_transfer.enum_value() {
             if q != BoolOption::NotSet {
                 self.enable_file_transfer = q == BoolOption::Yes;
-                #[cfg(target_os = "windows")]
                 self.send_to_cm(ipc::Data::ClipboardFileEnabled(
                     self.file_transfer_enabled(),
                 ));
@@ -6899,7 +6912,7 @@ async fn start_ipc(
             res = rx_to_cm.recv() => {
                 match res {
                     Some(data) => {
-                        #[cfg(windows)]
+                        #[cfg(any(windows, feature = "unix-file-copy-paste"))]
                         if let Data::FileDrop { payload } = data {
                             stream.send(&Data::FileDrop { payload: bytes::Bytes::new() }).await?;
                             stream.send_raw(payload).await?;
@@ -7193,6 +7206,17 @@ struct Retina {
 
 #[cfg(target_os = "macos")]
 impl Retina {
+    #[cfg(feature = "unix-file-copy-paste")]
+    fn drop_point(&mut self, start: &FileDropStart, current: usize) -> (i32, i32) {
+        let mut point = MouseEvent {
+            x: start.x,
+            y: start.y,
+            ..Default::default()
+        };
+        self.on_mouse_event(&mut point, current);
+        (point.x, point.y)
+    }
+
     #[inline]
     fn set_displays(&mut self, displays: &Vec<DisplayInfo>) {
         self.displays = displays.clone();
@@ -8126,6 +8150,15 @@ mod test {
         retina.on_mouse_event(&mut mouse, 0);
         assert_eq!(mouse.x, 260);
         assert_eq!(mouse.y, 260);
+        #[cfg(feature = "unix-file-copy-paste")]
+        {
+            let start = FileDropStart {
+                x: 510,
+                y: 510,
+                ..Default::default()
+            };
+            assert_eq!(retina.drop_point(&start, 0), (mouse.x, mouse.y));
+        }
         let pos = CursorPosition {
             x: 260,
             y: 260,
