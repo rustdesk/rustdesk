@@ -129,6 +129,10 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
+
       - name: Install Syft
         run: |
           # Not anchore/sbom-action/download-syft: it runs install.sh from syft's `main` branch.
@@ -225,6 +229,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
 
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -716,6 +724,10 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
+
       - name: Install LLVM and Clang
         uses: rustdesk-org/install-llvm-action-32bit@6aa7d9ad3df84dff01cd4596dd0fc880a7f47fce # no release tag; commit 2026-05-26
         with:
@@ -941,6 +953,10 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
+
       - name: Install flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
@@ -1070,6 +1086,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
 
       - name: Import the codesign cert
         if: env.MACOS_P12_BASE64 != null
@@ -1652,6 +1672,10 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
+
       - name: Check JNI natives are in ffi.FFI
         # Custom clients rename com.carriez.flutter_hbb; only ffi.FFI keeps its name.
         shell: bash
@@ -1955,6 +1979,10 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
+
       - name: Install flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
@@ -2127,6 +2155,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
 
       - name: Set Swap Space
         uses: pierotofy/set-swap-space@49819abfb41bd9b44fb781159c033dba90353a7c # v1.0
@@ -2589,6 +2621,10 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
@@ -2897,6 +2933,10 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
+
       - name: Modify vcpkg.json for armv7
         if: matrix.job.vcpkg-triplet == 'arm-linux'
         run: |
@@ -3137,6 +3177,10 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
+
       - name: Download Binary
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -3214,6 +3258,10 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
+
       - name: Download Binary
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -3277,6 +3325,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+      - name: Apply custom hbb_common patch
+        shell: bash
+        run: git -C libs/hbb_common apply ../../custom-patches/hbb_common.patch
 
       - name: Prepare env
         run: |

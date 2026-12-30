@@ -1,0 +1,17 @@
+name: Custom Build (engineer)
+
+# Builds the customized RustDesk (fullscreen-fill default on mobile,
+# keyboard-bar size slider) for Android + Windows via the project's
+# official flutter-build workflow. Run manually from the Actions tab
+# of the fork that contains these changes; artifacts (APK/EXE) are
+# uploaded by flutter-build.yml under the "custom" tag.
+on:
+  workflow_dispatch:
+
+jobs:
+  run-custom-build:
+    uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
+    with:
+      upload-artifact: true
+      upload-tag: "custom"
