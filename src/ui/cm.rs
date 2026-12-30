@@ -16,6 +16,15 @@ pub struct SciterHandler {
     pub element: Arc<Mutex<Option<Element>>>,
 }
 
+fn quit_if_idle() {
+    // The thread that answers can be the one that calls this.
+    std::thread::spawn(|| {
+        if crate::ui_cm_interface::stop_ipc_if_idle() {
+            crate::platform::quit_gui();
+        }
+    });
+}
+
 impl InvokeUiCM for SciterHandler {
     fn add_connection(&self, client: &crate::ui_cm_interface::Client) {
         self.call(
@@ -45,7 +54,7 @@ impl InvokeUiCM for SciterHandler {
     fn remove_connection(&self, id: i32, close: bool) {
         self.call("removeConnection", &make_args!(id, close));
         if crate::ui_cm_interface::get_clients_length().eq(&0) {
-            crate::platform::quit_gui();
+            quit_if_idle();
         }
     }
 
@@ -131,7 +140,7 @@ impl SciterConnectionManager {
     }
 
     fn quit(&self) {
-        crate::platform::quit_gui();
+        quit_if_idle();
     }
 
     fn authorize(&self, id: i32) {

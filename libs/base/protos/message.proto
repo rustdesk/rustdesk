@@ -461,6 +461,8 @@ message FileTransferError {
   int32 id = 1;
   string error = 2;
   sint32 file_num = 3;
+  // The file at file_num could not be opened and the job goes on without it.
+  bool skipped = 4;
 }
 
 message FileTransferSendRequest {
@@ -474,6 +476,8 @@ message FileTransferSendRequest {
     Printer = 1;
   }
   FileType file_type = 5;
+  // The requester handles FileTransferError.skipped: leave out files that cannot be opened.
+  bool skip_unreadable = 6;
 }
 
 message FileTransferSendConfirmRequest {

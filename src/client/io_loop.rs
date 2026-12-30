@@ -82,6 +82,9 @@ pub struct Remote<T: InvokeUiSession> {
     read_jobs: Vec<fs::TransferJob>,
     write_jobs: Vec<fs::TransferJob>,
     remove_jobs: HashMap<i32, RemoveJob>,
+    // Files left out because they could not be opened, by job: how many, and the name and
+    // error of the first few. Reported when the job is done.
+    skipped_files: HashMap<i32, (usize, Vec<(String, String)>)>,
     timer: crate::RustDeskInterval,
     last_update_jobs_status: (Instant, HashMap<i32, u64>),
     // Set after PeerInfo for this round, not when the transport connects.
@@ -137,6 +140,7 @@ impl<T: InvokeUiSession> Remote<T> {
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
             remove_jobs: Default::default(),
+            skipped_files: Default::default(),
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
             is_connected: false,
@@ -162,6 +166,9 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
+        // A reconnect reuses the session, and desktop hosts announce keyboard permission only
+        // when it is off: a revoke from the previous connection must not outlive it.
+        *self.handler.server_keyboard_enabled.write().unwrap() = true;
         #[cfg(target_os = "windows")]
         let _file_clip_context_holder = {
             // `is_port_forward()` will not reach here, but we still check it for clarity.
@@ -339,6 +346,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                             if !self.read_jobs.is_empty() {
+                                self.skip_unreadable_upload_files().await;
                                 if let Err(err) = fs::handle_read_jobs(&mut self.read_jobs, &mut peer).await {
                                     self.handler.msgbox("error", "Connection Error", &err.to_string(), "");
                                     break;
@@ -538,6 +546,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         if matches!(&clip, clipboard::ClipboardFile::FormatList { .. }) {
                             self.initial_clipboard_pending = false;
                         }
+                        #[cfg(target_os = "windows")]
+                        let clip = crate::clipboard_file::clear_file_size_flags_for_old_peer(
+                            clip,
+                            self.handler.lc.read().unwrap().version,
+                        );
                         let msg = crate::clipboard_file::clip_2_msg(clip);
                         allow_err!(peer.send(&msg).await);
                     }
@@ -900,8 +913,14 @@ impl<T: InvokeUiSession> Remote<T> {
                         od,
                     ));
                     allow_err!(
-                        peer.send(&fs::new_send(id, r#type, path, file_num, include_hidden))
-                            .await
+                        peer.send(&skip_unreadable(fs::new_send(
+                            id,
+                            r#type,
+                            path,
+                            file_num,
+                            include_hidden
+                        )))
+                        .await
                     );
                 } else {
                     #[cfg(target_os = "android")]
@@ -1069,13 +1088,13 @@ impl<T: InvokeUiSession> Remote<T> {
                         job.is_last_job = false;
                         job.is_resume = true;
                         allow_err!(
-                            peer.send(&fs::new_send(
+                            peer.send(&skip_unreadable(fs::new_send(
                                 id,
                                 fs::JobType::Generic,
                                 job.remote.clone(),
                                 job.file_num,
                                 job.show_hidden
-                            ))
+                            )))
                             .await
                         );
                     }
@@ -1472,6 +1491,27 @@ impl<T: InvokeUiSession> Remote<T> {
         }
         let _ = fs::remove_job(id, &mut self.read_jobs);
         self.remove_jobs.remove(&id);
+        self.skipped_files.remove(&id);
+    }
+
+    // Files that cannot be opened stay out of an upload. Hosts before 1.5.6 finish the entry
+    // they are at when the next one starts, even one they never wrote, and would put a stale
+    // .download in its place; uploads to them still end on such a file. So does a resumed
+    // upload: the host takes a resume offset only for the entry it is at.
+    async fn skip_unreadable_upload_files(&mut self) {
+        if self.handler.lc.read().unwrap().version < hbb_common::get_version_number("1.5.6") {
+            return;
+        }
+        for job in self
+            .read_jobs
+            .iter_mut()
+            .filter(|job| !job.is_last_job && !job.is_resume)
+        {
+            for (file_num, err) in job.skip_unreadable_files().await {
+                let name = job.files()[file_num as usize].name.clone();
+                note_skipped_file(&mut self.skipped_files, job.id(), name, err);
+            }
+        }
     }
 
     pub async fn sync_jobs_status_to_local(&mut self) -> bool {
@@ -1504,6 +1544,11 @@ impl<T: InvokeUiSession> Remote<T> {
             return;
         }
         let lc = self.handler.lc.read().unwrap();
+        // The host refuses virtual displays without keyboard permission; the saved ones stay for a
+        // later connection that has it.
+        if lc.view_only.v || !*self.handler.server_keyboard_enabled.read().unwrap() {
+            return;
+        }
         let displays = lc.get_option("virtual-display");
         for d in displays.split(',') {
             if let Ok(index) = d.parse::<i32>() {
@@ -1879,7 +1924,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::Clipboard(cb)) => {
                     let clipboard_allowed = {
                         let lc = self.handler.lc.read().unwrap();
-                        !lc.disable_clipboard.v && !lc.view_only.v
+                        !lc.disable_clipboard.v
+                            && !lc.view_only.v
+                            && lc.conn_type == ConnType::DEFAULT_CONN
                     };
                     if clipboard_allowed {
                         #[cfg(all(
@@ -1917,7 +1964,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::MultiClipboards(_mcb)) => {
                     let clipboard_allowed = {
                         let lc = self.handler.lc.read().unwrap();
-                        !lc.disable_clipboard.v && !lc.view_only.v
+                        !lc.disable_clipboard.v
+                            && !lc.view_only.v
+                            && lc.conn_type == ConnType::DEFAULT_CONN
                     };
                     if clipboard_allowed {
                         #[cfg(all(
@@ -2218,6 +2267,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                     }
                                 };
                             }
+                            if let Some((count, shown)) = self.skipped_files.remove(&d.id) {
+                                log::warn!("Job {} left out {} unreadable files", d.id, count);
+                                err = err.or_else(|| Some(skipped_files_error(count, shown)));
+                            }
                             match job_type {
                                 fs::JobType::Generic => {
                                     self.handle_job_status(d.id, d.file_num, err);
@@ -2255,7 +2308,19 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                         }
+                        Some(file_response::Union::Error(e)) if e.skipped => {
+                            let name = self
+                                .write_jobs
+                                .iter()
+                                .find(|job| job.id() == e.id)
+                                .and_then(|job| job.files().get(e.file_num as usize))
+                                .map(|file| file.name.clone());
+                            if let Some(name) = name {
+                                note_skipped_file(&mut self.skipped_files, e.id, name, e.error);
+                            }
+                        }
                         Some(file_response::Union::Error(e)) => {
+                            self.skipped_files.remove(&e.id);
                             #[cfg(target_os = "android")]
                             if let Some(job) = fs::get_job(e.id, &mut self.write_jobs) {
                                 if let Err(error) = job.cancel_document().await {
@@ -2591,6 +2656,13 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.handler.set_displays(&pi.displays);
                     self.handler.set_platform_additions(&pi.platform_additions);
                 }
+                #[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+                Some(message::Union::ScreenshotResponse(response))
+                    if crate::flutter_mcp::enabled()
+                        && crate::flutter_mcp::is_requested_screenshot(&response) =>
+                {
+                    crate::flutter_mcp::store_screenshot(response);
+                }
                 Some(message::Union::ScreenshotResponse(response)) => {
                     crate::client::screenshot::set_screenshot(response.data);
                     self.handler
@@ -2827,6 +2899,22 @@ impl<T: InvokeUiSession> Remote<T> {
             log::debug!("Discarding incoming file clipboard message before login");
             return;
         }
+        // File reads require a remote desktop session, file copy-paste enabled locally, file
+        // transfer allowed by the peer, and View Only off. Flutter on Linux and macOS also
+        // requires keyboard permission to announce the file list.
+        if self.handler.lc.read().unwrap().conn_type != ConnType::DEFAULT_CONN
+            || (crate::clipboard_file::is_file_data_request(&clip) && {
+                let (view_only, file_copy_paste) = {
+                    let lc = self.handler.lc.read().unwrap();
+                    (lc.view_only.v, lc.enable_file_copy_paste.v)
+                };
+                view_only
+                    || !(file_copy_paste
+                        && *self.handler.server_file_transfer_enabled.read().unwrap())
+            })
+        {
+            return;
+        }
         log::debug!("handling cliprdr msg from server peer");
         #[cfg(feature = "flutter")]
         if let Some(base::message_proto::cliprdr::Union::FormatList(_)) = &clip.union {
@@ -3018,6 +3106,42 @@ impl<T: InvokeUiSession> Remote<T> {
             }
         }
     }
+}
+
+fn skip_unreadable(mut msg: Message) -> Message {
+    if let Some(message::Union::FileAction(action)) = msg.union.as_mut() {
+        if let Some(file_action::Union::Send(send)) = action.union.as_mut() {
+            send.skip_unreadable = true;
+        }
+    }
+    msg
+}
+
+fn note_skipped_file(
+    skipped_files: &mut HashMap<i32, (usize, Vec<(String, String)>)>,
+    id: i32,
+    name: String,
+    err: String,
+) {
+    const SHOWN: usize = 10;
+    let (count, shown) = skipped_files.entry(id).or_default();
+    *count += 1;
+    if shown.len() < SHOWN {
+        shown.push((name, err.chars().take(200).collect()));
+    }
+}
+
+// The names go on the first line, the only one some views show.
+fn skipped_files_error(count: usize, shown: Vec<(String, String)>) -> String {
+    let names: Vec<&str> = shown.iter().map(|(name, _)| name.as_str()).collect();
+    let mut text = format!("Failed to read {} files: {}", count, names.join(", "));
+    if count > shown.len() {
+        text.push_str(", ...");
+    }
+    for (name, err) in &shown {
+        text.push_str(&format!("\n{}: {}", name, err));
+    }
+    text
 }
 
 /// A shape that decoded, still compressed, under the id the UI knows it by. Copied once it

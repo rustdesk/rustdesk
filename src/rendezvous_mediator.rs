@@ -296,6 +296,18 @@ async fn wait_for_retry(delay: f32, restarted: tokio::sync::futures::Notified<'_
     }
 }
 
+/// An answer over a second late is no latency sample, and `start_udp` drops it. It is an answer
+/// all the same: while no latency is published for the host it is taken as a sample of that
+/// second, or a device whose answers all take longer never shows as ready, and keeps "Change
+/// ID" disabled, while it is registered and reachable.
+fn late_answer_latency(latency: i64, published: i64) -> i64 {
+    if latency > 1_000_000 && published <= 0 {
+        1_000_000
+    } else {
+        latency
+    }
+}
+
 #[derive(Clone)]
 pub struct RendezvousMediator {
     addr: TargetAddr<'static>,
@@ -445,6 +457,7 @@ impl RendezvousMediator {
                     .map(|x| x.elapsed().as_micros() as i64)
                     .unwrap_or(0);
                 last_register_sent = None;
+                latency = late_answer_latency(latency, old_latency);
                 if latency < 0 || latency > 1_000_000 {
                     return;
                 }
@@ -1967,5 +1980,15 @@ mod tests {
             "refreshed-relay.example",
             past_again
         ));
+    }
+
+    // Answers that all take over a second: the first has to count, or no latency is ever
+    // published for the host and the device never shows as ready while it is registered.
+    #[test]
+    fn late_answer_counts_until_a_latency_is_published() {
+        const LATE: i64 = 1_200_000;
+        assert_eq!(super::late_answer_latency(LATE, 0), 1_000_000);
+        assert_eq!(super::late_answer_latency(LATE, 50_000), LATE);
+        assert_eq!(super::late_answer_latency(20_000, 0), 20_000);
     }
 }

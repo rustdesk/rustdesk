@@ -252,6 +252,8 @@ enum RenderType {
 
 #[derive(Clone)]
 pub struct FlutterHandler {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) mcp: Arc<crate::flutter_mcp::ConnectionInput>,
     // ui session id -> display handler data
     session_handlers: Arc<RwLock<HashMap<SessionID, SessionHandler>>>,
     display_rgbas: Arc<RwLock<HashMap<usize, RgbaData>>>,
@@ -262,6 +264,8 @@ pub struct FlutterHandler {
 impl Default for FlutterHandler {
     fn default() -> Self {
         Self {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            mcp: Default::default(),
             session_handlers: Default::default(),
             display_rgbas: Default::default(),
             peer_info: Default::default(),
@@ -740,6 +744,10 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str) {
+        // Recorded while the MCP server is off as well, so that the record is current once the
+        // server is on. Without it only the session's window would refuse an unverified peer.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        crate::flutter_mcp::set_connection_verified(&self.mcp, is_secured);
         self.push_event(
             "connection_ready",
             &[
@@ -2107,6 +2115,33 @@ pub mod sessions {
             .cloned()
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn mcp_connection(connection_id: &str) -> Option<FlutterSession> {
+        SESSIONS
+            .read()
+            .unwrap()
+            .values()
+            .find(|s| s.ui_handler.mcp.id().to_string() == connection_id)
+            .cloned()
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn mcp_session_id(connection_id: &str) -> Option<SessionID> {
+        SESSIONS.read().unwrap().values().find_map(|s| {
+            if s.ui_handler.mcp.id().to_string() == connection_id {
+                s.ui_handler
+                    .session_handlers
+                    .read()
+                    .unwrap()
+                    .keys()
+                    .next()
+                    .copied()
+            } else {
+                None
+            }
+        })
+    }
+
     #[inline]
     pub fn get_session_by_peer_id(peer_id: String, conn_type: ConnType) -> Option<FlutterSession> {
         SESSIONS.read().unwrap().get(&(peer_id, conn_type)).cloned()
@@ -2311,7 +2346,17 @@ pub mod sessions {
             .write()
             .unwrap()
             .entry((session.get_id(), conn_type))
-            .or_insert(session)
+            .or_insert_with(|| {
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                if crate::flutter_mcp::enabled() {
+                    session
+                        .ui_handler
+                        .mcp
+                        .creator_session
+                        .get_or_init(|| session_id);
+                }
+                session
+            })
             .ui_handler
             .session_handlers
             .write()

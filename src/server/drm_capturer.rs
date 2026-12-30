@@ -1804,6 +1804,13 @@ pub(crate) fn is_available_cached() -> bool {
     matches!(&*DRM_STATE.lock().unwrap(), ProbeState::Available(..))
 }
 
+pub(super) fn cached_display_count() -> Option<usize> {
+    match &*DRM_STATE.lock().unwrap() {
+        ProbeState::Available(_, displays) => Some(displays.len()),
+        _ => None,
+    }
+}
+
 /// A tri-state assessment of DRM capture availability.
 /// `Unsettled` means a probe is in flight or failures have not reached the disable threshold.
 #[derive(Clone, Copy, PartialEq, Eq)]

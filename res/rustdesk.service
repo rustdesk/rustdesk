@@ -11,6 +11,8 @@ ExecStop=pkill -f "rustdesk --"
 # below two lines do not work, have to use above one line
 #ExecStop=pkill -f "rustdesk --tray"
 #ExecStop=pkill -f "rustdesk --server"
+# The stop kills --server before it can end privacy mode. Not /usr/bin: deb removes it first.
+ExecStopPost=-/usr/share/rustdesk/rustdesk --repair-privacy-mode
 PIDFile=/run/rustdesk.pid
 KillMode=mixed
 TimeoutStopSec=30

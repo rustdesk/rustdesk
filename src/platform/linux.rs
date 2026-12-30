@@ -557,6 +557,81 @@ pub fn is_login_screen_wayland_cached() -> bool {
     *IS_LOGIN_SCREEN_WAYLAND
 }
 
+/// `get_display_server`, asked of logind at most every 30 s once it is x11 or wayland, for the
+/// home page's error check, which polls every second; each uncached call runs four `loginctl`
+/// processes. Not memoised for good, like `IS_X11`: a value read early in boot can be wrong, so
+/// anything else (no graphical session yet, "tty") is asked again after 2 s.
+pub fn get_display_server_cached() -> String {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    let cached = CACHE.lock().unwrap().clone();
+    if let Some((at, value)) = cached {
+        let ttl = if value == DISPLAY_SERVER_X11 || value == DISPLAY_SERVER_WAYLAND {
+            30
+        } else {
+            2
+        };
+        if at.elapsed() < Duration::from_secs(ttl) {
+            return value;
+        }
+    }
+    // Not under the lock: a stalled logind must not block other callers on it.
+    let value = get_display_server();
+    *CACHE.lock().unwrap() = Some((Instant::now(), value.clone()));
+    value
+}
+
+/// Best-effort: hands the heap a finished video decoder freed back to the system. glibc keeps
+/// what a decoder thread freed in its arena instead of returning it, so the controlling side stays
+/// at its peak size after sessions close. Called when a decoder thread has dropped its decoder;
+/// decoders that stop together (a session's displays, sessions closed together) share one trim,
+/// run 1 s after the last of them. glibc locks each arena while trimming it.
+#[cfg(target_env = "gnu")]
+pub fn trim_heap_after_decoder_exit() {
+    use std::sync::Mutex;
+    const DELAY: Duration = Duration::from_secs(1);
+    static DEADLINE: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut deadline = DEADLINE.lock().unwrap();
+        let waiting = deadline.is_some();
+        *deadline = Some(Instant::now() + DELAY);
+        if waiting {
+            return;
+        }
+    }
+    let spawned = std::thread::Builder::new()
+        .name("heap-trim".to_owned())
+        .spawn(|| {
+            loop {
+                let wait = {
+                    let mut deadline = DEADLINE.lock().unwrap();
+                    let now = Instant::now();
+                    match *deadline {
+                        Some(at) if at > now => at - now,
+                        _ => {
+                            *deadline = None;
+                            break;
+                        }
+                    }
+                };
+                std::thread::sleep(wait);
+            }
+            // SAFETY: malloc_trim takes no pointers and is thread-safe in glibc.
+            unsafe {
+                hbb_common::libc::malloc_trim(0);
+            }
+        });
+    if let Err(e) = spawned {
+        *DEADLINE.lock().unwrap() = None;
+        hbb_common::throttled_log!(
+            Duration::from_secs(60),
+            warn,
+            "Failed to start the heap trim thread: {}",
+            e
+        );
+    }
+}
+
 #[inline]
 fn sleep_millis(millis: u64) {
     std::thread::sleep(Duration::from_millis(millis));
@@ -1169,6 +1244,41 @@ fn spawn_server(desktop: Option<&Desktop>, server: &mut Option<Child>) {
             log::error!("Failed to start server: {}", err);
         }
     }
+}
+
+/// Runs `args` as the user of the active seat0 session, with the display variables a `--server`
+/// gets there, and waits for it. A login screen on Wayland gets nothing.
+pub fn run_in_seat0_session(args: Vec<&str>) -> ResultType<()> {
+    let mut desktop = Desktop::default();
+    desktop.refresh(&Default::default());
+    if desktop.sid.is_empty() || desktop.is_login_wayland() {
+        return Ok(());
+    }
+    let mut envs = vec![];
+    for (key, value) in [
+        ("DISPLAY", &desktop.display),
+        ("XAUTHORITY", &desktop.xauth),
+        ("WAYLAND_DISPLAY", &desktop.wl_display),
+        ("HOME", &desktop.home),
+        ("DBUS_SESSION_BUS_ADDRESS", &desktop.dbus),
+    ] {
+        if !value.is_empty() {
+            envs.push((key, value.clone()));
+        }
+    }
+    if let Ok(forced_display_server) = std::env::var("RUSTDESK_FORCED_DISPLAY_SERVER") {
+        if !forced_display_server.is_empty() {
+            envs.push(("RUSTDESK_FORCED_DISPLAY_SERVER", forced_display_server));
+        }
+    }
+    let user = Some((desktop.uid.clone(), desktop.username.clone()));
+    if let Some(mut child) = run_as_user(args, user, envs)? {
+        let status = child.wait()?;
+        if !status.success() {
+            bail!("exited with {}", status);
+        }
+    }
+    Ok(())
 }
 
 /// Whether a just-spawned `--server` is still running after a short grace period, taking ownership of
@@ -1784,6 +1894,91 @@ pub fn is_locked() -> bool {
         return false;
     }
     is_session_locked(session)
+}
+
+// Auto-login types the OS password on this, so a state that cannot be read counts as unlocked.
+// So does a screen locker that does not set logind's `LockedHint` (GNOME and KDE set it): the
+// password is then dropped instead of typed into the desktop. A greeter is told by its session
+// class, not its user, whose name varies (GDM 49 and later use `gdm-greeter`). Only the active
+// seat0 session counts: the helper falls back to another session when a seat0 lookup fails, and
+// the session can change before this read.
+pub fn is_logon_screen() -> bool {
+    let sid = get_values_of_seat0_with_gdm_wayland(&[0]).swap_remove(0);
+    if sid.is_empty() {
+        return false;
+    }
+    let failure = match Command::new(CMD_LOGINCTL.as_str())
+        .args([
+            "show-session",
+            "-p",
+            "Class",
+            "-p",
+            "LockedHint",
+            "-p",
+            "Seat",
+            "-p",
+            "State",
+            &sid,
+        ])
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            return is_logon_screen_props(&String::from_utf8_lossy(&output.stdout));
+        }
+        Ok(output) => output.status.to_string(),
+        Err(err) => err.to_string(),
+    };
+    hbb_common::throttled_log!(
+        Duration::from_secs(60),
+        warn,
+        "loginctl show-session {sid} failed ({failure}); not taken for a login or lock screen"
+    );
+    false
+}
+
+fn is_logon_screen_props(props: &str) -> bool {
+    let (mut seat0, mut active, mut logon) = (false, false, false);
+    for line in props.lines() {
+        match line.trim() {
+            "Seat=seat0" => seat0 = true,
+            "State=active" => active = true,
+            "Class=greeter" | "Class=lock-screen" | "LockedHint=yes" => logon = true,
+            _ => {}
+        }
+    }
+    seat0 && active && logon
+}
+
+#[cfg(test)]
+mod logon_screen_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_greeter_or_a_locked_session_gets_the_password() {
+        // What `loginctl show-session -p Class -p LockedHint -p Seat -p State` prints.
+        assert!(!is_logon_screen_props(
+            "Seat=seat0\nState=active\nClass=user\nLockedHint=no\n"
+        ));
+        assert!(is_logon_screen_props(
+            "Seat=seat0\nState=active\nClass=user\nLockedHint=yes\n"
+        ));
+        assert!(is_logon_screen_props(
+            "Seat=seat0\nState=active\nClass=greeter\nLockedHint=no\n"
+        ));
+    }
+
+    #[test]
+    fn a_locked_session_off_seat0_or_an_inactive_greeter_gets_no_password() {
+        assert!(!is_logon_screen_props(
+            "Seat=\nState=active\nClass=user\nLockedHint=yes\n"
+        ));
+        assert!(!is_logon_screen_props(
+            "Seat=seat1\nState=active\nClass=user\nLockedHint=yes\n"
+        ));
+        assert!(!is_logon_screen_props(
+            "Seat=seat0\nState=online\nClass=greeter\nLockedHint=no\n"
+        ));
+    }
 }
 
 pub fn is_root() -> bool {
@@ -2501,6 +2696,13 @@ mod desktop {
                     && !value(ENV_KEY_DBUS_SESSION_BUS_ADDRESS).is_empty()))
     }
 
+    /// Not followed through a symlink: anyone can plant one in the world-writable `/tmp/.X11-unix`.
+    fn is_owned_by_root_or(path: &Path, uid: &str) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path)
+            .map_or(false, |meta| meta.uid() == 0 || uid.parse() == Ok(meta.uid()))
+    }
+
     #[derive(Debug, Clone, Default)]
     pub struct Desktop {
         pub sid: String,
@@ -2743,7 +2945,7 @@ mod desktop {
                 }
             }
             if self.display.is_empty() {
-                self.display = Self::get_display_by_user(&self.username);
+                self.display = Self::get_display_by_user(&self.username, &self.uid);
             }
             if self.display.is_empty() {
                 self.display = ":0".to_owned();
@@ -2896,7 +3098,7 @@ mod desktop {
             }
         }
 
-        fn get_display_by_user(user: &str) -> String {
+        fn get_display_by_user(user: &str, uid: &str) -> String {
             // log::debug!("w {}", &user);
             if let Ok(output) = std::process::Command::new("w").arg(&user).output() {
                 for line in String::from_utf8_lossy(&output.stdout).lines() {
@@ -2921,9 +3123,15 @@ mod desktop {
                     let user_field = iter.nth(2);
                     if let Some(x) = iter.last() {
                         if x.starts_with("X") {
-                            last = x.replace("X", ":").to_owned();
+                            let display = x.replace("X", ":");
                             if user_field == Some(&user) {
-                                return last;
+                                return display;
+                            }
+                            // Only a root X server (display manager, Xorg.wrap) serves another
+                            // user's session. The uid still finds the session's own socket when
+                            // `ls` names its owner differently (numeric uid, alias).
+                            if is_owned_by_root_or(&Path::new("/tmp/.X11-unix").join(x), uid) {
+                                last = display;
                             }
                         }
                     }
@@ -3019,6 +3227,27 @@ mod desktop {
         use super::*;
         use crate::server::uinput::session::Seat;
         use hbb_common::tokio::sync::watch;
+
+        #[test]
+        fn x11_fallback_takes_only_root_or_session_sockets() {
+            let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            std::fs::File::create(&path).unwrap();
+            let uid = hbb_common::users::get_effective_uid();
+            let other = (uid + 1).to_string();
+            assert!(is_owned_by_root_or(&path, &uid.to_string()));
+            assert_eq!(is_owned_by_root_or(&path, &other), uid == 0);
+            std::fs::remove_file(&path).unwrap();
+            assert!(!is_owned_by_root_or(&path, &uid.to_string()));
+
+            use std::os::unix::fs::MetadataExt;
+            // Some build sandboxes map `/` to a non-root owner.
+            if std::fs::metadata("/").map_or(false, |meta| meta.uid() == 0) {
+                assert!(is_owned_by_root_or(Path::new("/"), &other));
+                std::os::unix::fs::symlink("/", &path).unwrap();
+                assert_eq!(is_owned_by_root_or(&path, &other), uid == 0);
+                std::fs::remove_file(&path).unwrap();
+            }
+        }
 
         #[test]
         fn wayland_server_restarts_once_when_its_input_is_ready_again() {

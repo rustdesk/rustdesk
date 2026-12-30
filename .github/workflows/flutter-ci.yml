@@ -3,6 +3,7 @@ name: Full Flutter CI
 on:
   workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
     - "docs/**"
     - "README.md"
@@ -17,8 +18,15 @@ on:
       - "appimage/**"
       - "flatpak/**"
 
+# A new push to a pull request cancels the run of its previous commit; master runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   run-ci:
+    # Draft pull requests get the lighter CI workflow only; this runs once they are ready for review.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     uses: ./.github/workflows/flutter-build.yml
     with:
       upload-artifact: false

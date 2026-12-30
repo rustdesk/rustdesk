@@ -619,8 +619,10 @@ class _DesktopTabState extends State<DesktopTab>
                         _lastClickTime = current;
                         if (elapsed < bind.getDoubleClickTime()) {
                           // onDoubleTap
-                          toggleMaximize(isMainWindow)
-                              .then((value) => stateGlobal.setMaximized(value));
+                          toggleMaximize(isMainWindow).then((value) {
+                            // See WindowActionPanelState._toggleMaximize().
+                            if (!isLinux) stateGlobal.setMaximized(value);
+                          });
                         }
                       }
                     : (isIncomingHomePage ? () {} : null), // Keep tap recognizer for Windows touch.
@@ -837,6 +839,10 @@ class WindowActionPanelState extends State<WindowActionPanel> {
 
   void _toggleMaximize() {
     toggleMaximize(widget.isMainWindow).then((maximize) {
+      // On Linux the compositor may keep the state (Hyprland configures every
+      // tiled window as maximized), and GTK reports the state it does apply
+      // through onWindowMaximize/onWindowUnmaximize.
+      if (isLinux) return;
       // update state for sub window, wc.unmaximize/maximize() will not invoke onWindowMaximize/Unmaximize
       stateGlobal.setMaximized(maximize);
     });

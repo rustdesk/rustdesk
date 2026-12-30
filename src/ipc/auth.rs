@@ -31,7 +31,10 @@ use windows::Win32::{Foundation::HANDLE, System::Pipes::GetNamedPipeClientProces
 #[cfg(windows)]
 #[inline]
 pub(crate) fn is_windows_main_or_service_ipc(postfix: &str) -> bool {
-    postfix.is_empty() || hbb_common::config::is_service_ipc_postfix(postfix)
+    // The MCP pipes of `rustdesk --mcp` take the main pipe's protection.
+    postfix.is_empty()
+        || hbb_common::config::is_service_ipc_postfix(postfix)
+        || postfix.starts_with(crate::POSTFIX_MCP)
 }
 
 #[cfg(windows)]
@@ -185,6 +188,9 @@ fn console_owner_uid() -> Option<u32> {
 #[cfg(target_os = "macos")]
 #[inline]
 fn active_uid_strict() -> Option<u32> {
+    if let Some((_, uid)) = crate::platform::macos::console_user_behind_root_owner() {
+        return Some(uid);
+    }
     // Prefer the filesystem metadata over parsing external command output.
     console_owner_uid()
 }
@@ -649,6 +655,17 @@ pub(crate) fn authorize_user_server_process(
         return false;
     };
     paths_refer_to_same_file(&peer_exe, &expected_path)
+}
+
+/// A user's `--server` keeps its `_service` connection after a fast user switch, so the check made
+/// when it connected no longer says who has the console. Check again for every sync.
+#[cfg(target_os = "macos")]
+pub(super) fn is_active_sync_peer(stream: &Connection) -> bool {
+    let (authorized, peer_uid, active_uid) = stream.service_authorization_status();
+    if !authorized {
+        log_rejected_service_connection(crate::POSTFIX_SERVICE, peer_uid, active_uid);
+    }
+    authorized
 }
 
 #[cfg(windows)]

@@ -292,7 +292,9 @@ class JobTable: Reactor.Component {
     var percent = job.total_size == 0 ? 100 : (100. * job.finished_size / job.total_size).toInteger(); // (100. * i / (n || 1)).toInteger();
     if (job.finished) percent = '100';
     if (percent) res += ", " + percent + "%";
-    if (job.finished) {
+    if (this.getError(job)) {
+      res = translate("Error") + " " + res;
+    } else if (job.finished) {
       if (job.err == "skipped") {
         res = translate("Skipped") + " " + res;
       } else {
@@ -303,9 +305,25 @@ class JobTable: Reactor.Component {
     return res;
   }
 
+  // As in Flutter: the status reads Error and its tooltip adds the message, such as the
+  // files a host could not read. Transfers only: a remote folder delete asks the host to remove
+  // the folder twice, and the second, failing answer would mark a done delete as Error.
+  function getError(job) {
+    if (job.type != "transfer") return "";
+    return job.err && job.err != "cancel" && job.err != "skipped" ? job.err : "";
+  }
+
+  function getTip(job) {
+    var err = this.getError(job);
+    return err ? this.getStatus(job) + "\n" + err : "";
+  }
+
   function updateJob(job) {
     var el = this.select("div[id=s" + job.id + "]");
-    if (el) el.text = this.getStatus(job);
+    if (el) {
+      el.text = this.getStatus(job);
+      el.attributes["title"] = this.getTip(job);
+    }
   }
 
   function updateJobStatus(id, file_num = -1, err = null, speed = null, finished_size = 0) {
@@ -350,7 +368,7 @@ class JobTable: Reactor.Component {
       {svg}
       <div .text>
         <div .path>{job.path}</div>
-        <div id={"s" + job.id}>{this.getStatus(job)}</div>
+        <div id={"s" + job.id} title={this.getTip(job)}>{this.getStatus(job)}</div>
       </div>
       <div class="svg_continue" style={job.is_last ? "" : "visibility: hidden"}>
         {svg_continue}

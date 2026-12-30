@@ -47,6 +47,7 @@ impl Seat {
 
 pub(crate) type SessionChanges = watch::Receiver<Seat>;
 
+#[derive(Default)]
 pub(crate) struct FallbackSeat(Weak<watch::Sender<Seat>>);
 
 impl FallbackSeat {

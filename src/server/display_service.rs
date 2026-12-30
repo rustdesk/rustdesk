@@ -462,8 +462,8 @@ fn refresh_wayland_uinput_rect_if_changed() {
                 .build()
             {
                 Ok(rt) => {
-                    // Bound the IPC wait, this runs on the display service loop and
-                    // `set_resolution()` has no timeout on the response read.
+                    // Bound the control reply wait in `set_resolution()`. Dropping this runtime
+                    // still waits for a blocking refresh stuck on ENIGO or a mouse IPC write.
                     // timeout must be built inside the runtime, or it panics
                     // "there is no reactor running". See clipboard_service.rs.
                     match rt.block_on(async {

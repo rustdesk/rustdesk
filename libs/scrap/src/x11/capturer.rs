@@ -19,7 +19,8 @@ impl Capturer {
 
         let pixel_width = display.pixfmt().bytes_per_pixel();
         let rect = display.rect();
-        let size = (rect.w as usize) * (rect.h as usize) * pixel_width;
+        let pad = scanline_pad_bytes(&display, pixel_width * 8);
+        let size = image_size(rect.w as usize, rect.h as usize, pixel_width, pad);
 
         // Create a shared memory segment.
 
@@ -110,6 +111,60 @@ impl Drop for Capturer {
             libc::shmdt(self.buffer as *mut _);
             // Destroy the shared memory segment.
             libc::shmctl(self.shmid, libc::IPC_RMID, ptr::null_mut());
+        }
+    }
+}
+
+// The server pads each row of a ZPixmap image to the scanline pad of its pixmap format: at 16 bits
+// per pixel and an odd width, width * height * 2 bytes is too small and ShmGetImage fails.
+fn image_size(width: usize, height: usize, bytes_per_pixel: usize, pad_bytes: usize) -> usize {
+    (width * bytes_per_pixel + pad_bytes - 1) / pad_bytes * pad_bytes * height
+}
+
+// 1 (no padding, as before) unless the pixmap format of the root's depth has this pixel size and a
+// pad the protocol allows.
+fn scanline_pad_bytes(display: &Display, bits_per_pixel: usize) -> usize {
+    // The setup belongs to the connection that `display` keeps open.
+    let setup = display.server().setup();
+    let (depth, formats) = unsafe {
+        let mut screens = xcb_setup_roots_iterator(setup);
+        let mut depth = None;
+        while screens.rem > 0 {
+            if (*screens.data).root == display.root() {
+                depth = Some((*screens.data).root_depth);
+                break;
+            }
+            xcb_screen_next(&mut screens);
+        }
+        let len = xcb_setup_pixmap_formats_length(setup);
+        if len <= 0 {
+            return 1;
+        }
+        (
+            depth,
+            slice::from_raw_parts(xcb_setup_pixmap_formats(setup), len as usize),
+        )
+    };
+    match formats
+        .iter()
+        .find(|f| Some(f.depth) == depth && f.bits_per_pixel as usize == bits_per_pixel)
+        .map(|f| f.scanline_pad)
+    {
+        Some(pad @ (8 | 16 | 32)) => pad as usize / 8,
+        _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::image_size;
+
+    #[test]
+    fn image_size_includes_the_row_padding_of_odd_16_bit_widths() {
+        assert_eq!(image_size(1023, 768, 2, 4), 2048 * 768);
+        assert_eq!(image_size(1280, 800, 2, 4), 1280 * 800 * 2);
+        for pad in [1, 2, 4] {
+            assert_eq!(image_size(1023, 768, 4, pad), 1023 * 768 * 4);
         }
     }
 }
