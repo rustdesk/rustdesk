@@ -143,13 +143,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
 
 impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
     fn event(
-        _: &mut Self,
+        s: &mut Self,
         _: &wl_data_device::WlDataDevice,
-        _: wl_data_device::Event,
+        event: wl_data_device::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let wl_data_device::Event::Leave = event {
+            s.left_origin = true;
+        }
     }
     wayland_client::event_created_child!(State, wl_data_device::WlDataDevice, [
         wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, ())

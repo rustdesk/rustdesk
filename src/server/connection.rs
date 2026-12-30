@@ -398,6 +398,8 @@ pub struct Connection<'a> {
     port_forward_mux: Option<super::port_forward_mux::PortForwardMux>,
     port_forward_address: String,
     tx_to_cm: mpsc::UnboundedSender<ipc::Data>,
+    #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+    file_drop: clipboard::platform::file_drop::Target,
     authorized: bool,
     // The place among the unauthorized connections; given back at authorization.
     unauthorized_id: Option<UnauthorizedID>,
@@ -647,6 +649,8 @@ impl Connection<'_> {
             port_forward_mux: None,
             port_forward_address: "".to_owned(),
             tx_to_cm,
+            #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+            file_drop: Default::default(),
             authorized: false,
             unauthorized_id: Some(unauthorized),
             keyboard: Self::permission(keys::OPTION_ENABLE_KEYBOARD, &control_permissions),
@@ -1531,6 +1535,10 @@ impl Connection<'_> {
     }
 
     async fn send_permission(&mut self, permission: Permission, enabled: bool) {
+        #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+        if !enabled && matches!(permission, Permission::File | Permission::Keyboard) {
+            self.file_drop.cancel();
+        }
         let mut misc = Misc::new();
         misc.set_permission_info(PermissionInfo {
             permission: permission.into(),
@@ -2549,7 +2557,9 @@ impl Connection<'_> {
     #[cfg(any(windows, feature = "unix-file-copy-paste"))]
     fn supports_file_drop() -> bool {
         #[cfg(target_os = "linux")]
-        return crate::platform::linux::is_x11() && std::path::Path::new("/dev/fuse").exists();
+        return std::path::Path::new("/dev/fuse").exists()
+            && (crate::platform::linux::is_x11()
+                || (!crate::platform::is_root() && wayland_drop::supported()));
         #[cfg(not(target_os = "linux"))]
         true
     }
@@ -2569,7 +2579,7 @@ impl Connection<'_> {
         match &mut request.union {
             Some(Union::Start(start)) => {
                 if !Self::supports_file_drop() {
-                    bail!("File drop requires X11 and FUSE");
+                    bail!("File drop requires FUSE and an X11 or Wayland desktop");
                 }
                 if start.files.is_empty() || start.files.len() > base::file_drop::MAX_ENTRIES {
                     bail!("Invalid file count");
@@ -2593,10 +2603,28 @@ impl Connection<'_> {
             Some(Union::Error(_)) => {}
             _ => bail!("Invalid file drop message"),
         }
+        // On Wayland only the server owns the session's authorized pointer.
+        #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+        if !crate::platform::linux::is_x11() {
+            return self.receive_wayland_drop(request);
+        }
         self.tx_to_cm.send(ipc::Data::FileDrop {
             payload: request.write_to_bytes()?.into(),
         })?;
         Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+    fn receive_wayland_drop(&mut self, request: FileDrop) -> ResultType<()> {
+        let tx = self.inner.tx.clone().context("File drop session closed")?;
+        self.file_drop.wayland_drop = Some(wayland_drop::drop_files);
+        self.file_drop.receive(
+            request,
+            Box::new(move |msg| {
+                tx.send((Instant::now(), Arc::new(msg)))?;
+                Ok(())
+            }),
+        )
     }
 
     #[cfg(feature = "unix-file-copy-paste")]
@@ -5392,6 +5420,10 @@ impl Connection<'_> {
                     );
                 }
             }
+        }
+        #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+        if !self.file_transfer_enabled() || !self.peer_keyboard_enabled() {
+            self.file_drop.cancel();
         }
         // For compatibility with old versions ( < 1.2.4 ).
         if hbb_common::get_version_number(&self.lr.version)

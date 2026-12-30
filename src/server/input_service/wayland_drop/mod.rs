@@ -45,6 +45,7 @@ struct State {
     configured: bool,
     entered: bool,
     serial: Option<u32>,
+    left_origin: bool,
     target: bool,
     copy: bool,
     done: bool,
@@ -168,6 +169,10 @@ impl<'a> Drag<'a> {
         origin.commit();
         self.wait(|s| !s.entered)
             .context("Wayland did not start the drag")?;
+        // KWin needs motion to leave our surface. Nautilus needs motion after that leave.
+        drop_pointer(Pointer::Move(point.0.saturating_sub(DRAG_OFFSET), point.1))?;
+        self.wait(|s| s.left_origin)
+            .context("Wayland drag did not leave the source")?;
         drop_pointer(Pointer::Move(point.0, point.1))?;
         self.wait(|s| s.copy && s.target)
             .context("Drop files onto a writable folder")
@@ -175,8 +180,7 @@ impl<'a> Drag<'a> {
 
     fn deliver(mut self, point: (i32, i32)) -> ResultType<()> {
         ensure!(!(self.cancelled)(), "File drop cancelled");
-        // Both Mutter and KWin require motion after the drag starts.
-        drop_pointer(Pointer::Move(point.0.saturating_sub(DRAG_OFFSET), point.1))?;
+        drop_pointer(Pointer::Move(point.0, point.1))?;
         let origin = self.origin()?;
         let source = self.manager.create_data_source(&self.queue.handle(), ());
         source.offer(MIME.into());
