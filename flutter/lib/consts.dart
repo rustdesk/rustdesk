@@ -90,6 +90,7 @@ const String kWindowEventMcpControlTakenOver = "mcp_control_taken_over";
 const String kWindowEventMcpStop = "mcp_stop";
 
 const String kOptionViewStyle = "view_style";
+const String kOptionKeyboardBarScale = "keyboard-bar-scale";
 const String kOptionKeyboardMode = "keyboard_mode";
 const String kOptionScrollStyle = "scroll_style";
 const String kOptionEdgeScrollEdgeThickness = "edge-scroll-edge-thickness";
@@ -430,6 +431,9 @@ const kRemoteViewStyleAdaptive = 'adaptive';
 
 /// [kRemoteViewStyleCustom] Show remote image at a user-defined scale percent.
 const kRemoteViewStyleCustom = 'custom';
+
+/// [kRemoteViewStyleFill] Show remote image filling the whole screen (cover, cropped).
+const kRemoteViewStyleFill = 'fill';
 
 /// [kRemoteScrollStyleAuto] Scroll image auto by position.
 const kRemoteScrollStyleAuto = 'scrollauto';

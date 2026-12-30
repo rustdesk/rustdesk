@@ -333,6 +333,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Insecure Connection", "اتصال غير آمن"),
         ("Scale original", "المقياس الأصلي"),
         ("Scale adaptive", "مقياس التكيف"),
+        ("Scale fill", "ملء الشاشة"),
         ("General", "عام"),
         ("Security", "الأمان"),
         ("Theme", "السمة"),

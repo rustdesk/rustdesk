@@ -2194,14 +2194,17 @@ class ViewStyle {
 
   double get scale {
     double s = 1.0;
-    if (style == kRemoteViewStyleAdaptive) {
+    if (style == kRemoteViewStyleAdaptive || style == kRemoteViewStyleFill) {
       if (width != 0 &&
           height != 0 &&
           displayWidth != 0 &&
           displayHeight != 0) {
         final s1 = width / displayWidth;
         final s2 = height / displayHeight;
-        s = s1 < s2 ? s1 : s2;
+        // adaptive: fit inside (letterbox); fill: cover whole screen (crop)
+        s = style == kRemoteViewStyleFill
+            ? (s1 > s2 ? s1 : s2)
+            : (s1 < s2 ? s1 : s2);
       }
     } else if (style == kRemoteViewStyleCustom) {
       // Custom scale is session-scoped and applied in CanvasModel.updateViewStyle()
@@ -2487,7 +2490,9 @@ class CanvasModel with ChangeNotifier {
   tryUpdateScrollStyle(Duration duration, String? style) async {
     if (_scrollStyle == ScrollStyle.scrollauto) return;
     style ??= await bind.sessionGetViewStyle(sessionId: sessionId);
-    if (style != kRemoteViewStyleOriginal && style != kRemoteViewStyleCustom) {
+    if (style != kRemoteViewStyleOriginal &&
+        style != kRemoteViewStyleCustom &&
+        style != kRemoteViewStyleFill) {
       return;
     }
 

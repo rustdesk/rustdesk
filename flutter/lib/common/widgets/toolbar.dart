@@ -847,6 +847,11 @@ Future<List<TRadioMenu<String>>> toolbarViewStyle(
         onChanged: onChanged,
         actionId: kShortcutActionViewModeAdaptive),
     TRadioMenu<String>(
+        child: Text(translate('Scale fill')),
+        value: kRemoteViewStyleFill,
+        groupValue: groupValue,
+        onChanged: onChanged),
+    TRadioMenu<String>(
         child: Text(translate('Scale custom')),
         value: kRemoteViewStyleCustom,
         groupValue: groupValue,

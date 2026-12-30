@@ -1,0 +1,34 @@
+diff --git a/src/config.rs b/src/config.rs
+index 3a84920..5d5b3b7 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -113,8 +113,15 @@ const CHARS: &[char] = &[
+     'm', 'n', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+ ];
+ 
+-pub const RENDEZVOUS_SERVERS: &[&str] = &["rs-ny.rustdesk.com"];
+-pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
++// CUSTOM SERVER EMBEDDING (engineer's own server, confirmed 2026-12-30):
++// remote.shinomino.com (A record -> 57.129.198.3, DNS-only) runs the
++// engineer's own hbbs/hbbr (ports 21115-21117). Clients built from this
++// tree connect to that server by default with no server entry by the
++// user. The relay (hbbr) address is advertised by hbbs in its punch-hole
++// responses, so no separate relay constant is needed in the client.
++// RS_PUB_KEY is the server's id_ed25519.pub contents (public key only).
++pub const RENDEZVOUS_SERVERS: &[&str] = &["remote.shinomino.com"];
++pub const RS_PUB_KEY: &str = "ORVXBRhsFhBkrm+1kcCxadj8veqssVNTcTjAjfhl6dI=";
+ 
+ pub const RENDEZVOUS_PORT: i32 = 21116;
+ pub const RELAY_PORT: i32 = 21117;
+@@ -2521,9 +2528,9 @@ impl UserDefaultConfig {
+     pub fn get(&self, key: &str) -> String {
+         match key {
+             #[cfg(any(target_os = "android", target_os = "ios"))]
+-            keys::OPTION_VIEW_STYLE => self.get_string(key, "adaptive", vec!["original"]),
++            keys::OPTION_VIEW_STYLE => self.get_string(key, "fill", vec!["original", "adaptive", "custom"]),
+             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+-            keys::OPTION_VIEW_STYLE => self.get_string(key, "original", vec!["adaptive"]),
++            keys::OPTION_VIEW_STYLE => self.get_string(key, "original", vec!["adaptive", "custom", "fill"]),
+             keys::OPTION_KEYBOARD_MODE => {
+                 self.get_string(key, "map", vec!["legacy", "translate"])
+             }

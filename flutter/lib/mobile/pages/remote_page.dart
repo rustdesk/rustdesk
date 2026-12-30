@@ -1016,6 +1016,14 @@ class KeyHelpTools extends StatefulWidget {
 
 class _KeyHelpToolsState extends State<KeyHelpTools> {
   var _more = true;
+  // Size factor of this keyboard helper bar (persisted). The system soft
+  // keyboard itself cannot be resized by an app; this scales the helper
+  // keys row shown above it.
+  double _barScale = () {
+    final v = double.tryParse(
+        bind.mainGetOptionSync(key: kOptionKeyboardBarScale));
+    return (v == null || v < 0.7 || v > 1.8) ? 1.0 : v;
+  }();
   var _fn = false;
   var _pin = false;
   final _keyboardVisibilityController = KeyboardVisibilityController();
@@ -1028,7 +1036,8 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
     return TextButton(
         style: TextButton.styleFrom(
           minimumSize: Size(0, 0),
-          padding: EdgeInsets.symmetric(vertical: 10, horizontal: 9.75),
+          padding: EdgeInsets.symmetric(
+              vertical: 10 * _barScale, horizontal: 9.75 * _barScale),
           //adds padding inside the button
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           //limits the touch area to the button area
@@ -1038,9 +1047,10 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
           backgroundColor: active == true ? MyTheme.accent80 : null,
         ),
         child: icon != null
-            ? Icon(icon, size: 14, color: Colors.white)
+            ? Icon(icon, size: 14 * _barScale, color: Colors.white)
             : Text(translate(text),
-                style: TextStyle(color: Colors.white, fontSize: 11)),
+                style:
+                    TextStyle(color: Colors.white, fontSize: 11 * _barScale)),
         onPressed: onPressed);
   }
 
@@ -1201,6 +1211,25 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
       wrap(isMac ? 'Cmd+S' : 'Ctrl+S', () {
         sendPrompt(isMac, 'VK_S');
       }),
+      SizedBox(width: 9999),
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.keyboard, size: 14 * _barScale, color: Colors.white),
+        SizedBox(
+          width: 160,
+          child: Slider(
+            value: _barScale,
+            min: 0.7,
+            max: 1.8,
+            divisions: 11,
+            label: '${(_barScale * 100).round()}%',
+            onChanged: (v) => setState(() => _barScale = v),
+            onChangeEnd: (v) => bind.mainSetOption(
+                key: kOptionKeyboardBarScale, value: v.toString()),
+          ),
+        ),
+        Text('${(_barScale * 100).round()}%',
+            style: TextStyle(color: Colors.white, fontSize: 11 * _barScale)),
+      ]),
     ];
     final space = size.width > 320 ? 4.0 : 2.0;
     // 500 ms is long enough for this widget to be built!
