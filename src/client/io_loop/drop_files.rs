@@ -16,7 +16,6 @@ impl<T: InvokeUiSession> Remote<T> {
     fn drop_allowed(&self) -> bool {
         let lc = self.handler.lc.read().unwrap();
         self.is_connected
-            && self.peer_info.platform == "Windows"
             && self.peer_info.has_file_drop
             && lc.conn_type == ConnType::DEFAULT_CONN
             && lc.enable_file_copy_paste.v

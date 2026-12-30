@@ -986,7 +986,6 @@ class _RemotePageState extends State<RemotePage>
       !isWeb &&
       isDesktop &&
       _ffi.connType == ConnType.defaultConn &&
-      _ffi.ffiModel.pi.platform == kPeerPlatformWindows &&
       _ffi.ffiModel.pi.platformAdditions['has_file_drop'] == true;
 
   bool get _allowsFileDrop {
