@@ -17,6 +17,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "macos")]
+#[path = "unix/macos/file_drop.rs"]
+mod native;
 #[cfg(windows)]
 #[path = "windows/file_drop.rs"]
 mod native;
