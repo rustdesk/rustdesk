@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod drop_tree;
 #[cfg(windows)]
 pub mod file_drop;
 #[cfg(target_os = "windows")]
