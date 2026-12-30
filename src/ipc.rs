@@ -243,6 +243,11 @@ pub enum FS {
         include_hidden: bool,
         conn_id: i32,
         overwrite_detection: bool,
+        /// Older local servers do not return FileBlockConsumed.
+        #[serde(default)]
+        pipelined: bool,
+        #[serde(default)]
+        skip_unreadable: bool,
     },
     CancelRead {
         id: i32,
@@ -320,6 +325,7 @@ pub enum DataControl {
         miny: i32,
         maxy: i32,
     },
+    BlockLocalInput,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -336,6 +342,7 @@ pub enum DataPortableService {
     RequestStart,
     WillClose,
     CmShowElevation(bool),
+    ReleaseKeys(bool),
 }
 
 #[cfg(feature = "flutter")]
@@ -472,6 +479,8 @@ pub enum Data {
         compressed: bool,
         conn_id: i32,
     },
+    /// The local connection has sent or discarded one CM block.
+    FileBlockConsumed,
     /// File read completed successfully
     FileReadDone {
         id: i32,
@@ -480,6 +489,13 @@ pub enum Data {
     },
     /// File read failed with error
     FileReadError {
+        id: i32,
+        file_num: i32,
+        err: String,
+        conn_id: i32,
+    },
+    /// A file could not be opened; the read job goes on without it
+    FileReadSkipped {
         id: i32,
         file_num: i32,
         err: String,
@@ -683,6 +699,10 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                                     if postfix == crate::POSTFIX_SERVICE {
                                         if matches!(&data, Data::SyncConfig(_)) {
+                                            #[cfg(target_os = "macos")]
+                                            if !ipc_auth::is_active_sync_peer(&stream) {
+                                                break;
+                                            }
                                             if let Err(err) = unix_credentials::verify_sync_client(&stream).await {
                                                 ipc_auth::log_rejected_sync_client(err);
                                                 break;
@@ -896,8 +916,13 @@ async fn handle(data: Data, stream: &mut Connection) {
         Data::Close => {
             log::info!("Receive close message");
             if EXIT_RECV_CLOSE.load(Ordering::SeqCst) {
-                #[cfg(not(target_os = "android"))]
+                #[cfg(not(any(target_os = "android", target_os = "linux")))]
                 crate::server::input_service::fix_key_down_timeout_at_exit();
+                // Off this task: the uinput keyboard blocks on its own runtime to send the key-ups.
+                #[cfg(target_os = "linux")]
+                std::thread::spawn(crate::server::input_service::fix_key_down_timeout_at_exit)
+                    .join()
+                    .ok();
                 if is_server() {
                     let _ = privacy_mode::turn_off_privacy(0, Some(PrivacyModeState::OffByPeer));
                 }
@@ -1575,6 +1600,12 @@ fn running_server_uids_for_current_exe() -> ResultType<Vec<u32>> {
     Ok(server_uids)
 }
 
+/// Whether this non-root process's user has the console, so root's service syncs config with it.
+#[cfg(target_os = "macos")]
+pub(crate) fn is_current_user_active() -> bool {
+    active_uid() == Some(unsafe { hbb_common::libc::geteuid() })
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn user_main_ipc_server_uid() -> ResultType<u32> {
     let server_uids = running_server_uids_for_current_exe()?;
@@ -1615,6 +1646,35 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
     {
         let path = Config::ipc_path(postfix);
         connect_with_path(ms_timeout, &path).await
+    }
+}
+
+/// Connects to this user's MCP listener. A listener of another user, e.g. one
+/// that took the name first, must not receive the agent's requests; on
+/// Windows connect() checks the pipe's owner.
+#[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) async fn connect_mcp(
+    ms_timeout: u64,
+    postfix: &str,
+) -> ResultType<ConnectionTmpl<ConnClient>> {
+    let conn = connect(ms_timeout, postfix).await?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if conn.peer_uid() != Some(unsafe { hbb_common::libc::geteuid() }) {
+        bail!("The MCP listener belongs to another user");
+    }
+    Ok(conn)
+}
+
+/// The MCP listener takes the main channel's clients: this user's processes
+/// running this executable, or a privileged one.
+#[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+pub(crate) fn authorize_mcp_client(stream: &Connection, postfix: &str) -> bool {
+    #[cfg(windows)]
+    return authorize_windows_main_ipc_connection(stream, postfix);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let _ = postfix;
+        authorize_unix_main_ipc_connection(stream)
     }
 }
 
@@ -1826,6 +1886,12 @@ where
                 bail!("reset by the peer");
             }
         }
+    }
+
+    /// For a relay that reads while it writes; see mcp_stdio.
+    #[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) fn into_framed(self) -> Framed<T, BytesCodec> {
+        self.inner
     }
 }
 

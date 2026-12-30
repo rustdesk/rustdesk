@@ -100,7 +100,8 @@ def get_alarm_type_name(alarm_type):
         2: "Multiple access attempts within one minute",
         3: "Over 30 consecutive login attempts",
         4: "Multiple login attempts within one minute",
-        5: "Multiple login attempts within one hour"
+        5: "Multiple login attempts within one hour",
+        11: "Access attempt from a blacklisted IP address"
     }
     return type_map.get(alarm_type, f"Unknown ({alarm_type})")
 

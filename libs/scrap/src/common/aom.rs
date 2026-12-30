@@ -522,8 +522,14 @@ impl<'a> Iterator for DecodeFrames<'a> {
 
 pub struct Image(*mut aom_image_t);
 impl Image {
+    /// A null image for the decode helpers in `codec.rs`, which test `is_null()` before reading it.
+    /// The safe accessors dereference the pointer, so no other crate may build one:
+    ///
+    /// ```compile_fail
+    /// let _ = scrap::aom::Image::new();
+    /// ```
     #[inline]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(std::ptr::null_mut())
     }
 

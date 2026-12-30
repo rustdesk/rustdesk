@@ -59,6 +59,7 @@ pub const OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION: &str = "allow-remote-config-m
 pub const OPTION_ENABLE_LAN_DISCOVERY: &str = "enable-lan-discovery";
 pub const OPTION_DIRECT_ACCESS_PORT: &str = "direct-access-port";
 pub const OPTION_WHITELIST: &str = "whitelist";
+pub const OPTION_IP_BLACKLIST: &str = "ip-blacklist";
 pub const OPTION_ID_WHITELIST: &str = "id-whitelist";
 pub const OPTION_ALLOW_AUTO_DISCONNECT: &str = "allow-auto-disconnect";
 pub const OPTION_AUTO_DISCONNECT_TIMEOUT: &str = "auto-disconnect-timeout";
@@ -169,6 +170,7 @@ pub const OPTION_ALLOW_HTTPS_21114: &str = "allow-https-21114";
 pub const OPTION_USE_RAW_TCP_FOR_API: &str = "use-raw-tcp-for-api";
 pub const OPTION_HIDE_POWERED_BY_ME: &str = "hide-powered-by-me";
 pub const OPTION_MAIN_WINDOW_ALWAYS_ON_TOP: &str = "main-window-always-on-top";
+pub const OPTION_ALLOW_MCP_SERVER: &str = "allow-mcp-server";
 
 // flutter local options
 pub const OPTION_FLUTTER_REMOTE_MENUBAR_STATE: &str = "remoteMenubarState";
@@ -319,6 +321,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_DIRECT_SERVER,
     OPTION_DIRECT_ACCESS_PORT,
     OPTION_WHITELIST,
+    OPTION_IP_BLACKLIST,
     OPTION_ID_WHITELIST,
     OPTION_ALLOW_AUTO_DISCONNECT,
     OPTION_AUTO_DISCONNECT_TIMEOUT,

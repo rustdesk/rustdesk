@@ -32,7 +32,7 @@ RUN apt update -y && \
         ninja-build && \
         rm -rf /var/lib/apt/lists/*
 
-RUN wget https://github.com/Kitware/CMake/releases/download/v3.30.6/cmake-3.30.6.tar.gz --no-check-certificate && \
+RUN wget https://github.com/Kitware/CMake/releases/download/v3.30.6/cmake-3.30.6.tar.gz && \
     tar xzf cmake-3.30.6.tar.gz && \
     cd cmake-3.30.6 && \
     ./configure  --prefix=/usr/local && \

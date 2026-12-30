@@ -224,6 +224,38 @@ pub fn msg_2_clip(msg: Cliprdr) -> Option<ClipboardFile> {
     }
 }
 
+/// Windows receivers before 1.3.8 never read the size of a descriptor that has FD_FILESIZE set
+/// and paste it as an empty file. Without the flag they ask for each size, as they did before
+/// the sender started setting it.
+#[cfg(any(target_os = "windows", test))]
+pub fn clear_file_size_flags_for_old_peer(clip: ClipboardFile, peer_version: i64) -> ClipboardFile {
+    const FD_FILESIZE: u32 = 0x40;
+    // sizeof(FILEDESCRIPTORW); a FILEGROUPDESCRIPTORW is a u32 count followed by them.
+    const FILE_DESCRIPTOR_SIZE: usize = 592;
+    match clip {
+        ClipboardFile::FormatDataResponse {
+            msg_flags,
+            mut format_data,
+        } if peer_version < hbb_common::get_version_number("1.3.8") => {
+            let n = format_data.len().saturating_sub(4);
+            if n > 0
+                && n % FILE_DESCRIPTOR_SIZE == 0
+                && format_data[..4] == ((n / FILE_DESCRIPTOR_SIZE) as u32).to_le_bytes()
+            {
+                for fd in format_data[4..].chunks_exact_mut(FILE_DESCRIPTOR_SIZE) {
+                    let flags = u32::from_le_bytes([fd[0], fd[1], fd[2], fd[3]]) & !FD_FILESIZE;
+                    fd[..4].copy_from_slice(&flags.to_le_bytes());
+                }
+            }
+            ClipboardFile::FormatDataResponse {
+                msg_flags,
+                format_data,
+            }
+        }
+        clip => clip,
+    }
+}
+
 pub fn is_file_data_request(msg: &Cliprdr) -> bool {
     matches!(
         msg.union,
@@ -494,5 +526,41 @@ mod tests {
         }));
         assert!(!is_request(ClipboardFile::TryEmpty));
         assert!(!is_request(ClipboardFile::Files { files: vec![] }));
+    }
+
+    #[test]
+    fn test_file_size_flag_cleared_for_old_peer() {
+        // Two 5-byte files as a 1.5.5 Windows sender describes them.
+        const FD_ATTRIBUTES: u32 = 0x04;
+        const FD_FILESIZE: u32 = 0x40;
+        let mut fgd = 2u32.to_le_bytes().to_vec();
+        let mut expected = fgd.clone();
+        for _ in 0..2 {
+            let mut fd = vec![0u8; 592];
+            fd[68..72].copy_from_slice(&5u32.to_le_bytes()); // nFileSizeLow
+            fd[..4].copy_from_slice(&FD_ATTRIBUTES.to_le_bytes());
+            expected.extend(&fd);
+            fd[..4].copy_from_slice(&(FD_ATTRIBUTES | FD_FILESIZE).to_le_bytes());
+            fgd.extend(fd);
+        }
+        let send = |version: &str| {
+            let clip = clear_file_size_flags_for_old_peer(
+                ClipboardFile::FormatDataResponse {
+                    msg_flags: 1,
+                    format_data: fgd.clone(),
+                },
+                hbb_common::get_version_number(version),
+            );
+            match clip_2_msg(clip).union {
+                Some(message::Union::Cliprdr(Cliprdr {
+                    union: Some(cliprdr::Union::FormatDataResponse(r)),
+                    ..
+                })) => r.format_data.to_vec(),
+                _ => panic!("not a format data response"),
+            }
+        };
+
+        assert_eq!(send("1.2.3"), expected);
+        assert_eq!(send("1.3.8"), fgd);
     }
 }

@@ -276,6 +276,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
   @override
   void initState() {
     super.initState();
+    gFFI.fileModel.restoreSortStyle();
     gFFI.start(widget.id,
         isFileTransfer: true,
         loginMethod: widget.loginMethod,
@@ -675,7 +676,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
           return BottomSheetBody(
             leading: Icon(Icons.error),
             title: "${translate("Error")}!",
-            text: "",
+            text: activeJob.err,
             onCanceled: () => jobTable.clear(),
           );
         case JobState.none:

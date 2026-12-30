@@ -52,6 +52,13 @@ typedef ReadRemoteDirectory = Future<void> Function(
     SessionID sessionId, String path, bool includeHidden);
 
 const _kRemoteReadDirTimeout = Duration(seconds: 30);
+
+// A peer before 1.5.6 cannot skip a hidden file it fails to open, nor sockets and
+// FIFOs, and the Web client cannot ask a host to skip one, so they get hidden
+// entries only when the pane shows them, as before.
+bool _copyHidden(WeakReference<FFI> ffi, bool showHidden) =>
+    showHidden ||
+    (!isWeb && versionCmp(ffi.target?.ffiModel.pi.version ?? '', '1.5.6') >= 0);
 const _kRemoteSessionChangedError =
     'Remote directory read cancelled because the session changed';
 
@@ -96,6 +103,13 @@ class FileModel {
     await evtLoop.onReady();
     if (!isWeb) await localController.onReady();
     await remoteController.onReady();
+  }
+
+  // Once per file transfer session, not in onReady, so a reconnect keeps
+  // the order each pane has chosen since.
+  void restoreSortStyle() {
+    localController.restoreSortStyle();
+    remoteController.restoreSortStyle();
   }
 
   Future<void> close() async {
@@ -304,7 +318,7 @@ class FileModel {
       final otherSideData = remoteController.directoryData();
       final toPath = otherSideData.directory.path;
       final isWindows = otherSideData.options.isWindows;
-      final showHidden = otherSideData.options.showHidden;
+      final showHidden = _copyHidden(parent, otherSideData.options.showHidden);
       final jobID = jobController.addTransferJob(entry, false);
       jobController.registerTransferConflictBatch([jobID],
           batchId: int.tryParse(obj['batchId']?.toString() ?? ''));
@@ -498,6 +512,19 @@ class FileController {
     directory.update((dir) {
       dir?.changeSortStyle(sort, ascending: ascending);
     });
+    bind.mainSetLocalOption(
+        key: _sortOptionKey,
+        value: '${sort.name},${ascending ? 'asc' : 'desc'}');
+  }
+
+  static const _sortOptionKey = 'file-transfer-sort';
+
+  void restoreSortStyle() {
+    final saved = bind.mainGetLocalOption(key: _sortOptionKey).split(',');
+    final sort = SortBy.values.asNameMap()[saved.first];
+    if (sort == null) return;
+    sortBy.value = sort;
+    sortAscending = saved.last != 'desc';
   }
 
   Future<bool> refresh() async {
@@ -538,7 +565,7 @@ class FileController {
       if (requestGeneration != _directoryRequestGeneration) {
         return true;
       }
-      fd.format(isWindows, sort: sortBy.value);
+      fd.format(isWindows, sort: sortBy.value, ascending: sortAscending);
       selectedItems.reconcile(fd.entries);
       directory.value = fd;
       return true;
@@ -607,7 +634,8 @@ class FileController {
     try {
       final fd = FileDirectory.fromJson(jsonDecode(evt['value']));
       final isHomeResponse = fileFetcher.isLikelyRemoteHomeResponse(fd.path);
-      fd.format(options.value.isWindows, sort: sortBy.value);
+      fd.format(options.value.isWindows,
+          sort: sortBy.value, ascending: sortAscending);
       if (fd.id > 0) {
         final jobIndex = jobController.getJob(fd.id);
         if (jobIndex != -1) {
@@ -647,7 +675,7 @@ class FileController {
 
     final toPath = otherSideData.directory.path;
     final isWindows = otherSideData.options.isWindows;
-    final showHidden = otherSideData.options.showHidden;
+    final showHidden = _copyHidden(rootState, otherSideData.options.showHidden);
     final transferJobs = <(Entry, int)>[];
     final transferJobIds = <int>[];
     for (var from in items.items) {
@@ -731,8 +759,16 @@ class FileController {
   Future<void> _downloadEmptyDirectories(
       Entry entry, int jobID, DirectoryData destination) async {
     try {
-      final emptyDirs = await fileFetcher.readEmptyDirs(
-          entry.path, false, destination.options.showHidden);
+      List<FileDirectory> emptyDirs = const [];
+      try {
+        emptyDirs = await fileFetcher.readEmptyDirs(entry.path, false,
+            _copyHidden(rootState, destination.options.showHidden));
+      } on FormatException {
+        rethrow;
+      } catch (err) {
+        debugPrint('Failed to read empty directories for ${entry.path}: $err');
+        showToast('Some empty directories in ${entry.name} may be missing.');
+      }
       final localRoot = PathUtil.join(destination.directory.path, entry.name,
           destination.options.isWindows);
       final paths = emptyDirs
@@ -1575,10 +1611,8 @@ class FileFetcher {
     final c = Completer<List<FileDirectory>>();
     tasks[path] = c;
 
-    final timeout = AndroidDocuments.isPath(path)
-        ? _kRemoteReadDirTimeout
-        : const Duration(seconds: 2);
-    Timer(timeout, () {
+    // The peer walks the whole folder, hidden entries included, before it answers.
+    Timer(_kRemoteReadDirTimeout, () {
       if (!identical(tasks[path], c)) return;
       tasks.remove(path);
       c.completeError("Failed to read empty dirs, timeout");
@@ -1766,12 +1800,12 @@ class FileDirectory {
   }
 
   // generate full path for every entry , init sort style if need.
-  format(bool isWindows, {SortBy? sort}) {
+  format(bool isWindows, {SortBy? sort, bool ascending = true}) {
     for (var entry in entries) {
       entry.path = PathUtil.join(path, entry.name, isWindows);
     }
     if (sort != null) {
-      changeSortStyle(sort);
+      changeSortStyle(sort, ascending: ascending);
     }
   }
 
@@ -1957,13 +1991,6 @@ class JobProgress {
   }
 }
 
-class _PathStat {
-  final String path;
-  final DateTime dateTime;
-
-  _PathStat(this.path, this.dateTime);
-}
-
 class PathUtil {
   static final windowsContext = path.Context(style: path.Style.windows);
   static final posixContext = path.Context(style: path.Style.posix);
@@ -2080,6 +2107,12 @@ class SelectedItems {
   }
 }
 
+// Dotfiles such as ".bashrc" have no extension.
+String fileExtension(String name) {
+  final dot = name.lastIndexOf('.');
+  return dot > 0 ? name.substring(dot + 1) : '';
+}
+
 // edited from [https://github.com/DevsOnFlutter/file_manager/blob/c1bf7f0225b15bcb86eba602c60acd5c4da90dd8/lib/file_manager.dart#L22]
 List<Entry> _sortList(List<Entry> list, SortBy sortType, bool ascending) {
   if (sortType == SortBy.name) {
@@ -2100,19 +2133,8 @@ List<Entry> _sortList(List<Entry> list, SortBy sortType, bool ascending) {
         ? [...dirs, ...files]
         : [...dirs.reversed.toList(), ...files.reversed.toList()];
   } else if (sortType == SortBy.modified) {
-    // making the list of Path & DateTime
-    List<_PathStat> pathStat = [];
-    for (Entry e in list) {
-      pathStat.add(_PathStat(e.name, e.lastModified()));
-    }
-
-    // sort _pathStat according to date
-    pathStat.sort((b, a) => a.dateTime.compareTo(b.dateTime));
-
-    // sorting [list] according to [_pathStat]
-    list.sort((a, b) => pathStat
-        .indexWhere((element) => element.path == a.name)
-        .compareTo(pathStat.indexWhere((element) => element.path == b.name)));
+    // sorting [list] by date, newest first.
+    list.sort((a, b) => b.modifiedTime.compareTo(a.modifiedTime));
     return ascending ? list : list.reversed.toList();
   } else if (sortType == SortBy.type) {
     // making list of only folders.
@@ -2126,22 +2148,19 @@ List<Entry> _sortList(List<Entry> list, SortBy sortType, bool ascending) {
     // making the list of files
     final files = list.where((element) => element.isFile).toList();
 
-    // sorting files list by extension.
-    files.sort((a, b) => a.name
-        .toLowerCase()
-        .split('.')
-        .last
-        .compareTo(b.name.toLowerCase().split('.').last));
+    // sorting files list by extension, then by name.
+    files.sort((a, b) {
+      final byType = fileExtension(a.name)
+          .toLowerCase()
+          .compareTo(fileExtension(b.name).toLowerCase());
+      return byType != 0
+          ? byType
+          : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
     return ascending
         ? [...dirs, ...files]
         : [...dirs.reversed.toList(), ...files.reversed.toList()];
   } else if (sortType == SortBy.size) {
-    // create list of path and size
-    Map<String, int> sizeMap = {};
-    for (Entry e in list) {
-      sizeMap[e.name] = e.size;
-    }
-
     // making list of only folders.
     final dirs = list
         .where((element) => element.isDirectory || element.isDrive)
@@ -2152,14 +2171,8 @@ List<Entry> _sortList(List<Entry> list, SortBy sortType, bool ascending) {
     // making list of only flies.
     final files = list.where((element) => element.isFile).toList();
 
-    // creating sorted list of [_sizeMapList] by size.
-    final List<MapEntry<String, int>> sizeMapList = sizeMap.entries.toList();
-    sizeMapList.sort((b, a) => a.value.compareTo(b.value));
-
-    // sort [list] according to [_sizeMapList]
-    files.sort((a, b) => sizeMapList
-        .indexWhere((element) => element.key == a.name)
-        .compareTo(sizeMapList.indexWhere((element) => element.key == b.name)));
+    // sorting files list by size, largest first.
+    files.sort((a, b) => b.size.compareTo(a.size));
     return ascending
         ? [...dirs, ...files]
         : [...dirs.reversed.toList(), ...files.reversed.toList()];

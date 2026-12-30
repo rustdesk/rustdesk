@@ -1401,4 +1401,32 @@ mod tests {
             FALSE
         );
     }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetClipboardFormatNameW(format: UINT, name: LPWSTR, max_count: INT) -> INT;
+    }
+
+    #[test]
+    fn file_format_list_does_not_register_unrelated_names() {
+        let mut ctx = create_cliprdr_context(false, false, 30).unwrap();
+        let name = format!("RustDeskTest-{}", hbb_common::rand::random::<u64>());
+        let wide_name: Vec<_> = name.encode_utf16().collect();
+        let formats = vec![
+            (49334, "FileGroupDescriptorW".into()),
+            (49267, "FileContents".into()),
+            (49335, name),
+        ];
+        let ret = server_format_list(&mut ctx, 0, formats);
+        // Dropping a context before its clipboard thread has created its window makes
+        // uninit_cliprdr wait forever; the test process exits soon anyway.
+        std::mem::forget(ctx);
+        assert_eq!(ret, 0);
+
+        let mut buf = [0u16; 256];
+        for id in 0xC000..=0xFFFF {
+            let len = unsafe { GetClipboardFormatNameW(id, buf.as_mut_ptr(), buf.len() as INT) };
+            assert_ne!(&buf[..len as usize], wide_name.as_slice(), "format {id:#x}");
+        }
+    }
 }

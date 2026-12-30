@@ -1255,6 +1255,11 @@ fn check_privacy_mode_changed(
     display_idx: usize,
     ci: &CapturerInfo,
 ) -> ResultType<()> {
+    // Linux privacy mode leaves capture as it is, and the Wayland and DRM capturers do not
+    // record the owner, so a check would restart them on every tick.
+    if cfg!(target_os = "linux") {
+        return Ok(());
+    }
     let privacy_mode_id_2 = get_privacy_mode_conn_id().unwrap_or(INVALID_PRIVACY_MODE_CONN_ID);
     if ci.privacy_mode_id != privacy_mode_id_2 {
         if privacy_mode_id_2 != INVALID_PRIVACY_MODE_CONN_ID {
@@ -1550,6 +1555,29 @@ fn get_rgba_from_pixelbuf<'a>(pixbuf: &scrap::PixelBuffer<'a>) -> ResultType<Vec
         bail!("Invalid pixel buf stride.")
     };
 
+    if pixbuf.pixfmt() == scrap::Pixfmt::RGB565LE {
+        let data = pixbuf.data();
+        if *s == 0 || w > s / 2 || h > data.len() / s {
+            bail!("Invalid RGB565LE pixel buffer.");
+        }
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for row in data.chunks_exact(*s).take(h) {
+            for bytes in row.chunks_exact(2).take(w) {
+                let pixel = u16::from_le_bytes([bytes[0], bytes[1]]);
+                let r = (pixel >> 11) as u8;
+                let g = ((pixel >> 5) & 0x3f) as u8;
+                let b = (pixel & 0x1f) as u8;
+                rgba.extend_from_slice(&[
+                    (r << 3) | (r >> 2),
+                    (g << 2) | (g >> 4),
+                    (b << 3) | (b >> 2),
+                    255,
+                ]);
+            }
+        }
+        return Ok(rgba);
+    }
+
     if *s == w * 4 {
         let mut rgba = vec![];
         scrap::convert(pixbuf, scrap::Pixfmt::RGBA, &mut rgba)?;
@@ -1607,6 +1635,17 @@ fn handle_screenshot(screenshot: Screenshot, msg: String, w: usize, h: usize, da
 #[cfg(test)]
 mod tests {
     use super::refresh_allowed;
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn get_rgba_from_rgb565le() {
+        let data = [0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00, 0x10, 0x84];
+        let buf = scrap::PixelBuffer::new(&data, scrap::Pixfmt::RGB565LE, 2, 2);
+        assert_eq!(
+            super::get_rgba_from_pixelbuf(&buf).unwrap(),
+            [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 132, 130, 132, 255]
+        );
+    }
 
     #[test]
     fn refresh_waits_for_hw_encoder_warmup() {
