@@ -31,6 +31,11 @@ mod native;
 static DESKTOP: Semaphore = Semaphore::const_new(1);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[cfg(target_os = "linux")]
+pub fn drop_in_progress() -> bool {
+    DESKTOP.available_permits() == 0
+}
+
 type SendMessage = Box<dyn Fn(Message) -> ResultType<()> + Send>;
 
 #[cfg(target_os = "linux")]

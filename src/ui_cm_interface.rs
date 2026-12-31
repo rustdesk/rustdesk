@@ -991,6 +991,9 @@ async fn accept_sessions<T: InvokeUiCM>(
             Some(reply) = rx_stop.recv() => {
                 let idle = std::sync::Arc::strong_count(&attaching) == 1
                     && CLIENTS.read().unwrap().values().all(|c| c.disconnected);
+                // The last X11 connection can close before its FUSE worker has unmounted.
+                #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+                let idle = idle && !clipboard::platform::file_drop::drop_in_progress();
                 if idle {
                     drop(incoming);
                     reply.send(true).ok();
