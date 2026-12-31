@@ -17,7 +17,7 @@ use std::{
     os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
     path::Path,
     sync::mpsc::{self, Sender},
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 #[path = "xdnd.rs"]
@@ -29,6 +29,7 @@ const DIR_MODE: u16 = 0o755;
 const FILE_MODE: u16 = 0o644;
 const PRIVATE: u32 = 0o700;
 const GENERATION: u64 = 0;
+const CANCEL_POLL: Duration = Duration::from_millis(100);
 
 enum Progress {
     Read(Range, ReplyData),
@@ -208,10 +209,14 @@ fn file_urls(path: &Path, nodes: &[Node]) -> String {
 fn serve(count: usize, rx: mpsc::Receiver<Progress>, reader: &mut Reader) -> ResultType<()> {
     let mut pending: HashSet<_> = (1..count).map(inode).collect();
     let mut accepted = false;
+    let mut deadline = Instant::now() + READ_TIMEOUT;
     while !accepted || !pending.is_empty() {
-        let event = rx
-            .recv_timeout(READ_TIMEOUT)
-            .context("File manager did not finish copying")?;
+        ensure!(!reader.cancelled(), "File drop cancelled");
+        let event = match rx.recv_timeout(CANCEL_POLL) {
+            Ok(event) => event,
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+            Err(error) => return Err(error).context("File manager did not finish copying"),
+        };
         match event {
             Progress::Read(range, reply) => {
                 if let Err(error) = reader.read(&range) {
@@ -228,6 +233,7 @@ fn serve(count: usize, rx: mpsc::Receiver<Progress>, reader: &mut Reader) -> Res
                 accepted = true;
             }
         }
+        deadline = Instant::now() + READ_TIMEOUT;
     }
     Ok(())
 }

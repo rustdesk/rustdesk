@@ -159,8 +159,9 @@ impl Drag {
         Ok(())
     }
 
-    fn event(&self, deadline: Instant) -> ResultType<Event> {
+    fn event(&self, deadline: Instant, cancelled: &impl Fn() -> bool) -> ResultType<Event> {
         loop {
+            ensure!(!cancelled(), "File drop cancelled");
             let remaining = deadline.saturating_duration_since(Instant::now());
             ensure!(!remaining.is_zero(), "File manager did not answer the drop");
             if let Some(event) = self.conn.poll_for_event()? {
@@ -171,7 +172,8 @@ impl Drag {
                 events: libc::POLLIN,
                 revents: 0,
             };
-            if unsafe { libc::poll(&mut fd, 1, remaining.as_millis() as i32) } < 0 {
+            let wait = remaining.min(super::CANCEL_POLL);
+            if unsafe { libc::poll(&mut fd, 1, wait.as_millis() as i32) } < 0 {
                 return Err(std::io::Error::last_os_error().into());
             }
         }
@@ -189,8 +191,7 @@ impl Drag {
         let mut entered = false;
         let deadline = Instant::now() + RESPONSE_TIMEOUT;
         loop {
-            ensure!(!cancelled(), "File drop cancelled");
-            match self.event(deadline)? {
+            match self.event(deadline, &cancelled)? {
                 Event::SelectionRequest(request) => self.provide(request, urls)?,
                 Event::SelectionClear(_) => bail!("File drop cancelled"),
                 Event::ClientMessage(msg) if msg.window == id => {
