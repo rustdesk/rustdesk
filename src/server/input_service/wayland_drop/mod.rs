@@ -7,6 +7,7 @@ use std::{
     fs::File,
     io,
     os::fd::{AsFd, AsRawFd, FromRawFd},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use wayland_client::{
@@ -32,6 +33,9 @@ const TIMEOUT: Duration = Duration::from_secs(4);
 const CANCEL_POLL_MS: i32 = 100;
 const PIXEL_BYTES: i32 = 4;
 const DRAG_OFFSET: i32 = 1;
+
+// A native drag and ordinary remote mouse events use the same Wayland pointer.
+pub(super) static POINTER: Mutex<()> = Mutex::new(());
 
 pub(super) enum Pointer {
     Move(i32, i32),
@@ -179,6 +183,7 @@ impl<'a> Drag<'a> {
     }
 
     fn deliver(mut self, point: (i32, i32)) -> ResultType<()> {
+        let pointer = POINTER.lock().unwrap();
         ensure!(!(self.cancelled)(), "File drop cancelled");
         drop_pointer(Pointer::Move(point.0, point.1))?;
         let origin = self.origin()?;
@@ -194,6 +199,7 @@ impl<'a> Drag<'a> {
             }
         }
         drop_pointer(Pointer::Release)?;
+        drop(pointer);
         result?;
         self.wait(|s| s.done)
             .context("Wayland file drop did not finish")
