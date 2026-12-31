@@ -15,6 +15,7 @@ const NUM_LOCK_BIT: usize = 2;
 const SHIFT_BIT: usize = 4;
 const LAYOUT_STATE_COUNT: usize = 8;
 const DEFAULT_GROUP: u32 = 0;
+const VENDOR_KEYSYM_BIT: u32 = 0x1000_0000;
 
 #[derive(Clone)]
 pub(super) struct LayoutKey {
@@ -249,7 +250,11 @@ impl<'a> State<'a> {
             for keycode in self.keymap.keycodes().filter_map(supported_keycode) {
                 let symbol = self.symbol(keycode);
                 // Keypad aliases can produce the same text but different shortcuts.
-                let candidates = if (keysyms::KP_Space..=keysyms::KP_Equal).contains(&symbol) {
+                // libxkbcommon also gives phone keys such as XF86NumericPound a character, but GTK
+                // takes no text from them.
+                let candidates = if (keysyms::KP_Space..=keysyms::KP_Equal).contains(&symbol)
+                    || symbol & VENDOR_KEYSYM_BIT != 0
+                {
                     &mut keypad_mappings
                 } else {
                     &mut mappings
@@ -295,4 +300,37 @@ fn supported_keycode(keycode: u32) -> Option<u16> {
         .contains(&code)
         && !format!("{:?}", evdev::Key::new(code)).contains("unknown");
     supported.then_some(keycode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PHONE_KEYPAD_KEYMAP: &[u8] = br#"xkb_keymap {
+xkb_keycodes { <AE03> = 12; <LFSH> = 50; <I531> = 531; };
+xkb_types {
+    type "ONE_LEVEL" { modifiers = none; };
+    type "TWO_LEVEL" { modifiers = Shift; map[Shift] = Level2; };
+};
+xkb_compatibility { interpret Any + AnyOf(all) { action = SetMods(modifiers = modMapMods); }; };
+xkb_symbols {
+    key <AE03> { [ 3, numbersign ] };
+    key <LFSH> { [ Shift_L ] };
+    key <I531> { [ XF86NumericPound ] };
+    modifier_map Shift { <LFSH> };
+};
+};
+"#;
+
+    #[test]
+    fn number_sign_is_typed_with_shift_not_with_the_phone_key() {
+        let keymap = Keymap::load(&source::Source::Wayland {
+            keymap: [PHONE_KEYPAD_KEYMAP, b"\0"].concat(),
+            group: None,
+        })
+        .unwrap();
+        let mapping = &keymap.maps[0][&'#'];
+        assert_eq!(mapping.key, enigo::Key::Raw(12));
+        assert_eq!(mapping.modifiers, vec![50]);
+    }
 }
