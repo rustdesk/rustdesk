@@ -2359,6 +2359,68 @@ where
     best
 }
 
+/// The `XAUTHORITY` that the processes of logind session `sid` use for `display`.
+/// SDDM gives the cookie file a random name, so only the environment of the session tells it.
+fn get_xauth_of_session(uid: &str, sid: &str, display: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = uid.parse::<u32>().ok()?;
+    std::fs::read_dir("/proc")
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.metadata().map_or(false, |meta| meta.uid() == uid))
+        .filter_map(|entry| std::fs::read(entry.path().join("environ")).ok())
+        .filter_map(|environ| xauth_from_environ(&environ, sid, display))
+        .find(|xauth| Path::new(xauth).exists())
+}
+
+fn xauth_from_environ(environ: &[u8], sid: &str, display: &str) -> Option<String> {
+    let value = |name: &str| {
+        environ.split(|&b| b == 0).find_map(|var| {
+            let var = std::str::from_utf8(var).ok()?;
+            var.strip_prefix(name)?.strip_prefix('=')
+        })
+    };
+    // `:0`, `:0.0` and `myhost:0` are the same server.
+    let server = |display: &str| {
+        let (host, number) = display.rsplit_once(':').unwrap_or(("", display));
+        let host = if host == hbb_common::whoami::hostname() {
+            ""
+        } else {
+            host
+        };
+        format!("{host}:{}", number.split('.').next().unwrap_or_default())
+    };
+    if value("XDG_SESSION_ID") != Some(sid) || server(value("DISPLAY")?) != server(display) {
+        return None;
+    }
+    value("XAUTHORITY").map(ToOwned::to_owned)
+}
+
+#[cfg(test)]
+mod session_xauth_tests {
+    use super::xauth_from_environ;
+
+    #[test]
+    fn only_the_session_on_its_own_display_tells_the_cookie() {
+        let env = b"HOME=/home/u\0XDG_SESSION_ID=3\0DISPLAY=:0\0XAUTHORITY=/tmp/xauth_Ab12Cd\0";
+        let cookie = Some("/tmp/xauth_Ab12Cd".to_owned());
+        assert_eq!(xauth_from_environ(env, "3", ":0"), cookie);
+        assert_eq!(xauth_from_environ(env, "3", ":0.0"), cookie);
+        let this_host = hbb_common::whoami::hostname();
+        assert_eq!(
+            xauth_from_environ(env, "3", &format!("{this_host}:0")),
+            cookie
+        );
+        assert_eq!(xauth_from_environ(env, "4", ":0"), None);
+        assert_eq!(xauth_from_environ(env, "3", ":1"), None);
+        assert_eq!(xauth_from_environ(env, "3", "127.0.0.1:0"), None);
+        let remote = b"XDG_SESSION_ID=3\0DISPLAY=127.0.0.1:1\0XAUTHORITY=/tmp/other\0";
+        assert_eq!(xauth_from_environ(remote, "3", "127.0.0.1:0"), None);
+        let no_cookie = b"XDG_SESSION_ID=3\0DISPLAY=:0\0";
+        assert_eq!(xauth_from_environ(no_cookie, "3", ":0"), None);
+    }
+}
+
 /// True when `pred` accepts the `/proc/<pid>/<file>` of any process, NULs turned into spaces,
 /// optionally only of processes owned by `uid`.
 /// Reads `/proc` directly instead of forking `ps` / `pgrep`, for the service-loop callers below.
@@ -3065,6 +3127,13 @@ mod desktop {
             // get from Xorg process, parameter and environment
             if self.xauth.is_empty() {
                 self.get_xauth_from_xorg();
+            }
+
+            // A desktop may start none of the processes above, or start them after this look.
+            // https://github.com/rustdesk/rustdesk/issues/15612
+            if self.xauth.is_empty() {
+                self.xauth = super::get_xauth_of_session(&self.uid, &self.sid, &self.display)
+                    .unwrap_or_default();
             }
 
             // fallback to default file name
