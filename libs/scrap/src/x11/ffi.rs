@@ -48,6 +48,13 @@ extern "C" {
         e: *mut *mut xcb_generic_error_t,
     ) -> *mut xcb_shm_get_image_reply_t;
 
+    pub static mut xcb_randr_id: xcb_extension_t;
+
+    pub fn xcb_get_extension_data(
+        c: *mut xcb_connection_t,
+        ext: *mut xcb_extension_t,
+    ) -> *const xcb_query_extension_reply_t;
+
     pub fn xcb_randr_get_monitors_unchecked(
         c: *mut xcb_connection_t,
         window: xcb_window_t,
@@ -223,6 +230,24 @@ pub struct xcb_void_cookie_t {
 #[derive(Clone, Copy)]
 pub struct xcb_get_geometry_cookie_t {
     pub sequence: u32,
+}
+
+#[repr(C)]
+pub struct xcb_extension_t {
+    pub name: *const i8,
+    pub global_id: i32,
+}
+
+#[repr(C)]
+pub struct xcb_query_extension_reply_t {
+    pub response_type: u8,
+    pub pad0: u8,
+    pub sequence: u16,
+    pub length: u32,
+    pub present: u8,
+    pub major_opcode: u8,
+    pub first_event: u8,
+    pub first_error: u8,
 }
 
 #[repr(C)]
