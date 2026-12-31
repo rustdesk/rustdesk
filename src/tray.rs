@@ -40,6 +40,9 @@ fn make_tray() -> hbb_common::ResultType<()> {
         return Ok(());
     }
 
+    #[cfg(target_os = "linux")]
+    crate::platform::linux::check_appindicator()?;
+
     let icon;
     #[cfg(target_os = "macos")]
     {
