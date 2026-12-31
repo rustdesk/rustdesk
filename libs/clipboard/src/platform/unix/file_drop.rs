@@ -1,4 +1,4 @@
-use super::{Range, Reader, READ_TIMEOUT};
+use super::{Range, Reader};
 use crate::platform::drop_tree::{tree, Node};
 use base::message_proto::FileDropStart;
 use fuser::{
@@ -30,10 +30,13 @@ const FILE_MODE: u16 = 0o644;
 const PRIVATE: u32 = 0o700;
 const GENERATION: u64 = 0;
 const CANCEL_POLL: Duration = Duration::from_millis(100);
+// A file manager can be waiting for overwrite confirmation with no read outstanding.
+const COPY_IDLE: Duration = Duration::from_secs(5 * 60);
+const DIRECTORY_QUIET: Duration = Duration::from_secs(1);
 
 enum Progress {
     Read(Range, ReplyData),
-    Closed(u64),
+    Closed(u64, FileType),
     Dropped(ResultType<()>),
 }
 
@@ -179,13 +182,13 @@ impl Filesystem for Files {
     ) {
         reply.ok();
         if self.eof.remove(&ino) || self.node(ino).is_some_and(|n| n.size == Some(0)) {
-            self.progress(Progress::Closed(ino));
+            self.progress(Progress::Closed(ino, FileType::RegularFile));
         }
     }
 
     fn releasedir(&mut self, _: &Request<'_>, ino: u64, _: u64, _: i32, reply: ReplyEmpty) {
         reply.ok();
-        self.progress(Progress::Closed(ino));
+        self.progress(Progress::Closed(ino, FileType::Directory));
     }
 }
 
@@ -209,33 +212,41 @@ fn file_urls(path: &Path, nodes: &[Node]) -> String {
 fn serve(count: usize, rx: mpsc::Receiver<Progress>, reader: &mut Reader) -> ResultType<()> {
     let mut pending: HashSet<_> = (1..count).map(inode).collect();
     let mut accepted = false;
-    let mut deadline = Instant::now() + READ_TIMEOUT;
-    while !accepted || !pending.is_empty() {
+    let mut quiet = Duration::ZERO;
+    let mut last_progress = Instant::now();
+    loop {
         ensure!(!reader.cancelled(), "File drop cancelled");
-        let event = match rx.recv_timeout(CANCEL_POLL) {
-            Ok(event) => event,
-            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
-            Err(error) => return Err(error).context("File manager did not finish copying"),
-        };
-        match event {
-            Progress::Read(range, reply) => {
+        let finished = accepted && pending.is_empty();
+        let wait = if finished { quiet } else { COPY_IDLE };
+        let remaining = wait.saturating_sub(last_progress.elapsed());
+        if remaining.is_zero() {
+            ensure!(finished, "File manager did not finish copying");
+            return Ok(());
+        }
+        match rx.recv_timeout(remaining.min(CANCEL_POLL)) {
+            Ok(Progress::Read(range, reply)) => {
                 if let Err(error) = reader.read(&range) {
                     reply.error(libc::EIO);
                     return Err(error);
                 }
                 reply.data(&reader.buffer);
             }
-            Progress::Closed(ino) => {
+            Ok(Progress::Closed(ino, kind)) => {
                 pending.remove(&ino);
+                // Nautilus closes directories during its pre-scan and visits them again to copy.
+                if kind == FileType::Directory {
+                    quiet = DIRECTORY_QUIET;
+                }
             }
-            Progress::Dropped(result) => {
+            Ok(Progress::Dropped(result)) => {
                 result?;
                 accepted = true;
             }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(error) => return Err(error).context("File manager did not finish copying"),
         }
-        deadline = Instant::now() + READ_TIMEOUT;
+        last_progress = Instant::now();
     }
-    Ok(())
 }
 
 fn deliver(start: FileDropStart, path: &Path, reader: &mut Reader) -> ResultType<()> {
