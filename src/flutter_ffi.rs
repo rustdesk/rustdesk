@@ -3304,6 +3304,21 @@ pub fn main_set_common(_key: String, _value: String) {
 
 pub fn session_set_common(session_id: SessionID, key: String, value: String) {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        if key == "cancel-file-drop" {
+            use crate::client::{Data, Interface};
+            use base::{file_drop::packet, message_proto::file_drop::Union};
+
+            let Ok(id) = value.parse() else {
+                log::error!("Invalid file drop ID");
+                return;
+            };
+            s.send(Data::Message(packet(
+                id,
+                Union::Error("File drop cancelled".into()),
+            )));
+            return;
+        }
         if key == "continue-insecure-connection"
         {
             s.continue_insecure_connection(value == "Y");

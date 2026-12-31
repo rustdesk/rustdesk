@@ -33,7 +33,16 @@ impl<T: InvokeUiSession> Remote<T> {
         if !self.drop_allowed() {
             return self.drop_error("Permission denied");
         }
-        if self.file_drop.is_some() {
+        if let Some(active) = &self.file_drop {
+            // Linux file managers can dismiss a copy prompt without notifying the source.
+            if self.peer_info.platform == "Linux" {
+                return self.handler.msgbox(
+                    "file-drop-busy",
+                    "Transfer file",
+                    "Another drop is in progress",
+                    &active.id.to_string(),
+                );
+            }
             return self.drop_error("Another drop is in progress");
         }
         let id = rand::random();
@@ -74,7 +83,11 @@ impl<T: InvokeUiSession> Remote<T> {
         if active.id != drop.id {
             return false;
         }
-        active.ready = true;
+        if drop.has_error() {
+            self.file_drop = None;
+        } else {
+            active.ready = true;
+        }
         true
     }
 
