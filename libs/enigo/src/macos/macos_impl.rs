@@ -106,11 +106,69 @@ enum ScrollUnit {
 }
 // hack
 
+struct Click {
+    time: std::time::Instant,
+    button: MouseButton,
+    x: i32,
+    y: i32,
+}
+
+impl Click {
+    fn count_after(&self, previous: Option<&Self>, count: i64, interval_ms: u32) -> i64 {
+        // Allow a small amount of pointer movement between clicks, in screen points.
+        const TOLERANCE: u32 = 4;
+        match previous {
+            Some(prev)
+                if self.button == prev.button
+                    && self.time.duration_since(prev.time)
+                        <= std::time::Duration::from_millis(u64::from(interval_ms))
+                    && self.x.abs_diff(prev.x) <= TOLERANCE
+                    && self.y.abs_diff(prev.y) <= TOLERANCE =>
+            {
+                count + 1
+            }
+            _ => 1,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Click, MouseButton};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn rapid_clicks_continue_only_nearby_with_the_same_button() {
+        let start = Instant::now();
+        let mut previous = None;
+        let mut count = 1;
+        for (ms, button, x, y, expected) in [
+            (0, MouseButton::Left, 10, 10, 1),
+            (100, MouseButton::Left, 12, 11, 2),
+            (200, MouseButton::Left, 12, 300, 1),
+            (300, MouseButton::Left, 400, 300, 1),
+            (400, MouseButton::Right, 400, 300, 1),
+            (500, MouseButton::Right, 400, 300, 2),
+            (1001, MouseButton::Right, 400, 300, 1),
+        ] {
+            let click = Click {
+                time: start + Duration::from_millis(ms),
+                button,
+                x,
+                y,
+            };
+            count = click.count_after(previous.as_ref(), count, 500);
+            assert_eq!(count, expected);
+            previous = Some(click);
+        }
+    }
+}
+
 /// The main struct for handling the event emitting
 pub struct Enigo {
     event_source: Option<CGEventSource>,
     double_click_interval: u32,
-    last_click_time: Option<std::time::Instant>,
+    last_click: Option<Click>,
     multiple_click: i64,
     mouse_event_number: i64,
     ignore_flags: bool,
@@ -210,7 +268,7 @@ impl Default for Enigo {
             double_click_interval,
             multiple_click: 1,
             mouse_event_number: 0,
-            last_click_time: None,
+            last_click: None,
             ignore_flags: false,
             flags: CGEventFlags::CGEventFlagNull,
             char_to_vkey_map: Default::default(),
@@ -282,15 +340,13 @@ impl MouseControllable for Enigo {
 
     fn mouse_down(&mut self, button: MouseButton) -> crate::ResultType {
         let now = std::time::Instant::now();
-        if let Some(t) = self.last_click_time {
-            if t.elapsed().as_millis() as u32 <= self.double_click_interval {
-                self.multiple_click += 1;
-            } else {
-                self.multiple_click = 1;
-            }
-        }
-        self.last_click_time = Some(now);
         let (current_x, current_y) = Self::mouse_location();
+        let click = Click {
+            time: now,
+            button,
+            x: current_x,
+            y: current_y,
+        };
         let (button, event_type, btn_value) = match button {
             MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseDown, None),
             MouseButton::Middle => (CGMouseButton::Center, CGEventType::OtherMouseDown, None),
@@ -310,6 +366,12 @@ impl MouseControllable for Enigo {
                 return Ok(());
             }
         };
+        self.multiple_click = click.count_after(
+            self.last_click.as_ref(),
+            self.multiple_click,
+            self.double_click_interval,
+        );
+        self.last_click = Some(click);
         // A real click gives its down, drags and up one shared, fresh event number.
         // Left at 0, input methods in some apps (e.g. Korean in KakaoTalk or Claude
         // Duet) stop composing after the click. The field is a signed 16-bit value,
