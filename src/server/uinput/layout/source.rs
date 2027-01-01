@@ -4,7 +4,13 @@ use gtk::{
     glib::variant::FromVariant,
 };
 use hbb_common::{anyhow::anyhow, bail, ResultType};
-use std::{error::Error, ffi::CString, fmt, time::Duration};
+use std::{
+    error::Error,
+    ffi::CString,
+    fmt,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 mod ibus;
 
@@ -53,6 +59,7 @@ impl Source {
         let kde_layouts = name_has_owner(&connection, "org.kde.keyboard")?;
         // KWin 5 does not publish the layout service for a single-layout map.
         if kde_layouts || name_has_owner(&connection, "org.kde.KWin")? {
+            update_kde_lock_screen(&connection);
             return Ok(Self::Wayland {
                 keymap: super::wayland::read_keymap()?,
                 group: if kde_layouts {
@@ -93,6 +100,28 @@ fn name_has_owner(connection: &Connection, name: &str) -> ResultType<bool> {
     );
     let (owned,): (bool,) = proxy.method_call("org.freedesktop.DBus", "NameHasOwner", (name,))?;
     Ok(owned)
+}
+
+static KDE_LOCK_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// What the last layout refresh found, for the timing of keys only.
+pub(in crate::server::uinput) fn is_kde_lock_screen() -> bool {
+    KDE_LOCK_SCREEN.load(Ordering::Relaxed)
+}
+
+fn update_kde_lock_screen(connection: &Connection) {
+    let proxy = connection.with_proxy("org.kde.screensaver", "/ScreenSaver", DBUS_TIMEOUT);
+    let active: Result<(bool,), dbus::Error> =
+        proxy.method_call("org.freedesktop.ScreenSaver", "GetActive", ());
+    match active {
+        Ok((active,)) => KDE_LOCK_SCREEN.store(active, Ordering::Relaxed),
+        Err(error) => hbb_common::throttled_log!(
+            Duration::from_secs(60),
+            warn,
+            "Cannot tell whether the KDE screen is locked: {}",
+            error
+        ),
+    }
 }
 
 fn kde_layout_group(connection: &Connection) -> ResultType<u32> {
