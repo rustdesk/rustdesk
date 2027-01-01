@@ -40,6 +40,15 @@ pub(super) struct Names {
 
 impl Source {
     pub fn read() -> ResultType<Self> {
+        // GDM 46 runs GNOME Shell on a private bus. Read the greeter's layout
+        // from localed because Shell can add an extra XKB group for UI mnemonics.
+        #[cfg(feature = "drm")]
+        if super::super::drm_without_wayland_endpoint()
+            && crate::platform::linux::is_login_screen_wayland_cached()
+            && crate::username() == "gdm"
+        {
+            return gdm_layout().map(Self::Gnome);
+        }
         let connection = Connection::new_session()?;
         if name_has_owner(&connection, "org.gnome.Shell")? {
             if let Some(names) = gnome_layout()? {
@@ -54,7 +63,7 @@ impl Source {
         // KWin 5 does not publish the layout service for a single-layout map.
         if kde_layouts || name_has_owner(&connection, "org.kde.KWin")? {
             return Ok(Self::Wayland {
-                keymap: super::wayland::read_keymap()?,
+                keymap: kde_keymap()?,
                 group: if kde_layouts {
                     Some(kde_layout_group(&connection)?)
                 } else {
@@ -95,10 +104,48 @@ fn name_has_owner(connection: &Connection, name: &str) -> ResultType<bool> {
     Ok(owned)
 }
 
+fn kde_keymap() -> ResultType<Vec<u8>> {
+    // KWin can own the bus without a named Wayland display. Plasma Login runs
+    // as plasmalogin, outside the service's GDM/SDDM check.
+    #[cfg(feature = "drm")]
+    if super::super::drm_without_wayland_endpoint()
+        && (crate::platform::linux::is_login_screen_wayland_cached()
+            || (crate::username() == "plasmalogin" && crate::platform::linux::is_logon_screen()))
+    {
+        return super::wayland::read_greeter_keymap();
+    }
+    super::wayland::read_keymap()
+}
+
 fn kde_layout_group(connection: &Connection) -> ResultType<u32> {
     let proxy = connection.with_proxy("org.kde.keyboard", "/Layouts", DBUS_TIMEOUT);
     let (group,): (u32,) = proxy.method_call("org.kde.KeyboardLayouts", "getLayout", ())?;
     Ok(group)
+}
+
+#[cfg(feature = "drm")]
+fn gdm_layout() -> ResultType<Names> {
+    const LOCALE: &str = "org.freedesktop.locale1";
+    let bus = Connection::new_system()?;
+    let proxy = bus.with_proxy(LOCALE, "/org/freedesktop/locale1", DBUS_TIMEOUT);
+    let (properties,): (dbus::arg::PropMap,) =
+        proxy.method_call("org.freedesktop.DBus.Properties", "GetAll", (LOCALE,))?;
+    let property = |key: &str| {
+        dbus::arg::prop_cast::<String>(&properties, key)
+            .map(String::as_str)
+            .ok_or_else(|| anyhow!("Missing {LOCALE} property {key}"))
+    };
+    let layout = property("X11Layout")?;
+    // X11Layout lists configured layouts but does not identify the active one.
+    if layout.is_empty() || layout.contains(',') {
+        return Err(UnreliableSource("Cannot identify a single GDM input source").into());
+    }
+    Ok(Names {
+        model: CString::new(property("X11Model")?)?,
+        layout: CString::new(layout)?,
+        variant: CString::new(property("X11Variant")?)?,
+        options: CString::new(property("X11Options")?)?,
+    })
 }
 
 fn gnome_layout() -> ResultType<Option<Names>> {
