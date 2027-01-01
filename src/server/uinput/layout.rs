@@ -253,10 +253,11 @@ impl<'a> State<'a> {
                 // Keypad aliases can produce the same text but different shortcuts.
                 // libxkbcommon also gives phone keys such as XF86NumericPound a character, but GTK
                 // takes no text from them.
-                // X11 applications never get a key above 255, such as KEY_DOLLAR.
+                // X11 applications never get a key above 255, such as KEY_DOLLAR. With Shift held it
+                // can be the only key for a symbol, so it stays an ordinary one there.
                 let candidates = if (keysyms::KP_Space..=keysyms::KP_Equal).contains(&symbol)
                     || symbol & VENDOR_KEYSYM_BIT != 0
-                    || keycode > MAX_X11_KEYCODE
+                    || (held_shift.is_none() && keycode > MAX_X11_KEYCODE)
                 {
                     &mut keypad_mappings
                 } else {
