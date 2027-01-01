@@ -31,6 +31,8 @@ pub mod client {
     const LAYOUT_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(5);
     // A round trip between KWin and the input method. 20 ms were too short on a slow computer.
     const KDE_LOCK_SCREEN_MODIFIER_DELAY: Duration = Duration::from_millis(50);
+    // Enough for a password. A text is typed in one piece and blocks all other input meanwhile.
+    const KDE_LOCK_SCREEN_MAX_TEXT: usize = 64;
 
     struct LayoutContext {
         locks: (bool, bool),
@@ -51,6 +53,7 @@ pub mod client {
         // downs into clicks; overlapping direct-backend holds can release a
         // generated modifier still needed by another character.
         layout_keys: HashMap<char, LayoutKey>,
+        long_text: bool,
     }
 
     impl UInputKeyboard {
@@ -62,6 +65,7 @@ pub mod client {
                 conn,
                 rt,
                 layout_keys: HashMap::new(),
+                long_text: false,
             })
         }
 
@@ -117,7 +121,7 @@ pub mod client {
             for keycode in &pressed.modifiers {
                 self.send_raw_key(*keycode, true)?;
             }
-            Self::wait_on_kde_lock_screen(pressed);
+            self.wait_on_kde_lock_screen(pressed);
             self.send(Data::Keyboard(DataKeyboard::KeyDown(pressed.key)))
         }
 
@@ -127,14 +131,14 @@ pub mod client {
                 // Attempt every release even if an earlier send failed.
                 result = result.and(self.send_raw_key(*keycode, false));
             }
-            Self::wait_on_kde_lock_screen(pressed);
+            self.wait_on_kde_lock_screen(pressed);
             result
         }
 
         /// KWin sends keys to its lock screen directly, but Shift goes through the input method
         /// first if there is one, so the key overtakes it (KDE bug 526570).
-        fn wait_on_kde_lock_screen(pressed: &LayoutKey) {
-            if !pressed.modifiers.is_empty() && layout::is_kde_lock_screen() {
+        fn wait_on_kde_lock_screen(&self, pressed: &LayoutKey) {
+            if !pressed.modifiers.is_empty() && !self.long_text && layout::is_kde_lock_screen() {
                 std::thread::sleep(KDE_LOCK_SCREEN_MODIFIER_DELAY);
             }
         }
@@ -281,7 +285,9 @@ pub mod client {
                 );
                 return;
             }
+            self.long_text = sequence.len() > KDE_LOCK_SCREEN_MAX_TEXT;
             Self::log_layout_error(&self.layout_key_sequence(sequence));
+            self.long_text = false;
         }
 
         // TODO: handle error???

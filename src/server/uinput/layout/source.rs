@@ -113,15 +113,19 @@ fn update_kde_lock_screen(connection: &Connection) {
     let proxy = connection.with_proxy("org.kde.screensaver", "/ScreenSaver", DBUS_TIMEOUT);
     let active: Result<(bool,), dbus::Error> =
         proxy.method_call("org.freedesktop.ScreenSaver", "GetActive", ());
-    match active {
-        Ok((active,)) => KDE_LOCK_SCREEN.store(active, Ordering::Relaxed),
-        Err(error) => hbb_common::throttled_log!(
-            Duration::from_secs(60),
-            warn,
-            "Cannot tell whether the KDE screen is locked: {}",
-            error
-        ),
-    }
+    let locked = match active {
+        Ok((active,)) => active,
+        Err(error) => {
+            hbb_common::throttled_log!(
+                Duration::from_secs(60),
+                warn,
+                "Cannot tell whether the KDE screen is locked: {}",
+                error
+            );
+            false
+        }
+    };
+    KDE_LOCK_SCREEN.store(locked, Ordering::Relaxed);
 }
 
 fn kde_layout_group(connection: &Connection) -> ResultType<u32> {
