@@ -113,29 +113,9 @@ pub const LANGS: &[(&str, &str)] = &[
     ("bn", "বাংলা"),
 ];
 
-pub(crate) fn cjk_ui_unavailable() -> bool {
-    cfg!(all(
-        target_os = "linux",
-        target_arch = "aarch64",
-        feature = "flutter"
-    ))
-}
-
-pub(crate) fn is_cjk_lang(lang_or_locale: &str) -> bool {
-    let lang = lang_or_locale
-        .split(|c| c == '-' || c == '_')
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
-    matches!(lang.as_str(), "zh" | "ja" | "ko")
-}
-
-fn resolve_lang(saved_lang: &str, locale: &str, cjk_fallback: bool) -> String {
+fn resolve_lang(saved_lang: &str, locale: &str) -> String {
     let locale = locale.to_lowercase();
     let mut lang = saved_lang.to_lowercase();
-    if cjk_fallback && is_cjk_lang(&lang) {
-        return "en".to_owned();
-    }
     if lang.is_empty() {
         // zh_CN on Linux, zh-Hans-CN on mac, zh_CN_#Hans on Android
         if locale.starts_with("zh") {
@@ -191,11 +171,7 @@ fn resolve_lang(saved_lang: &str, locale: &str, cjk_fallback: bool) -> String {
             lang = "nb".to_owned();
         }
     }
-    if cjk_fallback && is_cjk_lang(&lang) {
-        "en".to_owned()
-    } else {
-        lang
-    }
+    lang
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -205,11 +181,7 @@ pub fn translate(name: String) -> String {
 }
 
 pub fn translate_locale(name: String, locale: &str) -> String {
-    let lang = resolve_lang(
-        &hbb_common::config::LocalConfig::get_option("lang"),
-        locale,
-        cjk_ui_unavailable(),
-    );
+    let lang = resolve_lang(&hbb_common::config::LocalConfig::get_option("lang"), locale);
     let m = match lang.as_str() {
         "fr" => fr::T.deref(),
         "zh-cn" => cn::T.deref(),
@@ -361,73 +333,70 @@ mod test {
     }
 
     #[test]
-    fn test_resolve_lang_forces_english_for_cjk_locale_when_target_disables_cjk() {
+    fn test_resolve_lang_preserves_saved_and_system_cjk_languages() {
         use super::resolve_lang as f;
 
-        assert_eq!(f("", "zh_CN", true), "en");
-        assert_eq!(f("", "ja-JP", true), "en");
-        assert_eq!(f("", "ko_KR", true), "en");
-    }
-
-    #[test]
-    fn test_resolve_lang_preserves_cjk_when_target_allows_cjk() {
-        use super::resolve_lang as f;
-
-        assert_eq!(f("zh-cn", "en-US", false), "zh-cn");
-        assert_eq!(f("", "zh_TW", false), "zh-tw");
-        assert_eq!(f("", "ja-JP", false), "ja");
+        for (locale, code) in [
+            ("zh_CN.UTF-8", "zh-cn"),
+            ("zh_TW", "zh-tw"),
+            ("ja-JP", "ja"),
+            ("ko_KR", "ko"),
+        ] {
+            assert_eq!(f("", locale), code);
+            assert_eq!(f(code, "en-US"), code);
+        }
     }
 
     #[test]
     fn test_resolve_lang_detects_pt_pt_and_pt_br_from_locale() {
         use super::resolve_lang as f;
 
-        assert_eq!(f("", "pt-PT", false), "pt-pt");
-        assert_eq!(f("", "pt_PT", false), "pt-pt");
-        assert_eq!(f("", "pt-BR", false), "pt-br");
-        assert_eq!(f("", "pt_BR", false), "pt-br");
-        assert_eq!(f("", "pt-AO", false), "pt-pt");
-        assert_eq!(f("", "pt-MZ", false), "pt-pt");
+        assert_eq!(f("", "pt-PT"), "pt-pt");
+        assert_eq!(f("", "pt_PT"), "pt-pt");
+        assert_eq!(f("", "pt-BR"), "pt-br");
+        assert_eq!(f("", "pt_BR"), "pt-br");
+        assert_eq!(f("", "pt-AO"), "pt-pt");
+        assert_eq!(f("", "pt-MZ"), "pt-pt");
     }
 
     #[test]
     fn test_resolve_lang_detects_kazakh_and_georgian_from_locale() {
         use super::resolve_lang as f;
 
-        assert_eq!(f("", "kk_KZ.UTF-8", false), "kz");
-        assert_eq!(f("", "kk-KZ", false), "kz");
-        assert_eq!(f("", "ka_GE.UTF-8", false), "ge");
-        assert_eq!(f("", "ka-GE", false), "ge");
+        assert_eq!(f("", "kk_KZ.UTF-8"), "kz");
+        assert_eq!(f("", "kk-KZ"), "kz");
+        assert_eq!(f("", "ka_GE.UTF-8"), "ge");
+        assert_eq!(f("", "ka-GE"), "ge");
     }
 
     #[test]
     fn test_resolve_lang_detects_norwegian_from_no_and_nn_locales() {
         use super::resolve_lang as f;
 
-        assert_eq!(f("", "no_NO.UTF-8", false), "nb");
-        assert_eq!(f("", "nn-NO", false), "nb");
-        assert_eq!(f("", "nb-NO", false), "nb");
+        assert_eq!(f("", "no_NO.UTF-8"), "nb");
+        assert_eq!(f("", "nn-NO"), "nb");
+        assert_eq!(f("", "nb-NO"), "nb");
     }
 
     #[test]
     fn test_resolve_lang_detects_hebrew_and_indonesian_from_legacy_android_codes() {
         use super::resolve_lang as f;
 
-        assert_eq!(f("", "iw_IL", false), "he");
-        assert_eq!(f("", "in_ID", false), "id");
-        assert_eq!(f("", "he-IL", false), "he");
-        assert_eq!(f("", "id-ID", false), "id");
+        assert_eq!(f("", "iw_IL"), "he");
+        assert_eq!(f("", "in_ID"), "id");
+        assert_eq!(f("", "he-IL"), "he");
+        assert_eq!(f("", "id-ID"), "id");
     }
 
     #[test]
     fn test_resolve_lang_detects_traditional_chinese_for_hong_kong_and_macao() {
         use super::resolve_lang as f;
 
-        assert_eq!(f("", "zh_HK.UTF-8", false), "zh-tw");
-        assert_eq!(f("", "zh-Hant-HK", false), "zh-tw");
-        assert_eq!(f("", "zh-Hant", false), "zh-tw");
-        assert_eq!(f("", "zh_MO", false), "zh-tw");
-        assert_eq!(f("", "zh-Hans-HK", false), "zh-cn");
+        assert_eq!(f("", "zh_HK.UTF-8"), "zh-tw");
+        assert_eq!(f("", "zh-Hant-HK"), "zh-tw");
+        assert_eq!(f("", "zh-Hant"), "zh-tw");
+        assert_eq!(f("", "zh_MO"), "zh-tw");
+        assert_eq!(f("", "zh-Hans-HK"), "zh-cn");
     }
 
     #[test]
