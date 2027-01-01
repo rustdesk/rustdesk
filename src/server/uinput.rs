@@ -755,6 +755,48 @@ pub mod service {
         Ok(keyboard)
     }
 
+    /// Every keyboard with lights, and the lights that are on. It opens no other device.
+    fn keyboard_leds() -> Vec<(evdev::Device, AttributeSet<evdev::LedType>)> {
+        let Ok(entries) = std::fs::read_dir("/sys/class/input") else {
+            return vec![];
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("event"))
+            .filter(|entry| {
+                std::fs::read_to_string(entry.path().join("device/capabilities/led"))
+                    .map_or(false, |leds| leds.trim() != "0")
+            })
+            .filter_map(|entry| {
+                evdev::Device::open(std::path::Path::new("/dev/input").join(entry.file_name())).ok()
+            })
+            .filter_map(|device| device.get_led_state().ok().map(|leds| (device, leds)))
+            .collect()
+    }
+
+    /// The kernel sets the lights of all keyboards to those of the text console when a keyboard
+    /// with lights is added, see `kbd_start()` in its drivers/tty/vt/keyboard.c.
+    fn restore_keyboard_leds(before: Vec<(evdev::Device, AttributeSet<evdev::LedType>)>) {
+        for (mut device, leds) in before {
+            let Ok(now) = device.get_led_state() else {
+                continue;
+            };
+            let mut events: Vec<_> = [
+                evdev::LedType::LED_NUML,
+                evdev::LedType::LED_CAPSL,
+                evdev::LedType::LED_SCROLLL,
+            ]
+            .into_iter()
+            .filter(|led| leds.contains(*led) != now.contains(*led))
+            .map(|led| InputEvent::new(EventType::LED, led.0, leds.contains(led) as i32))
+            .collect();
+            if !events.is_empty() {
+                events.push(InputEvent::new(EventType::SYNCHRONIZATION, 0, 0));
+                allow_err!(device.send_events(&events));
+            }
+        }
+    }
+
     pub fn map_key(key: &enigo::Key) -> ResultType<(evdev::Key, bool)> {
         if let Some(k) = KEY_MAP.get(&key) {
             log::trace!("mapkey matched in KEY_MAP, evdev={:?}", &k);
@@ -1010,7 +1052,10 @@ pub mod service {
     fn spawn_keyboard_handler(stream: Connection) {
         log::debug!("spawn_keyboard_handler: new keyboard handler connection");
         stream.spawn(|mut stream| async move {
-            let mut keyboard = match create_uinput_keyboard() {
+            let leds = keyboard_leds();
+            let keyboard = create_uinput_keyboard();
+            restore_keyboard_leds(leds);
+            let mut keyboard = match keyboard {
                 Ok(keyboard) => {
                     log::debug!("UInput keyboard device created successfully");
                     keyboard
