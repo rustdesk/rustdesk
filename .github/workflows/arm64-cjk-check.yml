@@ -1,0 +1,524 @@
+name: Linux ARM64 CJK package check
+on:
+  push:
+    branches: [ci-check-linux-arm64-cjk-17963]
+
+permissions:
+  contents: read
+  actions: read
+env:
+  RUST_VERSION: "1.75" # sciter failed on m1 with 1.78 because of https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
+  FLUTTER_VERSION: "3.24.5"
+  FLUTTER_LINUX_ARM_VERSION: "3.44.9"
+  FLUTTER_LINUX_ARM_COMMIT: "6b182d2c7585eba26d4edce0f97630effd256c33"
+  FLUTTER_LINUX_ARM_ENGINE: "5a2a6a42cce67f965cf540fcecf616faca624aa1"
+  FLUTTER_LINUX_ARM_ENGINE_SHA256: "feb714c88a1cc05bca05bc7de7696c97e2b0c7645bf442dfcb73fda8bdd8ab6d"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VERSION: "1.5.5"
+jobs:
+  probe:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          fetch-depth: 10
+
+      - name: Check locale resolution on ARM64
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import subprocess
+          base = subprocess.check_output(['git','show','0e8cfbf58014652b21589ca1d21eb95dd99fd469:src/lang.rs']).decode()
+          for title,source in [('old',base),('new',open('src/lang.rs').read())]:
+              start=source.index('pub(crate) fn cjk_ui_unavailable' if title=='old' else 'fn resolve_lang(')
+              method=source[start:source.index('#[cfg(not(any(target_os = "android"',start)]
+              args=', cjk_ui_unavailable()' if title=='old' else ''
+              code='fn main() { for (locale,lang) in [("zh_CN.UTF-8","zh-cn"),("zh_TW","zh-tw"),("ja-JP","ja"),("ko_KR","ko")] { let got = resolve_lang("",locale'+args+'); let saved = resolve_lang(lang,"en-US"'+args+'); println!("{} system={} saved={}",locale,got,saved); let expected = '+('"en"' if title=='old' else 'lang')+'; assert_eq!(got,expected); assert_eq!(saved,expected); } }'
+              open('/tmp/'+title+'.rs','w').write(method+code)
+              subprocess.run(['rustc','--edition=2021','--cfg','feature="flutter"','/tmp/'+title+'.rs','-o','/tmp/'+title],check=True)
+              subprocess.run(['/tmp/'+title],check=True)
+          PY
+
+      - name: Check the Flutter bootstrap in the packaging distro
+        run: |
+          docker run --rm -i -v "$PWD:/workspace" ubuntu:18.04 bash -e <<'IN_CONTAINER'
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -qqy git curl ca-certificates zip unzip xz-utils binutils >/dev/null
+          git config --global --add safe.directory '*'
+            # Setup Flutter
+            export PATH=/opt/flutter/bin:$PATH
+            pushd /opt
+            case aarch64 in
+              aarch64)
+                # Bootstrapping from source fetches the native Dart SDK on this ARM64 runner.
+                git clone --depth 1 --branch "${{ env.FLUTTER_LINUX_ARM_VERSION }}" https://github.com/flutter/flutter.git flutter || exit 1
+                test "$(git -C flutter rev-parse HEAD)" = "${{ env.FLUTTER_LINUX_ARM_COMMIT }}" || exit 1
+                engine=$(cat flutter/bin/internal/engine.version)
+                test "$engine" = "${{ env.FLUTTER_LINUX_ARM_ENGINE }}" || exit 1
+                flutter precache --linux || exit 1
+                lib=flutter/bin/cache/artifacts/engine/linux-arm64-release/libflutter_linux_gtk.so
+                curl -fsSL -o "$lib" "https://github.com/rustdesk-org/flutter-engine/releases/download/linux-arm64-gtk-fontconfig-$engine/libflutter_linux_gtk.so" || exit 1
+                echo "${{ env.FLUTTER_LINUX_ARM_ENGINE_SHA256 }}  $lib" | sha256sum -c - || exit 1
+              ;;
+              x86_64)
+                wget https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz
+                # From flutter_infra_release/releases/releases_linux.json; a new FLUTTER_VERSION needs its line.
+                case ${{ env.FLUTTER_VERSION }} in
+                  3.24.5) FLUTTER_SHA256=a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae ;;
+                esac
+                echo "${FLUTTER_SHA256:?no pinned SHA-256 for this Flutter tarball}  flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz" | sha256sum -c - || exit 1
+                tar xf flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz
+                flutter doctor -v
+                if [[ "3.24.5" == ${{ env.FLUTTER_VERSION }} ]]; then
+                  git -C flutter apply /workspace/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff || exit 1
+                fi
+              ;;
+            esac
+            popd
+
+            # build flutter
+            pushd /workspace
+            export CARGO_INCREMENTAL=0
+            export DEB_ARCH=arm64
+            if [[ "aarch64" == "aarch64" ]]; then
+              bash .github/patches/apply_flutter_3.44_source_patches.sh || exit 1
+              sed -i "s|x64/release|arm64/release|g" ./build.py
+            fi
+            (cd flutter && flutter pub get --enforce-lockfile) || exit 1
+          flutter --version
+          readelf --version-info "/opt/$lib" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail
+          ls /opt/flutter/bin/cache/artifacts/engine/linux-arm64/
+          IN_CONTAINER
+
+  build-rustdesk-linux:
+    name: build rustdesk linux ${{ matrix.job.target }}
+    runs-on: ${{ matrix.job.on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # use a high level qemu-user-static
+        job:
+          - {
+              arch: aarch64,
+              target: aarch64-unknown-linux-gnu,
+              distro: ubuntu18.04,
+              on: ubuntu-22.04-arm,
+              deb_arch: arm64,
+              vcpkg-triplet: arm64-linux,
+            }
+    steps:
+      - name: Maximize build space
+        run: |
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /usr/share/dotnet
+          sudo apt-get update -y
+          sudo apt-get install -y nasm
+          if [[ "${{ matrix.job.arch }}" == "x86_64" ]]; then
+            sudo apt-get install -y qemu-user-static
+          fi
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Set Swap Space
+        uses: pierotofy/set-swap-space@49819abfb41bd9b44fb781159c033dba90353a7c # v1.0
+        with:
+          swap-size-gb: 12
+
+      - name: Free Space
+        run: |
+          df -h
+          free -m
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: ${{ matrix.job.target }}
+          components: "rustfmt"
+
+      - name: Save Rust toolchain version
+        run: |
+          RUST_TOOLCHAIN_VERSION=$(cargo --version | awk '{print $2}')
+          echo "RUST_TOOLCHAIN_VERSION=$RUST_TOOLCHAIN_VERSION" >> $GITHUB_ENV
+
+      - name: Disable rust bridge build
+        run: |
+          # only build cdylib
+          sed -i  "s/\[\"cdylib\", \"staticlib\", \"rlib\"\]/\[\"cdylib\"\]/g" Cargo.toml
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ matrix.job.arch == 'aarch64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
+          path: ./
+          github-token: ${{ github.token }}
+          run-id: 52993035217
+
+      # vcpkg 2026.07.29's SPDX scripts require CMake 4.3+, but this ARM64 runner selects CMake 3.31.
+      - name: Install CMake for vcpkg on Linux ARM64
+        run: |
+          python3 -m pip install --user --only-binary=:all: --require-hashes -r .github/requirements/vcpkg-cmake.txt
+          user_base="$(python3 -m site --user-base)"
+          "${user_base}/bin/cmake" --version
+          echo "${user_base}/bin" >> "${GITHUB_PATH}"
+
+      - name: Setup vcpkg with Github Actions binary cache
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: /opt/artifacts/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: ${{ true }}
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: clear
+        run: |
+          sudo apt install -y libva-dev && apt show libva-dev
+          if ! $VCPKG_ROOT/vcpkg \
+            install \
+            --triplet ${{ matrix.job.vcpkg-triplet }} \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+              echo "$_1:"
+              echo "======"
+              cat "$_1"
+              echo "======"
+              echo ""
+            done
+            exit 1
+          fi
+          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
+        shell: bash
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ matrix.job.arch == 'aarch64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
+          path: ./
+          github-token: ${{ github.token }}
+          run-id: 52993035217
+
+      # The container's meson is too old to build libdrmtap, so build it here from the pin in
+      # build.py and hand the .so to the container below via DRMTAP_PREBUILT_DIR.
+      - name: Build libdrmtap
+        run: |
+          sudo apt-get install -y meson ninja-build pkg-config \
+            libdrm-dev libegl1-mesa-dev libgles2-mesa-dev
+          python3 - <<'PY'
+          import importlib.util, sys
+          spec = importlib.util.spec_from_file_location("b", "build.py")
+          b = importlib.util.module_from_spec(spec)
+          sys.argv = ["build.py"]
+          spec.loader.exec_module(b)
+          print(f"::notice::built {b.build_libdrmtap_so()}")
+          PY
+        shell: bash
+
+      - uses: rustdesk-org/run-on-arch-action@d3fcfbb632b84cf7f6bc772bfaaa2c2f4f8789a8 # no release tag; commit 2026-05-26
+        name: Build rustdesk
+        id: vcpkg
+        with:
+          arch: ${{ matrix.job.arch }}
+          distro: ${{ matrix.job.distro }}
+          githubToken: ''
+          setup: |
+            ls -l "${PWD}"
+            ls -l /opt/artifacts/vcpkg/installed
+          dockerRunArgs: |
+            --volume "${PWD}:/workspace"
+            --volume "/opt/artifacts:/opt/artifacts"
+          shell: /bin/bash
+          install: |
+            apt-get update -y
+            echo -e "installing deps"
+            apt-get install -y \
+               build-essential \
+               clang \
+               cmake \
+               curl \
+               gcc \
+               git \
+               g++ \
+               libayatana-appindicator3-dev \
+               libasound2-dev \
+               libclang-10-dev \
+               libgstreamer1.0-dev \
+               libgstreamer-plugins-base1.0-dev \
+               libgtk-3-dev \
+               libpulse-dev \
+               libva-dev \
+               libxcb-randr0-dev \
+               libxcb-shape0-dev \
+               libxcb-xfixes0-dev \
+               libxdo-dev \
+               libxfixes-dev \
+               llvm-10-dev \
+               nasm \
+               ninja-build \
+               pkg-config \
+               tree \
+               python3 \
+               rpm \
+               unzip \
+               wget \
+               xz-utils \
+               libssl-dev
+            # we have libopus compiled by us.
+            apt-get remove -y libopus-dev || true
+            # output devs
+            ls -l ./
+            tree -L 3 /opt/artifacts/vcpkg/installed
+          run: |
+            # disable git safe.directory
+            git config --global --add safe.directory "*"
+            # rust
+            pushd /opt
+            # do not use rustup, because memory overflow in qemu
+            wget -O rust.tar.gz https://static.rust-lang.org/dist/rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }}.tar.gz
+            # From static.rust-lang.org/dist/channel-rust-<version>.toml; a new Rust version or target needs its line.
+            case rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }} in
+              rust-1.75.0-x86_64-unknown-linux-gnu) RUST_SHA256=473978b6f8ff216389f9e89315211c6b683cf95a966196e7914b46e8cf0d74f6 ;;
+              rust-1.75.0-aarch64-unknown-linux-gnu) RUST_SHA256=30828cd904fcfb47f1ac43627c7033c903889ea4aca538f53dcafbb3744a9a73 ;;
+            esac
+            echo "${RUST_SHA256:?no pinned SHA-256 for this Rust tarball}  rust.tar.gz" | sha256sum -c - || exit 1
+            tar -zxvf rust.tar.gz > /dev/null && rm rust.tar.gz
+            cd rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }} && ./install.sh
+            rm -rf rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }}
+            # edit config
+            mkdir -p ~/.cargo/
+            echo """
+              [source.crates-io]
+              registry = 'https://github.com/rust-lang/crates.io-index'
+            """ > ~/.cargo/config
+            cat ~/.cargo/config
+            # start build
+            pushd /workspace
+            export VCPKG_ROOT=/opt/artifacts/vcpkg
+            # use the .so built on the runner; build.py checks it is the pinned checkout
+            export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
+            if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
+              export JOBS="--jobs 3"
+            else
+              export JOBS=""
+            fi
+            echo $JOBS
+            cargo build --locked --lib $JOBS --features hwcodec,flutter,unix-file-copy-paste,drm,drm-wake --release
+            rm -rf target/release/deps target/release/build
+            rm -rf ~/.cargo
+
+            # Setup Flutter
+            export PATH=/opt/flutter/bin:$PATH
+            pushd /opt
+            case ${{ matrix.job.arch }} in
+              aarch64)
+                # Bootstrapping from source fetches the native Dart SDK on this ARM64 runner.
+                git clone --depth 1 --branch "${{ env.FLUTTER_LINUX_ARM_VERSION }}" https://github.com/flutter/flutter.git flutter || exit 1
+                test "$(git -C flutter rev-parse HEAD)" = "${{ env.FLUTTER_LINUX_ARM_COMMIT }}" || exit 1
+                engine=$(cat flutter/bin/internal/engine.version)
+                test "$engine" = "${{ env.FLUTTER_LINUX_ARM_ENGINE }}" || exit 1
+                flutter precache --linux || exit 1
+                lib=flutter/bin/cache/artifacts/engine/linux-arm64-release/libflutter_linux_gtk.so
+                curl -fsSL -o "$lib" "https://github.com/rustdesk-org/flutter-engine/releases/download/linux-arm64-gtk-fontconfig-$engine/libflutter_linux_gtk.so" || exit 1
+                echo "${{ env.FLUTTER_LINUX_ARM_ENGINE_SHA256 }}  $lib" | sha256sum -c - || exit 1
+              ;;
+              x86_64)
+                wget https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz
+                # From flutter_infra_release/releases/releases_linux.json; a new FLUTTER_VERSION needs its line.
+                case ${{ env.FLUTTER_VERSION }} in
+                  3.24.5) FLUTTER_SHA256=a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae ;;
+                esac
+                echo "${FLUTTER_SHA256:?no pinned SHA-256 for this Flutter tarball}  flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz" | sha256sum -c - || exit 1
+                tar xf flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz
+                flutter doctor -v
+                if [[ "3.24.5" == ${{ env.FLUTTER_VERSION }} ]]; then
+                  git -C flutter apply /workspace/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff || exit 1
+                fi
+              ;;
+            esac
+            popd
+
+            # build flutter
+            pushd /workspace
+            export CARGO_INCREMENTAL=0
+            export DEB_ARCH=${{ matrix.job.deb_arch }}
+            if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
+              bash .github/patches/apply_flutter_3.44_source_patches.sh || exit 1
+              sed -i "s|x64/release|arm64/release|g" ./build.py
+            fi
+            (cd flutter && flutter pub get --enforce-lockfile) || exit 1
+            python3 ./build.py --flutter --skip-cargo
+            if [[ "${{ matrix.job.arch }}" == "x86_64" && "${{ true }}" == "false" ]]; then
+              pushd /workspace/flutter
+              flutter test --no-pub --timeout 60s || exit 1
+              popd
+            fi
+            for name in rustdesk*??.deb; do
+              mv "$name" "${name%%.deb}-${{ matrix.job.arch }}.deb"
+            done
+
+            # The rpm must carry libdrmtap, and must not inherit its glibc requirement: the spec
+            # excludes /usr/lib/rustdesk from auto-requires, so hosts whose glibc is older than the
+            # runner's still install it. Everything else here is built against this container's
+            # glibc 2.27 (the x86_64 Flutter engine needs 2.18), so on x86_64 any 2.28+ requirement
+            # can only have come from libdrmtap; the aarch64 engine is not measured.
+            check_rpm_drm() {
+              if ! rpm -qlp "$1" | grep -qx /usr/lib/rustdesk/libdrmtap.so.0; then
+                echo "::error::$1 has no /usr/lib/rustdesk/libdrmtap.so.0"
+                exit 1
+              fi
+              if [[ "${{ matrix.job.arch }}" == "x86_64" ]] && rpm -qpR "$1" | grep -E 'GLIBC_2\.(2[89]|[3-9][0-9])'; then
+                echo "::error::$1 requires a newer glibc than its build container; libdrmtap's requirements leaked in"
+                exit 1
+              fi
+            }
+
+            # rpm package
+            echo -e "start packaging fedora package"
+            pushd /workspace
+            case ${{ matrix.job.arch }} in
+              aarch64)
+                sed -i "s/linux\/x64/linux\/arm64/g" ./res/rpm-flutter.spec
+                ;;
+            esac
+            HBB=`pwd` rpmbuild ./res/rpm-flutter.spec -bb
+            pushd ~/rpmbuild/RPMS/${{ matrix.job.arch }}
+            for name in rustdesk*??.rpm; do
+                check_rpm_drm "$name"
+                mv "$name" /workspace/"${name%%.rpm}.rpm"
+            done
+
+            # rpm suse package
+            echo -e "start packaging suse package"
+            pushd /workspace
+            case ${{ matrix.job.arch }} in
+              aarch64)
+                sed -i "s/linux\/x64/linux\/arm64/g" ./res/rpm-flutter-suse.spec
+                ;;
+            esac
+            HBB=`pwd` rpmbuild ./res/rpm-flutter-suse.spec -bb
+            pushd ~/rpmbuild/RPMS/${{ matrix.job.arch }}
+            for name in rustdesk*??.rpm; do
+                check_rpm_drm "$name"
+                mv "$name" /workspace/"${name%%.rpm}-suse.rpm"
+            done
+
+      # build.py can exit 0 on some inner failures, so check the artifact rather than the status:
+      # the deb must carry libdrmtap and a binary that dlopens it.
+      - name: Check the deb carries libdrmtap
+        run: |
+          set -euo pipefail
+          # Resolve by glob, not from env.VERSION: build.py names the deb from Cargo.toml, so a
+          # hardcoded name fails with a bare exit 1 the first time those two drift.
+          shopt -s nullglob
+          debs=(rustdesk-*-${{ matrix.job.arch }}.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected one rustdesk-*-${{ matrix.job.arch }}.deb, found ${#debs[@]}: ${debs[*]-none}"
+            exit 1
+          fi
+          deb="${debs[0]}"
+          contents="$(dpkg -c "$deb")"
+          if [[ ! "$contents" =~ usr/lib/rustdesk/libdrmtap\.so\.0\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::$deb has no versioned libdrmtap.so.0.x.y"
+            exit 1
+          fi
+          if [[ "$contents" != *"usr/lib/rustdesk/libdrmtap.so.0 ->"* ]]; then
+            echo "::error::$deb has no libdrmtap.so.0 soname symlink"
+            exit 1
+          fi
+          rm -rf /tmp/deb && dpkg-deb -R "$deb" /tmp/deb
+          if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
+            # Catch Flutter silently restoring its stock engine after precache.
+            echo "$FLUTTER_LINUX_ARM_ENGINE_SHA256  /tmp/deb/usr/share/rustdesk/lib/libflutter_linux_gtk.so" | sha256sum -c -
+          fi
+          if ! grep -qF /usr/lib/rustdesk/libdrmtap.so.0 /tmp/deb/usr/share/rustdesk/lib/librustdesk.so; then
+            echo "::error::$deb was not built with the drm feature"
+            exit 1
+          fi
+        shell: bash
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: arm64-test-deb
+          path: rustdesk-*-aarch64.deb
+          retention-days: 2
+          if-no-files-found: error
+
+  smoke:
+    needs: build-rustdesk-linux
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: arm64-test-deb
+
+      - name: Compare the previous nightly and new package in isolated X11 sessions
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth dbus-x11 openbox xdotool imagemagick locales fonts-noto-cjk \
+            tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-chi-tra tesseract-ocr-jpn tesseract-ocr-kor \
+            libegl1 libgles2 libgl1-mesa-dri libgtk-3-0 libayatana-appindicator3-1 libxdo3 libva2 \
+            libva-drm2 libva-x11-2 libasound2 libpulse0 libgstreamer-plugins-base1.0-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0
+          dpkg-deb -x rustdesk-*-aarch64.deb after
+          dpkg-deb -f rustdesk-*-aarch64.deb Depends
+          curl -fsSL -o before.deb "https://github.com/rustdesk/rustdesk/releases/download/nightly/rustdesk-1.5.5-aarch64.deb"
+          echo "234facaf761a728513fd47d33210c198edd75fe190ad83e6f5752420ee1e6e21  before.deb" | sha256sum -c -
+          dpkg-deb -x before.deb before
+          for name in before after; do
+            file "$name/usr/share/rustdesk/rustdesk"
+            readelf -d "$name/usr/share/rustdesk/lib/libflutter_linux_gtk.so" | grep 'NEEDED' | grep fontconfig || true
+            ldd "$name/usr/share/rustdesk/rustdesk" | grep 'not found' || true
+          done
+          mkdir evidence
+          cat > check.sh <<'SH'
+          set -eu
+          export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1
+          openbox >/tmp/openbox.log 2>&1 &
+          for pair in before:zh_CN:eng after:zh_CN:chi_sim after:zh_TW:chi_tra after:ja_JP:jpn after:ko_KR:kor; do
+            IFS=: read -r build locale model <<< "$pair"
+            label="$build-$locale"
+            export HOME="$PWD/home-$label" LANG="$locale.UTF-8" LC_ALL="$locale.UTF-8" LANGUAGE="$locale"
+            export XDG_CONFIG_HOME="$HOME/.config"
+            mkdir -p "$XDG_CONFIG_HOME"
+            app="$PWD/$build/usr/share/rustdesk"
+            LD_LIBRARY_PATH="$app/lib" "$app/rustdesk" --no-server >"/tmp/$label.log" 2>&1 &
+            pid=$!
+            win=""
+            for t in {1..40}; do
+              win=$(xdotool search --onlyvisible --pid "$pid" 2>/dev/null | tail -1)
+              if [[ -n "$win" ]]; then break; fi
+              kill -0 "$pid" 2>/dev/null || break
+              sleep 0.5
+            done
+            if [[ -z "$win" ]]; then
+              echo "No window for $label"
+              grep -Ei 'error while loading|not found|Gtk-WARNING|failed to create|libEGL|libGL|GLIBC' "/tmp/$label.log" | head -8 || true
+              exit 1
+            fi
+            sleep 5
+            # Only the unused outgoing panel is retained. Exclude the credentials column.
+            import -window "$win" -crop 600x220+260+40 "evidence/$label.png"
+            identify "evidence/$label.png"
+            convert "evidence/$label.png" -resize 350% -colorspace gray -contrast-stretch 1%x1% "/tmp/text.png"
+            echo "$label" 
+            tesseract /tmp/text.png stdout -l "$model" --psm 11 2>/dev/null | tr -d '[:digit:]' | head -c 350
+            echo
+            kill "$pid" || true
+            wait "$pid" || true
+            sleep 1
+          done
+          SH
+          for locale in zh_CN zh_TW ja_JP ko_KR; do sudo localedef -i "$locale" -f UTF-8 "$locale.UTF-8"; done
+          sudo unshare --net -- bash -c 'ip link set lo up; exec sudo -u "$1" xvfb-run -a -s "-screen 0 1366x900x24 +extension GLX" dbus-run-session -- bash check.sh' _ "$(id -un)"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: CJK-outgoing-panel
+          path: evidence/*.png
