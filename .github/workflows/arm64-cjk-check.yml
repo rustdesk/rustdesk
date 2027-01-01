@@ -22,7 +22,9 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
-          fetch-depth: 10
+          ref: ddfed67a877b6924b708b875c292d3649d758775
+          fetch-depth: 16
+          submodules: recursive
 
       - name: Check locale resolution on ARM64
         run: |
@@ -40,11 +42,22 @@ jobs:
               subprocess.run(['/tmp/'+title],check=True)
           PY
 
-      - name: Check the Flutter bootstrap in the packaging distro
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact-flutter-3.44
+          path: ./
+          github-token: ${{ github.token }}
+          run-id: 52993035217
+
+      - name: Apply 3.44 patches on the host
+        run: bash .github/patches/apply_flutter_3.44_source_patches.sh
+
+      - name: Check the Flutter bootstrap and GTK bundle in the packaging distro
         run: |
           docker run --rm -i -v "$PWD:/workspace" ubuntu:18.04 bash -e <<'IN_CONTAINER'
           apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -qqy git curl ca-certificates zip unzip xz-utils binutils >/dev/null
+          DEBIAN_FRONTEND=noninteractive apt-get install -qqy git curl ca-certificates zip unzip xz-utils binutils build-essential clang cmake ninja-build pkg-config libgtk-3-dev libayatana-appindicator3-dev libxdo-dev liblzma-dev libasound2-dev libpulse-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libva-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxfixes-dev libssl-dev >/dev/null
           git config --global --add safe.directory '*'
             # Setup Flutter
             export PATH=/opt/flutter/bin:$PATH
@@ -82,13 +95,21 @@ jobs:
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=arm64
             if [[ "aarch64" == "aarch64" ]]; then
-              bash .github/patches/apply_flutter_3.44_source_patches.sh || exit 1
               sed -i "s|x64/release|arm64/release|g" ./build.py
             fi
             (cd flutter && flutter pub get --enforce-lockfile) || exit 1
           flutter --version
           readelf --version-info "/opt/$lib" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail
           ls /opt/flutter/bin/cache/artifacts/engine/linux-arm64/
+          # This early check compiles the Flutter side only. The regular job builds the native lib too.
+          curl -fsSL -o /tmp/base.deb https://github.com/rustdesk/rustdesk/releases/download/nightly/rustdesk-1.5.5-aarch64.deb
+          echo "234facaf761a728513fd47d33210c198edd75fe190ad83e6f5752420ee1e6e21  /tmp/base.deb" | sha256sum -c -
+          dpkg-deb -x /tmp/base.deb /tmp/baseline
+          mkdir -p target/release
+          cp /tmp/baseline/usr/share/rustdesk/lib/librustdesk.so target/release/liblibrustdesk.so
+          cd flutter
+          flutter build linux --release
+          echo "${{ env.FLUTTER_LINUX_ARM_ENGINE_SHA256 }}  build/linux/arm64/release/bundle/lib/libflutter_linux_gtk.so" | sha256sum -c -
           IN_CONTAINER
 
   build-rustdesk-linux:
@@ -123,6 +144,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+          ref: ddfed67a877b6924b708b875c292d3649d758775
           submodules: recursive
 
       - name: Set Swap Space
@@ -203,6 +225,11 @@ jobs:
           path: ./
           github-token: ${{ github.token }}
           run-id: 52993035217
+
+      # Apply the same 3.44 changes as the bridge on the host. The script's checks fail
+      # with the older tools in the Ubuntu 18.04 packaging container.
+      - name: Patch RustDesk sources for Flutter 3.44 (arm64)
+        run: bash .github/patches/apply_flutter_3.44_source_patches.sh
 
       # The container's meson is too old to build libdrmtap, so build it here from the pin in
       # build.py and hand the .so to the container below via DRMTAP_PREBUILT_DIR.
@@ -348,7 +375,6 @@ jobs:
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=${{ matrix.job.deb_arch }}
             if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
-              bash .github/patches/apply_flutter_3.44_source_patches.sh || exit 1
               sed -i "s|x64/release|arm64/release|g" ./build.py
             fi
             (cd flutter && flutter pub get --enforce-lockfile) || exit 1
