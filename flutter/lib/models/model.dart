@@ -360,6 +360,8 @@ class FfiModel with ChangeNotifier {
         setConnectionType(peerId, evt['secure'] == 'true',
             evt['direct'] == 'true', evt['stream_type'] ?? '');
         resetRestartReconnectState();
+        // Another window of this session can have reconnected first.
+        _timer?.cancel();
       } else if (name == 'switch_display') {
         // switch display is kept for backward compatibility
         handleSwitchDisplay(evt, sessionId, peerId);
@@ -1020,7 +1022,10 @@ class FfiModel with ChangeNotifier {
   ) {
     if (type == 'error' &&
         title == 'Connection Error' &&
-        text == 'Remote desktop is offline' &&
+        // A direct connection is refused until the peer's new server listens.
+        (text == 'Remote desktop is offline' ||
+            (parent.target?.connType == ConnType.defaultConn &&
+                text.startsWith('Failed to connect to '))) &&
         _pi.isSet.isTrue) {
       // Auto retry for ~30s (server's peer offline threshold) when controlled peer's account changes
       // (e.g., signout, switch user, login into OS) causes temporary offline via websocket/tcp connection.
@@ -1129,6 +1134,7 @@ class FfiModel with ChangeNotifier {
 
   void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
       bool forceRelay) {
+    _timer?.cancel();
     // Disable relative mouse mode before reconnecting to ensure cursor is released.
     parent.target?.inputModel.setRelativeMouseMode(false);
     _cancelPendingMonitorRestore();
@@ -1164,6 +1170,17 @@ class FfiModel with ChangeNotifier {
       }
       closeConnection();
       return;
+    }
+
+    // The peer also resets a direct connection when its user logs in or out.
+    // Not for port forwarding: a reconnect would start a second listener there.
+    if (type == 'relay-hint' &&
+        hint.isEmpty &&
+        pi.isSet.isTrue &&
+        parent.target?.connType == ConnType.defaultConn) {
+      _timer?.cancel();
+      _timer = Timer(const Duration(seconds: 5),
+          () => reconnect(dialogManager, sessionId, false));
     }
 
     dialogManager.show(tag: '$sessionId-$type', (setState, close, context) {
