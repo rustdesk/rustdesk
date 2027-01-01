@@ -1942,8 +1942,13 @@ pub fn quit_cm() {
     // NOTE: a client merely disconnecting does not come here, the Flutter side
     // closes the window then, so this is a fallback rather than an explanation
     // for the stale processes of #15698.
+    //
+    // Not `exit()`: its handlers free Mesa and Flutter state that the GTK and Dart
+    // threads still use, and the process aborts.
     #[cfg(all(target_os = "linux", feature = "flutter"))]
-    std::process::exit(0);
+    unsafe {
+        hbb_common::libc::_exit(0)
+    };
     #[cfg(not(all(target_os = "linux", feature = "flutter")))]
     crate::platform::quit_gui();
 }
