@@ -16,6 +16,7 @@ const SHIFT_BIT: usize = 4;
 const LAYOUT_STATE_COUNT: usize = 8;
 const DEFAULT_GROUP: u32 = 0;
 const VENDOR_KEYSYM_BIT: u32 = 0x1000_0000;
+const MAX_X11_KEYCODE: u16 = 255;
 
 #[derive(Clone)]
 pub(super) struct LayoutKey {
@@ -252,8 +253,10 @@ impl<'a> State<'a> {
                 // Keypad aliases can produce the same text but different shortcuts.
                 // libxkbcommon also gives phone keys such as XF86NumericPound a character, but GTK
                 // takes no text from them.
+                // X11 applications never get a key above 255, such as KEY_DOLLAR.
                 let candidates = if (keysyms::KP_Space..=keysyms::KP_Equal).contains(&symbol)
                     || symbol & VENDOR_KEYSYM_BIT != 0
+                    || keycode > MAX_X11_KEYCODE
                 {
                     &mut keypad_mappings
                 } else {
@@ -306,8 +309,8 @@ fn supported_keycode(keycode: u32) -> Option<u16> {
 mod tests {
     use super::*;
 
-    const PHONE_KEYPAD_KEYMAP: &[u8] = br#"xkb_keymap {
-xkb_keycodes { <AE03> = 12; <LFSH> = 50; <I531> = 531; };
+    const EXTRA_KEYS_KEYMAP: &[u8] = br#"xkb_keymap {
+xkb_keycodes { <AE03> = 12; <AE04> = 13; <LFSH> = 50; <I442> = 442; <I531> = 531; };
 xkb_types {
     type "ONE_LEVEL" { modifiers = none; };
     type "TWO_LEVEL" { modifiers = Shift; map[Shift] = Level2; };
@@ -315,7 +318,9 @@ xkb_types {
 xkb_compatibility { interpret Any + AnyOf(all) { action = SetMods(modifiers = modMapMods); }; };
 xkb_symbols {
     key <AE03> { [ 3, numbersign ] };
+    key <AE04> { [ 4, dollar ] };
     key <LFSH> { [ Shift_L ] };
+    key <I442> { [ dollar ] };
     key <I531> { [ XF86NumericPound ] };
     modifier_map Shift { <LFSH> };
 };
@@ -323,14 +328,16 @@ xkb_symbols {
 "#;
 
     #[test]
-    fn number_sign_is_typed_with_shift_not_with_the_phone_key() {
+    fn symbols_are_typed_with_shift_not_with_a_key_above_the_x11_range() {
         let keymap = Keymap::load(&source::Source::Wayland {
-            keymap: [PHONE_KEYPAD_KEYMAP, b"\0"].concat(),
+            keymap: [EXTRA_KEYS_KEYMAP, b"\0"].concat(),
             group: None,
         })
         .unwrap();
-        let mapping = &keymap.maps[0][&'#'];
-        assert_eq!(mapping.key, enigo::Key::Raw(12));
-        assert_eq!(mapping.modifiers, vec![50]);
+        for (character, keycode) in [('#', 12), ('$', 13)] {
+            let mapping = &keymap.maps[0][&character];
+            assert_eq!(mapping.key, enigo::Key::Raw(keycode));
+            assert_eq!(mapping.modifiers, vec![50]);
+        }
     }
 }
