@@ -120,8 +120,7 @@ impl Click {
         match previous {
             Some(prev)
                 if self.button == prev.button
-                    && self.time.duration_since(prev.time)
-                        <= std::time::Duration::from_millis(u64::from(interval_ms))
+                    && self.time.duration_since(prev.time).as_millis() <= u128::from(interval_ms)
                     && self.x.abs_diff(prev.x) <= TOLERANCE
                     && self.y.abs_diff(prev.y) <= TOLERANCE =>
             {
