@@ -2223,6 +2223,12 @@ jobs:
           name: ${{ matrix.job.arch == 'aarch64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
           path: ./
 
+      # Apply the same 3.44 changes as the bridge on the host. The script's checks fail
+      # with the older tools in the Ubuntu 18.04 packaging container.
+      - name: Patch RustDesk sources for Flutter 3.44 (arm64)
+        if: matrix.job.arch == 'aarch64' && env.UPLOAD_ARTIFACT == 'true'
+        run: bash .github/patches/apply_flutter_3.44_source_patches.sh
+
       # The container's meson is too old to build libdrmtap, so build it here from the pin in
       # build.py and hand the .so to the container below via DRMTAP_PREBUILT_DIR.
       - name: Build libdrmtap
@@ -2369,7 +2375,6 @@ jobs:
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=${{ matrix.job.deb_arch }}
             if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
-              bash .github/patches/apply_flutter_3.44_source_patches.sh || exit 1
               sed -i "s|x64/release|arm64/release|g" ./build.py
             fi
             (cd flutter && flutter pub get --enforce-lockfile) || exit 1
