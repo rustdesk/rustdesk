@@ -2,7 +2,7 @@ use crate::message_proto::{
     file_drop::Union, FileDrop, FileDropRead, FileDropStart, FileEntry, FileType, Message,
 };
 use anyhow::{ensure, Context, Result};
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::{
     collections::HashSet,
@@ -31,12 +31,12 @@ pub fn packet(id: u64, payload: Union) -> Message {
 pub struct Offer(Vec<Option<Source>>);
 
 struct Source {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     file: File,
-    // Keeping one descriptor per file can exhaust the macOS viewer's process limit.
-    #[cfg(target_os = "macos")]
+    // Keeping one descriptor per file can exhaust the viewer's process limit.
+    #[cfg(unix)]
     path: PathBuf,
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     identity: (u64, u64),
     size: u64,
     modified: SystemTime,
@@ -112,9 +112,9 @@ impl Offer {
         );
         let count = (source.size - request.offset).min(u64::from(request.length));
         let mut data = vec![0; count as usize];
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         let mut file = source.reopen()?;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
         let file = &mut source.file;
         file.seek(SeekFrom::Start(request.offset))?;
         file.read_exact(&mut data)?;
@@ -182,18 +182,18 @@ impl Source {
         check_type(&metadata)?;
         ensure!(metadata.is_file(), "Expected a regular file");
         Ok(Self {
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(windows)]
             file,
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             path,
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             identity: (metadata.dev(), metadata.ino()),
             size: metadata.len(),
             modified: metadata.modified()?,
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     fn reopen(&self) -> Result<File> {
         let file = Self::open_file(&self.path)?;
         let metadata = file.metadata()?;
@@ -249,7 +249,7 @@ mod tests {
         assert!(relative_name("", Path::new("document:stream")).is_err());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     #[test]
     fn rejects_replaced_file_with_same_size_and_modified_time() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("rustdesk-offer-{}", std::process::id()));
