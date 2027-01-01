@@ -2407,6 +2407,7 @@ pub fn run_main_window() -> std::io::Result<Child> {
     let uid = unsafe { hbb_common::libc::geteuid() };
     let sid = get_values_of_seat0(&[0]).swap_remove(0);
     let envs = std::fs::read_dir("/proc")
+        .map_err(|err| log::error!("run_main_window: cannot list /proc: {err}"))
         .into_iter()
         .flatten()
         .flatten()
