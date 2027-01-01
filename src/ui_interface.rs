@@ -963,10 +963,8 @@ pub fn get_async_job_status() -> String {
 #[inline]
 pub fn get_langs() -> String {
     use serde_json::json;
-    let hide_cjk = crate::lang::cjk_ui_unavailable();
     let mut x: Vec<(&str, String)> = crate::lang::LANGS
         .iter()
-        .filter(|a| !hide_cjk || !crate::lang::is_cjk_lang(a.0))
         .map(|a| (a.0, format!("{} ({})", a.1, a.0)))
         .collect();
     x.sort_by(|a, b| a.0.cmp(b.0));
@@ -1778,6 +1776,14 @@ pub fn is_remote_modify_enabled_by_control_permissions() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::validate_windows_service_video_save_directory;
+
+    #[test]
+    fn language_menu_includes_cjk() {
+        let langs: Vec<(String, String)> = serde_json::from_str(&super::get_langs()).unwrap();
+        for code in ["zh-cn", "zh-tw", "ja", "ko"] {
+            assert!(langs.iter().any(|(id, _)| id == code), "missing {code}");
+        }
+    }
 
     #[test]
     fn validate_service_video_save_directory() {
