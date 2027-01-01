@@ -2,6 +2,8 @@ use crate::message_proto::{
     file_drop::Union, FileDrop, FileDropRead, FileDropStart, FileEntry, FileType, Message,
 };
 use anyhow::{ensure, Context, Result};
+#[cfg(target_os = "macos")]
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::HashSet,
     fs::{self, File, Metadata, OpenOptions},
@@ -25,11 +27,17 @@ pub fn packet(id: u64, payload: Union) -> Message {
     message
 }
 
-// Pin only the files the user offered. A later read never resolves a peer-supplied path.
+// Only the viewer supplies paths. The peer requests file ranges by index.
 pub struct Offer(Vec<Option<Source>>);
 
 struct Source {
+    #[cfg(not(target_os = "macos"))]
     file: File,
+    // Keeping one descriptor per file can exhaust the macOS viewer's process limit.
+    #[cfg(target_os = "macos")]
+    path: PathBuf,
+    #[cfg(target_os = "macos")]
+    identity: (u64, u64),
     size: u64,
     modified: SystemTime,
 }
@@ -75,7 +83,7 @@ impl Offer {
                     pending.push((child?.path(), name.clone()));
                 }
             } else {
-                let source = Source::open(&path)?;
+                let source = Source::open(path)?;
                 start.files.push(FileEntry {
                     name,
                     entry_type: FileType::File.into(),
@@ -104,13 +112,14 @@ impl Offer {
         );
         let count = (source.size - request.offset).min(u64::from(request.length));
         let mut data = vec![0; count as usize];
-        source.file.seek(SeekFrom::Start(request.offset))?;
-        source.file.read_exact(&mut data)?;
-        let metadata = source.file.metadata()?;
-        ensure!(
-            metadata.len() == source.size && metadata.modified()? == source.modified,
-            "File changed during transfer"
-        );
+        #[cfg(target_os = "macos")]
+        let mut file = source.reopen()?;
+        #[cfg(not(target_os = "macos"))]
+        let file = &mut source.file;
+        file.seek(SeekFrom::Start(request.offset))?;
+        file.read_exact(&mut data)?;
+        let metadata = file.metadata()?;
+        source.check_unchanged(&metadata)?;
         Ok(data.into())
     }
 }
@@ -151,7 +160,7 @@ fn check_type(metadata: &Metadata) -> Result<()> {
 }
 
 impl Source {
-    fn open(path: &Path) -> Result<Self> {
+    fn open_file(path: &Path) -> std::io::Result<File> {
         let mut options = OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -164,15 +173,44 @@ impl Source {
             use std::os::windows::fs::OpenOptionsExt;
             options.custom_flags(winapi::um::winbase::FILE_FLAG_OPEN_REPARSE_POINT);
         }
-        let file = options.open(path)?;
+        options.open(path)
+    }
+
+    fn open(path: PathBuf) -> Result<Self> {
+        let file = Self::open_file(&path)?;
         let metadata = file.metadata()?;
         check_type(&metadata)?;
         ensure!(metadata.is_file(), "Expected a regular file");
         Ok(Self {
+            #[cfg(not(target_os = "macos"))]
             file,
+            #[cfg(target_os = "macos")]
+            path,
+            #[cfg(target_os = "macos")]
+            identity: (metadata.dev(), metadata.ino()),
             size: metadata.len(),
             modified: metadata.modified()?,
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn reopen(&self) -> Result<File> {
+        let file = Self::open_file(&self.path)?;
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.is_file() && (metadata.dev(), metadata.ino()) == self.identity,
+            "File changed during transfer"
+        );
+        self.check_unchanged(&metadata)?;
+        Ok(file)
+    }
+
+    fn check_unchanged(&self, metadata: &Metadata) -> Result<()> {
+        ensure!(
+            metadata.len() == self.size && metadata.modified()? == self.modified,
+            "File changed during transfer"
+        );
+        Ok(())
     }
 }
 
@@ -209,5 +247,35 @@ mod tests {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         assert!(Offer::prepare(vec![file.to_string_lossy().into_owned(); 2], 0, 0).is_err());
         assert!(relative_name("", Path::new("document:stream")).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rejects_replaced_file_with_same_size_and_modified_time() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("rustdesk-offer-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("selected");
+        let original = dir.join("original");
+        let modified = filetime::FileTime::from_system_time(SystemTime::UNIX_EPOCH);
+        fs::write(&path, b"a")?;
+        filetime::set_file_mtime(&path, modified)?;
+        let (mut offer, _) = Offer::prepare(vec![path.to_string_lossy().into_owned()], 0, 0)?;
+        let read = FileDropRead {
+            length: 1,
+            ..Default::default()
+        };
+        assert_eq!(offer.read(&read)?.as_ref(), b"a");
+        fs::rename(&path, &original)?;
+        fs::write(&path, b"b")?;
+        filetime::set_file_mtime(&path, modified)?;
+        let result = offer.read(&read);
+        fs::remove_file(path)?;
+        fs::remove_file(original)?;
+        fs::remove_dir(dir)?;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "File changed during transfer"
+        );
+        Ok(())
     }
 }
