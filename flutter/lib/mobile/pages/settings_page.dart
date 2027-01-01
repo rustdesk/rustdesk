@@ -1332,6 +1332,21 @@ class __DisplayPageState extends State<_DisplayPage> {
                           key: kOptionCodecPreference, value: value);
                     },
             ),
+            SettingsTile.switchTile(
+              // Frame lock default (our build): the remote view never moves
+              // with the finger; zoom only from the display settings.
+              // Unset = locked. Plain global option, same store as the
+              // keyboard-bar scale (the user-default store returns "" for
+              // an unknown key, which would read as OFF by default).
+              initialValue:
+                  bind.mainGetOptionSync(key: kOptionFrameLock) != 'N',
+              title: Text(translate('Lock canvas')),
+              onToggle: (b) async {
+                await bind.mainSetOption(
+                    key: kOptionFrameLock, value: b ? 'Y' : 'N');
+                setState(() {});
+              },
+            ),
           ],
         ),
         SettingsSection(

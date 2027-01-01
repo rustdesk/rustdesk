@@ -900,6 +900,39 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
   ], ownedActionIds: _kToolbarImageQualityActionIds);
 }
 
+/// FPS choice for the mobile session display menu (our build: 30 / 60,
+/// default 60). Reads/writes the existing hbb_common peer option
+/// `custom-fps` (OPTION_CUSTOM_FPS, default 30.0, range 5-120) through the
+/// established `sessionSetCustomFps` bridge, which persists the value in
+/// the peer config and sends it to the controlled side live.
+Future<List<TRadioMenu<String>>> toolbarFps(
+    BuildContext context, String id, FFI ffi) async {
+  final saved = await bind.sessionGetOption(
+      sessionId: ffi.sessionId, arg: kOptionCustomFps);
+  final groupValue = (saved == null || saved.isEmpty)
+      ? kCustomDefaultFps.toString()
+      : saved;
+  void onChanged(String? value) async {
+    if (value == null) return;
+    await bind.sessionSetCustomFps(
+        sessionId: ffi.sessionId,
+        fps: int.tryParse(value) ?? kCustomDefaultFps);
+  }
+
+  return _registerRadioMenuShortcuts(ffi, [
+    TRadioMenu<String>(
+        child: Text('30 ${translate('FPS')}'),
+        value: '30',
+        groupValue: groupValue,
+        onChanged: onChanged),
+    TRadioMenu<String>(
+        child: Text('60 ${translate('FPS')}'),
+        value: '60',
+        groupValue: groupValue,
+        onChanged: onChanged),
+  ]);
+}
+
 Future<List<TRadioMenu<String>>> toolbarCodec(
     BuildContext context, String id, FFI ffi) async {
   final sessionId = ffi.sessionId;

@@ -1019,11 +1019,27 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
   // Size factor of this keyboard helper bar (persisted). The system soft
   // keyboard itself cannot be resized by an app; this scales the helper
   // keys row shown above it.
-  double _barScale = () {
-    final v = double.tryParse(
+  // Default (no saved value yet): proportional to the screen width, so the
+  // bar starts at a suitable size on any phone/tablet:
+  //   scale = clamp(screenWidth / 400, 0.7, 1.8)
+  // (400 dp reference width -> 100%; a ~412 dp phone starts at ~103%.)
+  double _barScale = 1.0;
+  bool _barScaleInitDone = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_barScaleInitDone) return;
+    _barScaleInitDone = true;
+    final saved = double.tryParse(
         bind.mainGetOptionSync(key: kOptionKeyboardBarScale));
-    return (v == null || v < 0.7 || v > 1.8) ? 1.0 : v;
-  }();
+    if (saved != null && saved >= 0.7 && saved <= 1.8) {
+      _barScale = saved;
+    } else {
+      _barScale =
+          (MediaQuery.of(context).size.width / 400.0).clamp(0.7, 1.8);
+    }
+  }
   var _fn = false;
   var _pin = false;
   final _keyboardVisibilityController = KeyboardVisibilityController();
@@ -1388,6 +1404,7 @@ void showOptions(
   List<TRadioMenu<String>> imageQualityRadios =
       await toolbarImageQuality(context, id, gFFI);
   List<TRadioMenu<String>> codecRadios = await toolbarCodec(context, id, gFFI);
+  List<TRadioMenu<String>> fpsRadios = await toolbarFps(context, id, gFFI);
   List<TToggleMenu> cursorToggles = await toolbarCursor(context, id, gFFI);
   List<TToggleMenu> displayToggles =
       await toolbarDisplayToggle(context, id, gFFI);
@@ -1397,7 +1414,14 @@ void showOptions(
         TToggleMenu(
             child: Text(translate('Lock canvas')),
             value: gFFI.canvasModel.locked,
-            onChanged: (value) => gFFI.canvasModel.setLocked(value == true)));
+            onChanged: (value) {
+              // Live session lock + remember the choice as the default for
+              // the next session (global option `frame-lock`).
+              final locked = value == true;
+              gFFI.canvasModel.setLocked(locked);
+              bind.mainSetOption(
+                  key: kOptionFrameLock, value: locked ? 'Y' : 'N');
+            }));
   }
 
   List<TToggleMenu> privacyModeList = [];
@@ -1416,6 +1440,7 @@ void showOptions(
         (imageQualityRadios.isNotEmpty ? imageQualityRadios[0].groupValue : '')
             .obs;
     var codec = (codecRadios.isNotEmpty ? codecRadios[0].groupValue : '').obs;
+    var fps = (fpsRadios.isNotEmpty ? fpsRadios[0].groupValue : '').obs;
     final radios = [
       for (var e in viewStyleRadios)
         Obx(() => getRadio<String>(
@@ -1457,6 +1482,18 @@ void showOptions(
                   }
                 : null)),
       if (codecRadios.isNotEmpty) const Divider(color: MyTheme.border),
+      for (var e in fpsRadios)
+        Obx(() => getRadio<String>(
+            e.child,
+            e.value,
+            fps.value,
+            e.onChanged != null
+                ? (v) {
+                    e.onChanged?.call(v);
+                    if (v != null) fps.value = v;
+                  }
+                : null)),
+      if (fpsRadios.isNotEmpty) const Divider(color: MyTheme.border),
     ];
     final rxCursorToggleValues = cursorToggles.map((e) => e.value.obs).toList();
     final cursorTogglesList = cursorToggles

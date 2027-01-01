@@ -2318,6 +2318,19 @@ class CanvasModel with ChangeNotifier {
 
   CanvasModel(this.parent) {
     sessionId = parent.target!.sessionId;
+    _locked = _readFrameLockDefault();
+  }
+
+  /// Frame lock default (our build): locked, unless the user turned the
+  /// "Lock canvas" toggle off (global option `frame-lock` = 'N'). Unset
+  /// means locked. Used by the constructor and by [clear()], because the
+  /// same CanvasModel is reused for the next session on mobile.
+  bool _readFrameLockDefault() {
+    try {
+      return bind.mainGetOptionSync(key: kOptionFrameLock) != 'N';
+    } catch (_) {
+      return true;
+    }
   }
 
   double get x => _x;
@@ -2333,6 +2346,15 @@ class CanvasModel with ChangeNotifier {
   void setLocked(bool value) {
     if (_locked == value) return;
     _locked = value;
+    if (_locked) {
+      // Locking fixes the frame at its proper (view-style) position, so a
+      // view panned off-center does not stay stuck off-center while locked.
+      _resetCanvasOffset(getDisplayWidth(), getDisplayHeight());
+      _resetScroll();
+      // Edge scroll is desktop-only (its fallback ticker is only created
+      // on desktop); stop it there so it cannot move the locked frame.
+      if (isDesktop || isWebDesktop) disableEdgeScroll();
+    }
     notifyListeners();
   }
 
@@ -2528,6 +2550,29 @@ class CanvasModel with ChangeNotifier {
     }
   }
 
+  bool _customSessionDefaultsApplied = false;
+
+  /// Apply our build's per-session defaults once, on the first image of a
+  /// session (called from FFI.onEvent2UIRgba). Currently only the frame
+  /// rate: when no `custom-fps` value is saved for this peer yet, write our
+  /// default (60) so the stream actually runs at 60 without the user having
+  /// to open the display menu first. The peer option persists, so later
+  /// sessions read the saved value and skip the write.
+  Future<void> applyCustomSessionDefaults() async {
+    if (_customSessionDefaultsApplied) return;
+    _customSessionDefaultsApplied = true;
+    try {
+      final fps = await bind.sessionGetOption(
+          sessionId: sessionId, arg: kOptionCustomFps);
+      if (fps == null || fps.isEmpty) {
+        await bind.sessionSetCustomFps(
+            sessionId: sessionId, fps: kCustomDefaultFps);
+      }
+    } catch (e) {
+      debugPrint('applyCustomSessionDefaults failed: $e');
+    }
+  }
+
   void updateEdgeScrollEdgeThickness(int newThickness) {
     _edgeScrollEdgeThickness = newThickness;
     notifyListeners();
@@ -2588,6 +2633,9 @@ class CanvasModel with ChangeNotifier {
   }
 
   void moveDesktopMouse(double x, double y) {
+    // Frame lock (our build): the canvas never follows the cursor; the
+    // cursor itself still moves (clamped to the visible area by updatePan).
+    if (_locked) return;
     if (size.width == 0 || size.height == 0) {
       return;
     }
@@ -2648,6 +2696,8 @@ class CanvasModel with ChangeNotifier {
   }
 
   void edgeScrollMouse(double x, double y) async {
+    // Frame lock (our build): no edge scrolling while locked.
+    if (_locked) return;
     if ((_edgeScrollState == EdgeScrollState.inactive) ||
         (size.width == 0 || size.height == 0) ||
         !(_horizontal.hasClients || _vertical.hasClients)) {
@@ -2724,6 +2774,8 @@ class CanvasModel with ChangeNotifier {
   }
 
   void performEdgeScroll(Vector2 delta) {
+    // Frame lock (our build): no edge scrolling while locked.
+    if (_locked) return;
     var (scrollPixel, max) = getScrollInfo();
 
     scrollPixel += delta;
@@ -2742,6 +2794,8 @@ class CanvasModel with ChangeNotifier {
   }
 
   panX(double dx) {
+    // Frame lock (our build): the frame never moves with the finger.
+    if (_locked) return;
     _x += dx;
     if (isMobile) {
       isMobileCanvasChanged = true;
@@ -2759,6 +2813,8 @@ class CanvasModel with ChangeNotifier {
   }
 
   panY(double dy) {
+    // Frame lock (our build): the frame never moves with the finger.
+    if (_locked) return;
     _y += dy;
     if (isMobile) {
       isMobileCanvasChanged = true;
@@ -2768,6 +2824,10 @@ class CanvasModel with ChangeNotifier {
 
   // mobile only
   updateScale(double v, Offset focalPoint) {
+    // Frame lock (our build): no pinch zoom while locked; zoom only from
+    // the display settings (view style). The gesture layer already blocks
+    // pinch when locked; this is defense in depth for any other caller.
+    if (_locked) return;
     if (parent.target?.imageModel.image == null) return;
     final s = _scale;
     _scale *= v;
@@ -2804,7 +2864,9 @@ class CanvasModel with ChangeNotifier {
     _x = 0;
     _y = 0;
     _scale = 1.0;
-    _locked = false;
+    // Same CanvasModel is reused for the next session on mobile: restore
+    // the frame lock default instead of forcing unlocked.
+    _locked = _readFrameLockDefault();
     _lastViewStyle = ViewStyle.defaultViewStyle();
     _timerMobileFocusCanvasCursor?.cancel();
     _timerMobileRestoreCanvasOffset?.cancel();
@@ -3403,6 +3465,9 @@ class CursorModel with ChangeNotifier {
     final scale = parent.target?.canvasModel.scale ?? 1.0;
     dx /= scale;
     dy /= scale;
+    // Frame lock (our build): the canvas never follows the cursor; the
+    // cursor stops at the visible edge instead of panning the frame.
+    final canvasLocked = parent.target?.canvasModel.locked ?? false;
     final r = getVisibleRect();
     var cx = r.center.dx;
     var cy = r.center.dy;
@@ -3412,7 +3477,7 @@ class CursorModel with ChangeNotifier {
       final maxCanvasCanMove = _displayOriginX +
           (displayRect?.width ?? 1280) -
           r.right.roundToDouble();
-      tryMoveCanvasX = _x + dx > cx && maxCanvasCanMove > 0;
+      tryMoveCanvasX = _x + dx > cx && maxCanvasCanMove > 0 && !canvasLocked;
       if (tryMoveCanvasX) {
         dx = min(dx, maxCanvasCanMove);
       } else {
@@ -3421,7 +3486,7 @@ class CursorModel with ChangeNotifier {
       }
     } else if (dx < 0) {
       final maxCanvasCanMove = _displayOriginX - r.left.roundToDouble();
-      tryMoveCanvasX = _x + dx < cx && maxCanvasCanMove < 0;
+      tryMoveCanvasX = _x + dx < cx && maxCanvasCanMove < 0 && !canvasLocked;
       if (tryMoveCanvasX) {
         dx = max(dx, maxCanvasCanMove);
       } else {
@@ -3434,7 +3499,7 @@ class CursorModel with ChangeNotifier {
       final mayCanvasCanMove = _displayOriginY +
           (displayRect?.height ?? 720) -
           r.bottom.roundToDouble();
-      tryMoveCanvasY = _y + dy > cy && mayCanvasCanMove > 0;
+      tryMoveCanvasY = _y + dy > cy && mayCanvasCanMove > 0 && !canvasLocked;
       if (tryMoveCanvasY) {
         dy = min(dy, mayCanvasCanMove);
       } else {
@@ -3443,7 +3508,7 @@ class CursorModel with ChangeNotifier {
       }
     } else if (dy < 0) {
       final mayCanvasCanMove = _displayOriginY - r.top.roundToDouble();
-      tryMoveCanvasY = _y + dy < cy && mayCanvasCanMove < 0;
+      tryMoveCanvasY = _y + dy < cy && mayCanvasCanMove < 0 && !canvasLocked;
       if (tryMoveCanvasY) {
         dy = max(dy, mayCanvasCanMove);
       } else {
@@ -4369,6 +4434,7 @@ class FFI {
         await canvasModel.updateViewStyle();
         await canvasModel.updateScrollStyle();
         await canvasModel.initializeEdgeScrollEdgeThickness();
+        await canvasModel.applyCustomSessionDefaults();
         for (final cb in imageModel.callbacksOnFirstImage) {
           cb(id);
         }

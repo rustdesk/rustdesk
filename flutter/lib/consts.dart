@@ -91,6 +91,16 @@ const String kWindowEventMcpStop = "mcp_stop";
 
 const String kOptionViewStyle = "view_style";
 const String kOptionKeyboardBarScale = "keyboard-bar-scale";
+
+/// [kOptionFrameLock] Lock the remote view/frame so it never moves with the
+/// finger (our build: default locked). Plain global option: 'Y' (or unset)
+/// = locked, 'N' = unlocked. The session "Lock canvas" toggle and the
+/// Display settings page both read/write it.
+const String kOptionFrameLock = "frame-lock";
+
+/// [kOptionCustomFps] Peer option `custom-fps` (hbb_common OPTION_CUSTOM_FPS,
+/// default 30.0, range 5-120). Written with `sessionSetCustomFps`.
+const String kOptionCustomFps = "custom-fps";
 const String kOptionKeyboardMode = "keyboard_mode";
 const String kOptionScrollStyle = "scroll_style";
 const String kOptionEdgeScrollEdgeThickness = "edge-scroll-edge-thickness";
@@ -318,6 +328,11 @@ const double kDesktopFileTransferHeaderHeight = 25.0;
 const double kMinFps = 5;
 const double kDefaultFps = 30;
 const double kMaxFps = 120;
+
+/// [kCustomDefaultFps] Our build's default frame rate for a peer with no
+/// saved `custom-fps` value yet (hbb_common default is 30). Applied once
+/// per session on the first image; the session display menu offers 30 / 60.
+const int kCustomDefaultFps = 60;
 
 const double kMinQuality = 10;
 const double kDefaultQuality = 50;
