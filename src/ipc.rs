@@ -147,6 +147,26 @@ impl Drop for UserMainIpcScope {
     }
 }
 
+/// Whether this root CLI command would store into the profile of the user whose process answers the
+/// main IPC, as macOS `sudo` and Linux `sudo -E` keep the caller's HOME. That process stores the
+/// change itself; a second store from here would leave it a root-owned file it cannot read.
+fn is_root_cli_in_ipc_peer_profile() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !USE_USER_MAIN_IPC.with(|use_user_main| use_user_main.get()) {
+            return false;
+        }
+        let Ok(dir) = std::fs::metadata(Config::path("")) else {
+            return false;
+        };
+        return dir.uid() != 0
+            && user_main_ipc_server_uid().map_or(false, |server_uid| server_uid == dir.uid());
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
 #[inline]
 pub async fn connect_service(ms_timeout: u64) -> ResultType<ConnectionTmpl<ConnClient>> {
     connect(ms_timeout, crate::POSTFIX_SERVICE).await
@@ -1940,6 +1960,9 @@ pub fn update_temporary_password() -> ResultType<()> {
 }
 
 fn apply_permanent_password_storage_and_salt_payload(payload: Option<&str>) -> ResultType<()> {
+    if is_root_cli_in_ipc_peer_profile() {
+        return Ok(());
+    }
     let Some(payload) = payload else {
         return Ok(());
     };
@@ -2058,6 +2081,9 @@ pub fn set_unlock_pin(v: String, translate: bool) -> ResultType<()> {
             bail!("No more than {max_len} characters");
         }
     }
+    if is_root_cli_in_ipc_peer_profile() {
+        return set_config("unlock-pin", v);
+    }
     Config::set_unlock_pin(&v);
     set_config("unlock-pin", v)
 }
@@ -2132,6 +2158,9 @@ pub fn get_id() -> String {
     // otherwise the empty id is adopted below and wipes the local one.
     if let Ok(Some(v)) = get_config("id") {
         if !v.is_empty() {
+            if is_root_cli_in_ipc_peer_profile() {
+                return v;
+            }
             // update salt also, so that next time reinstallation not causing first-time auto-login failure
             if let Ok(Some(v2)) = get_config("salt") {
                 Config::set_salt(&v2);
@@ -2167,6 +2196,9 @@ fn remove_preserved_keys(options: &mut HashMap<String, String>) {
 }
 
 fn cache_ipc_options(options: HashMap<String, String>) {
+    if is_root_cli_in_ipc_peer_profile() {
+        return;
+    }
     if crate::trusted_devices::config::uses_windows_host_profile() {
         Config::set_options_preserving_keys(options, keys::IPC_PRESERVED_KEYS);
     } else {
