@@ -1421,6 +1421,11 @@ class InputModel {
     // Check update event type and set buttons to be sent.
     int buttons = _lastButtons;
     if (type == _kMouseEventMove) {
+      // On iPad a hover may already have released the button. The synthesized
+      // final move still carries the old buttons and must not press again.
+      if (isIOS && evt.synthesized && _lastButtons == 0 && evt.buttons != 0) {
+        return getMouseEventMove();
+      }
       // flutter may emit move event if one button is pressed and another button
       // is pressing or releasing.
       if (evt.buttons != _lastButtons) {
@@ -1443,7 +1448,7 @@ class InputModel {
       }
     }
     _lastButtons = hasStaleButtonsOnMouseUp ? 0 : evt.buttons;
-    if (isDesktop && _relativeMouse.enabled.value && type == _kMouseEventUp) {
+    if ((isDesktop || isIOS) && _relativeMouse.enabled.value && type == _kMouseEventUp) {
       // A relative up can finish a press sent before the mode switch.
       _pressedMouseButtons &= ~buttons;
     }
@@ -1980,6 +1985,7 @@ class InputModel {
     }
 
     if (e.kind != ui.PointerDeviceKind.mouse) return;
+    if (isIOS && _lastButtons == 0) return;
     if (isPhysicalMouse.value) {
       // In relative mouse mode, send button events without position.
       // Use _relativeMouse.enabled.value consistently with the guard above.
@@ -2357,7 +2363,7 @@ class InputModel {
 
     if (buttons is int) {
       evt['buttons'] = mouseButtonsToPeer(buttons);
-      if ((isDesktop || isWebDesktop) &&
+      if ((isDesktop || isWebDesktop || isIOS) &&
           type == kMouseEventTypeDown &&
           evt['buttons'] != '') {
         _pressedMouseButtons |= buttons;
@@ -2381,11 +2387,16 @@ class InputModel {
     bool moveCanvas = true,
     bool edgeScroll = false,
   }) {
+    final buttons = evt['buttons'];
+    final iosMouseUp = isIOS && evt['type'] == _kMouseEventUp && buttons is int;
     final evtToPeer = processEventToPeer(evt, offset,
         onExit: onExit, moveCanvas: moveCanvas, edgeScroll: edgeScroll);
     if (evtToPeer != null) {
+      if (iosMouseUp) _pressedMouseButtons &= ~buttons;
       bind.sessionSendMouse(
           sessionId: sessionId, msg: json.encode(modify(evtToPeer)));
+    } else if (iosMouseUp) {
+      _lastButtons |= _pressedMouseButtons & buttons;
     }
     return evtToPeer;
   }
