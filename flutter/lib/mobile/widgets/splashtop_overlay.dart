@@ -9,7 +9,9 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/remote_input.dart';
+import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
@@ -386,6 +388,27 @@ class _MovablePillState extends State<_MovablePill> {
     isSpecialHoldDragActive = false;
   }
 
+  void _onMainCancel() {
+    if (!mounted) return;
+    setState(() => _pressed = false);
+    if (widget.kind == _PillKind.scrollUp ||
+        widget.kind == _PillKind.scrollDown) {
+      _scrollTimer?.cancel();
+      _scrollTimer = null;
+      return;
+    }
+    _pressToken = null;
+    _holdTimer?.cancel();
+    _holdTimer = null;
+    if (_remoteDown) {
+      final btn =
+          widget.kind == _PillKind.left ? MouseButtons.left : MouseButtons.right;
+      _remoteDown = false;
+      _input.tapUp(btn);
+    }
+    isSpecialHoldDragActive = false;
+  }
+
   void _toggleDragLock() async {
     final next = !widget.overlayState.dragLockActive.value;
     widget.overlayState.dragLockActive.value = next;
@@ -472,7 +495,7 @@ class _MovablePillState extends State<_MovablePill> {
                   child: Listener(
                     onPointerDown: _onMainDown,
                     onPointerUp: (_) => _onMainUp(),
-                    onPointerCancel: (_) => _onMainUp(),
+                    onPointerCancel: (_) => _onMainCancel(),
                     child: Container(
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
@@ -554,9 +577,11 @@ class _MovablePillState extends State<_MovablePill> {
                     child: Listener(
                       onPointerDown: (_) {
                         setState(() => _midDown = true);
-                        _cursor
-                            .syncCursorPosition()
-                            .then((_) => _input.tapDown(MouseButtons.wheel));
+                        _cursor.syncCursorPosition().then((_) {
+                          if (mounted && _midDown) {
+                            _input.tapDown(MouseButtons.wheel);
+                          }
+                        });
                       },
                       onPointerUp: (_) {
                         setState(() => _midDown = false);
@@ -632,7 +657,7 @@ class _SplashtopQuickStripState extends State<SplashtopQuickStrip> {
     if (dw <= 0 || dh <= 0 || sz.width <= 0 || sz.height <= 0) return;
 
     final fitScale = min(sz.width / dw, sz.height / dh);
-    final targetScale = _zoomed100 ? fitScale : max(1.0, fitScale * 1.85);
+    final targetScale = _zoomed100 ? fitScale : 1.0;
     final nextX = (sz.width - dw * targetScale) / 2.0;
     final nextY = (sz.height - dh * targetScale) / 2.0;
     c.update(nextX, nextY, targetScale);
@@ -641,6 +666,11 @@ class _SplashtopQuickStripState extends State<SplashtopQuickStrip> {
 
   void _cycleMonitor() {
     final pi = widget.ffi.ffiModel.pi;
+    final privacyMode = PrivacyModeState.find(widget.ffi.id).value;
+    if (privacyMode.isNotEmpty &&
+        !allowDisplaySwitchInPrivacyMode(pi, privacyMode)) {
+      return;
+    }
     if (pi.displays.length <= 1) return;
     final cur = pi.currentDisplay < 0 ? 0 : pi.currentDisplay;
     final next = (cur + 1) % pi.displays.length;
@@ -650,11 +680,20 @@ class _SplashtopQuickStripState extends State<SplashtopQuickStrip> {
 
   void _sendCombo(String modKey, String mainKey) {
     final im = widget.ffi.inputModel;
+    if (!im.keyboardInputAllowed) return;
+    final isMac = widget.ffi.ffiModel.pi.platform == kPeerPlatformMacOS;
     if (modKey == 'ctrl') {
-      final old = im.ctrl;
-      im.ctrl = true;
-      im.inputKey(mainKey);
-      im.ctrl = old;
+      if (isMac) {
+        final old = im.command;
+        im.command = true;
+        im.inputKey(mainKey);
+        im.command = old;
+      } else {
+        final old = im.ctrl;
+        im.ctrl = true;
+        im.inputKey(mainKey);
+        im.ctrl = old;
+      }
     } else if (modKey == 'alt') {
       final old = im.alt;
       im.alt = true;
@@ -851,7 +890,10 @@ class _SplashtopQuickStripState extends State<SplashtopQuickStrip> {
                           setState(() => im.alt = !im.alt);
                         }, active: im.alt),
                         const SizedBox(width: 5),
-                        _keyChip('Win', () => im.inputKey('VK_LWIN')),
+                        _keyChip('Win', () {
+                          if (!im.keyboardInputAllowed) return;
+                          im.inputKey('Meta');
+                        }),
                         const SizedBox(width: 5),
                         _keyChip('Del', () => im.inputKey('VK_DELETE')),
                         const SizedBox(width: 5),
