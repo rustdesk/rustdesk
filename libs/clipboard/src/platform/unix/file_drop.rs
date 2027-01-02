@@ -147,7 +147,7 @@ impl Filesystem for Files {
         _: u64,
         offset: i64,
         size: u32,
-        _: i32,
+        flags: i32,
         _: Option<u64>,
         reply: ReplyData,
     ) {
@@ -164,7 +164,8 @@ impl Filesystem for Files {
             offset,
             length,
         };
-        if offset + u64::from(length) == total {
+        // GLib can read the entire file with O_NOATIME to detect its type before Replace.
+        if flags & libc::O_NOATIME == 0 && offset + u64::from(length) == total {
             self.eof.insert(ino);
         }
         self.progress(Progress::Read(range, reply));
