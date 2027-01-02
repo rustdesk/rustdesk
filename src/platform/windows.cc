@@ -430,6 +430,8 @@ extern "C"
     {
         auto in = in0;
         auto out0_end = out0 + out0_size;
+        // The 2 px left shift here can center the system I-beam on its hotspot.
+        // Check IDC_IBEAM as well as .cur files before using the padded stride (#17781).
         auto offset = width * 4 + 4;
         auto out = out0 + offset;
         for (int y = 0; y < height; y++)
