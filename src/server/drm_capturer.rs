@@ -2115,14 +2115,24 @@ pub(super) fn warm_availability() {
     }
 }
 
-/// With no verdict yet, a login probes now instead of answering "not yet"; that may wake displays.
-/// A login that finds another probe running does not wait for it.
+/// With no verdict yet, or a "no displays" that may predate a replugged display, a login probes now;
+/// that may wake displays. A login that finds another probe running does not wait for it.
 pub(super) async fn settle_unknown_availability() {
-    let unknown = matches!(&*DRM_STATE.lock().unwrap(), ProbeState::Unknown);
-    if unknown {
-        if let Err(err) = tokio::task::spawn_blocking(availability).await {
-            log::warn!("drm: login availability settlement task failed: {err}");
+    if is_available_cached()
+        || DRM_PROBE_FAILURES.load(Ordering::Relaxed) >= DRM_PROBE_MAX_FAILURES
+        || DRM_PROBE_IN_FLIGHT.swap(true, Ordering::AcqRel)
+    {
+        return;
+    }
+    let in_flight = ProbeInFlightGuard;
+    let probe = move || {
+        let _in_flight = in_flight;
+        if probe_and_publish() == Availability::Available {
+            scrap::wayland::display::clear_wayland_displays_cache();
         }
+    };
+    if let Err(err) = tokio::task::spawn_blocking(probe).await {
+        log::warn!("drm: login availability settlement task failed: {err}");
     }
 }
 

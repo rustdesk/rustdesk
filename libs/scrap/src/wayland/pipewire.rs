@@ -56,6 +56,7 @@ struct PipewireDisplayOffsetCache {
 // KDE Plasma may not provide position info
 static HAS_POSITION_ATTR: AtomicBool = AtomicBool::new(false);
 static IS_SERVER_RUNNING: AtomicU8 = AtomicU8::new(0); // 0: uninitialized, 1:true, 2: false
+static NOBODY_WAITS: Mutex<Option<fn() -> bool>> = Mutex::new(None);
 
 impl PipewireDisplayOffsetCache {
     fn displays_to_key(displays: &Arc<Displays>) -> String {
@@ -80,6 +81,15 @@ pub fn is_rdp_session_hold() -> bool {
     // try_lock: a request waiting for the user holds the slot (no session yet), and so do the short
     // looks while a session is set up. Busy answers no session rather than wait.
     matches!(RDP_SESSION_INFO.try_lock(), Ok(info) if info.is_some())
+}
+
+/// `f` is asked while a portal request waits for the user; `true` ends the request.
+pub fn set_nobody_waits(f: fn() -> bool) {
+    *NOBODY_WAITS.lock().unwrap() = Some(f);
+}
+
+fn nobody_waits() -> bool {
+    NOBODY_WAITS.lock().unwrap().map_or(false, |f| f())
 }
 
 pub fn try_close_session() {
@@ -1084,6 +1094,10 @@ pub fn request_remote_desktop(
             INIT = true;
         }
     }
+    // A login that queued behind a request whose peers all left does not ask again.
+    if nobody_waits() {
+        bail!(stage_err(PortalStage::CreateSession.as_str(), "ended", ""));
+    }
     let conn =
         SyncConnection::new_session().map_err(|e| anyhow!(dbus_stage_err("session-bus", &e)))?;
     let portal = get_portal(&conn);
@@ -1154,6 +1168,11 @@ pub fn request_remote_desktop(
 
         if trace_res.failed.load(Ordering::SeqCst) {
             break;
+        }
+
+        // Returning drops `conn`, and the portal closes the dialog of a caller that left the bus.
+        if nobody_waits() {
+            bail!(stage_err(trace_res.waiting_stage().as_str(), "ended", ""));
         }
     }
     let fd_res = fd_res.lock().unwrap();
