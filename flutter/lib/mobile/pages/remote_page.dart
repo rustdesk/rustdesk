@@ -19,6 +19,7 @@ import '../../common/widgets/overlay.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/remote_input.dart';
 import '../../models/input_model.dart';
+import '../../models/android_mouse_wheel.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
@@ -739,6 +740,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         color: MyTheme.canvasColor,
         child: Stack(children: () {
           final paints = [
+            // Keep local overlays outside the canvas wheel-conversion target.
+            if (isAndroid)
+              const Positioned.fill(
+                child: MetaData(
+                    metaData: AndroidMouseWheel,
+                    behavior: HitTestBehavior.opaque),
+              ),
             ImagePaint(ffiModel: gFFI.ffiModel),
             Positioned(
               top: 10,
