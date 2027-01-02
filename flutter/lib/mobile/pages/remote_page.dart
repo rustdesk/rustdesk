@@ -8,6 +8,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
+import 'package:flutter_hbb/mobile/widgets/splashtop_overlay.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
 import 'package:flutter_svg/svg.dart';
@@ -97,6 +98,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _iosKeyboardWorkaroundTimer;
 
   final _blockableOverlayState = BlockableOverlayState();
+  final _splashtopOverlayState = SplashtopOverlayState();
 
   final keyboardVisibilityController = KeyboardVisibilityController();
   late final StreamSubscription<bool> keyboardSubscription;
@@ -205,6 +207,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     await gFFI.invokeMethod("enable_soft_keyboard", true);
     _mobileFocusNode.dispose();
     _physicalFocusNode.dispose();
+    _splashtopOverlayState.dispose();
     clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     _waylandKeyboardGateWorker?.dispose();
     inputModel.keyboardInputAllowed = true;
@@ -728,7 +731,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               showGestureHelp: _showGestureHelp);
         }),
         if (showCursorPaint) CursorPaint(widget.id),
-        if (gFFI.ffiModel.touchMode)
+        if (!gFFI.ffiModel.isPeerAndroid &&
+            !gFFI.ffiModel.viewOnly &&
+            gFFI.ffiModel.keyboard)
+          SplashtopQuickStrip(
+            ffi: gFFI,
+            overlayState: _splashtopOverlayState,
+          ),
+        if (gFFI.ffiModel.touchMode && !_splashtopOverlayState.showMousePad.value)
           FloatingMouse(
             ffi: gFFI,
           ),
@@ -777,8 +787,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             ),
           ];
           // Holding a virtual button while another finger drags needs both pointers in the canvas
-          // recognizers (isSpecialHoldDragActive), so these stay inside the gesture region.
-          if (!gFFI.ffiModel.touchMode) {
+          // recognizers (isSpecialHoldDragActive), so our Splashtop mouse pad stays inside the gesture region.
+          if (!gFFI.ffiModel.isPeerAndroid &&
+              !gFFI.ffiModel.viewOnly &&
+              gFFI.ffiModel.keyboard) {
+            paints.add(SplashtopMousePad(
+              ffi: gFFI,
+              overlayState: _splashtopOverlayState,
+            ));
+          } else if (!gFFI.ffiModel.touchMode) {
             paints.add(FloatingMouseWidgets(
               ffi: gFFI,
             ));

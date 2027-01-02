@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -90,8 +91,32 @@ class _RawTouchGestureDetectorRegionState
   Offset _cacheLongPressPosition = Offset(0, 0);
   // Timestamp of the last long press event.
   int _cacheLongPressPositionTs = 0;
-  double _mouseScrollIntegral = 0; // mouse scroll speed controller
   double _scale = 1;
+
+  // Splashtop-style 2-finger 1:1 smooth scroll + inertial momentum coasting
+  bool _twoFingerModeDecided = false;
+  bool _twoFingerIsZoom = false;
+  double _twoFingerCumMove = 0.0;
+  double _scrollAccumX = 0.0;
+  double _scrollAccumY = 0.0;
+  double _scrollVelX = 0.0;
+  double _scrollVelY = 0.0;
+  int _lastScrollUpdateUs = 0;
+  Timer? _scrollCoastTimer;
+  bool _scrollCursorSynced = false;
+
+  void _stopScrollCoast() {
+    _scrollCoastTimer?.cancel();
+    _scrollCoastTimer = null;
+    _scrollVelX = 0.0;
+    _scrollVelY = 0.0;
+  }
+
+  @override
+  void dispose() {
+    _stopScrollCoast();
+    super.dispose();
+  }
 
   // Workaround tap down event when two fingers are used to scale(mobile)
   TapDownDetails? _lastTapDownDetails;
@@ -102,7 +127,6 @@ class _RawTouchGestureDetectorRegionState
   // `onDoubleTap()` does not provide the position of the tap event.
   Offset _lastPosOfDoubleTapDown = Offset.zero;
   bool _touchModePanStarted = false;
-  bool _holdDragPressed = false;
   Offset _doubleFinerTapPosition = Offset.zero;
 
   // For mouse mode, we need to block the events when the cursor is in a blocked area.
@@ -139,6 +163,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onTapDown(TapDownDetails d) async {
+    _stopScrollCoast();
     lastDeviceKind = d.kind;
     _lastTapDownGlobalPosition = d.globalPosition;
     if (isNotTouchBasedDevice()) {
@@ -197,6 +222,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleTapDown(TapDownDetails d) async {
+    _stopScrollCoast();
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -231,6 +257,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onLongPressDown(LongPressDownDetails d) async {
+    _stopScrollCoast();
     lastDeviceKind = d.kind;
     if (isNotTouchBasedDevice()) {
       return;
@@ -328,11 +355,8 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    final mobile = isWeb ? !isWebDesktop : isMobile;
-    if (mobile && !ffiModel.touchMode) {
+    if (!handleTouch) {
       if (isSpecialHoldDragActive) return;
-      if (!inputModel.keyboardPerm || inputModel.isViewCamera) return;
-      _holdDragPressed = true;
       await inputModel.sendMouse('down', MouseButtons.left);
     }
   }
@@ -347,14 +371,17 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
-  Future<void> onHoldDragEnd([DragEndDetails? details]) async {
-    // The recognizer also cancels rejected gestures that never started a drag.
-    if (!_holdDragPressed) return;
-    _holdDragPressed = false;
-    await inputModel.sendMouse('up', MouseButtons.left);
+  onHoldDragEnd(DragEndDetails d) async {
+    if (isNotTouchBasedDevice()) {
+      return;
+    }
+    if (!handleTouch) {
+      await inputModel.sendMouse('up', MouseButtons.left);
+    }
   }
 
   onOneFingerPanStart(BuildContext context, DragStartDetails d) async {
+    _stopScrollCoast();
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
     lastDeviceKind = d.kind ?? lastDeviceKind;
@@ -448,9 +475,20 @@ class _RawTouchGestureDetectorRegionState
     _touchModePanStarted = false;
   }
 
-  // scale + pan event
+  // scale + pan / 2-finger smooth scroll event
   onTwoFingerScaleStart(ScaleStartDetails d) {
+    _stopScrollCoast();
     _lastTapDownDetails = null;
+    _twoFingerModeDecided = false;
+    _twoFingerIsZoom = false;
+    _twoFingerCumMove = 0.0;
+    _scrollAccumX = 0.0;
+    _scrollAccumY = 0.0;
+    _scrollVelX = 0.0;
+    _scrollVelY = 0.0;
+    _lastScrollUpdateUs = DateTime.now().microsecondsSinceEpoch;
+    _scrollCursorSynced = false;
+    _scale = 1.0;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -474,9 +512,8 @@ class _RawTouchGestureDetectorRegionState
       return;
     }
 
-    if (canvasLocked) return;
-
     if ((isDesktop || isWebDesktop)) {
+      if (canvasLocked) return;
       final scale = ((d.scale - _scale) * 1000).toInt();
       _scale = d.scale;
 
@@ -488,12 +525,89 @@ class _RawTouchGestureDetectorRegionState
                 PointerEventToRust(kPointerEventKindTouch, 'scale', scale)
                     .toJson()));
       }
-    } else {
-      // mobile
+      return;
+    }
+
+    // Mobile: 2-finger pinch zooms canvas; 2-finger parallel slide scrolls 1:1 with finger movement.
+    final scaleDrift = (d.scale - 1.0).abs();
+    _twoFingerCumMove += d.focalPointDelta.distance;
+
+    if (!_twoFingerModeDecided) {
+      if (scaleDrift > 0.075 && !canvasLocked) {
+        _twoFingerIsZoom = true;
+        _twoFingerModeDecided = true;
+        _scale = d.scale;
+      } else if (_twoFingerCumMove > 8.0) {
+        _twoFingerIsZoom = false;
+        _twoFingerModeDecided = true;
+      } else {
+        // Not enough movement yet to disambiguate; still track small scroll if clearly non-pinch
+        if (scaleDrift > 0.03) return;
+      }
+    } else if (!_twoFingerIsZoom && scaleDrift > 0.22 && !canvasLocked) {
+      // Allow deliberate strong pinch to switch into zoom
+      _twoFingerIsZoom = true;
+      _scale = d.scale;
+      _scrollVelX = 0.0;
+      _scrollVelY = 0.0;
+    }
+
+    if (_twoFingerIsZoom) {
+      if (canvasLocked) return;
       ffi.canvasModel.updateScale(d.scale / _scale, d.focalPoint);
       _scale = d.scale;
       ffi.canvasModel.panX(d.focalPointDelta.dx);
       ffi.canvasModel.panY(d.focalPointDelta.dy);
+      return;
+    }
+
+    // 2-finger 1:1 smooth remote scrolling
+    if (ffi.ffiModel.isPeerAndroid) return;
+
+    if (handleTouch && !_scrollCursorSynced) {
+      _scrollCursorSynced = true;
+      await ffi.cursorModel.move(d.localFocalPoint.dx, d.localFocalPoint.dy);
+    }
+
+    final double viewScale = max(ffi.canvasModel.scale, 0.05);
+    double dxPx = d.focalPointDelta.dx / viewScale;
+    double dyPx = d.focalPointDelta.dy / viewScale;
+
+    // Gentle dominant-axis lock to prevent horizontal jitter during vertical scrolling
+    if (dyPx.abs() > dxPx.abs() * 1.6) {
+      dxPx = 0.0;
+    } else if (dxPx.abs() > dyPx.abs() * 1.6) {
+      dyPx = 0.0;
+    }
+
+    // Windows MOUSEEVENTF_WHEEL: 120 raw units = 1 notch (~100 remote px at 100% DPI => 1.20 units/remote px).
+    // Fingers slide UP (dy < 0) => content moves UP (scroll down => negative wheelY).
+    // Fingers slide LEFT (dx < 0) => content moves LEFT (scroll right => positive wheelX).
+    final double unitsPerRemotePx = ffi.ffiModel.isPeerLinux ? 0.04 : 1.20;
+    final double wheelX = -dxPx * unitsPerRemotePx;
+    final double wheelY = dyPx * unitsPerRemotePx;
+
+    final nowUs = DateTime.now().microsecondsSinceEpoch;
+    final dtSec = (nowUs - _lastScrollUpdateUs) / 1e6;
+    if (dtSec > 0.001 && dtSec < 0.25) {
+      final instVx = wheelX / dtSec;
+      final instVy = wheelY / dtSec;
+      _scrollVelX = _scrollVelX * 0.35 + instVx * 0.65;
+      _scrollVelY = _scrollVelY * 0.35 + instVy * 0.65;
+    } else if (dtSec >= 0.25) {
+      _scrollVelX = 0.0;
+      _scrollVelY = 0.0;
+    }
+    _lastScrollUpdateUs = nowUs;
+
+    _scrollAccumX += wheelX;
+    _scrollAccumY += wheelY;
+    final int sendX = _scrollAccumX.truncate();
+    final int sendY = _scrollAccumY.truncate();
+    if (sendX != 0 || sendY != 0) {
+      _scrollAccumX -= sendX;
+      _scrollAccumY -= sendY;
+      inputModel.sendSmoothScroll(sendX, sendY);
     }
   }
 
@@ -510,26 +624,63 @@ class _RawTouchGestureDetectorRegionState
     } else {
       // mobile
       _scale = 1;
-      // No idea why we need to set the view style to "" here.
-      // bind.sessionSetViewStyle(sessionId: sessionId, value: "");
+      // Launch inertial coasting if the user lifted after a fast 2-finger swipe
+      if (!_twoFingerIsZoom && !isSpecialHoldDragActive && !ffi.ffiModel.isPeerAndroid) {
+        final sinceLastMs =
+            (DateTime.now().microsecondsSinceEpoch - _lastScrollUpdateUs) / 1000.0;
+        final isLinuxPeer = ffi.ffiModel.isPeerLinux;
+        final double minFlickSpeed = isLinuxPeer ? 6.0 : 220.0;
+        final double maxFlickSpeed = isLinuxPeer ? 400.0 : 16000.0;
+        final double stopSpeed = isLinuxPeer ? 1.5 : 35.0;
+        double speed = sqrt(_scrollVelX * _scrollVelX + _scrollVelY * _scrollVelY);
+        if (sinceLastMs < 85.0 && speed > minFlickSpeed) {
+          if (speed > maxFlickSpeed) {
+            final ratio = maxFlickSpeed / speed;
+            _scrollVelX *= ratio;
+            _scrollVelY *= ratio;
+          }
+          const double dt = 0.016;
+          const double decay = 0.948;
+          _scrollCoastTimer?.cancel();
+          _scrollCoastTimer =
+              Timer.periodic(const Duration(milliseconds: 16), (timer) {
+            if (!mounted) {
+              _stopScrollCoast();
+              return;
+            }
+            _scrollVelX *= decay;
+            _scrollVelY *= decay;
+            final curSpeed =
+                sqrt(_scrollVelX * _scrollVelX + _scrollVelY * _scrollVelY);
+            if (curSpeed < stopSpeed) {
+              _stopScrollCoast();
+              return;
+            }
+            _scrollAccumX += _scrollVelX * dt;
+            _scrollAccumY += _scrollVelY * dt;
+            final int sx = _scrollAccumX.truncate();
+            final int sy = _scrollAccumY.truncate();
+            if (sx != 0 || sy != 0) {
+              _scrollAccumX -= sx;
+              _scrollAccumY -= sy;
+              inputModel.sendSmoothScroll(sx, sy);
+            }
+          });
+        }
+      }
     }
     if (!isSpecialHoldDragActive) {
       await inputModel.sendMouse('up', MouseButtons.left);
     }
   }
 
-  get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid
-      ? null
-      : (d) {
-          _mouseScrollIntegral += d.delta.dy / 4;
-          if (_mouseScrollIntegral > 1) {
-            inputModel.scroll(1);
-            _mouseScrollIntegral = 0;
-          } else if (_mouseScrollIntegral < -1) {
-            inputModel.scroll(-1);
-            _mouseScrollIntegral = 0;
-          }
-        };
+  get onHoldDragCancel => null;
+  // 3-finger drag pans the zoomed canvas (since 2-finger drag now scrolls smoothly)
+  get onThreeFingerVerticalDragUpdate => (DragUpdateDetails d) {
+        if (canvasLocked) return;
+        ffi.canvasModel.panX(d.delta.dx);
+        ffi.canvasModel.panY(d.delta.dy);
+      };
 
   makeGestures(BuildContext context) {
     return <Type, GestureRecognizerFactory>{
@@ -565,7 +716,7 @@ class _RawTouchGestureDetectorRegionState
               (instance) => instance
                 ..onHoldDragStart = onHoldDragStart
                 ..onHoldDragUpdate = onHoldDragUpdate
-                ..onHoldDragCancel = onHoldDragEnd
+                ..onHoldDragCancel = onHoldDragCancel
                 ..onHoldDragEnd = onHoldDragEnd),
       DoubleFinerTapGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<DoubleFinerTapGestureRecognizer>(
