@@ -122,6 +122,70 @@ fn password(config: &Config) -> ResultType<Password> {
     Ok(serde_json::from_value(serde_json::to_value(config)?)?)
 }
 
+/// The macOS login window's `--server` loads the config once, while root's service stores what a
+/// user changes later in the same file. Its logins are checked against that file.
+#[cfg(target_os = "macos")]
+fn is_login_window_server() -> bool {
+    crate::is_server() && crate::platform::is_installed() && crate::platform::is_root()
+}
+
+/// The permanent password storage and salt that a login is checked against.
+pub fn login_password() -> (String, String) {
+    #[cfg(target_os = "macos")]
+    if is_login_window_server() {
+        return stored_password();
+    }
+    Config::get_local_permanent_password_storage_and_salt()
+}
+
+pub fn login_salt() -> String {
+    #[cfg(target_os = "macos")]
+    if is_login_window_server() {
+        return stored_salt(stored_password());
+    }
+    Config::get_effective_permanent_password_salt()
+}
+
+/// The password and salt as `Config::load` would take them from the file now.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn stored_password() -> (String, String) {
+    const LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+    match read::<Password>(&Config::file()) {
+        Ok(stored) => (
+            decrypt_str_or_original(&stored.password, "00").0,
+            stored.salt,
+        ),
+        // The error is left out, it could quote the password.
+        Err(_) => {
+            hbb_common::throttled_log!(
+                LOG_INTERVAL,
+                warn,
+                "Failed to read the stored permanent password"
+            );
+            Default::default()
+        }
+    }
+}
+
+/// `Config::get_effective_permanent_password_salt` for a stored password, but never storing a salt.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn stored_salt((storage, salt): (String, String)) -> String {
+    if !storage.is_empty() {
+        if config::local_permanent_password_storage_is_usable_for_auth(&storage, &salt) {
+            return salt;
+        }
+        return String::new();
+    }
+    let (preset, preset_salt) = Config::get_preset_password_storage_and_salt();
+    if preset_salt.is_empty() {
+        return salt;
+    }
+    if config::preset_permanent_password_storage_is_usable_for_auth(&preset, &preset_salt) {
+        return preset_salt;
+    }
+    String::new()
+}
+
 pub(super) fn effective_options(options: HashMap<String, String>) -> HashMap<String, String> {
     let mut effective = config::DEFAULT_SETTINGS.read().unwrap().clone();
     effective.extend(options);
@@ -196,7 +260,17 @@ fn build(
 }
 
 pub fn snapshot() -> ResultType<Snapshot> {
-    let current = build(password(&Config::get())?, Config::get_options(), false)?;
+    snapshot_of(Config::get_local_permanent_password_storage_and_salt())
+}
+
+/// Changes keep using `snapshot`: with the stored password on both sides a failed write would go
+/// unnoticed.
+pub(super) fn login_snapshot() -> ResultType<Snapshot> {
+    snapshot_of(login_password())
+}
+
+pub(super) fn snapshot_of((password, salt): (String, String)) -> ResultType<Snapshot> {
+    let current = build(Password { password, salt }, Config::get_options(), false)?;
     let stored_options: Options = read(&Config2::file())?;
     let stored = build(
         read(&Config::file())?,

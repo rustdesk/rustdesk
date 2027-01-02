@@ -279,3 +279,72 @@ pub(super) fn malformed_host_field_preserves_authentication() {
         .get("trusted_devices_v2")
         .is_none());
 }
+
+struct RestoreFile(std::path::PathBuf, String);
+
+impl Drop for RestoreFile {
+    fn drop(&mut self) {
+        let _ = fs::write(&self.0, &self.1);
+    }
+}
+
+pub(super) fn stored_password_is_read_without_writing() {
+    use hbb_common::toml::{self, Value};
+    let path = Config::file();
+    let loaded = Config::get();
+    let saved = RestoreFile(path.clone(), fs::read_to_string(&path).unwrap());
+    let stored = |password: &str, salt: &str| {
+        let mut value: Value = toml::from_str(&saved.1).unwrap();
+        value["password"] = Value::String(password.into());
+        value["salt"] = Value::String(salt.into());
+        toml::to_string(&value).unwrap()
+    };
+
+    assert!(config::set_password("changed-by-the-user").unwrap());
+    let (changed, salt) = Config::get_local_permanent_password_storage_and_salt();
+    Config::set(loaded.clone());
+    let legacy = encrypt_str_or_original("legacy", "00", 128);
+    let undecryptable = format!("00{}", "A".repeat(44));
+    for (contents, password, login_salt) in [
+        (stored(&changed, "new-salt"), changed.as_str(), "new-salt"),
+        (stored("", &salt), "", salt.as_str()),
+        (stored(&legacy, &salt), "legacy", &salt),
+        (stored("plaintext", &salt), "plaintext", &salt),
+        (stored(&changed, ""), &changed, ""),
+        (stored(&undecryptable, &salt), &undecryptable, ""),
+        (String::new(), "", ""),
+        ("password = [".to_owned(), "", ""),
+    ] {
+        fs::write(&path, &contents).unwrap();
+        let login = config::stored_password();
+        assert_eq!(login.0, password);
+        assert_eq!(config::stored_salt(login), login_salt);
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        assert_eq!(Config::get(), loaded);
+    }
+
+    let preset = |password: Option<String>, salt: Option<String>| {
+        let mut settings = hbb_common::config::HARD_SETTINGS.write().unwrap();
+        let mut set = |key: &str, value| match value {
+            Some(value) => settings.insert(key.to_owned(), value),
+            None => settings.remove(key),
+        };
+        (set("password", password), set("salt", salt))
+    };
+    let salt_for = |storage: &str| config::stored_salt((storage.into(), "local-salt".into()));
+    let preset_password = format!("00{}=", "A".repeat(43));
+    let previous = preset(Some(preset_password), Some("preset-salt".into()));
+    let salts = (salt_for(""), salt_for(&undecryptable), salt_for(&changed));
+    preset(Some("unusable".into()), Some("preset-salt".into()));
+    let unusable_preset = salt_for("");
+    preset(previous.0, previous.1);
+    assert_eq!(salts.0, "preset-salt");
+    assert_eq!(salts.1, "");
+    assert_eq!(salts.2, "local-salt");
+    assert_eq!(unusable_preset, "");
+
+    // The loaded password is older than the stored one.
+    fs::write(&path, stored(&changed, &salt)).unwrap();
+    assert!(config::snapshot().is_err());
+    config::snapshot_of(config::stored_password()).unwrap();
+}

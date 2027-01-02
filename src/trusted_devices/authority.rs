@@ -65,7 +65,7 @@ pub(super) fn authorize<T>(
 ) -> ResultType<T> {
     // Configuration errors take precedence even if the grant lock is unavailable.
     let storage = super::storage();
-    let settings = super::config::snapshot()?;
+    let settings = super::config::login_snapshot()?;
     if !settings.enabled || settings.totp.is_empty() {
         bail!("Trusted devices require two-factor authentication to be enabled");
     }
