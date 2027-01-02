@@ -455,6 +455,9 @@ struct wf_clipboard
 	char *req_fdata;
 	HANDLE req_fevent;
 	BOOL req_f_received;
+	/* Only the pending request may publish req_fdata; the STA owns it after the response. */
+	SRWLOCK req_f_lock;
+	BOOL req_f_pending;
 	UINT32 req_f_conn_id_expected;     // connID of the outstanding request
 	UINT32 req_f_stream_id_expected;   // streamId of the outstanding request; responses for another are dropped
 	ULONG req_fsize_expected;           // maximum response size of the outstanding request
@@ -2104,15 +2107,24 @@ static UINT cliprdr_send_request_filecontents(wfClipboard *clipboard, UINT32 con
 	if (!clipboard || !clipboard->context || !clipboard->context->ClientFileContentsRequest)
 		return ERROR_INTERNAL_ERROR;
 
+	AcquireSRWLockExclusive(&clipboard->req_f_lock);
+	if (clipboard->req_f_pending || clipboard->req_fdata)
+	{
+		ReleaseSRWLockExclusive(&clipboard->req_f_lock);
+		return ERROR_BUSY;
+	}
 	rc = try_reset_event(clipboard->req_fevent);
 	if (rc != ERROR_SUCCESS)
 	{
+		ReleaseSRWLockExclusive(&clipboard->req_f_lock);
 		return rc;
 	}
 	clipboard->req_f_received = FALSE;
 	clipboard->req_f_conn_id_expected = connID;
 	clipboard->req_f_stream_id_expected = streamId;
 	clipboard->req_fsize_expected = nreq;
+	clipboard->req_f_pending = TRUE;
+	ReleaseSRWLockExclusive(&clipboard->req_f_lock);
 
 	fileContentsRequest.connID = connID;
 	fileContentsRequest.streamId = streamId;
@@ -2125,12 +2137,22 @@ static UINT cliprdr_send_request_filecontents(wfClipboard *clipboard, UINT32 con
 	fileContentsRequest.clipDataId = clipDataId;
 	fileContentsRequest.msgFlags = 0;
 	rc = clipboard->context->ClientFileContentsRequest(clipboard->context, &fileContentsRequest);
-	if (rc != ERROR_SUCCESS)
+	if (rc == ERROR_SUCCESS)
 	{
-		return rc;
+		rc = wait_response_event(connID, clipboard, clipboard->req_fevent,
+			&clipboard->req_f_received, (void **)&clipboard->req_fdata);
 	}
 
-	return wait_response_event(connID, clipboard, clipboard->req_fevent, &clipboard->req_f_received, (void **)&clipboard->req_fdata);
+	AcquireSRWLockExclusive(&clipboard->req_f_lock);
+	clipboard->req_f_pending = FALSE;
+	if (rc != ERROR_SUCCESS)
+	{
+		free(clipboard->req_fdata);
+		clipboard->req_fdata = NULL;
+		clipboard->req_fsize = 0;
+	}
+	ReleaseSRWLockExclusive(&clipboard->req_f_lock);
+	return rc;
 }
 
 static UINT cliprdr_send_response_filecontents(
@@ -4063,9 +4085,15 @@ wf_cliprdr_server_file_contents_response(CliprdrClientContext *context,
 			rc = ERROR_INTERNAL_ERROR;
 			break;
 		}
-		if (fileContentsResponse->connID != clipboard->req_f_conn_id_expected ||
+		AcquireSRWLockExclusive(&clipboard->req_f_lock);
+		if (!clipboard->req_f_pending ||
+			fileContentsResponse->connID != clipboard->req_f_conn_id_expected ||
 			fileContentsResponse->streamId != clipboard->req_f_stream_id_expected)
-			return CHANNEL_RC_OK;
+		{
+			ReleaseSRWLockExclusive(&clipboard->req_f_lock);
+			return ERROR_INVALID_DATA;
+		}
+		clipboard->req_f_pending = FALSE;
 		clipboard->req_fsize = 0;
 		clipboard->req_fdata = NULL;
 
@@ -4115,6 +4143,7 @@ wf_cliprdr_server_file_contents_response(CliprdrClientContext *context,
 		DEBUG_CLIPRDR("wf_cliprdr_server_file_contents_response(), SetEvent failed with 0x%x", GetLastError());
 		clipboard->req_f_received = TRUE;
 	}
+	ReleaseSRWLockExclusive(&clipboard->req_f_lock);
 	return rc;
 }
 
@@ -4175,6 +4204,8 @@ BOOL wf_cliprdr_init(wfClipboard *clipboard, CliprdrClientContext *cliprdr)
 	InitializeSRWLock(&clipboard->format_map_lock);
 	InitializeSRWLock(&clipboard->format_data_lock);
 	clipboard->format_data_pending = FALSE;
+	InitializeSRWLock(&clipboard->req_f_lock);
+	clipboard->req_f_pending = FALSE;
 
 	if (clipboard->hUser32)
 	{

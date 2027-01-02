@@ -1332,7 +1332,14 @@ extern "C" fn client_file_contents_response(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::iter::once;
+    use std::{
+        iter::once,
+        sync::{Mutex, OnceLock},
+    };
+
+    const CB_RESPONSE_OK: i32 = 1;
+    const CB_RESPONSE_FAIL: i32 = 2;
+    const ERROR_INVALID_DATA: u32 = 13;
 
     const FILE_NAME_CODE_UNITS: usize = 260;
     const FILE_NAME_CASES: &[(&str, bool)] = &[
@@ -1407,9 +1414,17 @@ mod tests {
         fn GetClipboardFormatNameW(format: UINT, name: LPWSTR, max_count: INT) -> INT;
     }
 
+    fn test_cliprdr_context() -> &'static Mutex<Box<CliprdrClientContext>> {
+        static CTX: OnceLock<Mutex<Box<CliprdrClientContext>>> = OnceLock::new();
+        // Keep the single process-global wfClipboard alive for the test binary:
+        // dropping a context before its clipboard thread has created its window makes
+        // uninit_cliprdr wait forever, and parallel init calls share the same global.
+        CTX.get_or_init(|| Mutex::new(create_cliprdr_context(false, false, 30).unwrap()))
+    }
+
     #[test]
     fn file_format_list_does_not_register_unrelated_names() {
-        let mut ctx = create_cliprdr_context(false, false, 30).unwrap();
+        let mut ctx = test_cliprdr_context().lock().unwrap();
         let name = format!("RustDeskTest-{}", hbb_common::rand::random::<u64>());
         let wide_name: Vec<_> = name.encode_utf16().collect();
         let formats = vec![
@@ -1418,9 +1433,6 @@ mod tests {
             (49335, name),
         ];
         let ret = server_format_list(&mut ctx, 0, formats);
-        // Dropping a context before its clipboard thread has created its window makes
-        // uninit_cliprdr wait forever; the test process exits soon anyway.
-        std::mem::forget(ctx);
         assert_eq!(ret, 0);
 
         let mut buf = [0u16; 256];
@@ -1428,5 +1440,18 @@ mod tests {
             let len = unsafe { GetClipboardFormatNameW(id, buf.as_mut_ptr(), buf.len() as INT) };
             assert_ne!(&buf[..len as usize], wide_name.as_slice(), "format {id:#x}");
         }
+    }
+
+    #[test]
+    fn rejects_unsolicited_file_contents_response() {
+        let mut ctx = test_cliprdr_context().lock().unwrap();
+        assert_eq!(
+            server_file_contents_response(&mut ctx, 0, CB_RESPONSE_OK, 0, Vec::new()),
+            ERROR_INVALID_DATA
+        );
+        assert_eq!(
+            server_file_contents_response(&mut ctx, 0, CB_RESPONSE_FAIL, 0, Vec::new()),
+            ERROR_INVALID_DATA
+        );
     }
 }
