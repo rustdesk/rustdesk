@@ -125,7 +125,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Good image quality", "Καλή ποιότητα εικόνας"),
         ("Balanced", "Ισορροπημένη"),
         ("Optimize reaction time", "Βελτιστοποίηση απόκρισης"),
-        ("Custom", "Προσαρμοσμένη ποιότητας εικόνας"),
+        ("Custom", "Προσαρμοσμένη"),
         ("Show remote cursor", "Εμφάνιση απομακρυσμένου κέρσορα"),
         ("Show quality monitor", "Εμφάνιση παρακολούθησης ποιότητας σύνδεσης"),
         ("Disable clipboard", "Απενεργοποίηση προχείρου"),
@@ -848,5 +848,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Take over", ""),
         ("mcp-server-tip", ""),
         ("An MCP client wants to connect to {} and take initial control. Your input is blocked until you take over. Allow?", ""),
+        ("Fit to printable area", "Προσαρμογή στην εκτυπώσιμη περιοχή"),
+        ("Actual size", "Πραγματικό μέγεθος"),
     ].iter().cloned().collect();
 }

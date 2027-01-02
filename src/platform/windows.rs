@@ -106,6 +106,7 @@ mod installer_shell;
 pub(crate) mod keyboard;
 mod verified_update;
 mod msi_registry;
+mod xps;
 pub(crate) use acl::current_process_user_sid_string;
 pub use acl::set_path_permission;
 use installer_handoff::{run_cmds, InstallCommands};
@@ -117,6 +118,7 @@ pub use verified_update::{
     copy_and_verify_update_file_sha256, schedule_current_verified_update_file_cleanup,
     update_to_verified, VerifiedUpdateFile,
 };
+pub(crate) use xps::should_scale_print;
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW"; // main window, install window
 pub const EXPLORER_EXE: &'static str = "explorer.exe";
@@ -4738,7 +4740,11 @@ extern "C" {
     fn PrintXPSRawData(printer_name: *const u16, raw_data: *const u8, data_size: c_ulong) -> DWORD;
 }
 
-pub fn send_raw_data_to_printer(printer_name: Option<String>, data: Vec<u8>) -> ResultType<()> {
+pub fn send_raw_data_to_printer(
+    printer_name: Option<String>,
+    data: Vec<u8>,
+    scale: &str,
+) -> ResultType<()> {
     let mut printer_name = printer_name.unwrap_or_default();
     if printer_name.is_empty() {
         // use GetDefaultPrinter to get the default printer name
@@ -4770,6 +4776,7 @@ pub fn send_raw_data_to_printer(printer_name: Option<String>, data: Vec<u8>) -> 
     }
 
     log::info!("Sending data to printer: {}", &printer_name);
+    let data = xps::prepare(&printer_name, data, scale)?;
     let printer_name = wide_string(&printer_name);
     unsafe {
         let res = PrintXPSRawData(

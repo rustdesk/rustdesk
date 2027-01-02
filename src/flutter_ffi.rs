@@ -2428,9 +2428,10 @@ pub fn session_printer_response(
     id: i32,
     path: String,
     printer_name: String,
+    scale: String,
 ) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        session.printer_response(id, path, printer_name);
+        session.printer_response_with_scale(id, path, (printer_name, scale));
     }
 }
 

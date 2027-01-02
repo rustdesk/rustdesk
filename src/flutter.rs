@@ -1001,7 +1001,7 @@ impl InvokeUiSession for FlutterHandler {
     fn on_connected(&self, _conn_type: ConnType) {}
 
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool) {
-        if msgtype == "custom-error-trusted-device" {
+        if msgtype == "custom-error-trusted-device" || msgtype == "custom-error-printer" {
             const ERROR_DURATION_MS: u32 = 10_000;
             self.push_event(
                 "toast",
@@ -2498,6 +2498,24 @@ pub mod sessions {
             } else {
                 options.remove(option);
             }
+        }
+
+        #[test]
+        fn first_pending_print_confirmation_wins() {
+            let session = FlutterSession::default();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            *session.sender.write().unwrap() = Some(tx);
+            for (name, scale) in [("A", "90"), ("B", "actual")] {
+                let printer = (name.into(), scale.into());
+                session.printer_response_with_scale(1, "page.xps".into(), printer);
+            }
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Data::SendFiles((1, base::fs::JobType::Printer, path, .., true))) if path == "page.xps"
+            ));
+            assert!(rx.is_empty());
+            let jobs = session.printer_jobs.read().unwrap();
+            assert_eq!(jobs.get(&1), Some(&("A".into(), "90".into())));
         }
     }
 }

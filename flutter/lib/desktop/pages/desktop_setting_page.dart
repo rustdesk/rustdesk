@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
+import 'package:flutter_hbb/common/widgets/printer_scale.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
@@ -2631,6 +2632,9 @@ class __PrinterState extends State<_Printer> {
             setState(() {});
           },
         ).marginOnly(left: 10),
+      PrinterScale(
+        enabled: printerOptions.action != kValuePrinterIncomingJobDismiss,
+      ).marginOnly(left: 10),
       _OptionCheckBox(
         context,
         'auto-print-tip',

@@ -364,6 +364,7 @@ const String kValuePrinterIncomingJobSelected = 'selected';
 const String kKeyPrinterSelected = 'printer-selected-name';
 const String kKeyPrinterSave = 'allow-printer-dialog-save';
 const String kKeyPrinterAllowAutoPrint = 'allow-printer-auto-print';
+const String kKeyPrinterScale = 'printer-scale';
 
 double kNewWindowOffset = isWindows
     ? 56.0

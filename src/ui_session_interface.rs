@@ -7,11 +7,9 @@ use crate::{
     ui_interface::use_texture_render,
 };
 use async_trait::async_trait;
-#[cfg(all(target_os = "windows", not(feature = "flutter")))]
-use base::config::keys;
 #[cfg(not(feature = "flutter"))]
 use base::fs;
-use base::message_proto::*;
+use base::{config::keys, message_proto::*};
 #[cfg(feature = "flutter")]
 use bytes::Bytes;
 use hbb_common::{
@@ -30,7 +28,7 @@ use rdev::{Event, EventType::*, KeyCode};
 #[cfg(all(feature = "vram", feature = "flutter"))]
 use std::ffi::c_void;
 use std::{
-    collections::HashMap,
+    collections::{hash_map::Entry, HashMap},
     ops::{Deref, DerefMut},
     str::FromStr,
     sync::{
@@ -71,7 +69,7 @@ pub struct Session<T: InvokeUiSession> {
     pub server_clipboard_enabled: Arc<RwLock<bool>>,
     pub last_change_display: Arc<Mutex<ChangeDisplayRecord>>,
     pub connection_round_state: Arc<Mutex<ConnectionRoundState>>,
-    pub printer_names: Arc<RwLock<HashMap<i32, String>>>,
+    pub printer_jobs: Arc<RwLock<HashMap<i32, (String, String)>>>,
     // Indicate whether the session is reconnected.
     // Used to auto start file transfer after reconnection.
     pub reconnect_count: Arc<AtomicUsize>,
@@ -1687,7 +1685,16 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn printer_response(&self, id: i32, path: String, printer_name: String) {
-        self.printer_names.write().unwrap().insert(id, printer_name);
+        let scale = LocalConfig::get_option(keys::OPTION_PRINTER_SCALE);
+        self.printer_response_with_scale(id, path, (printer_name, scale));
+    }
+
+    pub fn printer_response_with_scale(&self, id: i32, path: String, printer: (String, String)) {
+        // Multiple display windows can confirm the same print job.
+        match self.printer_jobs.write().unwrap().entry(id) {
+            Entry::Occupied(_) => return,
+            Entry::Vacant(entry) => entry.insert(printer),
+        };
         let to = std::env::temp_dir().join(format!("rustdesk_printer_{id}"));
         self.send(Data::SendFiles((
             id,

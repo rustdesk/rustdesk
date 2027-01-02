@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
+import 'package:flutter_hbb/common/widgets/printer_scale.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mcp/mcp_utils.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
@@ -566,6 +567,7 @@ class FfiModel with ChangeNotifier {
       Map<String, dynamic> evt, SessionID sessionId, String peerId) {
     final id = evt['id'];
     final path = evt['path'];
+    var scale = bind.mainGetLocalOption(key: kKeyPrinterScale);
     final dialogManager = parent.target!.dialogManager;
     dialogManager.show((setState, close, context) {
       PrinterOptions printerOptions = PrinterOptions.load();
@@ -589,7 +591,11 @@ class FfiModel with ChangeNotifier {
             ? ''
             : selectedPrinterName.value;
         bind.sessionPrinterResponse(
-            sessionId: sessionId, id: id, path: path, printerName: printerName);
+            sessionId: sessionId,
+            id: id,
+            path: path,
+            printerName: printerName,
+            scale: scale);
         if (saveSettings.value || dontShowAgain.value) {
           bind.mainSetLocalOption(key: kKeyPrinterSelected, value: printerName);
           bind.mainSetLocalOption(
@@ -685,6 +691,10 @@ class FfiModel with ChangeNotifier {
               ),
             ],
           ),
+          PrinterScale(
+            initialValue: scale,
+            onChanged: (value) => scale = value,
+          ).marginOnly(top: 8),
           Row(
             children: [
               Obx(() => Checkbox(

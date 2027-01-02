@@ -1941,6 +1941,7 @@ class RustdeskImpl {
       required int id,
       required String path,
       required String printerName,
+      required String scale,
       dynamic hint}) {
     throw UnimplementedError("sessionPrinterResponse");
   }
