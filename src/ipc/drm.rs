@@ -30,6 +30,9 @@ pub struct DrmDisplayInfo {
     /// The primary plane's `rotation` mask at enumeration; None when it cannot be read.
     #[serde(default)]
     pub primary_rotation: Option<u32>,
+    /// True when the producer accepts 3-byte `DRM_CTRL_SDR_WHITE` updates on the ack stream.
+    #[serde(default)]
+    pub sdr_white_ctrl: bool,
 }
 
 /// Mirrors `scrap::drm_reader::drmtap_dmabuf_desc` except `dma_buf_fd` (never serializes — it rides
@@ -300,6 +303,7 @@ fn drm_displays_from_reader(
                 active: d.active,
                 render_node: render_node.clone(),
                 device: device.to_owned(),
+                sdr_white_ctrl: true,
             }
         })
         .collect();
@@ -980,6 +984,8 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
     let worker_gate = frames_gated.clone();
     let demand_fps = Arc::new(std::sync::atomic::AtomicU8::new(0));
     let worker_demand = demand_fps.clone();
+    let sdr_white = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let worker_sdr_white = sdr_white.clone();
     std::thread::Builder::new()
         .name("drm-capture".into())
         .spawn(move || {
@@ -989,6 +995,7 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
                 worker_stop,
                 worker_gate,
                 worker_demand,
+                worker_sdr_white,
                 wake,
             )
         })
@@ -1046,7 +1053,11 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
     let mut credit_since = std::time::Instant::now();
     let mut held_frame: Option<DrmProducerMsg> = None;
     loop {
-        conn.drain_frame_acks(&mut credit, DRM_FRAME_CREDIT, &mut demand)?;
+        let mut sdr_white_update: Option<u32> = None;
+        conn.drain_frame_acks(&mut credit, DRM_FRAME_CREDIT, &mut demand, &mut sdr_white_update)?;
+        if let Some(nits) = sdr_white_update {
+            sdr_white.store(nits, Ordering::Relaxed);
+        }
         note_drm_demand(&demand_fps, demand, target_crtc, &mut demand_logged);
         // While gated the worker does not grab, so it cannot advance its own MAX_STALLED watchdog: a
         // consumer that stops acking without closing the socket would otherwise hold this connection,
@@ -1082,9 +1093,16 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
                 Ok(Ok(Some(Some(m)))) => Some(m),
             }
         } else {
-            match frame_rx.recv().await {
-                Some(f) => Some(f),
-                None => break,
+            tokio::select! {
+                biased;
+                r = conn.wait_readable() => {
+                    r?;
+                    None
+                }
+                m = frame_rx.recv() => match m {
+                    Some(f) => Some(f),
+                    None => break,
+                },
             }
         };
         // Re-authorize per frame with the CACHE-ONLY active uid: a fresh lookup forks `loginctl` and
@@ -1139,7 +1157,11 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
             }
             msg = frame_rx.try_recv().ok();
         }
-        conn.drain_frame_acks(&mut credit, DRM_FRAME_CREDIT, &mut demand)?;
+        let mut sdr_white_update: Option<u32> = None;
+        conn.drain_frame_acks(&mut credit, DRM_FRAME_CREDIT, &mut demand, &mut sdr_white_update)?;
+        if let Some(nits) = sdr_white_update {
+            sdr_white.store(nits, Ordering::Relaxed);
+        }
         note_drm_demand(&demand_fps, demand, target_crtc, &mut demand_logged);
         if credit <= 0 {
             held_frame = latest_frame;
@@ -1196,9 +1218,25 @@ const _: () = assert!(
 /// A frame ack is one byte and every producer counts bytes, never their value, so a byte that
 /// also carries the consumer's encode rate is still exactly one credit to an older producer.
 const DRM_ACK_PLAIN: u8 = 0x01;
+/// 3-byte consumer -> service control sequence: `[0x02, (nits >> 7) & 0x7F, nits & 0x7F]`.
+/// Bit 7 stays 0 on all 3 bytes so an older producer never misreads a payload byte as demand FPS.
+const DRM_CTRL_SDR_WHITE: u8 = 0x02;
 const DRM_ACK_FPS_FLAG: u8 = 0x80;
 /// video_qos's ceiling; it fits the seven low bits.
 const DRM_MAX_DEMAND_FPS: u8 = 120;
+
+fn sanitize_ipc_sdr_white(nits: u32) -> u32 {
+    if nits == 0 {
+        0
+    } else {
+        nits.clamp(10, 10_000)
+    }
+}
+
+fn encode_sdr_white_ctrl(nits: u32) -> [u8; 3] {
+    let v = sanitize_ipc_sdr_white(nits);
+    [DRM_CTRL_SDR_WHITE, ((v >> 7) & 0x7F) as u8, (v & 0x7F) as u8]
+}
 
 fn drm_ack_byte(fps: u8) -> u8 {
     if fps == 0 {
@@ -1285,6 +1323,7 @@ fn drm_capture_worker(
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     frames_gated: std::sync::Arc<std::sync::atomic::AtomicBool>,
     demand_fps: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    sdr_white: std::sync::Arc<std::sync::atomic::AtomicU32>,
     wake: bool,
 ) {
     use std::sync::atomic::Ordering;
@@ -1341,6 +1380,8 @@ fn drm_capture_worker(
     let conn_epoch = DRM_CONN_EPOCH.fetch_add(1, Ordering::Relaxed);
 
     let mut use_dmabuf = !need_cpu;
+    let mut applied_sdr_white: u32 = 0;
+    let mut logged_cpu_sdr_white = false;
 
     let mut last_cursor_id: u64 = 0;
     let mut stalled: u32 = 0;
@@ -1391,6 +1432,19 @@ fn drm_capture_worker(
                 Err(err) => Err(err),
             })
         } else {
+            let want_white = sdr_white.load(Ordering::Relaxed);
+            if want_white != applied_sdr_white {
+                applied_sdr_white = want_white;
+                if reader.set_sdr_white(want_white) {
+                    let effective = if want_white == 0 { 203 } else { want_white };
+                    if !logged_cpu_sdr_white {
+                        logged_cpu_sdr_white = true;
+                        log::info!("drm: CPU fallback HDR SDR reference white set to {effective} nits");
+                    } else {
+                        log::trace!("drm: CPU fallback HDR SDR reference white updated to {effective} nits");
+                    }
+                }
+            }
             // The mapped buffer borrows the reader: copy it out, then take the rotation the grab
             // recorded.
             let copied = reader
@@ -1534,6 +1588,9 @@ pub(crate) struct DrmConn {
     read_buf: Vec<u8>,
     /// Set once the current read consumed a byte: a spurious `readable()` vs a mid-frame stall.
     consumed: bool,
+    /// Partial-read buffer for 3-byte `DRM_CTRL_SDR_WHITE` control sequences on the ack stream.
+    ctrl_buf: [u8; 2],
+    ctrl_len: u8,
 }
 
 const MAX_DRM_JSON_BYTES: usize = 8 * 1024 * 1024;
@@ -1745,6 +1802,8 @@ impl DrmConn {
             stream,
             read_buf: Vec::new(),
             consumed: false,
+            ctrl_buf: [0; 2],
+            ctrl_len: 0,
         }
     }
 
@@ -1773,7 +1832,18 @@ impl DrmConn {
         }
     }
 
-    pub fn drain_frame_acks(&self, credit: &mut i32, max: i32, demand: &mut u8) -> ResultType<()> {
+    pub async fn send_sdr_white(&self, nits: u32) -> ResultType<()> {
+        let bytes = encode_sdr_white_ctrl(nits);
+        drm_write_all(&self.stream, &bytes, &[]).await
+    }
+
+    pub fn drain_frame_acks(
+        &mut self,
+        credit: &mut i32,
+        max: i32,
+        demand: &mut u8,
+        sdr_white: &mut Option<u32>,
+    ) -> ResultType<()> {
         let mut buf = [0u8; 64];
         // BOUNDED: "until WouldBlock" is the peer's promise; a continuous writer would pin us.
         const MAX_ACK_READS: usize = 64;
@@ -1781,12 +1851,24 @@ impl DrmConn {
             match self.stream.try_read(&mut buf) {
                 Ok(0) => bail!("drm: _drm frame-ack peer closed"),
                 Ok(n) => {
-                    *credit = (*credit + n as i32).min(max);
-                    if let Some(d) = buf[..n].iter().rev().find_map(|&b| drm_ack_demand(b)) {
-                        *demand = d;
-                    }
-                    if *credit >= max {
-                        return Ok(());
+                    for &b in &buf[..n] {
+                        if self.ctrl_len > 0 {
+                            self.ctrl_buf[(self.ctrl_len - 1) as usize] = b;
+                            self.ctrl_len += 1;
+                            if self.ctrl_len == 3 {
+                                let raw = (((self.ctrl_buf[0] & 0x7F) as u32) << 7)
+                                    | ((self.ctrl_buf[1] & 0x7F) as u32);
+                                *sdr_white = Some(sanitize_ipc_sdr_white(raw));
+                                self.ctrl_len = 0;
+                            }
+                        } else if b == DRM_CTRL_SDR_WHITE {
+                            self.ctrl_len = 1;
+                        } else {
+                            *credit = (*credit + 1).min(max);
+                            if let Some(d) = drm_ack_demand(b) {
+                                *demand = d;
+                            }
+                        }
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
@@ -1878,12 +1960,41 @@ mod drm_pacing_tests {
     async fn a_demand_ack_is_one_credit_and_carries_the_demand() {
         let (a, b) = tokio::net::UnixStream::pair().unwrap();
         let tx = DrmConn::new(a);
-        let rx = DrmConn::new(b);
+        let mut rx = DrmConn::new(b);
         tx.send_frame_ack(60).await.unwrap();
         rx.wait_readable().await.unwrap();
-        let (mut credit, mut demand) = (0, 0);
-        rx.drain_frame_acks(&mut credit, 2, &mut demand).unwrap();
-        assert_eq!((credit, demand), (1, 60));
+        let (mut credit, mut demand, mut sdr_white) = (0, 0, None);
+        rx.drain_frame_acks(&mut credit, 2, &mut demand, &mut sdr_white)
+            .unwrap();
+        assert_eq!((credit, demand, sdr_white), (1, 60, None));
+    }
+
+    #[tokio::test]
+    async fn sdr_white_ctrl_updates_without_consuming_credit_and_survives_split_reads() {
+        use tokio::io::AsyncWriteExt;
+        let (mut a, b) = tokio::net::UnixStream::pair().unwrap();
+        let mut rx = DrmConn::new(b);
+        let pkt = encode_sdr_white_ctrl(213);
+        assert!(pkt.iter().all(|&b| b & DRM_ACK_FPS_FLAG == 0));
+        a.write_all(&[drm_ack_byte(60), pkt[0], pkt[1]]).await.unwrap();
+        rx.wait_readable().await.unwrap();
+        let (mut credit, mut demand, mut sdr_white) = (0, 0, None);
+        rx.drain_frame_acks(&mut credit, 2, &mut demand, &mut sdr_white)
+            .unwrap();
+        assert_eq!((credit, demand, sdr_white), (1, 60, None));
+
+        a.write_all(&[pkt[2]]).await.unwrap();
+        rx.wait_readable().await.unwrap();
+        rx.drain_frame_acks(&mut credit, 2, &mut demand, &mut sdr_white)
+            .unwrap();
+        assert_eq!((credit, demand, sdr_white), (1, 60, Some(213)));
+
+        let tx = DrmConn::new(a);
+        tx.send_sdr_white(5).await.unwrap();
+        rx.wait_readable().await.unwrap();
+        rx.drain_frame_acks(&mut credit, 2, &mut demand, &mut sdr_white)
+            .unwrap();
+        assert_eq!((credit, sdr_white), (1, Some(10)));
     }
 
     #[test]
