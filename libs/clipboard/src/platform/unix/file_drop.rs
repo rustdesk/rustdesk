@@ -113,11 +113,7 @@ impl Filesystem for Files {
         }
     }
 
-    fn getattr(&mut self, _: &Request<'_>, ino: u64, fh: Option<u64>, reply: ReplyAttr) {
-        // GNOME and KDE thumbnailers stat the open file again after reading it.
-        if fh.is_some() {
-            self.eof.remove(&ino);
-        }
+    fn getattr(&mut self, _: &Request<'_>, ino: u64, _: Option<u64>, reply: ReplyAttr) {
         match self.attr(ino) {
             Some(a) => reply.attr(&Duration::ZERO, &a),
             None => reply.error(libc::ENOENT),
