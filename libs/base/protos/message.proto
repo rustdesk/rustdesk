@@ -519,7 +519,6 @@ message FileDirCreate {
   string path = 2;
 }
 
-// main logic from freeRDP
 // One active drop per remote desktop connection. Reads are strictly sequential.
 message FileDropStart {
   sint32 x = 1;
@@ -544,6 +543,7 @@ message FileDrop {
   }
 }
 
+// main logic from freeRDP
 message CliprdrMonitorReady {
 }
 
