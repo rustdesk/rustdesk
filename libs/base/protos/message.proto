@@ -519,6 +519,30 @@ message FileDirCreate {
   string path = 2;
 }
 
+// One active drop per remote desktop connection. Reads are strictly sequential.
+message FileDropStart {
+  sint32 x = 1;
+  sint32 y = 2;
+  repeated FileEntry files = 3;
+}
+
+message FileDropRead {
+  uint32 index = 1;
+  uint64 offset = 2;
+  uint32 length = 3;
+}
+
+message FileDrop {
+  uint64 id = 1;
+  oneof union {
+    FileDropStart start = 2;
+    FileDropRead read = 3;
+    bytes data = 4;
+    string error = 5;
+    bool done = 6;
+  }
+}
+
 // main logic from freeRDP
 message CliprdrMonitorReady {
 }
@@ -1041,5 +1065,6 @@ message Message {
     PortForwardChannel port_forward_channel = 33;
     // Auto Login: the peer types the password only if it is at its logon or lock screen.
     OSLogin os_login = 34;
+    FileDrop file_drop = 35;
   }
 }

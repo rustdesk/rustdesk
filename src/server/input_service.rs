@@ -1311,6 +1311,8 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     crate::platform::windows::try_change_desktop();
     let buttons = evt.mask >> 3;
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
+    #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+    let _pointer = (!crate::platform::is_x11()).then(|| wayland_drop::POINTER.lock().unwrap());
     let mut en = ENIGO.lock().unwrap();
     #[cfg(target_os = "macos")]
     en.set_ignore_flags(enigo_ignore_flags());
@@ -2589,6 +2591,33 @@ async fn send_sas() -> ResultType<()> {
     } else {
         crate::platform::send_sas();
     };
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+pub(super) mod wayland_drop;
+
+#[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+fn drop_pointer(event: wayland_drop::Pointer) -> ResultType<()> {
+    use hbb_common::anyhow::{anyhow, Context};
+    use wayland_drop::Pointer;
+
+    let mut en = ENIGO.lock().unwrap();
+    let mouse = en
+        .get_custom_mouse()
+        .as_mut()
+        .context("Wayland input is not ready")?;
+    match event {
+        Pointer::Move(x, y) if wayland_use_uinput() => {
+            let (x, y) = super::display_service::remap_wayland_uinput_coord(x, y);
+            mouse.mouse_move_to(x, y);
+        }
+        Pointer::Move(x, y) => mouse.mouse_move_to(x, y),
+        Pointer::Press => mouse
+            .mouse_down(MouseButton::Left)
+            .map_err(|e| anyhow!("Failed to press the mouse button: {e}"))?,
+        Pointer::Release => mouse.mouse_up(MouseButton::Left),
+    }
     Ok(())
 }
 

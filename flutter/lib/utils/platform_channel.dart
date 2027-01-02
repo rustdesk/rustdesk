@@ -20,6 +20,12 @@ class RdPlatformChannel {
   final MethodChannel _windowChannel =
       MethodChannel("org.rustdesk.rustdesk/window");
 
+  Future<void> setFileDropEnabled(bool enabled) =>
+      _windowChannel.invokeMethod<void>("setFileDropEnabled", enabled);
+
+  Future<void> registerFileDrop() =>
+      _hostMethodChannel.invokeMethod<void>("registerFileDrop");
+
   /// Let this sub-window inhibit compositor shortcuts on Wayland while it has
   /// focus.
   Future<void> enableShortcutsInhibit() async {

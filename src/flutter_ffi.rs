@@ -953,6 +953,21 @@ pub fn session_input_os_password(session_id: SessionID, value: String) {
 }
 
 // File Action
+pub fn session_drop_files(session_id: SessionID, paths: Vec<String>, point: Vec<i32>) {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        use crate::client::{Data, Interface};
+
+        let [x, y] = point.as_slice() else {
+            log::error!("Invalid file drop coordinates");
+            return;
+        };
+        if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+            session.send(Data::DropFiles(paths, *x, *y));
+        }
+    }
+}
+
 pub fn session_read_remote_dir(session_id: SessionID, path: String, include_hidden: bool) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.read_remote_dir(path, include_hidden);
@@ -3289,6 +3304,21 @@ pub fn main_set_common(_key: String, _value: String) {
 
 pub fn session_set_common(session_id: SessionID, key: String, value: String) {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        if key == "cancel-file-drop" {
+            use crate::client::{Data, Interface};
+            use base::{file_drop::packet, message_proto::file_drop::Union};
+
+            let Ok(id) = value.parse() else {
+                log::error!("Invalid file drop ID");
+                return;
+            };
+            s.send(Data::Message(packet(
+                id,
+                Union::Error("File drop cancelled".into()),
+            )));
+            return;
+        }
         if key == "continue-insecure-connection"
         {
             s.continue_insecure_connection(value == "Y");

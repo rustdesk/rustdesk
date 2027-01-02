@@ -1,3 +1,7 @@
+#[cfg(any(test, all(unix, feature = "unix-file-copy-paste")))]
+mod drop_tree;
+#[cfg(any(windows, feature = "unix-file-copy-paste"))]
+pub mod file_drop;
 #[cfg(target_os = "windows")]
 pub mod windows;
 #[cfg(target_os = "windows")]

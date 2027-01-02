@@ -17,6 +17,7 @@
 #include <optional>
 #include <memory>
 
+#include "file_drop_target.h"
 #include "win32_desktop.h"
 
 namespace {
@@ -104,10 +105,17 @@ void RegisterWindowChannel(flutter::FlutterViewController* controller) {
   // The view gets its top-level window later, so look that up on each call.
   HWND view = controller->view()->GetNativeWindow();
   channel.SetMethodCallHandler(
-      [view](const flutter::MethodCall<>& call,
+      [view, messenger = controller->engine()->messenger()](const flutter::MethodCall<>& call,
              std::unique_ptr<flutter::MethodResult<>> result) {
         if (call.method_name() == "raise") {
           RaiseWithoutActivating(GetAncestor(view, GA_ROOT));
+          result->Success();
+        } else if (call.method_name() == "setFileDropEnabled") {
+          const auto enabled = std::get_if<bool>(call.arguments());
+          if (!enabled || !SetFileDropEnabled(view, messenger, *enabled)) {
+            result->Error("file_drop", "Could not configure file drops");
+            return;
+          }
           result->Success();
         } else {
           result->NotImplemented();

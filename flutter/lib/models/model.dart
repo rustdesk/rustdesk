@@ -748,6 +748,8 @@ class FfiModel with ChangeNotifier {
     final v = evt['v'];
     if (k == kOptionToggleViewOnly) {
       setViewOnly(peer, v as bool);
+    } else if (k == kOptionEnableFileCopyPaste) {
+      notifyListeners();
     } else if (k == 'keyboard_mode') {
       parent.target?.inputModel.updateKeyboardMode();
     } else if (k == 'input_source') {
@@ -966,6 +968,25 @@ class FfiModel with ChangeNotifier {
       reconnect(dialogManager, sessionId, false);
     } else if (type == 'wait-remote-accept-nook') {
       showWaitAcceptDialog(sessionId, type, title, text, dialogManager);
+    } else if (type == 'file-drop-busy') {
+      dialogManager.dismissAll();
+      dialogManager.show((setState, close, context) {
+        void stop() {
+          close();
+          bind.sessionSetCommon(
+              sessionId: sessionId, key: 'cancel-file-drop', value: link);
+        }
+
+        return CustomAlertDialog(
+          content: msgboxContent('custom-error', title, text),
+          actions: [
+            dialogButton('Continue', onPressed: close, isOutline: true),
+            dialogButton('Stop', onPressed: stop),
+          ],
+          onSubmit: stop,
+          onCancel: close,
+        );
+      });
     } else if (type == 'on-uac' || type == 'on-foreground-elevated') {
       showOnBlockDialog(sessionId, type, title, text, dialogManager);
     } else if (type == 'wait-uac') {

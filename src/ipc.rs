@@ -405,6 +405,12 @@ pub enum Data {
     SyncConfig(Option<Box<(Config, Config2)>>),
     #[cfg(target_os = "windows")]
     ClipboardFile(ClipboardFile),
+    #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+    FileDrop {
+        // Server to CM only. The serialized FileDrop follows in a raw frame.
+        #[serde(skip)]
+        payload: bytes::Bytes,
+    },
     ClipboardFileEnabled(bool),
     #[cfg(target_os = "windows")]
     ClipboardNonFile(Option<(String, Vec<ClipboardNonFile>)>),

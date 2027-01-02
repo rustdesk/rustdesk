@@ -585,6 +585,14 @@ class RustdeskImpl {
         ]));
   }
 
+  Future<void> sessionDropFiles(
+      {required UuidValue sessionId,
+      required List<String> paths,
+      required Int32List point,
+      dynamic hint}) async {
+    throw UnsupportedError('File drops require the desktop client');
+  }
+
   Future<void> sessionSendFiles(
       {required UuidValue sessionId,
       required int actId,

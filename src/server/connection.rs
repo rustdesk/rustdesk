@@ -398,6 +398,8 @@ pub struct Connection<'a> {
     port_forward_mux: Option<super::port_forward_mux::PortForwardMux>,
     port_forward_address: String,
     tx_to_cm: mpsc::UnboundedSender<ipc::Data>,
+    #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+    file_drop: clipboard::platform::file_drop::Target,
     authorized: bool,
     // The place among the unauthorized connections; given back at authorization.
     unauthorized_id: Option<UnauthorizedID>,
@@ -647,6 +649,8 @@ impl Connection<'_> {
             port_forward_mux: None,
             port_forward_address: "".to_owned(),
             tx_to_cm,
+            #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+            file_drop: Default::default(),
             authorized: false,
             unauthorized_id: Some(unauthorized),
             keyboard: Self::permission(keys::OPTION_ENABLE_KEYBOARD, &control_permissions),
@@ -1531,6 +1535,10 @@ impl Connection<'_> {
     }
 
     async fn send_permission(&mut self, permission: Permission, enabled: bool) {
+        #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+        if !enabled && matches!(permission, Permission::File | Permission::Keyboard) {
+            self.file_drop.cancel();
+        }
         let mut misc = Misc::new();
         misc.set_permission_info(PermissionInfo {
             permission: permission.into(),
@@ -2164,6 +2172,9 @@ impl Connection<'_> {
                 || (is_unix_and_peer_supported
                     && (!is_both_macos || is_peer_support_paste_if_macos));
             platform_additions.insert("has_file_clipboard".into(), json!(has_file_clipboard));
+            if self.is_remote() && Self::supports_file_drop() {
+                platform_additions.insert("has_file_drop".into(), json!(true));
+            }
         }
 
         #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -2541,6 +2552,79 @@ impl Connection<'_> {
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     fn file_transfer_enabled(&self) -> bool {
         self.file && self.enable_file_transfer
+    }
+
+    #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+    fn supports_file_drop() -> bool {
+        #[cfg(target_os = "linux")]
+        return std::path::Path::new("/dev/fuse").exists()
+            && (crate::platform::linux::is_x11()
+                || (!crate::platform::is_root() && wayland_drop::supported()));
+        #[cfg(not(target_os = "linux"))]
+        true
+    }
+
+    #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+    fn forward_file_drop(&mut self, mut request: FileDrop) -> ResultType<()> {
+        use base::message_proto::file_drop::Union;
+        use hbb_common::protobuf::Message as _;
+
+        if !self.authorized
+            || !self.is_remote()
+            || !self.peer_keyboard_enabled()
+            || !self.file_transfer_enabled()
+        {
+            bail!("Permission denied");
+        }
+        match &mut request.union {
+            Some(Union::Start(start)) => {
+                if !Self::supports_file_drop() {
+                    bail!("File drop requires FUSE and an X11 or Wayland desktop");
+                }
+                if start.files.is_empty() || start.files.len() > base::file_drop::MAX_ENTRIES {
+                    bail!("Invalid file count");
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    (start.x, start.y) = self.retina.drop_point(start, self.display_idx);
+                }
+                self.post_file_audit(
+                    FileAuditType::RemoteReceive,
+                    "",
+                    start
+                        .files
+                        .iter()
+                        .map(|f| (f.name.clone(), f.size as i64))
+                        .collect(),
+                    json!({}),
+                );
+            }
+            Some(Union::Data(bytes)) if bytes.len() <= base::file_drop::MAX_READ as usize => {}
+            Some(Union::Error(_)) => {}
+            _ => bail!("Invalid file drop message"),
+        }
+        // On Wayland only the server owns the session's authorized pointer.
+        #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+        if !crate::platform::linux::is_x11() {
+            return self.receive_wayland_drop(request);
+        }
+        self.tx_to_cm.send(ipc::Data::FileDrop {
+            payload: request.write_to_bytes()?.into(),
+        })?;
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+    fn receive_wayland_drop(&mut self, request: FileDrop) -> ResultType<()> {
+        let tx = self.inner.tx.clone().context("File drop session closed")?;
+        self.file_drop.wayland_drop = Some(wayland_drop::drop_files);
+        self.file_drop.receive(
+            request,
+            Box::new(move |msg| {
+                tx.send((Instant::now(), Arc::new(msg)))?;
+                Ok(())
+            }),
+        )
     }
 
     #[cfg(feature = "unix-file-copy-paste")]
@@ -3640,6 +3724,14 @@ impl Connection<'_> {
                         update_clipboard(_mcb.clipboards, ClipboardSide::Host);
                         #[cfg(target_os = "android")]
                         crate::clipboard::handle_msg_multi_clipboards(_mcb);
+                    }
+                }
+                #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+                Some(message::Union::FileDrop(request)) => {
+                    let id = request.id;
+                    if let Err(error) = self.forward_file_drop(request) {
+                        let reply = file_drop::Union::Error(error.to_string());
+                        self.send(base::file_drop::packet(id, reply)).await;
                     }
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -5277,7 +5369,6 @@ impl Connection<'_> {
         if let Ok(q) = o.enable_file_transfer.enum_value() {
             if q != BoolOption::NotSet {
                 self.enable_file_transfer = q == BoolOption::Yes;
-                #[cfg(target_os = "windows")]
                 self.send_to_cm(ipc::Data::ClipboardFileEnabled(
                     self.file_transfer_enabled(),
                 ));
@@ -5329,6 +5420,10 @@ impl Connection<'_> {
                     );
                 }
             }
+        }
+        #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+        if !self.file_transfer_enabled() || !self.peer_keyboard_enabled() {
+            self.file_drop.cancel();
         }
         // For compatibility with old versions ( < 1.2.4 ).
         if hbb_common::get_version_number(&self.lr.version)
@@ -6528,6 +6623,7 @@ impl Connection<'_> {
             Some(message::Union::Clipboard(_)) => "clipboard",
             Some(message::Union::FileAction(_)) => "file_action",
             Some(message::Union::FileResponse(_)) => "file_response",
+            Some(message::Union::FileDrop(_)) => "file_drop",
             Some(message::Union::VoiceCallRequest(_)) => "voice_call_request",
             Some(message::Union::VoiceCallResponse(_)) => "voice_call_response",
             Some(message::Union::MultiClipboards(_)) => "multi_clipboards",
@@ -6848,6 +6944,12 @@ async fn start_ipc(
             res = rx_to_cm.recv() => {
                 match res {
                     Some(data) => {
+                        #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+                        if let Data::FileDrop { payload } = data {
+                            stream.send(&Data::FileDrop { payload: bytes::Bytes::new() }).await?;
+                            stream.send_raw(payload).await?;
+                            continue;
+                        }
                         if let Data::FS(ipc::FS::WriteBlock{id,
                             file_num,
                             data,
@@ -7136,6 +7238,17 @@ struct Retina {
 
 #[cfg(target_os = "macos")]
 impl Retina {
+    #[cfg(feature = "unix-file-copy-paste")]
+    fn drop_point(&mut self, start: &FileDropStart, current: usize) -> (i32, i32) {
+        let mut point = MouseEvent {
+            x: start.x,
+            y: start.y,
+            ..Default::default()
+        };
+        self.on_mouse_event(&mut point, current);
+        (point.x, point.y)
+    }
+
     #[inline]
     fn set_displays(&mut self, displays: &Vec<DisplayInfo>) {
         self.displays = displays.clone();
@@ -8069,6 +8182,15 @@ mod test {
         retina.on_mouse_event(&mut mouse, 0);
         assert_eq!(mouse.x, 260);
         assert_eq!(mouse.y, 260);
+        #[cfg(feature = "unix-file-copy-paste")]
+        {
+            let start = FileDropStart {
+                x: 510,
+                y: 510,
+                ..Default::default()
+            };
+            assert_eq!(retina.drop_point(&start, 0), (mouse.x, mouse.y));
+        }
         let pos = CursorPosition {
             x: 260,
             y: 260,

@@ -73,7 +73,6 @@ class MainFlutterWindow: NSWindow {
             // DesktopLifecyclePlugin.register(with: controller.registrar(forPlugin: "DesktopLifecyclePlugin"))
             // Note: copy below from above RegisterGeneratedPlugins
             self.setMethodHandler(registrar: controller.registrar(forPlugin: "RustDeskPlugin"))
-            DesktopDropPlugin.register(with: controller.registrar(forPlugin: "DesktopDropPlugin"))
             DeviceInfoPlusMacosPlugin.register(with: controller.registrar(forPlugin: "DeviceInfoPlusMacosPlugin"))
             FlutterCustomCursorPlugin.register(with: controller.registrar(forPlugin: "FlutterCustomCursorPlugin"))
             FPPPackageInfoPlusPlugin.register(with: controller.registrar(forPlugin: "FPPPackageInfoPlusPlugin"))
@@ -203,6 +202,26 @@ class MainFlutterWindow: NSWindow {
         channel.setMethodCallHandler({
             (call, result) -> Void in
                 switch call.method {
+                case "registerFileDrop":
+                    guard let app = NSApp.delegate as? FlutterAppDelegate,
+                          let window = registrar.view?.window,
+                          let controller = window.contentViewController as? FlutterViewController else {
+                        result(FlutterError(code: "file_drop", message: "Missing Flutter window", details: nil))
+                        return
+                    }
+                    // desktop_drop 0.4.4 installs its view on mainFlutterWindow, ignoring the registrar's view.
+                    let mainWindow = app.mainFlutterWindow
+                    app.mainFlutterWindow = window
+                    DesktopDropPlugin.register(with: controller.registrar(forPlugin: "DesktopDropPlugin"))
+                    app.mainFlutterWindow = mainWindow
+                    guard let dropView = controller.view.subviews.last,
+                          dropView.registeredDraggedTypes.contains(.fileURL) else {
+                        result(FlutterError(code: "file_drop", message: "Missing file drop view", details: nil))
+                        return
+                    }
+                    // AppKit still delivers drops behind FlutterView, which must receive the mouse clicks.
+                    controller.view.addSubview(dropView, positioned: .below, relativeTo: nil)
+                    result(nil)
                 case "setWindowTheme":
                     let arg = call.arguments as! [String: Any]
                     let themeName = arg["themeName"] as? String

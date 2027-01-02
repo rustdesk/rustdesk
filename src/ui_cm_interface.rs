@@ -163,7 +163,9 @@ struct IpcTaskRunner<T: InvokeUiCM> {
     close: bool,
     running: bool,
     conn_id: i32,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+    keyboard_enabled: bool,
+    #[cfg(any(windows, feature = "unix-file-copy-paste"))]
     file_transfer_enabled: bool,
     #[cfg(target_os = "windows")]
     file_transfer_enabled_peer: bool,
@@ -276,7 +278,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
     }
 
     #[inline]
-    #[cfg(target_os = "windows")]
+    #[cfg(any(windows, feature = "unix-file-copy-paste"))]
     fn is_authorized(&self, id: i32) -> bool {
         CLIENTS
             .read()
@@ -489,6 +491,33 @@ pub fn switch_back(id: i32) {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl<T: InvokeUiCM> IpcTaskRunner<T> {
+    #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+    async fn receive_file_drop(
+        &mut self,
+        target: &mut clipboard::platform::file_drop::Target,
+        authorized: bool,
+    ) -> ResultType<()> {
+        let bytes = self.stream.next_raw().await?.freeze();
+        let request = FileDrop::parse_from_tokio_bytes(&bytes)?;
+        let id = request.id;
+        let tx = self.tx.clone();
+        let send = move |msg: Message| {
+            tx.send(Data::RawMessage(msg.write_to_bytes()?))?;
+            Ok(())
+        };
+        // A drop may already be in transit when the user revokes permission.
+        let result = if authorized && self.keyboard_enabled && self.file_transfer_enabled {
+            target.receive(request, Box::new(send))
+        } else {
+            Err(hbb_common::anyhow::anyhow!("Permission denied"))
+        };
+        if let Err(error) = result {
+            let reply = file_drop::Union::Error(error.to_string());
+            send_raw(base::file_drop::packet(id, reply), &self.tx);
+        }
+        Ok(())
+    }
+
     async fn run(&mut self) {
         use hbb_common::config::LocalConfig;
         use hbb_common::tokio::time::{self, Duration, Instant};
@@ -502,8 +531,10 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
         let mut file_timer = crate::rustdesk_interval(time::interval(MILLI5));
         let mut last_progress = Instant::now();
 
-        #[cfg(target_os = "windows")]
+        #[cfg(any(windows, feature = "unix-file-copy-paste"))]
         let is_authorized = self.cm.is_authorized(self.conn_id);
+        #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+        let mut drop_target = clipboard::platform::file_drop::Target::default();
 
         #[cfg(target_os = "windows")]
         let rx_clip_holder;
@@ -569,8 +600,9 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     log::debug!("conn_id: {}", id);
                                     self.cm.add_connection(id, is_file_transfer, is_view_camera, is_terminal, port_forward, peer_id, name, avatar, authorized, keyboard, clipboard, audio, file, restart, recording, block_input, privacy_mode, from_switch, self.tx.clone());
                                     self.conn_id = id;
-                                    #[cfg(target_os = "windows")]
+                                    #[cfg(any(windows, feature = "unix-file-copy-paste"))]
                                     {
+                                        self.keyboard_enabled = keyboard;
                                         self.file_transfer_enabled = _file_transfer_enabled;
                                     }
                                     self.attaching = None;
@@ -640,6 +672,13 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                 Data::FileTransferLog((action, log)) => {
                                     self.cm.ui_handler.file_transfer_log(&action, &log);
                                 }
+                                #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+                                Data::FileDrop { .. } => {
+                                    if let Err(error) = self.receive_file_drop(&mut drop_target, is_authorized).await {
+                                        log::error!("File drop IPC failed: {error}");
+                                        break;
+                                    }
+                                }
                                 #[cfg(target_os = "windows")]
                                 Data::ClipboardFile(_clip) => {
                                     let is_stopping_allowed = _clip.is_beginning_message();
@@ -667,6 +706,10 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     #[cfg(target_os = "windows")]
                                     {
                                         self.file_transfer_enabled_peer = _enabled;
+                                    }
+                                    #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+                                    if !_enabled {
+                                        drop_target.cancel();
                                     }
                                 }
                                 Data::Theme(dark) => {
@@ -768,9 +811,15 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                     }
                     match &data {
                         Data::SwitchPermission{name: _name, enabled: _enabled} => {
-                            #[cfg(target_os = "windows")]
+                            #[cfg(any(windows, feature = "unix-file-copy-paste"))]
                             if _name == "file" {
                                 self.file_transfer_enabled = *_enabled;
+                            } else if _name == "keyboard" {
+                                self.keyboard_enabled = *_enabled;
+                            }
+                            #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+                            if !*_enabled && (_name == "file" || _name == "keyboard") {
+                                drop_target.cancel();
                             }
                         }
                         Data::Authorize => {
@@ -844,7 +893,9 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
             close: true,
             running: true,
             conn_id: 0,
-            #[cfg(target_os = "windows")]
+            #[cfg(any(windows, feature = "unix-file-copy-paste"))]
+            keyboard_enabled: false,
+            #[cfg(any(windows, feature = "unix-file-copy-paste"))]
             file_transfer_enabled: false,
             #[cfg(target_os = "windows")]
             file_transfer_enabled_peer: false,
@@ -940,6 +991,9 @@ async fn accept_sessions<T: InvokeUiCM>(
             Some(reply) = rx_stop.recv() => {
                 let idle = std::sync::Arc::strong_count(&attaching) == 1
                     && CLIENTS.read().unwrap().values().all(|c| c.disconnected);
+                // The last X11 connection can close before its FUSE worker has unmounted.
+                #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+                let idle = idle && !clipboard::platform::file_drop::drop_in_progress();
                 if idle {
                     drop(incoming);
                     reply.send(true).ok();

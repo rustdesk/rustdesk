@@ -5118,6 +5118,10 @@ pub enum Data {
     RejectInsecureConnection,
     Login((String, String, String, bool)),
     Message(Message),
+    #[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+    DropFiles(Vec<String>, i32, i32),
+    #[cfg(all(feature = "flutter", any(windows, target_os = "linux", target_os = "macos")))]
+    DropFailed(u64, String),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     InitialClipboard(usize, Option<Message>),
     SendFiles((i32, JobType, String, String, i32, bool, bool)),

@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/gestures.dart' show HitTestResult;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
@@ -21,6 +24,7 @@ import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../utils/image.dart';
+import '../../utils/platform_channel.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
@@ -132,6 +136,7 @@ class _RemotePageState extends State<RemotePage>
 
   late FFI _ffi;
   Worker? _waylandKeyboardModeWorker;
+  Worker? _fileDropWorker;
   bool _waylandKeyboardModeNormalized = false;
   bool _waylandKeyboardModeNormalizing = false;
 
@@ -222,6 +227,15 @@ class _RemotePageState extends State<RemotePage>
     // }
 
     _blockableOverlayState.applyFfi(_ffi);
+    if (isWindows) {
+      _ffi.ffiModel.addListener(_syncWindowsFileDrop);
+      _fileDropWorker = everAll([
+        if (widget.tabController != null) widget.tabController!.state,
+        _ffi.ffiModel.waitForFirstImage,
+        _ffi.inputModel.relativeMouseMode,
+      ], (_) => _syncWindowsFileDrop());
+      _syncWindowsFileDrop();
+    }
     // Call onSelected in post frame callback, since we cannot guarantee that the callback will not call setState.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       widget.tabController?.onSelected?.call(widget.id);
@@ -659,6 +673,10 @@ class _RemotePageState extends State<RemotePage>
   @override
   Future<void> dispose() async {
     final closeSession = closeSessionOnDispose.remove(widget.id) ?? true;
+    if (isWindows) {
+      _fileDropWorker?.dispose();
+      _ffi.ffiModel.removeListener(_syncWindowsFileDrop);
+    }
 
     // https://github.com/flutter/flutter/issues/64935
     if (isMacOS) {
@@ -964,6 +982,74 @@ class _RemotePageState extends State<RemotePage>
     );
   }
 
+  bool get _supportsFileDrop =>
+      !isWeb &&
+      isDesktop &&
+      _ffi.connType == ConnType.defaultConn &&
+      _ffi.ffiModel.pi.platformAdditions['has_file_drop'] == true;
+
+  bool get _allowsFileDrop {
+    final model = _ffi.ffiModel;
+    return _supportsFileDrop &&
+        !model.viewOnly &&
+        model.keyboard &&
+        model.permissions['file'] != false &&
+        !_ffi.inputModel.relativeMouseMode.value &&
+        bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: kOptionEnableFileCopyPaste);
+  }
+
+  void _syncWindowsFileDrop() {
+    if (!mounted || !_isSelectedTab) return;
+    final model = _ffi.ffiModel;
+    final enabled = model.pi.isSet.value &&
+        !model.waitForFirstImage.value &&
+        _allowsFileDrop;
+    unawaited(RdPlatformChannel.instance.setFileDropEnabled(enabled));
+  }
+
+  Widget _fileDropArea(Widget image) {
+    if (!_supportsFileDrop) return image;
+    return Builder(
+      builder: (context) => DropTarget(
+        onDragDone: (details) => _dropFiles(context, details),
+        child: Listener(behavior: HitTestBehavior.opaque, child: image),
+      ),
+    );
+  }
+
+  void _dropFiles(BuildContext context, DropDoneDetails details) {
+    final model = _ffi.ffiModel;
+    if (!_isSelectedTab ||
+        _blockableOverlayState.middleBlocked.value ||
+        details.files.isEmpty ||
+        !_allowsFileDrop) {
+      return;
+    }
+    // desktop_drop broadcasts to every mounted target, including covered tabs.
+    final location = details.globalPosition;
+    final hit = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(hit, location, View.of(context).viewId);
+    final canvas = context.findRenderObject();
+    if (!hit.path.any((entry) => entry.target == canvas)) return;
+    final point = _ffi.inputModel.handlePointerDevicePos(
+        kPointerEventKindMouse,
+        location.dx,
+        location.dy,
+        false,
+        kMouseEventTypeDown,
+        buttons: 0);
+    if (point == null ||
+        model.rect?.contains(Offset(point.x.toDouble(), point.y.toDouble())) !=
+            true) {
+      return;
+    }
+    bind.sessionDropFiles(
+        sessionId: sessionId,
+        paths: details.files.map((file) => file.path).toList(),
+        point: Int32List.fromList([point.x.toInt(), point.y.toInt()]));
+  }
+
   Widget getBodyForDesktop(BuildContext context) {
     var paints = <Widget>[
       MouseRegion(
@@ -983,7 +1069,7 @@ class _RemotePageState extends State<RemotePage>
                   ? Container(color: Colors.transparent)
                   : Obx(() {
                       _ffi.textureModel.updateCurrentDisplay(peerDisplay.value);
-                      return ImagePaint(
+                      return _fileDropArea(ImagePaint(
                         id: widget.id,
                         zoomCursor: _zoomCursor,
                         cursorOverImage: _cursorOverImage,
@@ -993,7 +1079,7 @@ class _RemotePageState extends State<RemotePage>
                             _buildRawTouchAndPointerRegion(
                                 child, enterView, leaveView),
                         ffi: _ffi,
-                      );
+                      ));
                     }),
             );
           }),

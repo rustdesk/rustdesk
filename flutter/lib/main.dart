@@ -206,6 +206,7 @@ void runMultiWindow(
     case kAppTypeDesktopRemote:
       draggablePositions.load();
       RdPlatformChannel.instance.enableShortcutsInhibit();
+      if (isMacOS) unawaited(RdPlatformChannel.instance.registerFileDrop());
       widget = DesktopRemoteScreen(
         params: argument,
       );

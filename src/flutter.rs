@@ -1994,6 +1994,12 @@ pub fn try_sync_peer_option(
     key: &str,
     _value: Option<serde_json::Value>,
 ) {
+    #[cfg(windows)]
+    if key == keys::OPTION_ENABLE_FILE_COPY_PASTE {
+        // All views of this session, including the one toggling it, update their OLE target.
+        session.push_event("sync_peer_option", &[("k", json!(key))], &[]);
+        return;
+    }
     let mut event = Vec::new();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if key == "view-only" {
