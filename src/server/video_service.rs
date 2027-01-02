@@ -1447,6 +1447,21 @@ fn try_broadcast_display_changed(
     Ok(())
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn monitor_resolutions(display: &DisplayInfo) -> Vec<Resolution> {
+    if display.name.is_empty() {
+        return vec![];
+    }
+    #[cfg(all(target_os = "linux", feature = "drm"))]
+    if crate::platform::linux::drm_capture_enabled()
+        && !crate::platform::linux::display_server_forced_x11()
+        && crate::platform::linux::is_login_screen_wayland()
+    {
+        return crate::platform::linux::drm_login_resolutions(display);
+    }
+    crate::platform::resolutions(&display.name)
+}
+
 pub fn make_display_changed_msg(
     display_idx: usize,
     opt_display: Option<DisplayInfo>,
@@ -1475,13 +1490,7 @@ pub fn make_display_changed_msg(
         #[cfg(not(target_os = "android"))]
         resolutions: Some(SupportedResolutions {
             resolutions: match source {
-                VideoSource::Monitor => {
-                    if display.name.is_empty() {
-                        vec![]
-                    } else {
-                        crate::platform::resolutions(&display.name)
-                    }
-                }
+                VideoSource::Monitor => monitor_resolutions(&display),
                 VideoSource::Camera => camera::Cameras::get_camera_resolution(display_idx)
                     .ok()
                     .into_iter()

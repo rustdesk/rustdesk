@@ -2345,7 +2345,7 @@ impl Connection<'_> {
                             resolutions: pi
                                 .displays
                                 .get(self.display_idx)
-                                .map(|d| crate::platform::resolutions(&d.name))
+                                .map(|d| super::video_service::monitor_resolutions(d))
                                 .unwrap_or(vec![]),
                             ..Default::default()
                         })

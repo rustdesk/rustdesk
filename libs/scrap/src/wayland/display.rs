@@ -2,8 +2,14 @@ use hbb_common::regex::Regex;
 use lazy_static::lazy_static;
 use std::sync::Mutex;
 use std::{
+    io::{ErrorKind, Read},
+    os::unix::io::AsRawFd,
     process::{Command, Output, Stdio},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 use tracing::warn;
@@ -18,6 +24,7 @@ static MISSING_LOGICAL_SIZE_WARNED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(1000);
+const READER_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 // drm builds only: an unnamed-endpoint failure there forks the probe child, and the pollers
 // turn every few hundred milliseconds. Every other failure is one cheap in-process error.
@@ -40,47 +47,179 @@ pub struct Displays {
 // `kscreen-doctor -o` is known to hang when:
 // 1. On Archlinux, Both GNOME and KDE Plasma are installed.
 // 2. Run this command in a GNOME session.
+struct Reader {
+    stop: Arc<AtomicBool>,
+    handle: JoinHandle<std::io::Result<Vec<u8>>>,
+}
+
+fn spawn_reader<R: Read + AsRawFd + Send + 'static>(mut pipe: R, label: &str) -> Reader {
+    let fd = pipe.as_raw_fd();
+    unsafe {
+        let flags = hbb_common::libc::fcntl(fd, hbb_common::libc::F_GETFL);
+        if flags < 0 {
+            warn!(
+                "Failed to query pipe flags for '{}': {}",
+                label,
+                std::io::Error::last_os_error()
+            );
+        } else if hbb_common::libc::fcntl(
+            fd,
+            hbb_common::libc::F_SETFL,
+            flags | hbb_common::libc::O_NONBLOCK,
+        ) < 0
+        {
+            warn!(
+                "Failed to set pipe nonblocking for '{}': {}",
+                label,
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop.clone();
+    // The nonblocking reader polls `stop`, so a timed-out collector can always join it and
+    // close the pipe instead of leaking a thread and descriptor behind a surviving writer.
+    let handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            if stop_flag.load(Ordering::Acquire) {
+                break;
+            }
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(buf)
+    });
+    Reader { stop, handle }
+}
+
+fn collect_reader(
+    reader: Option<Reader>,
+    label: &str,
+    stream: &str,
+    deadline: Instant,
+) -> Option<Vec<u8>> {
+    let Some(reader) = reader else {
+        return Some(Vec::new());
+    };
+    while !reader.handle.is_finished() {
+        if Instant::now() >= deadline {
+            reader.stop.store(true, Ordering::Release);
+            let _ = reader.handle.join();
+            warn!("Timed out collecting {} of '{}'", stream, label);
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    match reader.handle.join() {
+        Ok(Ok(buf)) => Some(buf),
+        Ok(Err(err)) => {
+            warn!("Failed to read {} of '{}': {}", stream, label, err);
+            None
+        }
+        Err(_) => {
+            warn!("Reader thread for {} of '{}' panicked", stream, label);
+            None
+        }
+    }
+}
+
+fn finish_readers(
+    out: Option<Reader>,
+    err: Option<Reader>,
+    label: &str,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    let deadline = Instant::now() + READER_DRAIN_TIMEOUT;
+    let stdout = collect_reader(out, label, "stdout", deadline);
+    let stderr = collect_reader(err, label, "stderr", deadline);
+    Some((stdout?, stderr?))
+}
+
 fn run_with_timeout(
     program: &str,
     args: &[&str],
     timeout: Duration,
     label: &str,
+    report_failure: bool,
 ) -> Option<Output> {
+    use std::os::unix::process::CommandExt;
     let mut child = Command::new(program)
         .args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Own process group, so a timeout also kills any descendants that inherited the pipes.
+        .process_group(0)
         .spawn()
         .ok()?;
+    let child_pgid = child.id() as hbb_common::libc::pid_t;
+    let kill_group = || {
+        if unsafe { hbb_common::libc::kill(-child_pgid, hbb_common::libc::SIGKILL) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(hbb_common::libc::ESRCH) {
+                warn!("Failed to kill process group for '{}': {}", label, err);
+            }
+        }
+    };
+    // Drain both pipes while the child runs; otherwise a full pipe blocks it until the timeout.
+    let out_reader = child.stdout.take().map(|pipe| spawn_reader(pipe, label));
+    let err_reader = child.stderr.take().map(|pipe| spawn_reader(pipe, label));
 
     let start = Instant::now();
     loop {
         if let Ok(Some(_)) = child.try_wait() {
+            // The leader is already reaped here, so its numeric PGID may have been reused by an
+            // unrelated process group. Leave surviving writers to the bounded reader timeout.
             break;
         }
         if start.elapsed() >= timeout {
             warn!("{} command timed out after {:?}", label, timeout);
+            kill_group();
+            // The group signal normally takes the child too; target it separately in case it
+            // left its group, then reap it so the reader cleanup below cannot hang on it.
             if let Err(e) = child.kill() {
-                warn!("Failed to kill child process for '{}': {}", label, e);
+                if e.raw_os_error() != Some(hbb_common::libc::ESRCH) {
+                    warn!("Failed to kill child process for '{}': {}", label, e);
+                }
             }
             if let Err(e) = child.wait() {
                 warn!("Failed to wait for child process for '{}': {}", label, e);
             }
+            let _ = finish_readers(out_reader, err_reader, label);
             return None;
         }
         std::thread::sleep(Duration::from_millis(30));
     }
 
-    match child.wait_with_output() {
-        Ok(output) => {
-            if !output.status.success() {
-                warn!("{} command failed with status: {}", label, output.status);
-                return None;
-            }
-            Some(output)
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(err) => {
+            warn!("Failed to wait for child process for '{}': {}", label, err);
+            let _ = finish_readers(out_reader, err_reader, label);
+            return None;
         }
-        Err(_) => None,
+    };
+    let (stdout, stderr) = finish_readers(out_reader, err_reader, label)?;
+    let output = Output {
+        status,
+        stdout,
+        stderr,
+    };
+    if !output.status.success() {
+        if report_failure {
+            warn!("{} command failed with status: {}", label, output.status);
+        }
+        return None;
     }
+    Some(output)
 }
 
 // There are some limitations with xrandr method:
@@ -88,7 +227,7 @@ fn run_with_timeout(
 // 2. The distro may not have xrandr installed by default.
 // 3. xrandr may not report "primary" in its output. eg. openSUSE Leap 15.6 KDE Plasma.
 fn try_xrandr_primary() -> Option<String> {
-    let output = Command::new("xrandr").output().ok()?;
+    let output = run_with_timeout("xrandr", &[], COMMAND_TIMEOUT, "xrandr", false)?;
     if !output.status.success() {
         return None;
     }
@@ -114,6 +253,7 @@ fn try_kscreen_primary() -> Option<String> {
         &["-o"],
         COMMAND_TIMEOUT,
         "kscreen-doctor -o",
+        true,
     )?;
     if !output.status.success() {
         return None;
@@ -156,6 +296,7 @@ fn try_gdbus_primary() -> Option<String> {
         ],
         COMMAND_TIMEOUT,
         "gdbus DisplayConfig.GetCurrentState",
+        true,
     )?;
 
     if !output.status.success() {
@@ -515,6 +656,36 @@ fn map_axis(v: i32, base_origin: i32, base_extent: i32, live_origin: i32, live_e
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_with_timeout_drains_output_larger_than_a_pipe() {
+        let output = run_with_timeout(
+            "sh",
+            &["-c", "yes a | head -c 200000"],
+            Duration::from_secs(2),
+            "drain-test",
+            true,
+        )
+        .expect("command filling its stdout pipe must not time out");
+        assert_eq!(output.stdout.len(), 200000);
+    }
+
+    #[test]
+    fn run_with_timeout_kills_descendants_and_bounds_reader_cleanup() {
+        let start = Instant::now();
+        let output = run_with_timeout(
+            "sh",
+            &["-c", "sleep 10 & wait"],
+            Duration::from_millis(100),
+            "descendant-test",
+            true,
+        );
+        assert!(output.is_none());
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "a descendant holding the output pipe must not block reader cleanup"
+        );
+    }
 
     fn display(
         x: i32,
