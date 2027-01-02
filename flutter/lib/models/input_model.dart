@@ -1928,6 +1928,7 @@ class InputModel {
   void onPointDownImage(PointerDownEvent e) {
     debugPrint("onPointDownImage ${e.kind}");
     _stopFling = true;
+    if (isAndroid && e.kind == ui.PointerDeviceKind.unknown) return;
     if (isDesktop) _queryOtherWindowCoords = true;
     _remoteWindowCoords = [];
     _windowRect = null;
@@ -2038,6 +2039,11 @@ class InputModel {
     final mediaData = MediaQueryData.fromView(
         WidgetsBinding.instance.platformDispatcher.views.first);
     final adjustY = parent.target?.canvasModel.getAdjustY() ?? 0.0;
+    if (isAndroid) {
+      // On Android the pointer listener lives inside SafeArea, so localPosition
+      // already has the insets removed.
+      return Offset(event.localPosition.dx, event.localPosition.dy - adjustY);
+    }
     return Offset(
       event.localPosition.dx - mediaData.padding.left,
       event.localPosition.dy - mediaData.padding.top - adjustY,

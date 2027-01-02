@@ -564,15 +564,26 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   gFFI.canvasModel.updateViewStyle();
                                 });
                               }
+                              final body = isAndroid
+                                  ? RawPointerMouseRegion(
+                                      cursor: gFFI.ffiModel.keyboard
+                                          ? SystemMouseCursors.none
+                                          : MouseCursor.defer,
+                                      inputModel: inputModel,
+                                      child: RawTouchGestureDetectorRegion(
+                                        child: getBodyForMobile(),
+                                        ffi: gFFI,
+                                      ),
+                                    )
+                                  : (inputModel.isPhysicalMouse.value
+                                      ? getBodyForMobile()
+                                      : RawTouchGestureDetectorRegion(
+                                          child: getBodyForMobile(),
+                                          ffi: gFFI,
+                                        ));
                               return Container(
                                 color: MyTheme.canvasColor,
-                                child: withKeyHelpTools(
-                                    inputModel.isPhysicalMouse.value
-                                        ? getBodyForMobile()
-                                        : RawTouchGestureDetectorRegion(
-                                            child: getBodyForMobile(),
-                                            ffi: gFFI,
-                                          )),
+                                child: withKeyHelpTools(body),
                               );
                             }),
                           ),
@@ -589,17 +600,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);
+    // Disable RawKeyFocusScope before the connecting is established.
+    // The "Delete" key on the soft keyboard may be grabbed when inputting the password dialog.
+    final body = gFFI.ffiModel.pi.isSet.isTrue
+        ? RawKeyFocusScope(
+            focusNode: _physicalFocusNode,
+            inputModel: inputModel,
+            child: child)
+        : child;
+    if (isAndroid) return body;
     return RawPointerMouseRegion(
       cursor: ffiModel.keyboard ? SystemMouseCursors.none : MouseCursor.defer,
       inputModel: inputModel,
-      // Disable RawKeyFocusScope before the connecting is established.
-      // The "Delete" key on the soft keyboard may be grabbed when inputting the password dialog.
-      child: gFFI.ffiModel.pi.isSet.isTrue
-          ? RawKeyFocusScope(
-              focusNode: _physicalFocusNode,
-              inputModel: inputModel,
-              child: child)
-          : child,
+      child: body,
     );
   }
 
