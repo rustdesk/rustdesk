@@ -2525,8 +2525,9 @@ jobs:
         uses: rustdesk-org/arch-makepkg-action@04200739ed1d0bf6f2188b6736b26a767c57a7f9 # no release tag; commit 2026-05-26
         with:
           packages:
+          # -d: the image has no libpulse, and the bundle is already built.
           scripts: |
-            cd res && HBB=`pwd`/.. FLUTTER=1 makepkg -f
+            cd res && HBB=`pwd`/.. FLUTTER=1 makepkg -fd
 
       # PKGBUILD skips libdrmtap when it finds none, so check the package like the deb and the rpms.
       - name: Check the archlinux package carries libdrmtap
