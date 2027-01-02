@@ -62,6 +62,7 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
   final FFI ffi;
   final bool isCamera;
+  final VoidCallback? onBeforeSingleTap;
   late final InputModel inputModel = ffi.inputModel;
   late final FfiModel ffiModel = ffi.ffiModel;
 
@@ -69,6 +70,7 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
     required this.child,
     required this.ffi,
     this.isCamera = false,
+    this.onBeforeSingleTap,
   });
 
   @override
@@ -169,6 +171,7 @@ class _RawTouchGestureDetectorRegionState
       if (isMoved) {
         // If pan already handled 'down', don't send it again.
         if (lastTapDownDetails != null && !_touchModePanStarted) {
+          widget.onBeforeSingleTap?.call();
           await inputModel.tapDown(MouseButtons.left);
         }
         await inputModel.tapUp(MouseButtons.left);
@@ -192,6 +195,7 @@ class _RawTouchGestureDetectorRegionState
         return;
       }
       // Mobile, "Mouse mode"
+      widget.onBeforeSingleTap?.call();
       await inputModel.tap(MouseButtons.left);
     }
   }
