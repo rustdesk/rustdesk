@@ -83,7 +83,7 @@ fn open_pipe(path: &str) -> io::Result<ConnectionClient> {
 /// Authenticates a main/service pipe before exposing it for application data.
 /// All accepted pipes need a restricted DACL. Service pipes require SYSTEM
 /// ownership; main IPC also accepts same-user servers with a matching session
-/// and executable, and no lower elevation than the client.
+/// and executable, and no lower elevation or integrity level than the client.
 /// The caller must enforce the timeout, including retries while all instances are busy.
 pub(super) async fn connect(path: &str, postfix: &str) -> ResultType<ConnectionClient> {
     let client = loop {
@@ -128,6 +128,9 @@ fn ensure_server(client: &ConnectionClient, require_system: bool) -> ResultType<
     }
     super::ipc_auth::ensure_peer_executable_matches_current_by_pid_opt(Some(pid), "")?;
     if platform::is_elevated(None)? && !platform::is_elevated(Some(pid))? {
+        bail!("IPC server is less privileged than the client");
+    }
+    if platform::integrity_level(Some(pid))? < platform::integrity_level(None)? {
         bail!("IPC server is less privileged than the client");
     }
     Ok(())
