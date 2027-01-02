@@ -68,7 +68,6 @@ impl Offer {
                 "Duplicate Windows file name"
             );
             let metadata = path.symlink_metadata()?;
-            check_type(&metadata)?;
             if metadata.is_dir() {
                 start.files.push(FileEntry {
                     name: name.clone(),
@@ -83,6 +82,8 @@ impl Offer {
                     pending.push((child?.path(), name.clone()));
                 }
             } else {
+                // On Windows this rejects links and junctions but allows cloud placeholders.
+                ensure!(metadata.is_file(), "Unsupported file type");
                 let source = Source::open(path)?;
                 start.files.push(FileEntry {
                     name,
@@ -142,23 +143,6 @@ fn relative_name(parent: &str, path: &Path) -> Result<String> {
     Ok(name)
 }
 
-fn check_type(metadata: &Metadata) -> Result<()> {
-    ensure!(
-        metadata.is_dir() || metadata.is_file(),
-        "Unsupported file type"
-    );
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use winapi::um::winnt::FILE_ATTRIBUTE_REPARSE_POINT;
-        ensure!(
-            metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-            "Unsupported reparse point"
-        );
-    }
-    Ok(())
-}
-
 impl Source {
     fn open_file(path: &Path) -> std::io::Result<File> {
         let mut options = OpenOptions::new();
@@ -179,7 +163,6 @@ impl Source {
     fn open(path: PathBuf) -> Result<Self> {
         let file = Self::open_file(&path)?;
         let metadata = file.metadata()?;
-        check_type(&metadata)?;
         ensure!(metadata.is_file(), "Expected a regular file");
         Ok(Self {
             #[cfg(windows)]
