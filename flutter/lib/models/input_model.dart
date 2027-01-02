@@ -412,6 +412,16 @@ class InputModel {
 
   // trackpad
   var _trackpadLastDelta = Offset.zero;
+
+  bool get _isAndroidTrackpadPan =>
+      isAndroid && peerPlatform == kPeerPlatformAndroid;
+  bool _androidTrackpadActive = false;
+  Offset _androidTrackpadStart = Offset.zero;
+  bool _androidPanZoomBlocked = false;
+  bool _androidPanOpen = false;
+  Point<double>? _androidPanPos;
+  Future<void> _androidPanChain = Future.value();
+  int _androidPanGeneration = 0;
   var _stopFling = true;
   var _fling = false;
   Timer? _flingTimer;
@@ -441,6 +451,7 @@ class InputModel {
   // mouse
   final isPhysicalMouse = false.obs;
   int _lastButtons = 0;
+  int _forwardedMouseButtons = 0;
   int _pressedMouseButtons = 0;
   Offset lastMousePos = Offset.zero;
   int _lastWheelTsUs = 0;
@@ -1507,6 +1518,39 @@ class InputModel {
     await _sendMouseUnchecked(type, button);
   }
 
+  void _recordForwardedMouseButton(Object? type, Object? buttons) {
+    if (!isAndroid) return;
+    if (buttons is! int || mouseButtonsToPeer(buttons).isEmpty) return;
+    if (type == _kMouseEventDown || type == kMouseEventTypeDown) {
+      _forwardedMouseButtons |= buttons;
+    } else if (type == _kMouseEventUp || type == kMouseEventTypeUp) {
+      _forwardedMouseButtons &= ~buttons;
+    }
+  }
+
+  /// Release buttons forwarded before a touch sequence stole the mouse stream.
+  Future<void> releaseHeldMouseButtons() async {
+    if (!isAndroid || isViewCamera) return;
+    final pressed = _forwardedMouseButtons;
+    _forwardedMouseButtons = 0;
+    _lastButtons = 0;
+    if (pressed == 0) return;
+    for (final bit in [
+      kPrimaryMouseButton,
+      kSecondaryMouseButton,
+      kMiddleMouseButton,
+      kBackMouseButton,
+      kForwardMouseButton,
+    ]) {
+      if (pressed & bit == 0) continue;
+      final buttons = mouseButtonsToPeer(bit);
+      if (buttons.isEmpty) continue;
+      await bind.sessionSendMouse(
+          sessionId: sessionId,
+          msg: json.encode(modify({'type': 'up', 'buttons': buttons})));
+    }
+  }
+
   // Alt+Tab takes focus before Alt is released. The release replayed then is
   // a lone Alt tap that activates the menu bar on Windows, which swallows the
   // next key, so tap Ctrl on the peer while Alt is still down.
@@ -1729,9 +1773,182 @@ class InputModel {
     }
   }
 
+  void trackpadGestureStart(Offset position) {
+    if (_isAndroidTrackpadPan && _androidPanOpen) _endAndroidPan();
+    _androidTrackpadActive = true;
+    final adjustY = parent.target?.canvasModel.getAdjustY() ?? 0.0;
+    _androidTrackpadStart = Offset(position.dx, position.dy - adjustY);
+    _trackpadScrollUnsent = Offset.zero;
+    _trackpadLastDelta = Offset.zero;
+    _androidPanOpen = false;
+    _androidPanPos = null;
+  }
+
+  void trackpadGestureUpdate(Offset delta, {Offset? startPosition}) {
+    if (!_androidTrackpadActive) {
+      if (startPosition == null) return;
+      if (parent.target?.cursorModel
+              .shouldBlock(startPosition.dx, startPosition.dy) ??
+          false) {
+        return;
+      }
+      trackpadGestureStart(startPosition);
+    }
+    if (isViewOnly || isViewCamera) return;
+    var d = delta * _trackpadSpeedInner;
+    d = _filterTrackpadDeltaAxis(d);
+    if (peerPlatform == kPeerPlatformLinux) {
+      d *= _trackpadAdjustPeerLinux;
+    }
+    _trackpadScrollUnsent += d;
+    final x = _trackpadScrollUnsent.dx.truncate();
+    final y = _trackpadScrollUnsent.dy.truncate();
+    _trackpadScrollUnsent -= Offset(x.toDouble(), y.toDouble());
+    if (x == 0 && y == 0) return;
+    if (_isAndroidTrackpadPan) {
+      if (!_androidPanOpen) {
+        if (!_startAndroidPan(_androidTrackpadStart)) {
+          _trackpadScrollUnsent += Offset(x.toDouble(), y.toDouble());
+          return;
+        }
+      }
+      _updateAndroidPan(x, y);
+    } else {
+      bind.sessionSendMouse(
+          sessionId: sessionId,
+          msg: json.encode(modify({
+            'type': 'trackpad',
+            'x': '$x',
+            'y': '$y',
+          })));
+    }
+  }
+
+  void trackpadGestureEnd() {
+    if (!_androidTrackpadActive) return;
+    _androidTrackpadActive = false;
+    _trackpadScrollUnsent = Offset.zero;
+    if (_isAndroidTrackpadPan && _androidPanOpen) {
+      _endAndroidPan();
+    }
+  }
+
+  Future<void> trackpadLongPress(Offset position) async {
+    if (isViewOnly || isViewCamera) return;
+    final generation = _androidPanGeneration;
+    if (parent.target?.ffiModel.touchMode ?? false) {
+      final moved =
+          await parent.target!.cursorModel.move(position.dx, position.dy);
+      if (!moved || generation != _androidPanGeneration) return;
+    }
+    if (peerPlatform == kPeerPlatformAndroid &&
+        versionCmp(peerVersion, '1.3.8') < 0) {
+      if (!keyboardPerm) return;
+      await sendMouse('down', MouseButtons.left);
+      try {
+        await Future.delayed(const Duration(milliseconds: 850));
+      } finally {
+        if (generation == _androidPanGeneration) {
+          await _sendMouseUnchecked('up', MouseButtons.left);
+        }
+      }
+      return;
+    }
+    await tap(MouseButtons.right);
+  }
+
+  Offset _androidGesturePosition(Offset position) {
+    final adjustY = parent.target?.canvasModel.getAdjustY() ?? 0.0;
+    return Offset(position.dx, position.dy - adjustY);
+  }
+
+  bool _startAndroidPan(Offset position, {Offset? controlPosition}) {
+    if (isViewCamera) return false;
+    final check = controlPosition ?? position;
+    if (_checkPeerControlProtected(check.dx, check.dy)) return false;
+    final pos = handlePointerDevicePos(
+      kPointerEventKindTouch,
+      position.dx,
+      position.dy,
+      true,
+      kMouseEventTypePanStart,
+    );
+    if (pos == null) return false;
+    final x = pos.x.toInt();
+    final y = pos.y.toInt();
+    _androidPanPos =
+        Point<double>(max(0.0, x.toDouble()), max(0.0, y.toDouble()));
+    _androidPanOpen = true;
+    _enqueueAndroidPanMessage(kMouseEventTypePanStart, x, y);
+    return true;
+  }
+
+  void _updateAndroidPan(int x, int y) {
+    if (!_androidPanOpen) return;
+    final prev = _androidPanPos;
+    if (prev != null) {
+      _androidPanPos = Point<double>(
+        max(0.0, prev.x - x),
+        max(0.0, prev.y - y),
+      );
+    }
+    _enqueueAndroidPanMessage(kMouseEventTypePanUpdate, x, y);
+  }
+
+  void _endAndroidPan() {
+    if (!_androidPanOpen) return;
+    final pos = _androidPanPos ?? Point<double>(0, 0);
+    _androidPanOpen = false;
+    _androidPanPos = null;
+    _enqueueAndroidPanMessage(
+        kMouseEventTypePanEnd, pos.x.toInt(), pos.y.toInt());
+  }
+
+  void _enqueueAndroidPanMessage(String type, int x, int y) {
+    final msg = json.encode(modify(PointerEventToRust('touch', type, {
+      'x': x,
+      'y': y,
+    }).toJson()));
+    final generation = _androidPanGeneration;
+    _androidPanChain = _androidPanChain.then((_) async {
+      if (generation != _androidPanGeneration) return;
+      try {
+        await bind.sessionSendPointer(sessionId: sessionId, msg: msg);
+      } catch (e) {
+        debugPrint('[InputModel] failed to send pan event $type: $e');
+      }
+    });
+  }
+
+  void resetTrackpadState() {
+    _forwardedMouseButtons = 0;
+    _androidTrackpadActive = false;
+    _androidTrackpadStart = Offset.zero;
+    _androidPanZoomBlocked = false;
+    _androidPanOpen = false;
+    _androidPanPos = null;
+    _trackpadScrollUnsent = Offset.zero;
+    _trackpadLastDelta = Offset.zero;
+  }
+
+  void invalidateQueuedPanEvents() {
+    _androidPanGeneration++;
+  }
+
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
     _lastScale = 1.0;
     _stopFling = true;
+    if (isAndroid) {
+      _androidPanZoomBlocked = parent.target?.cursorModel
+              .shouldBlock(e.localPosition.dx, e.localPosition.dy) ??
+          false;
+    }
+    if (_isAndroidTrackpadPan) {
+      if (_androidPanOpen) _endAndroidPan();
+      _trackpadLastDelta = Offset.zero;
+      _trackpadScrollUnsent = Offset.zero;
+      return;
+    }
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
@@ -1743,6 +1960,19 @@ class InputModel {
   void onPointerPanZoomUpdate(PointerPanZoomUpdateEvent e) {
     if (isViewOnly) return;
     if (isViewCamera) return;
+    if (isAndroid) {
+      if (_androidPanZoomBlocked) return;
+      final position = e.localPosition + e.pan;
+      if (parent.target?.cursorModel
+              .shouldBlock(position.dx, position.dy) ??
+          false) {
+        _androidPanZoomBlocked = true;
+        _trackpadLastDelta = Offset.zero;
+        _trackpadScrollUnsent = Offset.zero;
+        if (_androidPanOpen) _endAndroidPan();
+        return;
+      }
+    }
     if (peerPlatform != kPeerPlatformAndroid) {
       final scale = ((e.scale - _lastScale) * 1000).toInt();
       _lastScale = e.scale;
@@ -1762,7 +1992,14 @@ class InputModel {
       delta *= _trackpadAdjustMacToWin;
     }
     delta = _filterTrackpadDeltaAxis(delta);
-    _trackpadLastDelta = delta;
+    final deferAndroidStart = _isAndroidTrackpadPan;
+    final panLocalPosition = deferAndroidStart
+        ? _androidGesturePosition(e.localPosition)
+        : e.position;
+    final controlPosition = deferAndroidStart
+        ? _androidGesturePosition(e.localPosition + e.pan)
+        : null;
+    if (!deferAndroidStart) _trackpadLastDelta = delta;
 
     var x = delta.dx.toInt();
     var y = delta.dy.toInt();
@@ -1783,8 +2020,19 @@ class InputModel {
     }
     if (x != 0 || y != 0) {
       if (peerPlatform == kPeerPlatformAndroid) {
-        handlePointerEvent('touch', kMouseEventTypePanUpdate,
-            Offset(x.toDouble(), y.toDouble()));
+        if (deferAndroidStart) {
+          if (_androidPanZoomBlocked) return;
+          if (_trackpadLastDelta == Offset.zero &&
+              !_startAndroidPan(panLocalPosition,
+                  controlPosition: controlPosition)) {
+            return;
+          }
+          _trackpadLastDelta = delta;
+          _updateAndroidPan(x, y);
+        } else {
+          handlePointerEvent('touch', kMouseEventTypePanUpdate,
+              Offset(x.toDouble(), y.toDouble()));
+        }
       } else {
         if (isViewCamera) return;
         bind.sessionSendMouse(
@@ -1866,6 +2114,19 @@ class InputModel {
 
   void onPointerPanZoomEnd(PointerPanZoomEndEvent e) {
     if (isViewCamera) return;
+    final hadMovement = _trackpadLastDelta != Offset.zero;
+    final blocked = _androidPanZoomBlocked;
+    if (isAndroid) {
+      _androidPanZoomBlocked = false;
+      if (hadMovement) unawaited(releaseHeldMouseButtons());
+    }
+    if (isAndroid && blocked) return;
+    if (_isAndroidTrackpadPan) {
+      if (_trackpadLastDelta == Offset.zero) return;
+      _trackpadLastDelta = Offset.zero;
+      _endAndroidPan();
+      return;
+    }
     if (peerPlatform == kPeerPlatformAndroid) {
       handlePointerEvent('touch', kMouseEventTypePanEnd, e.position);
       return;
@@ -1928,6 +2189,7 @@ class InputModel {
   void onPointDownImage(PointerDownEvent e) {
     debugPrint("onPointDownImage ${e.kind}");
     _stopFling = true;
+    if (isAndroid && e.kind == ui.PointerDeviceKind.unknown) return;
     if (isDesktop) _queryOtherWindowCoords = true;
     _remoteWindowCoords = [];
     _windowRect = null;
@@ -1953,16 +2215,26 @@ class InputModel {
       if (isPhysicalMouse.value && _shouldIgnoreTouchAfterMouse(nowMs)) {
         return;
       }
+      if (isAndroid && _lastButtons != 0) {
+        return;
+      }
       if (isPhysicalMouse.value) {
         isPhysicalMouse.value = false;
       }
+    }
+    if (isAndroid && _lastButtons != 0 && e.buttons == 0) {
+      return;
     }
     if (isPhysicalMouse.value) {
       // In relative mouse mode, send button events without position.
       // Use _relativeMouse.enabled.value consistently with the guard above.
       if (_relativeMouse.enabled.value) {
-        _relativeMouse
-            .sendRelativeMouseButton(_getMouseEvent(e, _kMouseEventDown));
+        final event = _getMouseEvent(e, _kMouseEventDown);
+        _relativeMouse.sendRelativeMouseButton(event).then((sent) {
+          if (sent) {
+            _recordForwardedMouseButton(event['type'], event['buttons']);
+          }
+        });
       } else {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
         handleMouse(_getMouseEvent(e, _kMouseEventDown), canvasPosition);
@@ -1980,12 +2252,16 @@ class InputModel {
     }
 
     if (e.kind != ui.PointerDeviceKind.mouse) return;
-    if (isPhysicalMouse.value) {
+    if (isPhysicalMouse.value || (isAndroid && _lastButtons != 0)) {
       // In relative mouse mode, send button events without position.
       // Use _relativeMouse.enabled.value consistently with the guard above.
       if (_relativeMouse.enabled.value) {
-        _relativeMouse
-            .sendRelativeMouseButton(_getMouseEvent(e, _kMouseEventUp));
+        final event = _getMouseEvent(e, _kMouseEventUp);
+        _relativeMouse.sendRelativeMouseButton(event).then((sent) {
+          if (sent) {
+            _recordForwardedMouseButton(event['type'], event['buttons']);
+          }
+        });
       } else {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
         handleMouse(_getMouseEvent(e, _kMouseEventUp), canvasPosition);
@@ -2038,6 +2314,11 @@ class InputModel {
     final mediaData = MediaQueryData.fromView(
         WidgetsBinding.instance.platformDispatcher.views.first);
     final adjustY = parent.target?.canvasModel.getAdjustY() ?? 0.0;
+    if (isAndroid) {
+      // On Android the pointer listener lives inside SafeArea, so localPosition
+      // already has the insets removed.
+      return Offset(event.localPosition.dx, event.localPosition.dy - adjustY);
+    }
     return Offset(
       event.localPosition.dx - mediaData.padding.left,
       event.localPosition.dy - mediaData.padding.top - adjustY,
@@ -2381,9 +2662,11 @@ class InputModel {
     bool moveCanvas = true,
     bool edgeScroll = false,
   }) {
+    final eventButtons = evt['buttons'];
     final evtToPeer = processEventToPeer(evt, offset,
         onExit: onExit, moveCanvas: moveCanvas, edgeScroll: edgeScroll);
     if (evtToPeer != null) {
+      _recordForwardedMouseButton(evt['type'], eventButtons);
       bind.sessionSendMouse(
           sessionId: sessionId, msg: json.encode(modify(evtToPeer)));
     }

@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -78,6 +79,7 @@ class MainActivity : FlutterActivity() {
 
     private var isAudioStart = false
     private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
+    private val touchpadEvents = TouchpadEvents()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -119,6 +121,23 @@ class MainActivity : FlutterActivity() {
         }
         return super.dispatchKeyEvent(event)
     }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val handled = touchpadEvents.dispatchGeneric(event, ::dispatchGenericToSuper)
+        return handled ?: super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent?): Boolean {
+        if (event == null) return super.dispatchTouchEvent(null)
+        val handled = touchpadEvents.dispatchTouch(event, ::dispatchTouchToSuper)
+        return handled ?: super.dispatchTouchEvent(event)
+    }
+
+    private fun dispatchGenericToSuper(event: MotionEvent): Boolean =
+        super.dispatchGenericMotionEvent(event)
+
+    private fun dispatchTouchToSuper(event: MotionEvent): Boolean =
+        super.dispatchTouchEvent(event)
 
     private fun requestMediaProjection() {
         val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
