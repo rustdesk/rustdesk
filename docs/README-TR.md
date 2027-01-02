@@ -1,17 +1,17 @@
 
 <p align="center">
   <img src="../res/logo-header.svg" alt="RustDesk - Uzak masaüstü uygulamanız"><br>
-  <a href="#free-public-servers">Sunucular</a> •
-  <a href="#raw-steps-to-build">Derleme</a> •
-  <a href="#how-to-build-with-docker">Docker ile Derleme</a> •
-  <a href="#file-structure">Dosya Yapısı</a> •
-  <a href="#snapshot">Ekran Görüntüleri</a><br>
+  <a href="#gereksinimler">Gereksinimler</a> •
+  <a href="#temel-derleme-adımları">Derleme</a> •
+  <a href="#docker-ile-derleme-nasıl-yapılır">Docker ile Derleme</a> •
+  <a href="#dosya-yapısı">Dosya Yapısı</a> •
+  <a href="#ekran-görüntüleri">Ekran Görüntüleri</a><br>
   [<a href="README-UA.md">Українська</a>] | [<a href="README-CS.md">česky</a>] | [<a href="README-ZH.md">中文</a>] | [<a href="README-HU.md">Magyar</a>] | [<a href="README-ES.md">Español</a>] | [<a href="README-FA.md">فارسی</a>] | [<a href="README-FR.md">Français</a>] | [<a href="README-DE.md">Deutsch</a>] | [<a href="README-PL.md">Polski</a>] | [<a href="README-ID.md">Indonesian</a>] | [<a href="README-FI.md">Suomi</a>] | [<a href="README-ML.md">മലയാളം</a>] | [<a href="README-JP.md">日本語</a>] | [<a href="README-NL.md">Nederlands</a>] | [<a href="README-IT.md">Italiano</a>] | [<a href="README-RU.md">Русский</a>] | [<a href="README-PTBR.md">Português (Brasil)</a>] | [<a href="README-EO.md">Esperanto</a>] | [<a href="README-KR.md">한국어</a>] | [<a href="README-AR.md">العربي</a>] | [<a href="README-VN.md">Tiếng Việt</a>] | [<a href="README-DA.md">Dansk</a>] | [<a href="README-GR.md">Ελληνικά</a>]<br>
-  <b>README, <a href="https://github.com/rustdesk/rustdesk/tree/master/src/lang">RustDesk UI</a> ve <a href="https://github.com/rustdesk/doc.rustdesk.com">RustDesk Dökümantasyonu</a>'nu ana dilinize çevirmemiz için yardımınıza ihtiyacımız var</b>
+  <b>README, <a href="https://github.com/rustdesk/rustdesk/tree/master/src/lang">RustDesk UI</a> ve <a href="https://github.com/rustdesk/doc.rustdesk.com">RustDesk belgelerini</a> ana dilinize çevirmemiz için yardımınıza ihtiyacımız var</b>
 </p>
 
 
-> [!Dikkat]
+> [!CAUTION]
 > **Yanlış Kullanım Uyarısı:** <br>
 > RustDesk geliştiricileri, bu yazılımın etik olmayan veya yasa dışı kullanımını onaylamaz veya desteklemez. Yetkisiz erişim, kontrol veya gizlilik ihlali gibi kötüye kullanımlar kesinlikle yönergelerimize aykırıdır. Yazarlar, uygulamanın herhangi bir yanlış kullanımından sorumlu değildir.
 
@@ -19,7 +19,7 @@ Bizimle sohbet edin: [Discord](https://discord.gg/nDceKgxnkV) | [Twitter](https:
 
 [![RustDesk Server Pro](https://img.shields.io/badge/RustDesk%20Server%20Pro-Geli%C5%9Fmi%C5%9F%20%C3%96zellikler-blue)](https://rustdesk.com/pricing.html)
 
-Rust dilinde yazılmış, başka bir uzak masaüstü yazılımı daha. Hiçbir yapılandırma gerekmeksizin, hemen kullanıma hazır. Güvenlik konusunda hiçbir endişe duymadan, verileriniz üzerinde tam kontrole sahip olun. Kendi rendezvous/relay sunucumuzu kullanabilirsiniz, [kendi sunucunuzu kurabilirsiniz](https://rustdesk.com/server) veya [kendi rendezvous/relay sunucunuzu yazabilirsiniz](https://github.com/rustdesk/rustdesk-server-demo).
+RustDesk, Rust ile yazılmış bir uzak masaüstü uygulamasıdır. Kurulumdan sonra ek yapılandırma gerektirmeden çalışır. Verilerinizin kontrolü sizdedir. RustDesk sunucularını kullanabilirsiniz, [kendi sunucunuzu kurabilirsiniz](https://rustdesk.com/server) veya [kendi rendezvous/relay sunucunuzu yazabilirsiniz](https://github.com/rustdesk/rustdesk-server-demo).
 
 ![image](https://user-images.githubusercontent.com/71636191/171661982-430285f0-2e12-4b1d-9957-4a58e375304d.png)
 
@@ -37,7 +37,7 @@ RustDesk, herkesin katkısına açıktır. Başlamak için [CONTRIBUTING.md](CON
 
 ## Gereksinimler
 
-Masaüstü sürümleri GUI için; [Sciter](https://sciter.com/)(kaldırılacak) veya Flutter kullanır. Sciter daha kolay ve başlamak için daha dostcanlısı, bundan dolayı bu kılavuz sadece Sciter içindir. Flutter sürümünü derlemek için [CI](https://github.com/rustdesk/rustdesk/blob/master/.github/workflows/flutter-build.yml)'ımıza bakın.
+Masaüstü sürümlerinin arayüzünde Flutter veya kullanımdan kaldırılmakta olan [Sciter](https://sciter.com/) kullanılır. Bu kılavuz, başlangıç için daha kolay olan Sciter sürümünü ele alır. Flutter sürümünü derlemek için [CI iş akışına](../.github/workflows/flutter-build.yml) bakın.
 
 Lütfen Sciter dinamik kütüphanesini kendiniz indirin.
 
@@ -126,7 +126,7 @@ VCPKG_ROOT=$HOME/vcpkg cargo run
 
 ## Docker ile Derleme Nasıl Yapılır
 
-Önce repository'i klonlayın ve Docker container'ını oluşturun.
+Önce depoyu klonlayın ve Docker imajını oluşturun.
 
 ```sh
 git clone https://github.com/rustdesk/rustdesk
@@ -140,19 +140,19 @@ Ardından, uygulamayı her derlemeniz gerektiğinde aşağıdaki komutu çalış
 docker run --rm -it -v $PWD:/home/user/rustdesk -v rustdesk-git-cache:/home/user/.cargo/git -v rustdesk-registry-cache:/home/user/.cargo/registry -e PUID="$(id -u)" -e PGID="$(id -g)" rustdesk-builder
 ```
 
-Bilin ki ilk derlemeniz gereksinimlerin önbelleği yüklenmesinden ötürü uzun sürebilir, sonraki derlemeleriniz daha hızlı olacaktır. Ayrıca, derleme komutuna isteğe bağlı argümanlar belirtmeniz gerekiyorsa, bunu komutun sonunda ki `<OPTIONAL-ARGS>` yerine yazabilirsiniz. Örneğin, optimize edilmiş bir sürümü derlemek isterseniz, yukarıdaki komutu çalıştırdıktan sonra `--release` ekleyebilirsiniz. Oluşan çalıştırılabilir dosya sisteminizdeki hedef klasöründe bulunacak ve şu komutla çalıştırılabilir olacaktır:
+İlk derlemede bağımlılıklar önbelleğe alındığı için işlem uzun sürebilir. Sonraki derlemeler daha hızlıdır. Ek seçenekleri yukarıdaki komutun sonuna yazın. Örneğin, optimize edilmiş bir sürüm derlemek için `rustdesk-builder` sözcüğünden sonra `--release` ekleyin. Hata ayıklama sürümünü şu komutla çalıştırabilirsiniz:
 
 ```sh
 target/debug/rustdesk
 ```
 
-Veya, yayım çalıştırılabilir dosyası için:
+Yayın sürümünü derlediyseniz şu komutu kullanın:
 
 ```sh
 target/release/rustdesk
 ```
 
-Lütfen bu komutları RustDesk reposunun root klasöründe çalıştırdığınızdan emin olun, aksi takdirde uygulama gereken kaynakları bulamayabilir. Ayrıca, `install` veya `run` gibi diğer cargo altkomutları şu anda bu yöntem aracılığıyla desteklenmemektedir, çünkü bunlar programı konteyner içinde kurar veya çalıştırır, ana makinede değil.
+Uygulamanın gerekli kaynakları bulabilmesi için bu komutları RustDesk deposunun kök dizininde çalıştırın. Bu yöntem `cargo install` ve `cargo run` komutlarını desteklemez. Bu komutlar uygulamayı konteynerin içinde kurar veya çalıştırır.
  
 ## Dosya Yapısı
 
@@ -177,4 +177,3 @@ Lütfen bu komutları RustDesk reposunun root klasöründe çalıştırdığın�
 ![image](https://user-images.githubusercontent.com/71636191/113112857-3fbd5d80-923c-11eb-9836-768325faf906.png)
 
 ![image](https://user-images.githubusercontent.com/71636191/135385039-38fdbd72-379a-422d-b97f-33df71fb1cec.png)
-```
