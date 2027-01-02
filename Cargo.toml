@@ -131,6 +131,7 @@ windows = { version = "0.61", features = [
     "Wdk_Storage_FileSystem",
     "Win32",
     "Win32_Foundation",
+    "Win32_Media_Audio",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
@@ -149,6 +150,7 @@ windows = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-core = "0.61"
 winreg = "0.11"
 windows-service = "0.6"
 virtual_display = { path = "libs/virtual_display" }
