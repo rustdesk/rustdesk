@@ -1281,6 +1281,14 @@ void msgBox(SessionID sessionId, String type, String title, String text,
   }
   if (reconnect != null &&
       title == "Connection Error" &&
+      reconnectTimeout == null) {
+    buttons.insert(
+        0,
+        dialogButton('Retry',
+            onPressed: () => reconnect(dialogManager, sessionId, false)));
+  }
+  if (reconnect != null &&
+      title == "Connection Error" &&
       reconnectTimeout != null) {
     // `enabled` is used to disable the dialog button once the button is clicked.
     final enabled = true.obs;

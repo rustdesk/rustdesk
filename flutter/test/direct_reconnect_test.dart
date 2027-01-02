@@ -26,4 +26,17 @@ void main() {
     ffi.connType = ConnType.portForward;
     expect(retries(), isFalse, reason: 'the listener is still there');
   });
+
+  test('the dialog after the last automatic retry can be retried by hand', () {
+    final ffi = _FFI();
+    final model = FfiModel(WeakReference(ffi));
+    bool button(String text) =>
+        model.canRetryByHand('error', 'Connection Error', text);
+
+    expect(button(_refused), isFalse, reason: 'never connected');
+    model.pi.isSet.value = true;
+    expect(button(_refused), isTrue);
+    expect(button('Remote desktop is offline'), isTrue);
+    expect(button('ID does not exist'), isFalse);
+  });
 }

@@ -123,6 +123,7 @@ class FfiModel with ChangeNotifier {
   Timer? _restartReconnectDelayTimer;
   var _reconnects = 1;
   DateTime? _offlineReconnectStartTime;
+  DateTime? _lastRetryAfterReset;
   bool _androidDocumentPickerActive = false;
   bool _androidDocumentPickerInterruptedConnection = false;
   bool _viewOnly = false;
@@ -263,6 +264,8 @@ class FfiModel with ChangeNotifier {
     _inputBlocked = false;
     _timer?.cancel();
     _timer = null;
+    _reconnects = 1;
+    _lastRetryAfterReset = null;
     _androidDocumentPickerActive = false;
     _androidDocumentPickerInterruptedConnection = false;
     resetRestartReconnectState();
@@ -1048,6 +1051,15 @@ class FfiModel with ChangeNotifier {
     return false;
   }
 
+  /// Whether the dialog that ends the automatic retries gets a "Retry" button.
+  bool canRetryByHand(String type, String title, String text) =>
+      type == 'error' &&
+      title == 'Connection Error' &&
+      (text == 'Remote desktop is offline' ||
+          text.startsWith('Failed to connect to ')) &&
+      parent.target?.connType == ConnType.defaultConn &&
+      _pi.isSet.isTrue;
+
   handleToast(Map<String, dynamic> evt, SessionID sessionId, String peerId) {
     final type = evt['type'] ?? 'info';
     final text = evt['text'] ?? '';
@@ -1105,7 +1117,8 @@ class FfiModel with ChangeNotifier {
       }
       msgBox(sessionId, type, title, text, link, dialogManager,
           hasCancel: hasCancel,
-          reconnect: hasRetry ? reconnect : null,
+          reconnect:
+              hasRetry || canRetryByHand(type, title, text) ? reconnect : null,
           reconnectTimeout: hasRetry ? _reconnects : null,
           onSubmit: onSubmit);
     }
@@ -1174,10 +1187,15 @@ class FfiModel with ChangeNotifier {
 
     // The peer also resets a direct connection when its user logs in or out.
     // Not for port forwarding: a reconnect would start a second listener there.
+    // Not twice in 15 seconds: a network that resets every connection has to stop.
+    final lastRetry = _lastRetryAfterReset;
     if (type == 'relay-hint' &&
         hint.isEmpty &&
         pi.isSet.isTrue &&
-        parent.target?.connType == ConnType.defaultConn) {
+        parent.target?.connType == ConnType.defaultConn &&
+        (lastRetry == null ||
+            DateTime.now().difference(lastRetry).inSeconds >= 15)) {
+      _lastRetryAfterReset = DateTime.now();
       _timer?.cancel();
       _timer = Timer(const Duration(seconds: 5),
           () => reconnect(dialogManager, sessionId, false));
