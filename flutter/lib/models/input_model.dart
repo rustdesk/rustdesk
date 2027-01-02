@@ -1476,6 +1476,24 @@ class InputModel {
             .encode(modify({'id': id, 'type': 'wheel', 'y': y.toString()})));
   }
 
+  /// Send smooth sub-notch trackpad scroll event (raw wheel units on Windows).
+  Future<void> sendSmoothScroll(int dx, int dy) async {
+    if (isViewCamera) return;
+    if (dx == 0 && dy == 0) return;
+    if (peerPlatform == kPeerPlatformAndroid) {
+      handlePointerEvent('touch', kMouseEventTypePanUpdate,
+          Offset(dx.toDouble(), dy.toDouble()));
+      return;
+    }
+    await bind.sessionSendMouse(
+        sessionId: sessionId,
+        msg: json.encode(modify({
+          'type': 'trackpad',
+          'x': '$dx',
+          'y': '$dy',
+        })));
+  }
+
   /// Reset key modifiers to false, including [shift], [ctrl], [alt] and [command].
   void resetModifiers() {
     shift = ctrl = alt = command = false;
