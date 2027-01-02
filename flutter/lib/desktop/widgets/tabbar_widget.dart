@@ -447,7 +447,8 @@ class _DesktopTabState extends State<DesktopTab>
       if (controller.length != 0) {
         debugPrint("close not empty multiwindow from taskbar");
         if (isWindows) {
-          await windowController.show();
+          // No show() here: it is asynchronous on Windows and can run after hide(),
+          // which leaves an empty window behind. focus() also restores a minimized window.
           await windowController.focus();
           final res = await onWindowCloseButton?.call() ?? true;
           if (!res) return;
