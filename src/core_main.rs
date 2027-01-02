@@ -758,11 +758,13 @@ fn import_config(path: &str) {
     let path = std::path::Path::new(path);
     log::info!("import config from {:?} and {:?}", path, path2);
     let config: Config = load_path(path.into());
-    if config.is_empty() {
+    // A first install has no ID yet, but may have a server from the exe name.
+    if config.is_empty() && Config2::file().exists() {
         log::info!("Empty source config, skipped");
         return;
     }
-    if get_modified_time(&path) > get_modified_time(&Config::file())
+    if !config.is_empty()
+        && get_modified_time(&path) > get_modified_time(&Config::file())
         && get_modified_time(&path) < get_exe_time()
     {
         if store_path(Config::file(), config).is_err() {
