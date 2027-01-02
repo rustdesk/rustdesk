@@ -8,6 +8,7 @@ mod wayland;
 mod xwayland;
 
 pub(super) use cache::{is_available, prepare_layout, prewarm_layout, resolve};
+pub(super) use source::is_kde_lock_screen;
 
 pub(super) const XKB_KEYCODE_OFFSET: u16 = 8;
 const CAPS_LOCK_BIT: usize = 1;
