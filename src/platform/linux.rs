@@ -2396,6 +2396,76 @@ fn xauth_from_environ(environ: &[u8], sid: &str, display: &str) -> Option<String
     value("XAUTHORITY").map(ToOwned::to_owned)
 }
 
+/// Starts the main window for the tray. The service starts the tray without the variables that name
+/// the desktop, and a browser that is opened from the window needs them to find its password store.
+pub fn run_main_window() -> std::io::Result<Child> {
+    use std::os::unix::fs::MetadataExt;
+    // An AppImage has to start through its `AppRun`, and the service never starts its tray.
+    if std::env::var_os(XDG_CURRENT_DESKTOP).is_some() || std::env::var_os("APPDIR").is_some() {
+        return crate::run_me::<&str>(vec![]);
+    }
+    let uid = unsafe { hbb_common::libc::geteuid() };
+    let sid = get_values_of_seat0(&[0]).swap_remove(0);
+    let envs = std::fs::read_dir("/proc")
+        .map_err(|err| log::error!("run_main_window: cannot list /proc: {err}"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.metadata().map_or(false, |meta| meta.uid() == uid))
+        .filter_map(|entry| std::fs::read(entry.path().join("environ")).ok())
+        .map(|environ| desktop_envs_from_environ(&environ, &sid))
+        .min_by_key(|envs| std::cmp::Reverse(envs.len()))
+        .unwrap_or_default();
+    let result = Command::new(std::env::current_exe()?).envs(envs).spawn();
+    if let Err(err) = &result {
+        log::error!("run_main_window: {err:?}");
+    }
+    result
+}
+
+/// The variables that name the desktop, if the process belongs to logind session `sid`.
+fn desktop_envs_from_environ(environ: &[u8], sid: &str) -> Vec<(String, String)> {
+    let vars: Vec<(&str, &str)> = environ
+        .split(|&b| b == 0)
+        .filter_map(|var| std::str::from_utf8(var).ok()?.split_once('='))
+        .filter(|(_, value)| !value.is_empty())
+        .collect();
+    if !vars.contains(&("XDG_SESSION_ID", sid)) {
+        return vec![];
+    }
+    vars.into_iter()
+        .filter(|(name, _)| {
+            [
+                XDG_CURRENT_DESKTOP,
+                "XDG_SESSION_DESKTOP",
+                "DESKTOP_SESSION",
+                "KDE_FULL_SESSION",
+                "KDE_SESSION_VERSION",
+            ]
+            .contains(name)
+        })
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+}
+
+#[cfg(test)]
+mod desktop_envs_tests {
+    use super::desktop_envs_from_environ;
+
+    #[test]
+    fn only_the_current_session_names_the_desktop() {
+        let env = b"HOME=/home/u\0XDG_SESSION_ID=3\0XDG_CURRENT_DESKTOP=KDE\0KDE_SESSION_VERSION=6\0";
+        let kde = [("XDG_CURRENT_DESKTOP", "KDE"), ("KDE_SESSION_VERSION", "6")];
+        assert_eq!(
+            desktop_envs_from_environ(env, "3"),
+            kde.map(|(name, value)| (name.to_owned(), value.to_owned()))
+        );
+        assert!(desktop_envs_from_environ(env, "4").is_empty());
+        let no_session = b"XDG_SESSION_ID=\0XDG_CURRENT_DESKTOP=KDE\0";
+        assert!(desktop_envs_from_environ(no_session, "").is_empty());
+    }
+}
+
 #[cfg(test)]
 mod session_xauth_tests {
     use super::xauth_from_environ;
