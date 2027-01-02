@@ -835,7 +835,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("unicode-input-tip", "Captura texto Unicode enviado por ferramentas como o KeePassXC Auto-Type. Requer a fonte de entrada 1."),
         ("Remote terminal access requires an active desktop session", "O acesso remoto ao terminal requer uma sessão ativa do ambiente de trabalho"),
         ("IP blacklisting", ""),
-        ("ip_blacklist_tip", ""),
+        ("ip_blacklist_tip", "Os IPs bloqueados e as sub-redes CIDR são recusados, mesmo que constem da lista de permissões."),
         ("Use IP blacklisting", "Usar a lista de bloqueio de IP"),
         ("MCP server", ""),
         ("Enable MCP server", ""),
