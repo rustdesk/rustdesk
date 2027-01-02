@@ -576,7 +576,10 @@ class _RawTouchGestureDetectorRegionState
       }),
       CustomTouchGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
-              () => CustomTouchGestureRecognizer(), (instance) {
+              // The outer RawPointerMouseRegion already forwards trackpad pans.
+              () => CustomTouchGestureRecognizer(
+                  allowTrackpadPanZoom: !isAndroid || widget.isCamera),
+              (instance) {
         instance.onOneFingerPanStart =
             (DragStartDetails d) => onOneFingerPanStart(context, d);
         instance
@@ -623,6 +626,7 @@ class RawPointerMouseRegion extends StatelessWidget {
         onPointerUp?.call(evt);
         inputModel.onPointUpImage(evt);
       },
+      onPointerCancel: isAndroid ? inputModel.onPointCancelImage : null,
       onPointerMove: inputModel.onPointMoveImage,
       onPointerSignal: inputModel.onPointerSignalImage,
       onPointerPanZoomStart: inputModel.onPointerPanZoomStart,

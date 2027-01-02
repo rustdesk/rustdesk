@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
@@ -118,6 +119,24 @@ class MainActivity : FlutterActivity() {
             findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)?.requestFocus()
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val hover = normalizeTouchpadHover(event) ?: return super.dispatchGenericMotionEvent(event)
+        return try {
+            super.dispatchGenericMotionEvent(hover)
+        } finally {
+            hover.recycle()
+        }
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val mouseEvent = normalizeTouchpadPress(event) ?: return super.dispatchTouchEvent(event)
+        return try {
+            super.dispatchTouchEvent(mouseEvent)
+        } finally {
+            mouseEvent.recycle()
+        }
     }
 
     private fun requestMediaProjection() {
