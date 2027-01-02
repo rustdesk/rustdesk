@@ -5088,6 +5088,12 @@ impl Connection<'_> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn change_resolution(&mut self, d: Option<usize>, r: &Resolution) {
         if self.keyboard {
+            // xrandr cannot change a Wayland output, and listing the displays there opens a
+            // ScreenCast portal request that waits for someone at the computer.
+            #[cfg(target_os = "linux")]
+            if !scrap::is_x11() {
+                return;
+            }
             if let Ok(displays) = display_service::try_get_displays() {
                 let display_idx = d.unwrap_or(self.display_idx);
                 if let Some(display) = displays.get(display_idx) {
