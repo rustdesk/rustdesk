@@ -1400,14 +1400,72 @@ pub fn legacy_keyboard_mode(event: &Event, mut key_event: KeyEvent) -> Vec<KeyEv
 }
 
 #[inline]
+fn legacy_text_key_event(text: String) -> KeyEvent {
+    let mut evt = KeyEvent::new();
+    // Legacy text input injects Unicode (including UTF-16 surrogate pairs) on the peer
+    // without releasing held Shift modifiers, matching `UnicodePacket::decode`.
+    evt.set_seq(text);
+    evt
+}
+
+#[inline]
 pub fn map_keyboard_mode(_peer: &str, event: &Event, key_event: KeyEvent) -> Vec<KeyEvent> {
     if let Some(evt) = windows_peer_special_key(_peer, event) {
         return vec![evt];
     }
 
-    _map_keyboard_mode(_peer, event, key_event)
-        .map(|e| vec![e])
-        .unwrap_or_default()
+    // Handle VK_PACKET (0xE7) here only for non-rdev input (Flutter Input source 2);
+    // Input source 1 routes VK_PACKET through `UnicodePacket` in `try_handle_keyboard`.
+    #[cfg(all(target_os = "windows", any(feature = "flutter", test)))]
+    {
+        #[cfg(feature = "flutter")]
+        let is_rdev_source = IS_RDEV_ENABLED.load(Ordering::SeqCst);
+        #[cfg(not(feature = "flutter"))]
+        let is_rdev_source = false;
+
+        if !is_rdev_source && event.platform_code == 0xE7 {
+            if !is_press(event) {
+                return vec![];
+            }
+            if let Some(name) = event
+                .unicode
+                .as_ref()
+                .filter(|u| !u.is_dead)
+                .and_then(|u| u.name.as_deref())
+                .filter(|n| !n.is_empty())
+            {
+                return vec![legacy_text_key_event(name.to_string())];
+            }
+            if event.position_code > 0 {
+                if let Some(c) = char::from_u32(event.position_code as u32) {
+                    return vec![legacy_text_key_event(c.to_string())];
+                }
+            }
+            return vec![];
+        }
+    }
+
+    if let Some(mapped) = _map_keyboard_mode(_peer, event, key_event) {
+        return vec![mapped];
+    }
+
+    if let Some(unicode_info) = &event.unicode {
+        if !unicode_info.is_dead && is_press(event) {
+            if let Some(name) = &unicode_info.name {
+                if !name.is_empty() {
+                    let first_char = name.chars().next().unwrap_or('\0');
+                    if event.position_code == 0
+                        || !first_char.is_ascii()
+                        || name.chars().count() > 1
+                    {
+                        return vec![legacy_text_key_event(name.to_string())];
+                    }
+                }
+            }
+        }
+    }
+
+    Vec::new()
 }
 
 fn windows_peer_special_key(peer: &str, event: &Event) -> Option<KeyEvent> {
@@ -1459,8 +1517,8 @@ fn _map_keyboard_mode(_peer: &str, event: &Event, mut key_event: KeyEvent) -> Op
     let keycode = match _peer {
         OS_LOWER_WINDOWS => {
             // https://github.com/rustdesk/rustdesk/issues/1371
-            // Filter scancodes that are greater than 255 and the height word is not 0xE0.
-            if event.position_code > 255 && (event.position_code >> 8) != 0xE0 {
+            // Filter scancodes that are 0 or greater than 255 and the high byte is not 0xE0.
+            if event.position_code == 0 || (event.position_code > 255 && (event.position_code >> 8) != 0xE0) {
                 return None;
             }
             event.position_code
@@ -1606,7 +1664,6 @@ fn is_altgr(event: &Event) -> bool {
 }
 
 #[inline]
-#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn is_press(event: &Event) -> bool {
     matches!(event.event_type, EventType::KeyPress(_))
 }
@@ -1842,7 +1899,7 @@ impl UnicodePacket {
 
 #[cfg(test)]
 mod tests {
-    use super::UnicodePacket;
+    use super::*;
 
     #[test]
     fn unicode_packets_preserve_bmp_and_surrogate_pairs() {
@@ -1918,5 +1975,111 @@ mod tests {
         assert!(!caps_lock_sent("macos", rdev::Key::Num1, 0));
         assert!(!caps_lock_sent("windows", rdev::Key::Num1, CAPS_LOCK_ON));
         assert!(!caps_lock_sent("macos", rdev::Key::CapsLock, CAPS_LOCK_ON));
+    }
+
+    #[test]
+    fn test_map_keyboard_mode_unmapped_unicode() {
+        let event = Event {
+            time: std::time::SystemTime::now(),
+            unicode: Some(rdev::UnicodeInfo {
+                name: Some("â".to_string()),
+                unicode: "â".encode_utf16().collect(),
+                is_dead: false,
+            }),
+            platform_code: 0xFFFF,
+            position_code: 0,
+            event_type: EventType::KeyPress(Key::Unknown(0)),
+            usb_hid: 0,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            extra_data: 0,
+        };
+        let mut key_event = KeyEvent::new();
+        key_event.mode = KeyboardMode::Map.into();
+
+        let res = map_keyboard_mode(OS_LOWER_WINDOWS, &event, key_event);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].mode, KeyboardMode::Legacy.into());
+        assert_eq!(res[0].seq(), "â");
+        assert!(!res[0].down);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn test_map_keyboard_mode_vk_packet() {
+        let event_press = Event {
+            time: std::time::SystemTime::now(),
+            unicode: None,
+            platform_code: 0xE7,
+            position_code: 'ế' as KeyCode,
+            event_type: EventType::KeyPress(Key::Unknown(0)),
+            usb_hid: 0,
+            extra_data: 0,
+        };
+        let mut key_event = KeyEvent::new();
+        key_event.mode = KeyboardMode::Map.into();
+
+        let res = map_keyboard_mode(OS_LOWER_WINDOWS, &event_press, key_event.clone());
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].mode, KeyboardMode::Legacy.into());
+        assert_eq!(res[0].seq(), "ế");
+        assert!(!res[0].down);
+
+        let event_release = Event {
+            event_type: EventType::KeyRelease(Key::Unknown(0)),
+            ..event_press
+        };
+        let res_release = map_keyboard_mode(OS_LOWER_WINDOWS, &event_release, key_event);
+        assert!(res_release.is_empty());
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn test_map_keyboard_mode_zero_position_code_ascii() {
+        let event = Event {
+            time: std::time::SystemTime::now(),
+            unicode: Some(rdev::UnicodeInfo {
+                name: Some("a".to_string()),
+                unicode: "a".encode_utf16().collect(),
+                is_dead: false,
+            }),
+            platform_code: 0xFFFF,
+            position_code: 0,
+            event_type: EventType::KeyPress(Key::Unknown(0)),
+            usb_hid: 0,
+            extra_data: 0,
+        };
+        let mut key_event = KeyEvent::new();
+        key_event.mode = KeyboardMode::Map.into();
+
+        let res = map_keyboard_mode(OS_LOWER_WINDOWS, &event, key_event);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].mode, KeyboardMode::Legacy.into());
+        assert_eq!(res[0].seq(), "a");
+        assert!(!res[0].down);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn test_map_keyboard_mode_mapped_key_retains_map_mode() {
+        let event = Event {
+            time: std::time::SystemTime::now(),
+            unicode: Some(rdev::UnicodeInfo {
+                name: Some("a".to_string()),
+                unicode: "a".encode_utf16().collect(),
+                is_dead: false,
+            }),
+            platform_code: 0x41,
+            position_code: 0x1E,
+            event_type: EventType::KeyPress(Key::KeyA),
+            usb_hid: 0,
+            extra_data: 0,
+        };
+        let mut key_event = KeyEvent::new();
+        key_event.mode = KeyboardMode::Map.into();
+
+        let res = map_keyboard_mode(OS_LOWER_WINDOWS, &event, key_event);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].mode, KeyboardMode::Map.into());
+        assert!(res[0].down);
     }
 }
