@@ -1,4 +1,4 @@
-use super::{AudioPlaybackConfig, AudioPlaybackRecovery, AudioPlaybackWriter};
+use super::{super::AudioBuffer, AudioPlaybackConfig, AudioPlaybackRecovery, AudioPlaybackWriter};
 use ringbuf::{ring_buffer::RbBase, Rb};
 use std::{
     sync::{atomic::Ordering, mpsc, Arc, Mutex},
@@ -14,6 +14,44 @@ const SILENT_FRAMES: usize = 300;
 const TRANSITION_FRAMES: usize =
     SAMPLE_RATE as usize * super::UNDERRUN_DECLICK_MS / super::MILLISECONDS_PER_SECOND;
 const MAX_SAMPLE_STEP: f32 = 0.01;
+
+#[test]
+fn playback_catches_up_after_a_stall_without_muting() {
+    const BLOCK_MS: usize = 10;
+    const STALL_MS: usize = 300;
+    const DEADLINE_MS: usize = 2_000;
+    const MAX_LAG_MS: usize = 100;
+    const FRAMES: usize = SAMPLE_RATE as usize * BLOCK_MS / super::MILLISECONDS_PER_SECOND;
+
+    let pcm = AudioBuffer::default();
+    let config = AudioPlaybackConfig {
+        sample_rate: SAMPLE_RATE,
+        channels: CHANNELS,
+    };
+    let mut writer = AudioPlaybackWriter::new(config, pcm.0.clone(), pcm.1.clone()).unwrap();
+    let old = ACTIVE_FRAME.repeat(FRAMES);
+    let recent = OPPOSITE_ACTIVE_FRAME.repeat(FRAMES);
+    let mut output = vec![0.0_f32; old.len()];
+
+    pcm.append_pcm(&old);
+    writer.write_output(&mut output);
+    pcm.append_pcm(&old.repeat(STALL_MS / BLOCK_MS));
+
+    // Playback must stay audible and reach the last 100 ms of input by the deadline.
+    for _ in 0..(DEADLINE_MS - MAX_LAG_MS) / BLOCK_MS {
+        pcm.append_pcm(&old);
+        writer.write_output(&mut output);
+        assert!(output
+            .iter()
+            .zip(&old)
+            .all(|(actual, expected)| (actual - expected).abs() <= f32::EPSILON));
+    }
+    for _ in 0..MAX_LAG_MS / BLOCK_MS {
+        pcm.append_pcm(&recent);
+        writer.write_output(&mut output);
+    }
+    assert_eq!(&output[output.len() - CHANNELS..], &OPPOSITE_ACTIVE_FRAME);
+}
 
 #[test]
 fn writing_audio_observes_discard_and_releases_buffer_lock() {

@@ -1,3 +1,5 @@
+mod backlog;
+
 use hbb_common::{log, log_throttle::LogThrottle, thiserror};
 use ringbuf::{ring_buffer::RbBase, Rb};
 use std::sync::{
@@ -76,6 +78,7 @@ pub(super) struct AudioPlaybackWriter {
     observed_discontinuity_generation: usize,
     buffered_input: Vec<f32>,
     recovery: AudioPlaybackRecovery,
+    backlog: backlog::PlaybackBacklog,
     pub(super) status: std::sync::Arc<AudioPlaybackStatus>,
     buffer_failed: bool,
 }
@@ -95,6 +98,7 @@ impl AudioPlaybackWriter {
             observed_discontinuity_generation,
             buffered_input: vec![0.0; buffer_capacity],
             recovery,
+            backlog: backlog::PlaybackBacklog::new(config.sample_rate),
             status: Default::default(),
             buffer_failed: false,
         })
@@ -120,10 +124,16 @@ impl AudioPlaybackWriter {
         };
         let generation = self.discontinuity_generation.load(Ordering::Relaxed);
         let channels = self.recovery.channels;
-        let samples = buffer.occupied_len().min(requested_samples) / channels * channels;
+        let queued = buffer.occupied_len() / channels;
+        let requested = requested_samples / channels;
+        let discard = self.backlog.discard_frames(queued, requested);
+        if discard > 0 {
+            buffer.skip(discard * channels);
+        }
+        let samples = queued.min(requested) * channels;
         buffer.pop_slice(&mut self.buffered_input[..samples]);
         drop(buffer);
-        if generation != self.observed_discontinuity_generation {
+        if discard > 0 || generation != self.observed_discontinuity_generation {
             self.recovery.begin_discontinuity();
             self.observed_discontinuity_generation = generation;
         }
