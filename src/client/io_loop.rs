@@ -2671,7 +2671,10 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::TerminalResponse(response)) => {
                     use base::message_proto::terminal_response::Union;
                     if let Some(Union::Opened(opened)) = &response.union {
-                        if opened.success && !opened.service_id.is_empty() {
+                        if opened.success
+                            && !opened.service_id.is_empty()
+                            && !self.handler.lc.read().unwrap().mcp_terminal
+                        {
                             let mut lc = self.handler.lc.write().unwrap();
                             let key = lc.get_key_terminal_service_id().to_owned();
                             lc.set_option(key, opened.service_id.clone());

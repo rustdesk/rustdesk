@@ -63,7 +63,8 @@ class McpServerManager {
       return;
     }
     if (_dispatcher != null) return;
-    final backend = RustDeskMcpBackend(approveConnect: _askUser);
+    final backend = RustDeskMcpBackend(
+        approveConnect: _askUser, approveCommand: _askCommand);
     _backend = backend;
     _dispatcher = McpDispatcher(backend);
     platformFFI.registerEventHandler(
@@ -146,5 +147,72 @@ class McpServerManager {
       return null;
     });
     return allowed;
+  }
+
+  Future<bool?> _askCommand(
+      String peerId, String command, Future<void> ended) async {
+    final context = globalKey.currentContext;
+    if (context == null) return false;
+    if (await windowManager.isMinimized()) await windowManager.restore();
+    await windowManager.show();
+    await windowManager.focus();
+    await rustDeskWinManager.registerActiveWindow(kWindowMainId);
+    await RdPlatformChannel.instance.raiseWindow();
+    final shown = Stopwatch()..start();
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text(translate('MCP command request')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(translate(
+                'An MCP client wants to run this command on {$peerId} and read its output. Allow?')),
+            const SizedBox(height: 12),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 240, maxWidth: 560),
+              // The bar shows that a long command goes on below.
+              child: Scrollbar(
+                thumbVisibility: true,
+                child: SingleChildScrollView(
+                  primary: true,
+                  child: SelectableText(command,
+                      style: TextStyle(
+                          fontFamily: isWindows ? 'Consolas' : 'monospace')),
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(translate('Cancel'))),
+          TextButton(
+              onPressed: () {
+                if (shown.elapsed < mcpApprovalDelay) return;
+                Navigator.of(ctx).pop(true);
+              },
+              child: Text(translate('OK'))),
+        ],
+      ),
+    );
+    void close() {
+      if (route.isActive) navigator.removeRoute(route);
+    }
+
+    return Future.any<bool?>([
+      navigator.push(route).then((allowed) => allowed ?? false),
+      ended.then((_) {
+        close();
+        return false;
+      }),
+    ]).timeout(const Duration(seconds: 60), onTimeout: () {
+      close();
+      return null;
+    });
   }
 }
