@@ -800,6 +800,15 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
                     param_array.push(format!("password={password}"));
                 }
             }
+            "--password-ab" => {
+                if let Some(name) = args.next() {
+                    param_array.push(
+                        url::form_urlencoded::Serializer::new(String::new())
+                            .append_pair("password-ab", &name)
+                            .finish(),
+                    );
+                }
+            }
             "--relay" => {
                 param_array.push(format!("relay=true"));
             }

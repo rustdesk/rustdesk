@@ -2270,6 +2270,16 @@ setEnvTerminalAdmin() {
   bind.mainSetEnv(key: 'IS_TERMINAL_ADMIN', value: 'Y');
 }
 
+Future<void> _connectWithPasswordAb(
+    String name, String id, Future<void> Function(String?) openSession) async {
+  try {
+    final password = await gFFI.abModel.getSharedPasswordForLink(name, id);
+    await openSession(password);
+  } catch (e) {
+    debugPrint('Failed to open password-ab link (${e.runtimeType})');
+  }
+}
+
 // uri link handler
 bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   List<String>? args;
@@ -2302,6 +2312,8 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   UriLinkType? type;
   String? id;
   String? password;
+  String? passwordAb;
+  var terminalAdmin = false;
   String? switchUuid;
   bool? forceRelay;
   var loginMethod = '';
@@ -2339,7 +2351,8 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
         i++;
         break;
       case '--terminal-admin':
-        setEnvTerminalAdmin();
+        // The next terminal consumes this flag, so set it after any password lookup.
+        terminalAdmin = true;
         type = UriLinkType.terminal;
         id = args[i + 1];
         i++;
@@ -2347,6 +2360,11 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
       case '--password':
         password = args[i + 1];
         i++;
+        break;
+      case '--password-ab':
+        if (i + 1 < args.length) {
+          passwordAb = args[++i];
+        }
         break;
       case '--request-approval':
         loginMethod = 'request-approval';
@@ -2366,6 +2384,26 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
     password = null;
   }
   if (type != null && id != null) {
+    if (passwordAb != null &&
+        passwordAb.isNotEmpty &&
+        (password == null || password.isEmpty) &&
+        loginMethod.isEmpty &&
+        switchUuid == null) {
+      unawaited(_connectWithPasswordAb(passwordAb, id, (password) async {
+        if (terminalAdmin) setEnvTerminalAdmin();
+        await connectMainDesktop(id!,
+            isFileTransfer: type == UriLinkType.fileTransfer,
+            isViewCamera: type == UriLinkType.viewCamera,
+            isTerminal: type == UriLinkType.terminal,
+            isTcpTunneling: type == UriLinkType.portForward,
+            isRDP: type == UriLinkType.rdp,
+            forceRelay: forceRelay,
+            password: password,
+            isSharedPassword: password?.isNotEmpty ?? false);
+      }));
+      return true;
+    }
+    if (terminalAdmin) setEnvTerminalAdmin();
     switch (type) {
       case UriLinkType.remoteDesktop:
         Future.delayed(Duration.zero, () {
@@ -2508,12 +2546,35 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
   if (requestApproval) {
     queryParameters.remove('password');
   }
+  var passwordAb = queryParameters['password-ab'];
+  if (requestApproval ||
+      (queryParameters['password'] ?? '').isNotEmpty ||
+      passwordAb == '' ||
+      (isWeb && (command == '--port-forward' || command == '--rdp'))) {
+    passwordAb = null;
+  }
 
   var key = queryParameters["key"];
   if (id != null) {
     if (key != null) {
       id = "$id?key=$key";
     }
+  }
+
+  if (!isDesktop && id != null && passwordAb != null) {
+    unawaited(_connectWithPasswordAb(passwordAb, id, (password) async {
+      final context = Get.context;
+      if (context == null) return;
+      if (command == '--terminal-admin') setEnvTerminalAdmin();
+      await connect(context, id!,
+          isFileTransfer: command == '--file-transfer',
+          isViewCamera: command == '--view-camera',
+          isTerminal: command == '--terminal' || command == '--terminal-admin',
+          forceRelay: queryParameters['relay'] != null,
+          password: password,
+          isSharedPassword: password?.isNotEmpty ?? false);
+    }));
+    return null;
   }
 
   if (isMobile && id != null) {
@@ -2554,6 +2615,7 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     var param = queryParameters;
     String? password = param["password"];
     if (password != null) args.addAll(['--password', password]);
+    if (passwordAb != null) args.addAll(['--password-ab', passwordAb]);
     if (requestApproval) args.add('--request-approval');
     String? switch_uuid = param["switch_uuid"];
     if (switch_uuid != null) args.addAll(['--switch_uuid', switch_uuid]);

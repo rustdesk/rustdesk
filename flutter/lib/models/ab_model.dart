@@ -840,6 +840,116 @@ class AbModel {
     _peerIdUpdateListeners.remove(key);
   }
 
+  late final _passwordAbRequests = <Uri, Completer<void>>{};
+
+  Future<String?> getSharedPasswordForLink(String name, String id) async {
+    // A timeout stops waiting, but an in-flight request can still complete.
+    var timedOut = false;
+    late final token = bind.mainGetLocalOption(key: 'access_token');
+
+    Future<Map<String, dynamic>?> findEntry(
+        String path, String field, String value,
+        {String? ab}) async {
+      final api = Uri.parse('${await bind.mainGetApiServer()}/api/ab/$path');
+      if (timedOut) return null;
+      final headers = getHttpHeaders()..['Content-Type'] = 'application/json';
+      _setEmptyBody(headers);
+      const pageSize = 100;
+      for (var current = 1;; current++) {
+        final uri = api.replace(queryParameters: {
+          'current': current.toString(),
+          'pageSize': pageSize.toString(),
+          if (ab != null) 'ab': ab,
+          field: value,
+        });
+        // Rust HTTP stores one result per URL. A timed-out lookup must keep
+        // its URL until the underlying request finishes polling.
+        Completer<void>? completer;
+        if (!isWeb) {
+          var pending = _passwordAbRequests[uri];
+          while (pending != null) {
+            await pending.future;
+            if (timedOut ||
+                token != bind.mainGetLocalOption(key: 'access_token')) {
+              return null;
+            }
+            pending = _passwordAbRequests[uri];
+          }
+          completer = Completer<void>();
+          _passwordAbRequests[uri] = completer;
+        }
+        final http.Response resp;
+        try {
+          resp = await http.post(uri, headers: headers);
+        } finally {
+          if (completer != null) {
+            _passwordAbRequests.remove(uri);
+            completer.complete();
+          }
+        }
+        if (timedOut || resp.statusCode != 200) return null;
+        final json =
+            _jsonDecodeRespMap(decode_http_response(resp), resp.statusCode);
+        final data = json['data'];
+        if (json.containsKey('error') || data is! List || data.isEmpty) {
+          return null;
+        }
+        // Older servers may ignore filters, and '%' can match multiple entries.
+        for (final entry in data) {
+          if (entry is Map<String, dynamic> && entry[field] == value) {
+            return entry;
+          }
+        }
+        final total = json['total'];
+        if (total is! int || current * pageSize >= total) return null;
+      }
+    }
+
+    Future<AbProfile?> getProfile() async {
+      if (name == _personalAddressBookName || name == _legacyAddressBookName) {
+        return null;
+      }
+      final data = await findEntry('shared/profiles', 'name', name);
+      return data == null ? null : AbProfile.fromJson(data);
+    }
+
+    Future<Peer?> getPeer(String guid, String peerId) async {
+      final data = await findEntry('peers', 'id', peerId, ab: guid);
+      return data == null ? null : Peer.fromJson(data);
+    }
+
+    Future<String?> lookup() async {
+      if (name.isEmpty || bind.isDisableAb() || bind.isDisableAccount()) {
+        return null;
+      }
+      if (token.isEmpty) return null;
+      final peerId = await bind.mainHandleRelayId(id: id);
+      if (timedOut || peerId.isEmpty) return null;
+
+      // The startup cache omits shared passwords and the requested book may
+      // never have been opened. Read it without changing the current book.
+      final profile = await getProfile();
+      if (profile == null || profile.guid.isEmpty) return null;
+      final peer = await getPeer(profile.guid, peerId);
+      if (peer == null) return null;
+      if (token != bind.mainGetLocalOption(key: 'access_token')) return null;
+      if (peer.password.isNotEmpty) return peer.password;
+      final info = profile.info;
+      final password = info is Map ? info['password'] : null;
+      return password is String && password.isNotEmpty ? password : null;
+    }
+
+    try {
+      return await lookup().timeout(const Duration(seconds: 6), onTimeout: () {
+        timedOut = true;
+        return null;
+      });
+    } catch (e) {
+      debugPrint('getSharedPasswordForLink failed (${e.runtimeType})');
+      return null;
+    }
+  }
+
   String? getdefaultSharedPassword() {
     if (current.isPersonal()) {
       return null;
