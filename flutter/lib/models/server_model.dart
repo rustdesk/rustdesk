@@ -52,6 +52,8 @@ class ServerModel with ChangeNotifier {
 
   Timer? cmHiddenTimer;
 
+  Timer? _statusTimer;
+
   final _wakelockKey = UniqueKey();
 
   bool get isStart => _isStart;
@@ -184,13 +186,16 @@ class ServerModel with ChangeNotifier {
       updatePasswordModel();
     }
 
-    if (!isTest) {
+    // Only the main and connection-manager windows show what this polls for.
+    // Session windows create their own FFI, and a closed session window's
+    // engine outlives it on macOS, so a timer there keeps polling until quit.
+    if (!isTest && (!isDesktop || isMainDesktopWindow)) {
       Future.delayed(Duration.zero, () async {
         if (await bind.optionSynced()) {
           await timerCallback();
         }
       });
-      Timer.periodic(Duration(milliseconds: 500), (timer) async {
+      _statusTimer = Timer.periodic(Duration(milliseconds: 500), (timer) async {
         await timerCallback();
       });
     }
@@ -803,6 +808,13 @@ class ServerModel with ChangeNotifier {
     } else {
       WakelockManager.disable(_wakelockKey);
     }
+  }
+
+  @override
+  void dispose() {
+    _statusTimer?.cancel();
+    _statusTimer = null;
+    super.dispose();
   }
 }
 
