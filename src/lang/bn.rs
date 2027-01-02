@@ -299,5 +299,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("IP blacklisting", "IP ব্ল্যাকলিস্টিং"),
         ("ip_blacklist_tip", "ব্লক করা IP ও CIDR সাবনেট হোয়াইটলিস্টে থাকলেও প্রবেশ করতে পারবে না।"),
         ("Use IP blacklisting", "IP ব্ল্যাকলিস্টিং ব্যবহার করুন"),
+        ("App lock", "অ্যাপ লক"),
+        ("app-lock-tip", "অ্যাপ খুলতে ফিঙ্গারপ্রিন্ট, মুখ বা স্ক্রিন লক প্রয়োজন করুন।"),
+        ("app-lock-no-screen-lock-tip", "প্রথমে এই ডিভাইসে একটি স্ক্রিন লক সেট করুন।"),
+        ("Lock after leaving the app", "অ্যাপ ছাড়ার পরে লক করুন"),
+        ("Immediately", "অবিলম্বে"),
+        ("After 1 minute", "১ মিনিট পরে"),
+        ("After 5 minutes", "৫ মিনিট পরে"),
+        ("Unlock", "আনলক করুন"),
     ].iter().cloned().collect();
 }

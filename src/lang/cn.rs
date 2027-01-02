@@ -848,5 +848,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Take over", "接管"),
         ("mcp-server-tip", "允许 Claude 等 MCP 客户端通过 RustDesk 控制远程电脑。客户端以 --mcp 参数启动 RustDesk，不开放网络端口；每次连接和控制请求都需要你的批准。"),
         ("An MCP client wants to connect to {} and take initial control. Your input is blocked until you take over. Allow?", "MCP 客户端想要连接到 {} 并获得初始控制权。在您接管前，您的输入将被阻止。是否允许？"),
+        ("App lock", "应用锁"),
+        ("app-lock-tip", "打开应用时需要指纹、面部或屏幕锁验证。"),
+        ("app-lock-no-screen-lock-tip", "请先在此设备上设置屏幕锁。"),
+        ("Lock after leaving the app", "离开应用后锁定"),
+        ("Immediately", "立即"),
+        ("After 1 minute", "1 分钟后"),
+        ("After 5 minutes", "5 分钟后"),
+        ("Unlock", "解锁"),
     ].iter().cloned().collect();
 }

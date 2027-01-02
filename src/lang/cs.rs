@@ -848,5 +848,13 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Take over", ""),
         ("mcp-server-tip", ""),
         ("An MCP client wants to connect to {} and take initial control. Your input is blocked until you take over. Allow?", ""),
+        ("App lock", "Zámek aplikace"),
+        ("app-lock-tip", "Vyžadovat otisk prstu, obličej nebo zámek obrazovky k otevření aplikace."),
+        ("app-lock-no-screen-lock-tip", "Nejprve na tomto zařízení nastavte zámek obrazovky."),
+        ("Lock after leaving the app", "Zamknout po opuštění aplikace"),
+        ("Immediately", "Okamžitě"),
+        ("After 1 minute", "Po 1 minutě"),
+        ("After 5 minutes", "Po 5 minutách"),
+        ("Unlock", "Odemknout"),
     ].iter().cloned().collect();
 }
